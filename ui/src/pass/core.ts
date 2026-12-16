@@ -21,13 +21,14 @@ export class PassCore {
   private touchSubs: (() => void)[] = []
   onTouch(cb: () => void): void { this.touchSubs.push(cb) }
 
-  driver: FetchDriver = async (method, path, body, token) => {
+  driver: FetchDriver = async (method, path, body, token, _contentType, extra) => {
     const r = await this.env.fetch(API_URL + path, {
       method,
       headers: {
         'content-type': 'application/json',
         ...(this.env.clientName ? { 'x-beebeeb-client': this.env.clientName } : {}),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(extra ?? {}),
       },
       body,
       credentials: 'omit', // the pass origin never sends or receives the api cookie

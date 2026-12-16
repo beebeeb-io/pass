@@ -132,6 +132,7 @@ export class Pass implements PassApi {
   recoverStart(...a: Parameters<PassApi['recoverStart']>): ReturnType<PassApi['recoverStart']> { return signup.recoverStart(this.core, ...a) }
   recoverFinish(...a: Parameters<PassApi['recoverFinish']>): ReturnType<PassApi['recoverFinish']> { return signup.recoverFinish(this.core, ...a) }
   changePassword = (current: string, next: string, signOutOthers: boolean) => pwcopy.changePassword(this.core, current, next, signOutOthers)
+  deviceError(): string | undefined { return this.core.deviceError }
   stepUp(...a: Parameters<PassApi['stepUp']>): ReturnType<PassApi['stepUp']> { return devices.stepUp(this.core, ...a) }
   deleteAccount(...a: Parameters<PassApi['deleteAccount']>): ReturnType<PassApi['deleteAccount']> { return devices.deleteAccount(this.core, ...a) }
   sessions(...a: Parameters<PassApi['sessions']>): ReturnType<PassApi['sessions']> { return devices.sessions(this.core, ...a) }

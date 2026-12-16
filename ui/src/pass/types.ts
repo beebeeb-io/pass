@@ -187,7 +187,7 @@ export type ParseLiveEvent = (text: string) => LiveEventInfo | null
 export type LiveBackoffMs = (attempt: number) => number
 /** wasm `liveUrl`: socket URL for an API base; the caller adds the token. */
 export type LiveUrl = (apiBase: string) => string
-export type FetchDriver = (method: string, path: string, body?: string, token?: string) => Promise<{ status: number; body: string }>
+export type FetchDriver = (method: string, path: string, body?: string, token?: string, contentType?: unknown, headers?: Record<string, string>) => Promise<{ status: number; body: string }>
 export type SessionFactory = (driver: FetchDriver) => Promise<SessionLike>
 
 export interface KV {
@@ -437,6 +437,8 @@ export interface PassApi {
   stepUp(password: string): Promise<string>
   /** Resolves when the password is changed; a failure to register this device afterwards is a notice in `deviceError`, not an error. */
   changePassword?(current: string, next: string, signOutOthers: boolean): Promise<void>
+  /** Why this device could not be registered again after the last `changePassword` (undefined = it was). Across the worker it is a promise. */
+  deviceError?(): string | undefined | Promise<string | undefined>
   deleteAccount(confirmToken: string): Promise<void>
   sessions(): Promise<SessionInfo[]>
   revokeSession(id: string): Promise<void>

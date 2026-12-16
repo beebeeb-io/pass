@@ -191,9 +191,8 @@ export function passwordPanel(ctx: Ctx): HTMLElement {
       await pass.changePassword(cur.value, nw.value, others)
     } catch (e) { busy = false; sync(); classify(e); return }
     busy = false
-    const dev = (pass as unknown as { deviceError?: () => string | undefined | Promise<string | undefined> }).deviceError
     let device: string | undefined
-    try { device = await dev?.call(pass) } catch { /* no notice */ }
+    try { device = await pass.deviceError?.() } catch { /* no notice */ }
     pending = device ? { device } : {}
     stop()
     leave()
@@ -202,8 +201,5 @@ export function passwordPanel(ctx: Ctx): HTMLElement {
 
   root.append(settingsRail(ctx, 'autolock'), body)
   body.append(h('h1', {}, t('password.title')), h('p', { class: 'pw-sub' }, t('password.sub')), form)
-  // shell.ts (not owned here) lays 'password' out as a list panel; the rail needs the whole window like the other settings panes.
-  // Remove this once its modeOf names 'password'.
-  queueMicrotask(() => root.closest('[data-mode]')?.setAttribute('data-mode', 'settings'))
   return root
 }

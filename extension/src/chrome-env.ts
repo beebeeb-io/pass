@@ -60,7 +60,7 @@ export function signOutClears(kv: KV, clear: () => void): KV {
 let lastToken: string | undefined // the token the session's driver last sent; read by the live socket (service worker), never stored
 async function wasmSession(driver: FetchDriver): Promise<SessionLike> {
   const mod = await wasmTools()
-  return mod.PassSession.signedOut(((m: string, p: string, b?: string, t?: string) => { if (t) lastToken = t; return driver(m, p, b, t) }) as FetchDriver) as unknown as SessionLike
+  return mod.PassSession.signedOut(((m: string, p: string, b?: string, t?: string, c?: unknown, h?: Record<string, string>) => { if (t) lastToken = t; return driver(m, p, b, t, c, h) }) as FetchDriver) as unknown as SessionLike
 }
 
 let wasmReady: Promise<typeof import('../../crates/beebeeb-pass-wasm/pkg/beebeeb_pass_wasm.js')> | undefined

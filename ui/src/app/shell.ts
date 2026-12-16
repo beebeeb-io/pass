@@ -574,7 +574,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   }
   const TOOLS = ['health', 'send', 'shared', 'import', 'export', 'emergency', 'travel', 'generator']
   /** Layout mode from the panel kind: list (sidebar + list + detail), tool (one content column), settings (whole window). */
-  const modeOf = (k: string) => k === 'settings' || k === 'account' ? 'settings' : TOOLS.includes(k) ? 'tool' : 'list'
+  const modeOf = (k: string) => k === 'settings' || k === 'account' || k === 'password' ? 'settings' : TOOLS.includes(k) ? 'tool' : 'list'
   function drawDetail() {
     app.setAttribute('data-mode', modeOf(panel.k)); drawState()
     ctx.canLeave = undefined
