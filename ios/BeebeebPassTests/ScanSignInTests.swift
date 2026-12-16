@@ -1,5 +1,5 @@
 import XCTest
-@testable import BeebeebPass
+@testable import Beebeeb_Pass
 
 final class ScanSignInTests: XCTestCase {
     func testWrongCodeAndSilentDeviceGetTheirOwnCopy() {
