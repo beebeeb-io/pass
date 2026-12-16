@@ -59,8 +59,12 @@ enum LaunchScript {
         let n = max(UserDefaults.standard.integer(forKey: "BBPerfCount"), 5)
         let ok: Bool = await Task.detached {
             do {
-                if !localExists(storage: GroupStorage.shared) {
+                NSLog("lscript seed start")
+                let exists = localExists(storage: GroupStorage.shared)
+                NSLog("lscript exists=%d", exists ? 1 : 0)
+                if !exists {
                     let s = try PassSession.localCreate(storage: GroupStorage.shared, fetch: URLSessionFetch(base: "http://localhost:1"), password: password, nowMs: 0)
+                    NSLog("lscript created")
                     let rows = (try JSONSerialization.jsonObject(with: Data(try s.listVaults().utf8)) as? [[String: Any]]) ?? []
                     guard let vid = rows.first?["id"] as? String else { return false }
                     let now = Int64(Date().timeIntervalSince1970 * 1000)
@@ -70,10 +74,11 @@ enum LaunchScript {
                         let totp = i % 9 == 0 ? "\"totp\":\"JBSWY3DPEHPK3PXP\"," : ""
                         let j = "{\"v\":2,\"type\":\"login\",\"title\":\"Seed login \(i) \(host)\",\"fields\":[\(f("username", "text", "user\(i)@example.com")),\(f("password", "hidden", "pw-\(i)-Zk3q9x"))],\"urls\":[\"\(host)\"],\(totp)\"notes\":\"seeded\",\"tags\":[],\"favorite\":false,\"pinned\":false,\"passkeys\":[],\"attachments\":[],\"created\":\(now - 86_400_000 * 30),\"updated\":\(now - Int64(i) * 1000)}"
                         _ = try s.saveItem(vaultId: vid, itemId: newId(), itemJson: j, baseRevision: 0)
+                        if i % 100 == 0 { NSLog("lscript saved %d", i) }
                     }
                 }
                 return true
-            } catch { return false }
+            } catch { NSLog("lscript seed error %@", "\(error)"); return false }
         }.value
         NSLog("lscript seed ok=%d", ok ? 1 : 0)
         log.notice("perf seed ok=\(ok, privacy: .public)")
