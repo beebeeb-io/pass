@@ -26,7 +26,11 @@ enum LaunchScript {
     @MainActor static func runIfRequested(_ app: AppModel) async {
         NSLog("lscript entry bundle=%@ mode=%@ args=%@", Bundle.main.bundleIdentifier ?? "-", UserDefaults.standard.string(forKey: "BBPerfScript") ?? "-", ProcessInfo.processInfo.arguments.joined(separator: " "))
         guard let mode else { return }
-        if mode == "seed" { await seed(); exit(0) }
+        if mode == "seed" {
+            // A plain dispatch thread, not a Swift task: the detached-task form never started in the Release build.
+            DispatchQueue.global(qos: .userInitiated).async { seedSync(); exit(0) }
+            return
+        }
         guard mode == "run" else { return }
         let delay = UserDefaults.standard.double(forKey: "BBPerfDelay")
         _ = await app.localUnlockPassword(password)
@@ -55,9 +59,9 @@ enum LaunchScript {
         log.notice("perf step \(key, privacy: .public) wall ms=\((DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000, privacy: .public)")
     }
 
-    private static func seed() async {
+    private static func seedSync() {
         let n = max(UserDefaults.standard.integer(forKey: "BBPerfCount"), 5)
-        let ok: Bool = await Task.detached {
+        let ok: Bool = ({
             do {
                 NSLog("lscript seed start")
                 let exists = localExists(storage: GroupStorage.shared)
@@ -79,7 +83,7 @@ enum LaunchScript {
                 }
                 return true
             } catch { NSLog("lscript seed error %@", "\(error)"); return false }
-        }.value
+        })()
         NSLog("lscript seed ok=%d", ok ? 1 : 0)
         log.notice("perf seed ok=\(ok, privacy: .public)")
     }
