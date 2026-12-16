@@ -3,16 +3,16 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine as _;
 use beebeeb_core::kdf::MasterKey;
 use beebeeb_core::opaque::compute_recovery_check;
 use beebeeb_core::opaque_protocol as op;
-use beebeeb_core::password_wrap::{PasswordWrap, open_master_key, wrap_master_key};
-use beebeeb_pass::TransportError;
+use beebeeb_core::password_wrap::{open_master_key, wrap_master_key, PasswordWrap};
 use beebeeb_pass::auth::AuthSession;
 use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::password_copy::{change_password, ensure_password_copy, open_password_copy};
+use beebeeb_pass::TransportError;
 
 const ACCOUNT: &str = "0b6f1c1e-5d52-4a2b-9a57-3f6b0c2a9d11";
 const OLD: &str = "old password for the test 1";
@@ -388,15 +388,13 @@ fn change_with_a_wrong_current_password_changes_nothing() {
     put_copy(&f, &master, OLD);
     let before = f.s().stored.clone();
     let mut a = unlocked(&f, &master);
-    assert!(
-        block_on(change_password(
-            &mut a,
-            "wrong current password",
-            NEW,
-            false
-        ))
-        .is_err()
-    );
+    assert!(block_on(change_password(
+        &mut a,
+        "wrong current password",
+        NEW,
+        false
+    ))
+    .is_err());
     assert!(f.s().writes.is_empty());
     assert_eq!(f.s().stored, before);
     assert_eq!(f.s().counter, 0);
@@ -411,13 +409,22 @@ fn after_a_change_the_blob_and_the_server_copy_open_with_the_new_password_only()
     put_copy(&f, &master, OLD);
     let mut a = unlocked(&f, &master);
     let blob = block_on(change_password(&mut a, OLD, NEW, true)).unwrap();
-    // This device's own blob.
-    let own = PasswordWrap::from_bytes(&blob).unwrap();
+    // This device's own blob: the `sealed` form that unlock_sealed opens, not the server's wrap.
+    assert!(PasswordWrap::from_bytes(&blob).is_err());
     assert_eq!(
-        open_master_key(&own, NEW, ACCOUNT).unwrap().to_bytes(),
+        beebeeb_pass::persist::open_master(&blob, NEW)
+            .unwrap()
+            .to_bytes(),
         master.to_bytes()
     );
-    assert!(open_master_key(&own, OLD, ACCOUNT).is_err());
+    assert!(beebeeb_pass::persist::open_master(&blob, OLD).is_err());
+    let sealed = beebeeb_pass::password_copy::seal_unlocked(&a, NEW).unwrap();
+    assert_eq!(
+        beebeeb_pass::persist::open_master(&sealed, NEW)
+            .unwrap()
+            .to_bytes(),
+        master.to_bytes()
+    );
     // The server's copy, from the same request.
     let server = PasswordWrap::from_bytes(&f.s().stored.clone().unwrap()).unwrap();
     assert_eq!(

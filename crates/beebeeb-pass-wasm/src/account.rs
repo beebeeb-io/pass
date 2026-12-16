@@ -210,8 +210,14 @@ impl PassSession {
             .map_err(pe)
     }
 
+    /// This device's `sealed` blob for the open key under `password` (what `unlockSealed` opens). Rejects when locked.
+    #[wasm_bindgen(js_name = sealUnlocked)]
+    pub fn seal_unlocked(&self, password: &str) -> Result<Vec<u8>, JsError> {
+        password_copy::seal_unlocked(&self.auth, password).map_err(pe)
+    }
+
     /// Changes the account password (core's flow, with the new copy in the same request). Resolves this
-    /// device's own blob sealed under the new password; the new session token stays inside.
+    /// device's own `sealed` blob (`unlockSealed` opens it) under the new password; the new session token stays inside.
     #[wasm_bindgen(js_name = changePassword)]
     pub async fn change_password(
         &mut self,

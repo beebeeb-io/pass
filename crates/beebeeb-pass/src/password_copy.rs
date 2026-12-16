@@ -7,18 +7,18 @@
 //!   the account, then unlocks. Anything short of that answers `false` and installs nothing.
 //! * [`ensure_password_copy`]: for an unlocked session and the password just used; puts a current copy when the
 //!   server has none, behind a password step-up (which proves the password is the account's current one).
-//! * [`change_password`]: core's `change_password_wrapped`; returns this device's own sealed blob.
+//! * [`change_password`]: core's `change_password_wrapped`; returns this device's own `sealed` blob.
 use beebeeb_core::account_flows::{
-    AccountFlow, AccountFlowError, AccountOutcome, ApiRequest, ApiResponse, PasswordWrapPutError,
-    Step, parse_password_wrap_put, parse_password_wrap_response, password_wrap_get_request,
-    password_wrap_put_request,
+    parse_password_wrap_put, parse_password_wrap_response, password_wrap_get_request,
+    password_wrap_put_request, AccountFlow, AccountFlowError, AccountOutcome, ApiRequest,
+    ApiResponse, PasswordWrapPutError, Step,
 };
-use beebeeb_core::onboarding::BreachCheck;
 use beebeeb_core::onboarding::breach::BreachResponse;
+use beebeeb_core::onboarding::BreachCheck;
 use beebeeb_core::password_wrap::{open_master_key, wrap_master_key};
 
 use crate::account::{load_policy, step_up_with};
-use crate::auth::{AuthSession, KEY_BINDING_MISSING, prove_account_key};
+use crate::auth::{prove_account_key, AuthSession, KEY_BINDING_MISSING};
 use crate::error::{PassError, TransportError};
 use crate::http::HttpDriver;
 
@@ -154,9 +154,19 @@ async fn breach_check<D: HttpDriver>(
     Some(check)
 }
 
+/// This device's `sealed` blob for the unlocked session under `password` (`persist::seal_master`, the form
+/// `unlock_sealed` opens). `Locked` when no key is open.
+pub fn seal_unlocked<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    password: &str,
+) -> Result<Vec<u8>, PassError> {
+    crate::persist::seal_master(password, auth.master_key().ok_or(PassError::Locked)?)
+}
+
 /// Changes the password with core's `change_password_wrapped` under the server's policy and breach check. A
 /// wrong current password changes nothing. Before the last request this device's own blob is sealed under the
-/// new password in memory; after success the new session token is adopted (it never leaves this crate) and the
+/// new password in memory, in the `sealed` form (`persist::seal_master`: salt || nonce || ciphertext, what
+/// `unlock_sealed` opens; never the 93-byte wrap, which only goes to the server); after success the new session token is adopted (it never leaves this crate) and the
 /// blob is returned for the host to keep.
 pub async fn change_password<D: HttpDriver>(
     auth: &mut AuthSession<D>,
@@ -190,9 +200,7 @@ pub async fn change_password<D: HttpDriver>(
         // Both step-ups have passed when the finish request is built, so the password is the current one:
         // only now is this device's own blob worth its Argon2id run.
         if req.path == beebeeb_core::account_flows::PATH_CHANGE_PASSWORD_FINISH {
-            let wrap =
-                wrap_master_key(master, next, &id).map_err(|e| PassError::Auth(e.to_string()))?;
-            blob = Some(wrap.to_bytes());
+            blob = Some(crate::persist::seal_master(next, master)?);
         }
         let resp = send_api(driver, &req).await?;
         step = flow.resume(resp).map_err(flow_err)?;

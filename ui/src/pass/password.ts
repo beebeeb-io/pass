@@ -21,7 +21,7 @@ export async function tryCopy(core: PassCore, password: string): Promise<boolean
   try { if (!(await s.openPasswordCopy(password))) return false } catch { return false }
   if (!s.isUnlocked()) return false
   // The key is open. Sealing it on this device is best effort: without it the next password unlock simply asks the server again.
-  try { if (s.sealUnlocked) await keepSealed(core, s.sealUnlocked(password)) } catch { /* the copy stays the way in */ }
+  try { await keepSealed(core, s.sealUnlocked!(password)) } catch { /* the copy stays the way in */ }
   return true
 }
 

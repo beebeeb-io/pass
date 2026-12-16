@@ -189,8 +189,14 @@ impl PassSession {
         ))?)
     }
 
+    /// This device's `sealed` blob for the open key under `password`. Errors when locked.
+    pub fn seal_unlocked(&self, password: String) -> R<Vec<u8>> {
+        let g = self.ga()?;
+        Ok(password_copy::seal_unlocked(&g.auth, &password)?)
+    }
+
     /// Changes the account password (core's flow, with the new copy in the same request). Returns this device's
-    /// own blob sealed under the new password; the new session token stays inside.
+    /// own `sealed` blob under the new password; the new session token stays inside.
     pub fn change_password(
         &self,
         current: String,
