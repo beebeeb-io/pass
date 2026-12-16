@@ -231,7 +231,7 @@ mod tests {
 
     // ---- password copy (keys at stake) ----
 
-    use crate::net::{fake, Backend, Net};
+    use crate::net::{Backend, Net, fake};
     use beebeeb_core::kdf::MasterKey;
     use std::sync::atomic::Ordering;
 
@@ -338,8 +338,8 @@ mod tests {
     }
 
     #[test]
-    fn a_password_changed_elsewhere_opens_through_the_copy_and_the_new_keybag_opens_with_the_new_password(
-    ) {
+    fn a_password_changed_elsewhere_opens_through_the_copy_and_the_new_keybag_opens_with_the_new_password()
+     {
         let (s, _server, dir, bag, master) = changed_elsewhere("pc-new");
         let mut sess = lock(&s);
         sess.adopt_session("tok-new");

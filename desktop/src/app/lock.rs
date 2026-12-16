@@ -561,7 +561,7 @@ mod tests {
 
     #[test]
     fn a_running_job_holds_off_the_auto_lock() {
-        use crate::net::{fake::Server, Net};
+        use crate::net::{Net, fake::Server};
         let dir = std::env::temp_dir().join(format!("bbpass-lock-{}", uuid::Uuid::new_v4()));
         let mut s = State::with(
             dir,
@@ -604,7 +604,7 @@ mod tests {
 
     #[test]
     fn lock_empties_what_other_screens_hold() {
-        use crate::net::{fake::Server, Net};
+        use crate::net::{Net, fake::Server};
         let dir = std::env::temp_dir().join(format!("bbpass-lock-{}", uuid::Uuid::new_v4()));
         let mut s = State::with(
             dir,
