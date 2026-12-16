@@ -40,7 +40,7 @@ const CSS = `
 .lk-cells input { width: 46px; height: 60px; padding: 0; text-align: center; font-size: 22px; font-family: var(--mono); border-radius: 12px; background: var(--well, var(--cp-bg)); border: 0; box-shadow: inset 0 0 0 1px var(--hairline); color: var(--ink); }
 .lk-cells input:focus { outline: none; box-shadow: inset 0 0 0 1px var(--amber-deep, var(--jewel)), 0 0 0 3px color-mix(in oklch, var(--jewel) 14%, transparent); }
 .lk-offer-scrim { position: fixed; inset: 0; z-index: 80; background: oklch(0 0 0 / .55); display: flex; align-items: flex-end; }
-.lk-offer { width: 100%; height: 342px; box-sizing: border-box; padding: 26px 22px 0; border-radius: 20px 20px 0 0; background: var(--glass, var(--card)); box-shadow: var(--glass-sh); display: flex; flex-direction: column; align-items: center; text-align: center; }
+.lk-offer { width: 100%; height: 342px; box-sizing: border-box; padding: 26px 22px 0; border-radius: 20px 20px 0 0; background: var(--card); box-shadow: var(--glass-sh); display: flex; flex-direction: column; align-items: center; text-align: center; }
 .lk-offer .tid-s { width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--jewel); }
 .lk-offer h2 { margin: 18px 0 0; font-size: 22px; line-height: 28px; font-weight: 600; }
 .lk-offer p { margin: 8px 0 20px; font-size: 13px; line-height: 21px; color: var(--ink-3); }
@@ -182,7 +182,7 @@ export async function signInScreen() {
   const links = el('div', { class: 'lk-links' },
     el('button', { class: 'link', type: 'button', onclick: () => openVaultTab() }, 'Forgot password?'), '·',
     el('button', { class: 'link', type: 'button', onclick: () => openVaultTab() }, 'Create an account'))
-  show(el('div', { class: 'lk' }, lockBar(false, true), el('h1', { style: 'margin-top: 30px' }, 'Sign in to Beebeeb'), el('p', { class: 'lk-sub', style: 'margin-bottom: 25px' }, 'Use your beebeeb.io account.'),
+  show(el('div', { class: 'lk' }, lockBar(false, true), el('h1', { style: 'margin-top: 62px' }, 'Sign in to Beebeeb'), el('p', { class: 'lk-sub', style: 'margin-bottom: 31px' }, 'Use your beebeeb.io account.'),
     authForm('sign-in', email), links,
     el('div', { class: 'lk-foot' }, el('span', {}, icon('lock', 14), 'Your password never leaves this device.'))))
 }
