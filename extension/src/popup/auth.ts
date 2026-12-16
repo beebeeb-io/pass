@@ -40,8 +40,9 @@ const CSS = `
 .lk-cells { display: flex; justify-content: center; gap: 8px; margin-top: 17px; }
 .lk-cells input { width: 46px; height: 60px; padding: 0; text-align: center; font-size: 22px; font-family: var(--mono); border-radius: 12px; background: var(--well, var(--cp-bg)); border: 0; box-shadow: inset 0 0 0 1px var(--hairline); color: var(--ink); }
 .lk-cells input:focus { outline: none; box-shadow: inset 0 0 0 1px var(--amber-deep, var(--jewel)), 0 0 0 3px color-mix(in oklch, var(--jewel) 14%, transparent); }
-.lk-what { margin: 0 0 18px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.lk-what { margin: 0 0 12px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
 .lk-what li { display: flex; gap: 12px; align-items: center; padding: 10px 12px; border-radius: 12px; background: var(--card); box-shadow: inset 0 0 0 1px var(--hairline), var(--cp-sh); font-size: 12px; line-height: 16px; color: var(--ink-3); }
+.lk.lk-err .lk-what { display: none; } /* an error takes the cards' room so the form and its buttons stay inside the 600 px popup (frames 45, 46) */
 .lk-what li .ic { flex: none; color: var(--ink-2); }
 .lk-what li b { display: block; font-size: 13px; line-height: 18px; color: var(--ink); font-weight: 600; }
 .lk-offer-scrim { position: fixed; inset: 0; z-index: 80; background: oklch(0 0 0 / .55); display: flex; align-items: flex-end; }
@@ -157,6 +158,7 @@ export function authForm(kind: 'sign-in' | 'unlock', email: string, opts: AuthOp
     } catch (e) {
       const m = (e as Error).message ?? ''
       wasOffline = offline(m)
+      form.closest('.lk')?.classList.add('lk-err')
       slot.replaceChildren(banner(wasOffline ? 'info' : 'shield', wasOffline ? OFFLINE_TEXT : plainError(m, kind === 'unlock')))
       invalid(pwBox, !wasOffline); markBad(pw, !wasOffline)
       if (wasOffline) { go.replaceWith(retry); if (!form.querySelector('.lk-offline')) form.append(el('button', { class: 'lk-alt lk-offline', type: 'button', onclick: () => openVaultTab() }, 'Open the offline copy')) }
@@ -186,15 +188,17 @@ export async function signInScreen() {
   const email = await pass.email().catch(() => '')
   const links = el('div', { class: 'lk-links' },
     el('button', { class: 'link', type: 'button', onclick: () => openVaultTab('#welcome-account') }, 'Forgot password?'), '·',
-    el('button', { class: 'link', type: 'button', onclick: () => openVaultTab('#welcome-account') }, 'Create an account'), '·',
-    // The QR needs a page that stays open while the other device approves: a popup closes when it loses focus.
+    el('button', { class: 'link', type: 'button', onclick: () => openVaultTab('#welcome-account') }, 'Create an account'))
+  // The QR needs a page that stays open while the other device approves: a popup closes when it loses focus.
+  // Its own row: three links do not fit side by side in 380 px (the row was clipped at both edges).
+  const another = el('div', { class: 'lk-links', style: 'margin-top: 8px' },
     el('button', { class: 'link', type: 'button', onclick: () => openVaultTab('#signin-device') }, 'Sign in with another device'))
   const wi = (n: string): Node => (typeof document.createElementNS === 'function' ? uiIcon(n, 18) : el('span', { class: 'ic' }))
   const what = el('ul', { class: 'lk-what' },
     el('li', {}, wi('laptop'), el('span', {}, el('b', {}, 'Encrypted in this browser'), 'Your password unlocks the key. Nothing readable leaves.')),
     el('li', {}, wi('server'), el('span', {}, el('b', {}, 'Stored in the EU'), 'Beebeeb keeps the sealed blob and cannot open it.')))
-  show(el('div', { class: 'lk' }, lockBar(false, true), el('h1', { style: 'margin-top: 22px' }, 'Sign in, or start a new vault.'), el('p', { class: 'lk-sub', style: 'margin-bottom: 18px' }, 'Beebeeb Pass fills logins, 2FA codes and passkeys. Use your beebeeb.io account.'),
-    what, authForm('sign-in', email), links,
+  show(el('div', { class: 'lk' }, lockBar(false, true), el('h1', { style: 'margin-top: 22px' }, 'Sign in, or start a new vault.'), el('p', { class: 'lk-sub', style: 'margin-bottom: 14px' }, 'Beebeeb Pass fills logins, 2FA codes and passkeys. Use your beebeeb.io account.'),
+    what, authForm('sign-in', email), links, another,
     el('div', { class: 'lk-foot' }, el('span', {}, icon('lock', 14), 'Your password never leaves this device.'))))
 }
 

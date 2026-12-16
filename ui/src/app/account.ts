@@ -47,16 +47,19 @@ export function accountPanel(ctx: Ctx, panel?: Panel): HTMLElement {
 }
 
 function viewAccount(ctx: Ctx, body: HTMLElement) {
-  const email = h('div', { class: 'acc-email' }, '')
+  const email = h('div', { class: 't' }, '')
+  const emailVal = h('span', { class: 'acc-value' }, '')
   const avatar = h('span', { class: 'avatar hue-e acc-avatar', 'aria-hidden': 'true' }, '')
-  void ctx.pass.email().then((e) => { email.textContent = e; avatar.textContent = (e[0] || '').toUpperCase() }).catch(() => {})
+  void ctx.pass.email().then((e) => { email.textContent = e; emailVal.textContent = e; avatar.textContent = (e[0] || '').toUpperCase() }).catch(() => {})
   // The API carries no display name and no verified flag for web, so neither is shown (the pill only when the API says so).
   const lockSet = (tab: 'autolock') => () => ctx.go({ k: 'settings', tab })
   const done = takePasswordNotice()
   body.replaceChildren(
     h('h1', {}, t('account.title')),
     ...(done ? [callout({ tone: 'ok', icon: 'check', body: done.done }), ...(done.device ? [callout({ tone: 'warn', icon: 'alert', body: done.device })] : [])] : []),
-    h('div', { class: 'group acc-profile' }, avatar, email),
+    h('div', { class: 'group acc-profile' }, avatar, h('div', { class: 'txt' }, email, h('span', { class: 's' }, t('account.signedIn')))),
+    // Frame 55: one card with the account facts. The API has no display name, so the email leads; the plan opens on app.beebeeb.io.
+    h('div', { class: 'group' }, out(ctx, t('account.plan'), undefined, t('account.planHint'), '/settings/billing'), h('div', { class: 'row acc-static' }, txt(t('account.email'), t('account.emailSub')), emailVal)),
     ...grp(t('account.signin'),
       h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'password' }) }, icon('lock', 18), txt(t('account.changePassword'), t('account.changePasswordSub')), icon('chevron-right', 16))),
     ...grp(t('account.recovery'),
@@ -65,7 +68,6 @@ function viewAccount(ctx: Ctx, body: HTMLElement) {
     ...grp(t('account.pass'),
       h('button', { class: 'row', type: 'button', onclick: lockSet('autolock') }, icon('clock', 18), txt(t('account.autolock')), icon('chevron-right', 16)),
       h('button', { class: 'row', type: 'button', onclick: lockSet('autolock') }, icon('eye', 18), txt(t('account.ask')), icon('chevron-right', 16))),
-    ...grp(t('account.plan'), out(ctx, t('account.plan'), undefined, t('account.planHint'), '/settings/billing')),
     // Devices, account activity, sign out and delete live on the Security tab; nothing else led there (61: the panes were unreachable).
     ...grp(t('account.security.title'), h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'account', tab: 'security' }) }, icon('key', 18), txt(t('account.security.devicesRow')), icon('chevron-right', 16))))
 }
