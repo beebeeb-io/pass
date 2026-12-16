@@ -1,11 +1,31 @@
 .auth { width: 100%; max-width: 344px; margin: 0 auto; display: flex; flex-direction: column; align-items: stretch; text-align: left; gap: 12px; padding: 0; }
-.authshell { min-height: 100vh; min-height: 100dvh; display: grid; grid-template-columns: 320px minmax(0, 1fr); background: var(--ground); }
-.authshell-side { background: var(--ground); border-right: 1px solid var(--hair); padding: 28px 24px; display: flex; flex-direction: column; justify-content: space-between; gap: 24px; }
-.authshell-tagline { color: var(--ink-2); font-size: var(--fs-sub); line-height: var(--lh-sub); margin: 10px 0 0; white-space: nowrap; }
-.authshell-notes { display: flex; flex-direction: column; gap: 10px; color: var(--ink-3); font-size: 12px; line-height: 16px; }
-.authshell-notes > div { display: flex; gap: 8px; align-items: flex-start; }
-.authshell-notes .ic { flex: none; color: var(--ink-3); }
-.authshell-main { display: flex; align-items: center; justify-content: center; padding: 32px 16px; }
+.authshell { min-height: 100vh; min-height: 100dvh; background: radial-gradient(ellipse 70% 60% at 50% 45%, color-mix(in oklch, var(--amber) 4%, var(--paper-2)), var(--ground) 75%), var(--ground); }
+.authshell-stage { min-height: 100vh; min-height: 100dvh; box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 96px; padding: 32px 24px; }
+.authshell-main { flex: none; width: 380px; max-width: 100%; display: flex; align-items: center; justify-content: center; }
+.authshell-main .auth { max-width: 380px; }
+.authshell-brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: var(--fs-body); color: var(--ink); margin-bottom: 14px; }
+.authshell-privacy { flex: none; width: 302px; display: flex; flex-direction: column; align-items: stretch; gap: 0; }
+.authshell-pcard { display: flex; gap: 14px; align-items: center; padding: 14px 16px; border-radius: 20px; background: var(--card); border: 1px solid var(--hair); box-shadow: 0 8px 24px color-mix(in oklch, black 18%, transparent); }
+.authshell-ptile { flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; background: var(--paper-3); color: var(--ink-2); }
+.authshell-pcard b { display: block; font-weight: 600; color: var(--ink); font-size: var(--fs-body); }
+.authshell-pcard p { margin: 2px 0 0; color: var(--ink-3); font-size: var(--fs-sub); line-height: var(--lh-sub); }
+.authshell-parrow { align-self: center; color: var(--ink-3); height: 24px; display: grid; place-items: center; }
+/* Frame-61 fields: the label sits inside the box, above the value. */
+.authshell .field { position: relative; }
+.authshell .field > label { position: absolute; top: 9px; left: 16px; z-index: 1; margin: 0; font-size: 11px; line-height: 14px; color: var(--ink-3); pointer-events: none; }
+.authshell .field:has(.inp > .ic) > label { left: 46px; }
+.authshell .field .inp, .authshell .field > input { height: 64px; box-sizing: border-box; border-radius: 14px; background: var(--field-bg); border: 1px solid var(--hair); padding: 18px 12px 0 16px; gap: 14px; }
+.authshell .field > input { width: 100%; }
+.authshell .field .inp > input { font-size: var(--fs-body); font-weight: 500; padding-top: 0; }
+.authshell .field .inp .act { margin-top: -18px; }
+.authshell .field .inp > .ic { margin-top: -18px; }
+.authshell .field .inp:focus-within, .authshell .field > input:focus { border-color: var(--amber-deep); }
+.authshell .field .inp[aria-invalid=true] { border-color: var(--red); }
+.authshell button.primary.lg, .signup button.primary { min-height: 48px; height: 48px; border-radius: 12px; font-weight: 600; color: #1A1714; border: 0;
+  background: linear-gradient(180deg, color-mix(in oklch, var(--amber) 78%, white), var(--amber)); box-shadow: 0 6px 22px color-mix(in oklch, var(--amber) 32%, transparent); }
+.authshell button.primary.lg:disabled, .signup button.primary:disabled { box-shadow: none; }
+.auth-links { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px 10px; color: var(--ink-3); font-size: var(--fs-sub); }
+.auth-links button.link { font-size: var(--fs-sub); font-weight: 400; color: var(--ink-2); text-decoration: underline; }
 .authshell-back { align-self: flex-start; gap: 4px; margin-bottom: 4px; }
 .authshell-tag-m, .authshell-trust, .authshell-foot { display: none; }
 .authshell-actions { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
@@ -16,10 +36,9 @@
 .authshell-trust-row b { display: block; font-weight: 600; }
 .authshell-trust-row small { display: block; color: var(--ink-3); font-size: var(--fs-cap); line-height: var(--lh-cap); }
 @media (max-width: 719px) {
-  .authshell { display: flex; flex-direction: column; }
-  .authshell-side { border-right: 0; padding: 16px 16px 0; }
-  .authshell-tagline, .authshell-notes { display: none; }
-  .authshell-main { flex: 1; align-items: stretch; padding: 16px; }
+  .authshell-stage { display: block; padding: 0; }
+  .authshell-privacy { display: none; }
+  .authshell-main { width: auto; align-items: stretch; padding: 16px; box-sizing: border-box; min-height: 100vh; min-height: 100dvh; }
   .authshell-main .auth { max-width: none; }
   .authshell-tag-m { display: block; margin: 0; color: var(--ink-2); font-size: var(--fs-sub); line-height: var(--lh-sub); }
   .authshell-trust { display: flex; }

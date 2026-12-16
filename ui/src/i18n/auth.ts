@@ -18,8 +18,8 @@ export const en: Record<string, string> = {
   'auth.trust.eu': 'Stored in Europe',
   'auth.welcome.signin': 'Sign in',
 
-  'auth.signin.title': 'Sign in to Pass',
-  'auth.signin.sub': 'One Beebeeb account for Drive, Pass, VPN, Chat and Mail.',
+  'auth.signin.title': 'Sign in',
+  'auth.signin.sub': 'Use your beebeeb.io account.',
   'auth.signin.device': 'Sign in with another device',
   'auth.signin.or': 'or',
   'auth.signin.submit': 'Sign in',
@@ -29,7 +29,7 @@ export const en: Record<string, string> = {
   'auth.signin.new': 'New to Beebeeb?',
   'auth.signin.create': 'Create an account',
   'auth.field.email': 'Email',
-  'auth.field.password': 'Password',
+  'auth.field.password': 'Account password',
   'auth.field.show': 'Show password',
   'auth.field.hide': 'Hide password',
 
@@ -99,4 +99,11 @@ export const en: Record<string, string> = {
   'auth.lost.help': 'Questions about billing or closing the account',
   'auth.lost.help.body': 'Write to support@beebeeb.io with the account email. Never send your master key.',
   'auth.lost.found': 'I found my master key',
+  'auth.brand': 'Beebeeb Pass',
+  'auth.privacy.browser': 'This browser',
+  'auth.privacy.browser.body': 'Your password unlocks the key. Nothing readable leaves.',
+  'auth.privacy.blob': 'Encrypted blob',
+  'auth.privacy.blob.body': 'Sealed on your device with AES-256-GCM.',
+  'auth.privacy.eu': 'Beebeeb servers in the EU',
+  'auth.privacy.eu.body': 'They store the blob. They cannot open it.',
 }
