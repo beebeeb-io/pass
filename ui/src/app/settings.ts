@@ -39,7 +39,7 @@ const group = (label: string | undefined, ...rows: Node[]) =>
   [...(label ? [h('div', { class: 't-label gl' }, label)] : []), h('div', { class: 'group' }, ...rows)]
 
 type RailTab = Tab | 'account' | 'security' | 'devices'
-const RAIL: [Tab | 'account', string][] = [['account', 'user'], ['autolock', 'fingerprint'], ['autofill', 'login'], ['appearance', 'gen'], ['desktop', 'laptop'], ['data', 'download'], ['about', 'info']]
+const RAIL: [Tab | 'account', string][] = [['account', 'user'], ['autolock', 'fingerprint'], ['autofill', 'bolt'], ['appearance', 'sparkle'], ['desktop', 'laptop'], ['data', 'download'], ['about', 'info']]
 /** The settings rail (frames 37 to 59): the back button with "Settings", then the seven panes. account.ts renders it next to its own content. */
 export function settingsRail(ctx: Ctx, active: string, onTab?: (k: Tab) => void): HTMLElement {
   const cur: RailTab = active === 'security' || active === 'devices' || active === 'activity' || active === 'delete' ? 'account' : (active as RailTab)

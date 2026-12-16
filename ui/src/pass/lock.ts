@@ -115,7 +115,8 @@ export async function resumeRemoveShare(core: PassCore): Promise<void> {
  *  drop it. 'retry': it may work later (offline). */
 export async function resumeSession(core: PassCore, rec: { r: string; blob: string }): Promise<'ok' | 'gone' | 'retry'> {
   const ss = await sealedSession(core)
-  if (!ss || !(await core.sealedBytes())) return 'gone'
+  // `sealed` is not required: a device signed in from a QR (65) never had a password to seal under, only the sealed session.
+  if (!ss) return 'gone'
   const s = await lockedSession(core)
   try {
     await need(s.resume?.bind(s), 'resume')(unb64(rec.blob), unb64(rec.r), ss, await deviceId(core))

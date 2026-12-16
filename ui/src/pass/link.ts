@@ -72,8 +72,8 @@ export async function linkShortCode(core: PassCore, linkId: string): Promise<str
 }
 
 /** After approval: adopts the session the relay minted and opens the vault with the delivered key. No password: the key is
- *  sealed for this device under a random secret that is dropped here (a lock or reload asks for the password or phrase, as
- *  any sign-in does). */
+ *  sealed for this device under a random secret that is dropped here. A reload or a worker restart resumes under the unlock
+ *  time (44, `resumeSession`: it needs the sealed session, not `sealed`); a plain lock asks for the password or phrase. */
 export async function linkFinishDevice(core: PassCore, linkId: string): Promise<string | undefined> {
   const s = await linkSession(core)
   const secret = crypto.getRandomValues(new Uint8Array(32))

@@ -15,6 +15,12 @@
 .acc .acc-avatar { width: 44px; height: 44px; font-size: var(--fs-title); }
 .acc-email { font-family: var(--mono); font-size: var(--fs-body); color: var(--ink-2); overflow-wrap: anywhere; }
 .acc-static { cursor: default; }
+/* frame 55: the hairlines are inset evenly (the shared rule starts them at the text after an icon, 54px) */
+.acc .row + .row::before { left: var(--pad); right: var(--pad); }
+.acc .row button.acc-copy { width: 32px; height: 32px; min-height: 0; padding: 0; border: 0; border-radius: var(--r-s); flex: none; display: grid; place-items: center; background: none; color: var(--ink-3); margin-left: 4px; }
+.acc .row button.acc-copy:hover { color: var(--ink); background: var(--sel); }
+/* a pale avatar disc in dark gets dark ink (the shared ink is for the light tint) */
+.avatar[class*="hue-"] { color: light-dark(var(--ink), oklch(0.22 0.02 260)); }
 .acc-static:hover { background: none; }
 a.row, a.row:hover { color: inherit; text-decoration: none; }
 .acc-value { margin-left: auto; color: var(--ink-3); font-size: var(--fs-sub); }

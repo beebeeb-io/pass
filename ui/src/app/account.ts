@@ -7,6 +7,7 @@ import { settingsRail } from './settings.ts'
 import { callout, confirmDialog, pill } from './ui.ts'
 import { fmtDate } from './format.ts'
 import { t } from '../i18n.ts'
+import { copyText } from './clipboard.ts'
 import { takePasswordNotice } from './password.ts'
 
 type Tab = 'account' | 'security' | 'devices' | 'activity' | 'delete'
@@ -49,6 +50,8 @@ export function accountPanel(ctx: Ctx, panel?: Panel): HTMLElement {
 function viewAccount(ctx: Ctx, body: HTMLElement) {
   const email = h('div', { class: 't' }, '')
   const emailVal = h('span', { class: 'acc-value' }, '')
+  const emailCopy = h('button', { class: 'acc-copy', type: 'button', title: t('password.copy'), 'aria-label': t('password.copy') + ' ' + t('account.email'),
+    onclick: () => { if (emailVal.textContent) void copyText(ctx.pass, emailVal.textContent, t('account.email'), false).catch(() => undefined) } }, icon('copy', 16))
   const avatar = h('span', { class: 'avatar hue-e acc-avatar', 'aria-hidden': 'true' }, '')
   void ctx.pass.email().then((e) => { email.textContent = e; emailVal.textContent = e; avatar.textContent = (e[0] || '').toUpperCase() }).catch(() => {})
   // The API carries no display name and no verified flag for web, so neither is shown (the pill only when the API says so).
@@ -59,7 +62,7 @@ function viewAccount(ctx: Ctx, body: HTMLElement) {
     ...(done ? [callout({ tone: 'ok', icon: 'check', body: done.done }), ...(done.device ? [callout({ tone: 'warn', icon: 'alert', body: done.device })] : [])] : []),
     h('div', { class: 'group acc-profile' }, avatar, h('div', { class: 'txt' }, email, h('span', { class: 's' }, t('account.signedIn')))),
     // Frame 55: one card with the account facts. The API has no display name, so the email leads; the plan opens on app.beebeeb.io.
-    h('div', { class: 'group' }, out(ctx, t('account.plan'), undefined, t('account.planHint'), '/settings/billing'), h('div', { class: 'row acc-static' }, txt(t('account.email'), t('account.emailSub')), emailVal)),
+    h('div', { class: 'group' }, out(ctx, t('account.plan'), undefined, t('account.planHint'), '/settings/billing'), h('div', { class: 'row acc-static' }, txt(t('account.email'), t('account.emailSub')), emailVal, emailCopy)),
     ...grp(t('account.signin'),
       h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'password' }) }, icon('lock', 18), txt(t('account.changePassword'), t('account.changePasswordSub')), icon('chevron-right', 16))),
     ...grp(t('account.recovery'),
