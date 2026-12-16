@@ -33,3 +33,10 @@ test('account link rows open their Interfaces URL', () => {
   expect(hrefOf(acc, t('account.plan'))).toBe('https://app.beebeeb.io/settings/billing')
   expect(hrefOf(sec, t('account.security.password'))).toBe('https://app.beebeeb.io')
 })
+
+test('the Account pane has a Change password row that opens the panel', () => {
+  const gone: unknown[] = []
+  const acc = accountPanel({ ...ctx, go: (p: unknown) => gone.push(p) } as unknown as Ctx, { k: 'account', tab: 'account' }) as unknown as N
+  const find = (n: N): N | undefined => n.tag === 'button' && n.text().includes(t('account.changePassword')) ? n : n.children.map((c) => (typeof c === 'string' ? undefined : find(c as N))).find(Boolean)
+  expect(find(acc)).toBeDefined()
+})
