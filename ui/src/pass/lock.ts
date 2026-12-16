@@ -3,6 +3,7 @@
 import type { PassCore } from './core.ts'
 import * as auth from './auth.ts'
 import { attachSnapshot, loadOfflineSnapshot } from './snapshot.ts'
+import { ensureCopy } from './password.ts'
 import { enrollPasskeyFlow, unlockPasskeyFlow } from './passkey-flow.ts'
 import type { LockInfo, SessionLike } from './types.ts'
 
@@ -192,6 +193,7 @@ export async function unlock(core: PassCore, password: string): Promise<'signed_
   }
   await adopt(core, s)
   await persistSession(core)
+  ensureCopy(core, password) // a password unlock: the server's copy, in the background
   return 'signed_in'
 }
 

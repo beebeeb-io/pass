@@ -93,6 +93,7 @@ export function remotePass(wa: Webauthn = browserWebauthn): PassApi {
     recoverStart: (email, phrase) => call('recoverStart', email, phrase),
     recoverFinish: (newPassword) => call('recoverFinish', newPassword),
     stepUp: (password) => call('stepUp', password),
+    changePassword: (current, next, signOutOthers) => call('changePassword', current, next, signOutOthers),
     deleteAccount: (confirmToken) => call('deleteAccount', confirmToken),
     sessions: () => call('sessions'),
     revokeSession: (id) => call('revokeSession', id),

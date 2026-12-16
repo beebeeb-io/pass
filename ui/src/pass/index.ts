@@ -22,6 +22,7 @@ import * as emergency from './emergency.ts'
 import * as travel from './travel.ts'
 import * as tools from './tools.ts'
 import * as desktop from './desktop.ts'
+import * as pwcopy from './password.ts'
 import type { DesktopPairLike, FillData, GenOptions, LoginMatch, PassApi, SaveDecision, SettingKey, Settings } from './types.ts'
 
 export * from './types.ts'
@@ -130,6 +131,7 @@ export class Pass implements PassApi {
   signUpFinish(...a: Parameters<PassApi['signUpFinish']>): ReturnType<PassApi['signUpFinish']> { return signup.signUpFinish(this.core, ...a) }
   recoverStart(...a: Parameters<PassApi['recoverStart']>): ReturnType<PassApi['recoverStart']> { return signup.recoverStart(this.core, ...a) }
   recoverFinish(...a: Parameters<PassApi['recoverFinish']>): ReturnType<PassApi['recoverFinish']> { return signup.recoverFinish(this.core, ...a) }
+  changePassword = (current: string, next: string, signOutOthers: boolean) => pwcopy.changePassword(this.core, current, next, signOutOthers)
   stepUp(...a: Parameters<PassApi['stepUp']>): ReturnType<PassApi['stepUp']> { return devices.stepUp(this.core, ...a) }
   deleteAccount(...a: Parameters<PassApi['deleteAccount']>): ReturnType<PassApi['deleteAccount']> { return devices.deleteAccount(this.core, ...a) }
   sessions(...a: Parameters<PassApi['sessions']>): ReturnType<PassApi['sessions']> { return devices.sessions(this.core, ...a) }

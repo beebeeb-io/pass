@@ -107,6 +107,12 @@ export interface SessionLike {
   linkCancel?(linkId: string): void
   // account
   stepUp?(password: string): Promise<string>
+  /** Password copy (50): opens the server's copy after a password sign-in (false: none usable); `ensurePasswordCopy` puts one there
+   *  when missing; `changePassword` resolves this device's new sealed blob; `sealUnlocked` seals the open key under the password. */
+  openPasswordCopy?(password: string): Promise<boolean>
+  ensurePasswordCopy?(password: string): Promise<void>
+  changePassword?(current: string, next: string, signOutOthers: boolean): Promise<Uint8Array>
+  sealUnlocked?(password: string): Uint8Array
   deleteAccount?(confirmToken: string): Promise<void>
   // devices
   sessions?(): Promise<SessionInfo[]>
@@ -429,6 +435,8 @@ export interface PassApi {
   recoverFinish(newPassword: string): Promise<string | undefined>
   // account
   stepUp(password: string): Promise<string>
+  /** Resolves when the password is changed; a failure to register this device afterwards is a notice in `deviceError`, not an error. */
+  changePassword?(current: string, next: string, signOutOthers: boolean): Promise<void>
   deleteAccount(confirmToken: string): Promise<void>
   sessions(): Promise<SessionInfo[]>
   revokeSession(id: string): Promise<void>

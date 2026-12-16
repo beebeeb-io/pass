@@ -1,5 +1,6 @@
 // Device link: a new browser asks (QR + code), a signed-in device approves. Every key step runs in wasm.
 import { registerDevice } from './auth.ts'
+import { ensureCopy } from './password.ts'
 import type { PassCore } from './core.ts'
 import type { PassApi, SessionLike } from './types.ts'
 
@@ -32,7 +33,9 @@ export async function linkFinish(core: PassCore, linkId: string, password: strin
   await core.env.local.set({ sealed: { email: em, b64: btoa(String.fromCharCode(...sealed)) } })
   core.touch()
   // The link is already open: a registration failure stays in `core.deviceError` (a notice), it is not an error.
-  return registerDevice(core)
+  const note = await registerDevice(core)
+  ensureCopy(core, password)
+  return note
 }
 
 export async function linkPending(core: PassCore): ReturnType<PassApi['linkPending']> {

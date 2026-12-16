@@ -4,6 +4,7 @@
 // session, a sign-out and an ended 2FA flow; sign-out leaves no key in KV and revokes once, even when the call rejects.
 import { attachSnapshot } from './snapshot.ts'
 import type { PassCore } from './core.ts'
+import { ensureCopy, tryCopy } from './password.ts'
 import { NotSignedIn } from './types.ts'
 import type { Env, PassState } from './types.ts'
 
@@ -28,6 +29,8 @@ function peekHeld(core: PassCore): string | undefined {
   return h && h.session === core.session && Date.now() - h.at < HELD_MS ? h.pw : undefined
 }
 const registered = new WeakSet<object>() // sessions (one token each) already bound to this device
+/** The session's token changed (password change): the next registerDevice binds this device to the new one. */
+export function forgetRegistered(s: object): void { registered.delete(s) }
 const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b))
 
 export async function state(core: PassCore, recheck = false): Promise<PassState> {
@@ -103,14 +106,24 @@ export async function signIn(core: PassCore, email: string, password: string): P
  *  elsewhere): discard it and stay signed in so the phrase screen can follow. A typo never gets this far. */
 async function openSealed(core: PassCore, password: string) {
   const sealed = await core.sealedBytes()
-  if (sealed && core.session) {
-    try { core.session.unlockSealed(sealed, password) } catch {
-      await core.env.local.remove(['sealed'])
-      stale.set(core, true)
-      return
-    }
+  let opened = false
+  if (sealed && core.session) { try { core.session.unlockSealed(sealed, password); opened = true } catch { /* stale: the server copy next */ } }
+  if (opened) {
     core.touch()
     await registerDevice(core)
+    ensureCopy(core, password)
+    return
+  }
+  // No sealed key here, or it does not open: the server's copy (password change made elsewhere, new device) before the phrase step.
+  if (core.session && await tryCopy(core, password)) {
+    stale.delete(core)
+    core.touch()
+    await registerDevice(core)
+    return
+  }
+  if (sealed && core.session) {
+    await core.env.local.remove(['sealed'])
+    stale.set(core, true)
   }
 }
 
@@ -202,6 +215,7 @@ export async function unlockWithPhrase(core: PassCore, phrase: string, password:
   stale.delete(core)
   core.touch()
   await registerDevice(core)
+  ensureCopy(core, password)
 }
 
 /** Unlocking re-runs the password sign-in; the sealed key then opens. Without one, the phrase is needed first. */
