@@ -23,6 +23,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<s
   for (const [k, v] of Object.entries(props)) {
     if (k.startsWith('on')) e.addEventListener(k.slice(2), v)
     else if (k === 'class') e.className = v
+    else if (k === 'style') e.style.cssText = String(v) // CSSOM: the extension CSP drops a style attribute
     else e.setAttribute(k, v)
   }
   e.append(...kids)

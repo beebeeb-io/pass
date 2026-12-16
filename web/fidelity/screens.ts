@@ -152,9 +152,9 @@ suState('vault-none', 'first-vault', 'no vault yet', 'vault-none')
 suState('vault-empty', 'item-list', 'empty vault (first run)', 'vault-empty', undefined, async (c) => { await expect(c.page.getByText(t('itemlist.emptyFirst'))).toBeVisible() })
 const emptyView = (id: string, key: string, msg: string, state: string) => add({ id, group: 'vault', screen: 'item-list', state, session: 'signup', reach: async (c) => { await reachSu(c, 'vault-empty'); await navMore(c.page, key); await expect(c.page.getByText(t(msg)).first()).toBeVisible() } })
 async function navMore(p: Page, key: string) {
-  const m = nav(p).getByRole('button', { name: t('shell.more'), exact: true })
-  if ((await m.getAttribute('aria-expanded')) !== 'true') await m.click()
-  await nav(p).getByRole('button', { name: t(key) }).first().click()
+  // Favourites, archive and trash moved into the vault picker menu (shell.ts vaultPicker): no sidebar "More" any more.
+  await nav(p).getByRole('button', { name: 'Choose a vault' }).click() // shell.vault.pick lives in shell.ts's own catalog, not t.ts
+  await p.getByRole('menuitem', { name: new RegExp('^' + t(key)) }).first().click()
 }
 emptyView('list-empty-favourites', 'shell.favorites', 'itemlist.emptyFav', 'favourites, empty')
 emptyView('list-empty-archive', 'shell.archive', 'itemlist.emptyArchive', 'archive, empty')
@@ -212,7 +212,7 @@ for (const [id, key] of [['logins', 'shell.type.login'], ['notes', 'shell.type.n
   a({ id: `list-type-${id}`, group: 'vault', screen: 'item-list', state: `filtered by type ${id}`, reach: async (c) => { await home(c); await nav(c.page).getByRole('button', { name: new RegExp(`^${t(key)}`) }).first().click(); await sleep(300) } })
 a({ id: 'list-row-menu', group: 'vault', screen: 'item-list', state: 'row actions menu open', reach: async (c) => { await home(c); await c.page.getByRole('button', { name: t('itemlist.more') }).first().click(); await expect(c.page.getByRole('menu', { name: t('itemlist.menu') })).toBeVisible() } })
 a({ id: 'shell-new-item-menu', group: 'vault', screen: 'item-list', state: 'new item type menu', reach: async (c) => { await home(c); await newItemMenu(c.page); await expect(c.page.getByRole('menuitem', { name: t('shell.new.login') })).toBeVisible() } })
-a({ id: 'shell-account-menu', group: 'vault', screen: 'shell', state: 'account menu open', reach: async (c) => { await home(c); await c.page.getByRole('button', { name: t('shell.account.menu') }).click(); await expect(c.page.getByRole('menuitem', { name: t('shell.menu.lock') })).toBeVisible() } })
+a({ id: 'shell-account-menu', group: 'vault', screen: 'shell', state: 'account menu open', reach: async (c) => { await home(c); await c.page.getByRole('button', { name: t('shell.account.menu') }).click(); await expect(c.page.getByRole('menuitem', { name: t('shell.menu.signOut') })).toBeVisible() } })
 a({ id: 'shell-nav-drawer', group: 'vault', screen: 'shell', state: 'mobile navigation drawer open', viewports: MOBILE, reach: async (c) => { await home(c); await c.page.setViewportSize({ width: 390, height: 844 }); await c.page.getByRole('button', { name: t('shell.nav.open'), exact: true }).click(); await sleep(400) } })
 a({ id: 'cmdk-open', group: 'vault', screen: 'command-palette', state: 'open, items and commands', reach: async (c) => { await home(c); await c.page.keyboard.press('Control+k'); await expect(c.page.getByRole('dialog', { name: t('cmdk.label') })).toBeVisible() } })
 a({ id: 'cmdk-query', group: 'vault', screen: 'command-palette', state: 'with a query', reach: async (c) => { await home(c); await c.page.keyboard.press('Control+k'); await c.page.getByPlaceholder(t('cmdk.placeholder')).fill('bank'); await sleep(300) } })
@@ -421,7 +421,7 @@ const travelArm = async (c: Ctx) => { if (!(await travelSafe(c).isChecked())) { 
 const travelReset = async (c: Ctx) => {
   await home(c); await openTool(c.page, 'shell.travel'); await sleep(800)
   if (await c.page.getByText(t('travel.on.title')).isVisible().catch(() => false)) {
-    await travelToggle(c).click(); await c.page.getByLabel(t('travel.confirm.password')).fill(c.A.password); await c.page.getByRole('button', { name: t('travel.confirm.go') }).click()
+    await travelToggle(c).click(); await c.page.locator('input[type=password]').last().fill(c.A.password); await c.page.getByRole('button', { name: t('travel.confirm.go') }).click()
     await expect(c.page.getByText(t('travel.off.title'))).toBeVisible({ timeout: 60000 })
   }
 }
@@ -438,13 +438,13 @@ a({ id: 'travel-off-confirm', group: 'social', screen: 'travel-mode', state: 'tu
   await travelReset(c); await travelArm(c); await travelToggle(c).click(); await sleep(3000) // turning it on locks Pass: unlock, back to the tool
   if (await c.page.getByLabel(tx('lockscreen.password')).isVisible().catch(() => false)) { await unlockWithPassword(c.page, c.A.password); await sleep(800); await dismissOffer(c.page); await openTool(c.page, 'shell.travel') }
   await expect(c.page.getByText(t('travel.on.title'))).toBeVisible({ timeout: 30000 })
-  await travelToggle(c).click(); await expect(c.page.getByLabel(t('travel.confirm.password'))).toBeVisible()
+  await travelToggle(c).click(); await expect(c.page.locator('input[type=password]').last()).toBeVisible()
 } })
 a({ id: 'travel-off-wrong', chain: true, group: 'social', screen: 'travel-mode', state: 'wrong password, still on', reach: async (c) => {
-  await c.page.getByLabel(t('travel.confirm.password')).fill('not the password'); await c.page.getByRole('button', { name: t('travel.confirm.go') }).click(); await expect(c.page.getByText(t('travel.confirm.wrong'))).toBeVisible({ timeout: 30000 })
+  await c.page.locator('input[type=password]').last().fill('not the password'); await c.page.getByRole('button', { name: t('travel.confirm.go') }).click(); await expect(c.page.getByText(t('travel.confirm.wrong'))).toBeVisible({ timeout: 30000 })
 } })
 a({ id: 'travel-restore', chain: true, group: 'social', screen: 'travel-mode', state: 'turned off again (cleanup, shot is the off state after a round trip)', reach: async (c) => {
-  await c.page.getByLabel(t('travel.confirm.password')).fill(c.A.password); await c.page.getByRole('button', { name: t('travel.confirm.go') }).click(); await expect(c.page.getByText(t('travel.off.title'))).toBeVisible({ timeout: 60000 }); c.mem.travelOn = false
+  await c.page.locator('input[type=password]').last().fill(c.A.password); await c.page.getByRole('button', { name: t('travel.confirm.go') }).click(); await expect(c.page.getByText(t('travel.off.title'))).toBeVisible({ timeout: 60000 }); c.mem.travelOn = false
   if (await travelSafe(c).isChecked().catch(() => false)) { await travelSafe(c).click(); await sleep(800) } // leave the seed as found, so travel-off looks the same next run
 } })
 a({ id: 'health-overview', group: 'tools', screen: 'password-health', state: 'before the first check', reach: async (c) => { await home(c); await openTool(c.page, 'shell.health'); await expect(c.page.getByRole('heading', { name: t('health.title') })).toBeVisible() } })
