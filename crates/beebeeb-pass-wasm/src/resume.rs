@@ -3,7 +3,7 @@
 use wasm_bindgen::prelude::*;
 
 use crate::pin::PublicCalls;
-use crate::session::{PassSession, pe};
+use crate::session::{pe, PassSession};
 use beebeeb_pass::lock::{self, LockState, Proof};
 
 #[wasm_bindgen]
@@ -22,16 +22,21 @@ impl PassSession {
             .auth
             .master_key()
             .ok_or_else(|| JsError::new("locked"))?;
-        let share = if with_share {
-            Some(
-                beebeeb_pass::resume::share_set(&self.driver, r, device_id)
-                    .await
-                    .map_err(pe)?,
-            )
-        } else {
-            None
-        };
-        beebeeb_pass::resume::export_resume(master, r, share.as_ref().map(|s| &s[..])).map_err(pe)
+        if !with_share {
+            return beebeeb_pass::resume::export_resume(master, r, None).map_err(pe);
+        }
+        // The on-disk record is sealed under (local part, share), never under `r`; see `resumeLocalPart`.
+        let local = beebeeb_pass::resume::local_part(r).map_err(pe)?;
+        let share = beebeeb_pass::resume::share_set(&self.driver, &local[..], device_id)
+            .await
+            .map_err(pe)?;
+        beebeeb_pass::resume::export_resume(master, &local[..], Some(&share[..])).map_err(pe)
+    }
+
+    /// The secret the on-disk record keeps instead of `r` (one-way from `r`; opens nothing without the server share).
+    #[wasm_bindgen(js_name = resumeLocalPart)]
+    pub fn resume_local_part(&self, r: &[u8]) -> Result<Vec<u8>, JsError> {
+        Ok(beebeeb_pass::resume::local_part(r).map_err(pe)?.to_vec())
     }
 
     /// Unlocks a locked session from a resume blob: opens it with `r` (and the server share when the blob has one), opens the

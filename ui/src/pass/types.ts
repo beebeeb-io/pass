@@ -86,6 +86,8 @@ export interface SessionLike {
   exportResume?(r: Uint8Array, deviceId: string, withShare: boolean): Promise<Uint8Array>
   resume?(blob: Uint8Array, r: Uint8Array, sealedSession: Uint8Array, deviceId: string): Promise<void>
   resumeRemove?(deviceId: string): Promise<void>
+  /** The secret the on-disk resume record keeps instead of `r` (one-way from `r`; opens nothing without the server share). */
+  resumeLocalPart?(r: Uint8Array): Uint8Array
   pinRemove?(deviceId: string): Promise<void>
   // passkey
   passkeySignIn?(email: string, assertionJson: string): Promise<string>

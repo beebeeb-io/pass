@@ -21,14 +21,15 @@ const env = chromeEnv()
 // "Stay unlocked for: Browser closes" (BROWSER_CLOSE_MIN): a browser restart must lock, so the resume record that survives a restart
 // (chrome.storage.local) is never kept in that mode; the in-memory one still carries a suspended worker.
 function browserCloseGuard<A extends { set(i: Record<string, unknown>): Promise<void>; remove(k: string | string[]): Promise<void> }>(disk: A): A {
-  return Object.assign(Object.create(disk) as A, {
+  // A plain object, not Object.create(disk) + assign: Firefox's storage area takes the assignment on the area itself, so `get` called itself ("too much recursion", every popup request failed).
+  return {
     set: async (i: Record<string, unknown>) => {
       if ((await livePass.autoLockMinutes().catch(() => 0)) === BROWSER_CLOSE_MIN) await disk.remove(Object.keys(i))
       else await disk.set(i)
     },
     get: (k: string | string[]) => (disk as unknown as { get(k: string | string[]): Promise<Record<string, unknown>> }).get(k),
     remove: (k: string | string[]) => disk.remove(k),
-  })
+  } as unknown as A
 }
 const livePass = new Pass(env)
 // Session resume (44): a restarted worker (or browser) unlocks silently for the time the user chose. The records live in

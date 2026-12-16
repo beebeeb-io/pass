@@ -87,7 +87,7 @@ const unb64 = (s: string): Uint8Array => Uint8Array.from(atob(s), (c) => c.charC
 
 /** What the host keeps to resume the unlocked session later (base64): `r` the secret, `mem` a blob for memory-only storage,
  *  `disk` a blob that also needs the server's share (absent when the server has no such route: browser restart then locks). */
-export type ResumeExport = { r: string; mem: string; disk?: string }
+export type ResumeExport = { r: string; mem: string; disk?: string; local?: string }
 
 /** Session resume (44): seals the unlocked session under a fresh random secret. The key rule is core's (exportResume). */
 export async function exportResume(core: PassCore): Promise<ResumeExport | undefined> {
@@ -98,7 +98,9 @@ export async function exportResume(core: PassCore): Promise<ResumeExport | undef
   const mem = await s.exportResume(r, dev, false)
   let disk: Uint8Array | undefined
   try { disk = await s.exportResume(r, dev, true) } catch { /* no server share: memory-only record */ }
-  return { r: b64(r), mem: b64(mem), disk: disk && b64(disk) }
+  // The disk record keeps `local` (one-way from r) with its blob, never r: the blob opens only with local AND the server's share.
+  const local = disk && s.resumeLocalPart ? s.resumeLocalPart(r) : undefined
+  return { r: b64(r), mem: b64(mem), disk: disk && local ? b64(disk) : undefined, local: local && b64(local) }
 }
 
 /** Best effort, while still unlocked (call before the lock drops the session): the server forgets the share. */
