@@ -29,9 +29,9 @@ test('QR sign-in: B signs in from A, no email or password, lands unlocked (65)',
   const approve = page.getByRole('button', { name: t('approve.approve') })
   await expect(approve).toBeVisible({ timeout: 60_000 })
   // both screens show the same 6 digits
-  const six = await text(page.locator('.approve-code'))
+  const six = (await text(page.locator('.approve-code'))).replace(/\s/g, '')
   expect(six).toMatch(/^\d{6}$/)
-  await expect(b.page.locator('.link-compare b')).toHaveText(six, { timeout: 30_000 })
+  await expect.poll(async () => (await text(b.page.locator('.link-compare b'))).replace(/\s/g, ''), { timeout: 30_000 }).toBe(six)
   await approve.click()
   await expect(page.getByRole('dialog').getByText(t('approve.doneTitle'))).toBeVisible()
   await expect(inShell(b.page)).toBeVisible({ timeout: 60_000 })
