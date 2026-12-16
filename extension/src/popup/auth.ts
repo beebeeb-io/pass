@@ -1,6 +1,7 @@
 import { plainError } from '../../../ui/src/pass/core.ts'
 import { OFFER_SNOOZE, OFFER_SNOOZE_MS } from '../../../ui/src/pass/settings.ts'
 import { logoMark } from '../../../ui/src/logo.ts'
+import { icon as uiIcon } from '../../../ui/src/app/dom.ts'
 import type { PopupView } from '../popup-state.ts'
 import { pass, h, icon as realIcon, show, markBad, svgEl, openVaultTab } from './common.ts'
 import { render } from './router.ts'
@@ -186,9 +187,10 @@ export async function signInScreen() {
   const links = el('div', { class: 'lk-links' },
     el('button', { class: 'link', type: 'button', onclick: () => openVaultTab('#welcome-account') }, 'Forgot password?'), '·',
     el('button', { class: 'link', type: 'button', onclick: () => openVaultTab('#welcome-account') }, 'Create an account'))
+  const wi = (n: string): Node => (typeof document.createElementNS === 'function' ? uiIcon(n, 18) : el('span', { class: 'ic' }))
   const what = el('ul', { class: 'lk-what' },
-    el('li', {}, icon('laptop', 18), el('span', {}, el('b', {}, 'Encrypted in this browser'), 'Your password unlocks the key. Nothing readable leaves.')),
-    el('li', {}, icon('server', 18), el('span', {}, el('b', {}, 'Stored in the EU'), 'Beebeeb keeps the sealed blob and cannot open it.')))
+    el('li', {}, wi('laptop'), el('span', {}, el('b', {}, 'Encrypted in this browser'), 'Your password unlocks the key. Nothing readable leaves.')),
+    el('li', {}, wi('server'), el('span', {}, el('b', {}, 'Stored in the EU'), 'Beebeeb keeps the sealed blob and cannot open it.')))
   show(el('div', { class: 'lk' }, lockBar(false, true), el('h1', { style: 'margin-top: 22px' }, 'Sign in, or start a new vault.'), el('p', { class: 'lk-sub', style: 'margin-bottom: 18px' }, 'Beebeeb Pass fills logins, 2FA codes and passkeys. Use your beebeeb.io account.'),
     what, authForm('sign-in', email), links,
     el('div', { class: 'lk-foot' }, el('span', {}, icon('lock', 14), 'Your password never leaves this device.'))))
