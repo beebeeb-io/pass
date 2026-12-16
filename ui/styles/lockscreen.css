@@ -74,3 +74,18 @@
 @media (prefers-reduced-motion: reduce) { .lock-touch.on { animation: none; } }
 .lock-touch-msg { margin: 28px 0 0; text-align: center; color: var(--ink-2); font-size: var(--fs-sub); }
 .lock-touch-msg.bad { color: var(--red); }
+
+/* Frame 10: PIN dots and a 3x4 keypad, keys 100x62 */
+.pin-pad { display: flex; flex-direction: column; align-items: center; gap: 22px; width: 100%; }
+.pin-typed { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.pin-dots { display: flex; gap: 14px; justify-content: center; }
+.pin-dot { width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--hair); box-sizing: border-box; }
+.pin-dot.on { background: var(--amber); border-color: var(--amber); }
+.pin-dots[aria-invalid=true] .pin-dot { border-color: var(--red); }
+.pin-keys { display: grid; grid-template-columns: repeat(3, 100px); grid-auto-rows: 62px; gap: 10px; justify-content: center; }
+.pin-key { width: 100px; height: 62px; box-sizing: border-box; border-radius: 14px; background: var(--card); border: 1px solid var(--hair); color: var(--ink);
+  font-size: 24px; font-weight: 500; display: grid; place-items: center; cursor: pointer; padding: 0; }
+.pin-key:hover { background: var(--sel); }
+.pin-key:focus-visible { outline: 2px solid var(--amber-deep); outline-offset: 2px; }
+.pin-key.del { background: none; border-color: transparent; color: var(--ink-3); }
+.lock-screen .lock-group:has(.pin-pad) { width: 380px; }

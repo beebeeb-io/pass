@@ -20,7 +20,7 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden}
 .hd .io{color:oklch(.72 .16 80);font-weight:600}.hd .p,.bar .rt,.bar .nm{font-family:'BB Inter',Inter,system-ui,sans-serif}
 .hd .p{font-family:'BB Mono',ui-monospace,monospace;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--mut);font-weight:500}
 .dot{width:16px;height:16px;border-radius:5px;background:var(--amber);color:var(--ink);display:grid;place-items:center;font-weight:700;font-size:10px;line-height:1}
-.bar{height:40px;padding:0 16px 0 14px;font-size:12px;color:var(--mut)}.bar .nm{font-weight:500;font-size:12px}
+.bar{height:36px;padding:0 16px 0 14px;font-size:12px;color:var(--mut)}.bar .nm{font-weight:500;font-size:12px}
 .bar .rt{margin-left:auto;display:flex;align-items:center;gap:5px;font-weight:400;font-size:12px}
 .bar .x{all:unset;margin-left:auto;width:20px;height:20px;min-height:0;padding:0;display:grid;place-items:center;border-radius:6px;cursor:pointer}.bar .x:hover{background:var(--sel)}
 button{all:unset;box-sizing:border-box;display:flex;flex-direction:row;align-items:center;gap:12px;width:100%;padding:0 12px;min-height:46px;cursor:pointer}
@@ -67,10 +67,10 @@ button.primary:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .gen button.link{min-height:24px;width:auto;color:var(--mut);font-size:12px}
 .foot{border-top:1px solid var(--hair);margin-top:6px}.foot button{min-height:36px;font-size:12px;line-height:16px;color:var(--mut)}
 /* locked card (12, 12b) */
-.lock{display:flex;flex-direction:column;align-items:center;text-align:center;gap:4px;padding:14px 16px 16px}
+.lock{display:flex;flex-direction:column;align-items:center;text-align:center;gap:4px;padding:10px 16px 14px}
 .lock .et{font-size:15px;line-height:20px}
-.lock .acts{display:flex;gap:8px;width:100%;margin-top:12px}
-.lock .acts button{width:auto;min-height:44px;justify-content:center;border-radius:12px;padding:0 18px;background:var(--btn2);font-weight:600}
+.lock .acts{display:flex;gap:8px;width:100%;margin-top:10px}
+.lock .acts button{width:auto;min-height:42px;justify-content:center;border-radius:12px;padding:0 18px;background:var(--btn2);font-weight:600}
 .lock .acts button:hover{background:var(--btn2h)}
 .lock .acts button.primary{flex:1;background:var(--prim);gap:8px}
 .lock .pr{display:flex;align-items:center;gap:14px;width:100%;text-align:left;padding:6px 4px}
@@ -81,7 +81,7 @@ button.primary:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .pin{width:100%;height:44px;margin-top:10px;border-radius:12px;background:var(--field);text-align:center;font:600 20px/44px 'BB Mono',ui-monospace,monospace;letter-spacing:.4em;padding-left:.4em;color:var(--fg);box-shadow:inset 0 1px 2px oklch(0 0 0/.25)}
 .pin:focus{outline:2px solid var(--amber);outline-offset:0}
 .lock .err{color:var(--err);font-size:12px;min-height:16px;margin-top:6px}
-.lf{display:flex;justify-content:space-between;align-items:center;gap:8px;border-top:1px solid var(--hair);padding:0 14px;min-height:38px}
+.lf{display:flex;justify-content:space-between;align-items:center;gap:8px;border-top:1px solid var(--hair);padding:0 14px;min-height:36px}
 .lf button{width:auto;min-height:36px;padding:0;font-size:12px;color:var(--mut)}.lf button:hover{background:none;color:var(--fg)}.lf button.ul{text-decoration:underline}
 /* save and update (33, 34) */
 .of .ttl{padding:4px 16px 10px;font-size:20px;font-weight:600;line-height:26px;letter-spacing:-.01em}

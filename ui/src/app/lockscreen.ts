@@ -56,8 +56,10 @@ async function desktopTouch(pass: PassApi, finish: () => Promise<void>): Promise
     if (busy) return
     busy = true; ring.classList.add('on'); msg.classList.remove('bad'); msg.textContent = t('lockscreen.touch')
     try { await pass.unlockWithDesktop!(); await finish() } catch (e) {
-      ring.classList.remove('on'); msg.classList.add('bad')
+      ring.classList.remove('on')
       const m = (e as Error)?.message
+      if (/refus|cancel|denied|declin/i.test(m ?? '')) { msg.classList.remove('bad'); msg.textContent = t('lockscreen.touchCancelled'); return } // the person's own choice: neutral, like the popup
+      msg.classList.add('bad')
       msg.textContent = m === 'app_closed' ? t('lockscreen.desktopClosed') : m === 'own_session_unopened' ? t('lockscreen.desktopSignIn') : t('lockscreen.desktopFailed')
     } finally { busy = false }
   }
@@ -104,6 +106,38 @@ export function pinBoxes(onFull: (pin: string) => void) {
     bad() { boxes.forEach((b) => b.setAttribute('aria-invalid', 'true')) },
     focus() { boxes[0]!.focus() },
     disable(on: boolean) { boxes.forEach((b) => { b.disabled = on }) },
+  }
+}
+
+/** Frame 10: six dots, a 3x4 keypad (keys 100x62). A hidden field takes the real keyboard; same surface as pinBoxes. */
+export function pinPad(onFull: (pin: string) => void) {
+  let val = ''
+  const typed = h('input', { class: 'pin-typed', type: 'password', inputmode: 'numeric', maxlength: '6', autocomplete: 'off', 'aria-label': t('lockscreen.pinLabel') })
+  const dots = Array.from({ length: 6 }, () => h('span', { class: 'pin-dot' }))
+  const paint = () => dots.forEach((d, i) => d.classList.toggle('on', i < val.length))
+  let off = false
+  const set = (v: string) => {
+    val = v.replace(/\D/g, '').slice(0, 6); typed.value = val; paint()
+    dots.forEach((d) => d.parentElement?.removeAttribute('aria-invalid'))
+    if (val.length === 6) onFull(val)
+  }
+  typed.addEventListener('input', () => set(typed.value))
+  const key = (label: string | Node, aria: string, on: () => void, cls = '') => {
+    const b = h('button', { class: 'pin-key ' + cls, type: 'button', 'aria-label': aria }, label)
+    b.addEventListener('click', () => { if (!off) { on(); typed.focus() } })
+    return b
+  }
+  const keys: Node[] = []
+  for (const d of ['1', '2', '3', '4', '5', '6', '7', '8', '9']) keys.push(key(d, d, () => set(val + d)))
+  keys.push(h('span', { class: 'pin-gap' }), key('0', '0', () => set(val + '0')), key(icon('x', 18), t('lockscreen.pinDelete'), () => set(val.slice(0, -1)), 'del'))
+  const dotRow = h('div', { class: 'pin-dots', role: 'group', 'aria-label': t('lockscreen.pinLabel') }, ...dots)
+  const el = h('div', { class: 'pin-pad' }, typed, dotRow, h('div', { class: 'pin-keys' }, ...keys))
+  return {
+    el,
+    clear() { set(''); typed.focus() },
+    bad() { dotRow.setAttribute('aria-invalid', 'true') },
+    focus() { typed.focus() },
+    disable(on: boolean) { off = on; typed.disabled = on },
   }
 }
 
@@ -217,7 +251,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
 
   // ---- PIN (PM-02 default when a PIN is set) ----
   if (info.pin && !flash.usePassword) {
-    const box = pinBoxes(async (pin) => {
+    const box = pinPad(async (pin) => {
       box.disable(true)
       try { await pass.unlockWithPin(pin); await finish(false) } catch (e) {
         if (isPinGone(e)) return draw(root, pass, opts, done, { kind: 'pin-gone' })
