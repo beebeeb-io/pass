@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url'
 const here = dirname(fileURLToPath(import.meta.url))
 const arg = (n, d) => { const i = process.argv.indexOf(n); return i < 0 ? d : process.argv[i + 1] }
 const browser = arg('--browser', 'firefox')
+try { assertLocalBuild(resolve(here, browser === 'firefox' ? '../../dist-firefox' : '../../dist')) } catch (e) { console.error(e.message); process.exit(1) } // aborts before any browser starts
 const runs = Number(arg('--runs', '10'))
 const label = arg('--label', 'run')
 const also = (arg('--also', '') || '').split(',').filter(Boolean)
@@ -167,7 +168,6 @@ async function readyOf(d, url, attr) {
   } finally { await d.close(); await d.switchTo().window(t[0]) }
 }
 
-assertLocalBuild(resolve(here, browser === 'firefox' ? '../../dist-firefox' : '../../dist')) // aborts before any browser starts
 const { d, ext } = await launch()
 globalThis.__probe = async () => { // when a card never fills: does the worker answer at all?
   const keep = await d.getWindowHandle()
