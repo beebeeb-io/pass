@@ -71,6 +71,7 @@ struct HomeView: View {
     /// The query the list filters by: `query` after a 100 ms pause in typing (pass-ios-launch 90: every key rebuilt up to 1243 rows, so a fast
     /// typist ran one rebuild per key). Cleared at once when the field empties, so the full list is back without a wait.
     @State private var applied = ""
+    @State private var scriptRow: VaultItem?   // task 100 scripted run
     @State private var pause: Task<Void, Never>?
 
     /// The one vault Home shows, when the account menu picked one; nil for All vaults.
@@ -197,6 +198,8 @@ struct HomeView: View {
         return HomeList(items: items, recent: recent, hits: hits, query: applied, searching: searching, loading: loading, app: app, shares: shares)
             .equatable()
             .searchable(text: $query, prompt: Text("Search \(caption)"))
+            .navigationDestination(item: $scriptRow) { FocusedItemView(row: $0).environmentObject(shares) }   // task 100: scripted run, test variant only
+            .onReceive(PerfScript.shared.$openIndex) { if let i = $0, i < items.count { scriptRow = items[i] } }
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .overlay {
