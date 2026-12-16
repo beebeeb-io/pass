@@ -133,8 +133,9 @@ add({ id: 'popup-search-none', group: 'popup', screen: 'items', state: 'search w
   const p = await c.popup(personal); await p.getByPlaceholder('Search Pass').fill('zzzz'); await p.getByText('No match').waitFor(); return p } })
 add({ id: 'popup-filter-cards', group: 'popup', screen: 'items', state: 'type chip: Cards', need: 'unlocked', reach: async (c) => {
   const p = await c.popup(personal); await p.locator('.chip', { hasText: /^Cards$/ }).click(); await settle(p, 300); return p } })
-add({ id: 'popup-empty', group: 'popup', screen: 'items', state: 'empty vault', need: 'unlocked', stubbed: 'items answers []', reach: async (c) => {
-  const p = await c.popup({ ...personal, reply: { items: { ok: true, value: [] } } }); await p.getByText(/(This|Your) vault is empty/).waitFor(); return p } })
+add({ id: 'popup-empty', group: 'popup', screen: 'items', state: 'empty vault (a real empty vault, "Empty", made on first use)', need: 'unlocked', measure: popM, reach: async (c) => {
+  if (!(await c.op('vaults')).some((v: { name: string }) => v.name === 'Empty')) await c.op('createVault', 'Empty')
+  const p = await c.popup({ firstVault: 'Empty' }); await p.getByText(/(This|Your) vault is empty/).waitFor(); await settle(p, 400); return p } })
 add({ id: 'popup-no-vaults', group: 'popup', screen: 'items', state: 'no vault yet', need: 'unlocked', stubbed: 'vaults answers []', reach: async (c) => {
   const p = await c.popup({ reply: { vaults: { ok: true, value: [] } } }); await p.getByText('No vaults yet').waitFor(); return p } })
 add({ id: 'popup-error', group: 'popup', screen: 'items', state: 'could not load, Try again', need: 'unlocked', stubbed: 'vaults answers an error', reach: async (c) => {
@@ -227,8 +228,10 @@ add({ id: 'vault-item-login', group: 'vault tab L1', screen: 'item', state: 'log
 add({ id: 'vault-item-note', group: 'vault tab L1', screen: 'item', state: 'note', surface: 'vault', need: 'unlocked', reach: (c) => openRow(c, 'Passport scan locations') })
 add({ id: 'vault-item-card', group: 'vault tab L1', screen: 'item', state: 'card', surface: 'vault', need: 'unlocked', reach: (c) => openRow(c, 'Visa personal') })
 add({ id: 'vault-item-identity', group: 'vault tab L1', screen: 'item', state: 'identity', surface: 'vault', need: 'unlocked', reach: (c) => openRow(c, 'Ada (home)') })
-add({ id: 'vault-empty', group: 'vault tab L1', screen: 'items', state: 'empty vault', surface: 'vault', need: 'unlocked', stubbed: 'items answers []', measure: pageM, reach: async (c) => {
-  await c.op('setSetting', 'extLinkedShown', 'done'); const p = await vstub(c, { reply: { items: { ok: true, value: [] } } }); await settle(p, 1500); await probe(p, 'body'); return p } })
+add({ id: 'vault-empty', group: 'vault tab L1', screen: 'items', state: 'empty vault (the real vault "Empty")', surface: 'vault', need: 'unlocked', measure: pageM, reach: async (c) => {
+  if (!(await c.op('vaults')).some((v: { name: string }) => v.name === 'Empty')) await c.op('createVault', 'Empty')
+  await c.op('setSetting', 'extLinkedShown', 'done'); const p = await c.vault(); await p.getByRole('region', { name: t('itemlist.title') }).waitFor()
+  await pageNav(p).getByRole('button', { name: /^Empty/ }).first().click(); await settle(p, 1500); await probe(p, 'body'); return p } })
 add({ id: 'vault-loading', group: 'vault tab L1', screen: 'items', state: 'loading skeleton', surface: 'vault', need: 'unlocked', stubbed: 'vaults and items answers are held back 8 s', measure: pageM, reach: async (c) => {
   await c.op('setSetting', 'extLinkedShown', 'done'); const p = await vstub(c, { delay: { vaults: 8000, items: 8000 } }); await p.locator('.sk-row, .sk-list').first().waitFor({ timeout: 5000 }); await probe(p, 'body'); return p } })
 add({ id: 'vault-health', group: 'vault tab L1', screen: 'health', state: 'Health page', surface: 'vault', need: 'unlocked', measure: async (p) => { await probe(p, '.hl'); return m(p, { 'card h': ['.hl-card', 'h'], 'card w': ['.hl-card', 'w'], 'row h': ['.hl-row', 'h'], 'sidebar w': ['.side', 'w'] }) }, reach: async (c) => {
