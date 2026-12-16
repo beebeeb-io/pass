@@ -85,6 +85,8 @@ function senderUrl(host: Host, s: Sender): string | undefined {
   const u = s.tab.url // not s.url: for the frame that is the extension's own address
   return u && fillableUrl(u) ? u : undefined
 }
+/** Asks only the frame may make: the PIN typed there, the search over every login, a login saved for another site. */
+const FRAME_ASKS = ['framePin', 'searchAll', 'fillOther']
 const okey = (tab: number) => `frame:${tab}`
 
 
@@ -113,6 +115,17 @@ async function firstVault(pass: Pass): Promise<string> {
   return v.id
 }
 
+/** A new login into the vault the user picked in the card (the first vault when none). */
+async function saveNewLogin(pass: Pass, url: string, username: string, password: string, vaultId?: string): Promise<void> {
+  if (!vaultId) return pass.saveLogin(url, username, password)
+  if (!(await pass.vaults()).some((v) => v.id === vaultId && (v.role === 'owner' || v.role === 'editor'))) throw new Error('that vault cannot take a login')
+  const now = Date.now()
+  await pass.createItem(vaultId, {
+    type: 'login', title: hostOf(url).replace(/^www\./, ''), urls: [new URL(url).origin], notes: '', created: now, updated: now,
+    fields: [{ id: 'username', name: 'Username', kind: 'text', value: username }, { id: 'password', name: 'Password', kind: 'hidden', value: password }],
+  } as Item)
+}
+
 const addOffer = (p: Pending, title: string): Offer => ({ kind: 'addurl', username: p.username, title, host: hostOf(p.url) })
 
 /** Work that runs after the reply is sent, outside the fill's critical path. */
@@ -133,14 +146,48 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     if (tab >= 0 && (await pass.state()) === 'unlocked') await setPending(store, tab, gkey(tab), { at: Date.now(), origin: new URL(url).origin, password } satisfies Generated)
     return { ok: true, password }
   }
+  // Frame-only asks (the broker refuses them from anywhere else): the PIN typed in the frame, the search over the whole vault, a pick of a login saved for another site.
+  const fm = m as unknown as { t: string; pin?: string; q?: string; vaultId?: string; id?: string; at?: number; remember?: boolean; asNew?: boolean; full?: boolean }
+  if (fm.t === 'framePin') {
+    try { await pass.unlockWithPin(String(fm.pin ?? '')); return { ok: true } } catch (err) {
+      const left = (err as { attemptsLeft?: unknown }).attemptsLeft
+      return { ok: false, error: (err as Error).message, ...(typeof left === 'number' ? { attemptsLeft: left } : {}) } as Reply
+    }
+  }
+  if (fm.t === 'searchAll') {
+    if (!af.logins || !af.fillOnClick) return { ok: true, items: [] }
+    if ((await pass.state()) !== 'unlocked') return { ok: true, state: await pass.state() }
+    const q = String(fm.q ?? '').trim().toLowerCase().slice(0, 100)
+    const here = new Set((await liveMatches(pass, url)).map((x) => `${x.vaultId}/${x.row.id}`))
+    const hostsOf = (it: Item) => it.urls.map((u) => { try { return hostOf(u) } catch { return '' } }).filter(Boolean)
+    const items = (await pass.allLogins()).filter((x) => live(x.row.item))
+      .filter((x) => !q || `${x.row.item.title} ${loginCreds(x.row.item).username} ${hostsOf(x.row.item).join(' ')}`.toLowerCase().includes(q))
+      .slice(0, 30)
+      .map((x) => ({ vaultId: x.vaultId, id: x.row.id, title: x.row.item.title, sub: loginCreds(x.row.item).username, hosts: hostsOf(x.row.item)[0] ?? '', other: !here.has(`${x.vaultId}/${x.row.id}`) }))
+    return { ok: true, state: 'unlocked', items }
+  }
+  if (fm.t === 'fillOther') {
+    // A login saved for another site, picked after the frame asked the user. With `remember` this site is added to it; without, the next save offers to.
+    if (!af.logins || !af.fillOnClick) return { ok: false, error: 'off' }
+    const hit = typeof fm.vaultId === 'string' && typeof fm.id === 'string' ? await pass.findLogin(fm.vaultId, fm.id) : undefined
+    if (!hit || !live(hit.row.item)) throw new Error('that login no longer exists')
+    let remembered = false
+    if (!(await liveMatches(pass, url)).some((x) => x.vaultId === hit.vaultId && x.row.id === hit.row.id)) {
+      if (fm.remember) { try { await pass.addSiteTo(url, hit.vaultId, hit.row.id); remembered = true } catch { /* the fill still happens */ } }
+      else await store.set({ [fkey(tab)]: { at: Date.now(), url: new URL(url).origin, vaultId: hit.vaultId, id: hit.row.id } satisfies FilledFrom })
+    }
+    defer(() => pass.recordUse(hit.vaultId, hit.row.id, usageKey(hit.row.item, url), Date.now()))
+    return { ok: true, data: loginCreds(hit.row.item), ...(fm.remember ? { remembered } : {}) } as Reply
+  }
   if (m.t === 'list') {
     if (!af.logins || !af.fillOnClick) return { ok: true, off: true } as Reply
-    if ((await pass.state()) !== 'unlocked') return { ok: true, state: await pass.state() }
+    const st = await pass.state()
+    if (st !== 'unlocked') return { ok: true, state: st, host: hostOf(url), pin: await pass.lockInfo().then((i) => !!i.pin, () => false) } as Reply
     const items = (await liveMatches(pass, url)).map((x) => ({
       vaultId: x.vaultId, id: x.row.id, title: x.row.item.title,
       sub: x.row.item.fields.find((f) => f.kind !== 'hidden' && /user|e-?mail/i.test(f.name))?.value ?? '',
     }))
-    return { ok: true, state: 'unlocked', items }
+    return { ok: true, state: 'unlocked', items, host: hostOf(url) } as Reply
   }
   if (m.t === 'fill') {
     if (!af.logins || !af.fillOnClick) return { ok: false, error: 'off' }
@@ -196,10 +243,18 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
       const hit = await pass.findLogin(p.addTo.vaultId, p.addTo.id)
       return hit && !hit.row.item.urls.some((u) => urlMatches(u, url)) ? { ok: true, offer: addOffer(p, hit.row.item.title) } : { ok: true }
     }
-    const d = decideSave(await liveMatches(pass, url), p.username, p.password)
+    const all = await liveMatches(pass, url)
+    const d = decideSave(all, p.username, p.password)
     if (d.kind === 'none') return { ok: true }
     if (d.kind === 'update' && !af.offerUpdate) return { ok: true }
-    return { ok: true, offer: d.kind === 'new' ? { kind: 'new', username: p.username, host: hostOf(url) } : { kind: 'update', title: d.title, username: p.username, host: hostOf(url) } }
+    const offer: Offer = d.kind === 'new' ? { kind: 'new', username: p.username, host: hostOf(url) } : { kind: 'update', title: d.title, username: p.username, host: hostOf(url) }
+    // The frame (an extension page) draws the password readable, before and after, and the vault picker; the content script never asks for it.
+    if (fm.full) {
+      const before = d.kind === 'update' ? all.find((x) => x.vaultId === d.vaultId && x.row.id === d.itemId) : undefined
+      const vaults = (await pass.vaults()).filter((v) => v.role === 'owner' || v.role === 'editor').map((v) => ({ id: v.id, name: v.name }))
+      Object.assign(offer, { password: p.password, vaults, ...(before ? { before: loginCreds(before.row.item).password } : {}) })
+    }
+    return { ok: true, offer }
   }
   if (m.t === 'dismiss') {
     await store.remove([pkey(tab), fkey(tab), ckey(tab), gkey(tab), ukey(tab)])
@@ -216,7 +271,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     const d = decideSave(await liveMatches(pass, url), p.username, p.password)
     // saveLogin writes a plain login (a v1 shape reads as v2 with defaults); updatePassword spreads the stored item, so
     // tags, sections, passkeys and attachments stay. Neither goes through the popup's prepareItem, which drops them.
-    if (d.kind === 'new') await pass.saveLogin(url, p.username, p.password)
+    if (d.kind === 'new' || fm.asNew) await saveNewLogin(pass, url, p.username, p.password, fm.vaultId)
     else if (d.kind === 'update') await pass.updatePassword(url, d.vaultId, d.itemId, p.password)
     await store.remove([pkey(tab), gkey(tab), ukey(tab)])
     return { ok: true }
@@ -437,7 +492,7 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts:
         void host.store.set({ [okey(tab)]: { open: (m as { open: FrameOpen }).open, url: pageUrl } }).then(() => send({ ok: true }))
         return true
       }
-      const frameOnly = m.t === 'frameInit' || m.t === 'frameEvent' || m.t === 'frameUnlock'
+      const frameOnly = m.t === 'frameInit' || m.t === 'frameEvent' || m.t === 'frameUnlock' || FRAME_ASKS.includes(m.t as string)
       if (frameOnly !== fromFrame && (frameOnly || fromFrame && ((m.t as string) === 'submitted' || (m.t as string) === 'submittedCard'))) return false // the page's typing reaches the worker from the content script only
       type Rec = { open: FrameOpen; url: string }
       const go = (url: string, rec?: Rec): boolean => {
@@ -467,7 +522,7 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts:
       const toPage = (r: Reply | KindReply): Reply | KindReply => {
         if (!fromFrame) return r
         const x = r as Reply & KindReply
-        if (m.t === 'fill' && x.ok && x.data) {
+        if ((m.t === 'fill' || (m.t as string) === 'fillOther') && x.ok && x.data) {
           void host.sendToTab(tab, { t: 'frameEvent', ev: { t: 'fill', username: x.data.username, password: x.data.password, at: (m as { at?: number }).at } satisfies FrameEvent })
           const { data: _d, ...rest } = x
           return rest
