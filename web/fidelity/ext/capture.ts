@@ -242,6 +242,17 @@ const openRow = async (c: Ctx, title: string) => {
 }
 add({ id: 'vault-list-L1', group: 'vault tab L1', screen: 'items', state: 'all items, first one open', surface: 'vault', need: 'unlocked', measure: async (p) => { await probe(p, 'body'); return pageM(p) }, reach: async (c) => {
   await c.op('setSetting', 'extLinkedShown', 'done'); const p = await c.vault(); await p.getByRole('region', { name: t('itemlist.title') }).waitFor(); await pageNav(p).getByRole('button', { name: /^Personal/ }).first().click(); await settle(p, 1000); return p } })
+// vault switch (L2b): Personal, then the shared Studio vault, then back to Personal: the list must be Personal's again
+const listTitles = (p: Page) => p.evaluate(() => [...document.querySelectorAll('.il-row')].slice(0, 8).map((r) => (r.textContent ?? '').trim().slice(0, 40)))
+const activeNav = (p: Page) => p.evaluate(() => [...document.querySelectorAll('button.nav[aria-current="page"]')].map((b) => (b.textContent ?? '').trim()))
+let switchM: Record<string, unknown> = {}
+add({ id: 'vault-switch-back', group: 'vault tab L2b', screen: 'items', state: 'Personal -> Studio (shared) -> Personal', surface: 'vault', need: 'unlocked', measure: async () => switchM, reach: async (c) => {
+  await c.op('setSetting', 'extLinkedShown', 'done'); const p = await c.vault(); await p.getByRole('region', { name: t('itemlist.title') }).waitFor()
+  await pageNav(p).getByRole('button', { name: /^Personal/ }).first().click(); await settle(p, 1500); const before = await listTitles(p)
+  await pageNav(p).getByRole('button', { name: /^Studio/ }).first().click(); await settle(p, 1500); const studio = await listTitles(p); const studioNav = await activeNav(p)
+  await pageNav(p).getByRole('button', { name: /^Personal/ }).first().click(); await settle(p, 1500); const after = await listTitles(p)
+  switchM = { 'personal rows': before, 'studio rows': studio, 'studio nav': studioNav, 'back rows': after, 'back nav': await activeNav(p), 'list matches sidebar': JSON.stringify(before) === JSON.stringify(after) && JSON.stringify(studio) !== JSON.stringify(after) }
+  return p } })
 add({ id: 'vault-item-login', group: 'vault tab L1', screen: 'item', state: 'login', surface: 'vault', need: 'unlocked', measure: async (p) => { await probe(p, '.item'); return pageM(p) }, reach: (c) => openRow(c, 'Northwind Mail') })
 add({ id: 'vault-item-note', group: 'vault tab L1', screen: 'item', state: 'note', surface: 'vault', need: 'unlocked', reach: (c) => openRow(c, 'Passport scan locations') })
 add({ id: 'vault-item-card', group: 'vault tab L1', screen: 'item', state: 'card', surface: 'vault', need: 'unlocked', reach: (c) => openRow(c, 'Visa personal') })
@@ -332,7 +343,7 @@ add({ id: 'inline-open-search-hit', group: 'inline L2', screen: 'menu', state: '
   await p.frameLocator('iframe[src*="inpage.html"]').getByRole('searchbox').or(p.frameLocator('iframe[src*="inpage.html"]').locator('input')).first().fill('bank'); await settle(p, 700); return p } })
 
 // vault tab: lock and auth (39), editor (26), generator (27), settings panes (35)
-const pageLockM = (p: Page) => m(p, { 'h1 fs': ['h1', 'fs'], 'lock card w': ['.lock-card', 'w'], 'field h': ['.lock-card .field, .lock-card .fld', 'h'], 'button h': ['.lock-card button.primary', 'h'], 'pin box w': ['.pin-row input', 'w'], 'pin box h': ['.pin-row input', 'h'], 'viewport w': ['body', 'w'] })
+const pageLockM = (p: Page) => m(p, { 'h1 fs': ['h1', 'fs'], 'lock card w': ['.lock-card', 'w'], 'field h': ['.lock-card .field, .lock-card .fld', 'h'], 'button h': ['.lock-card button.primary', 'h'], 'pin box w': ['.pin-row input', 'w'], 'pin box h': ['.pin-row input', 'h'], 'pin key w': ['.pin-key', 'w'], 'pin key h': ['.pin-key', 'h'], 'touch ring w': ['.lock-touch', 'w'], 'touch disc w': ['.lock-touch-core', 'w'], 'touch disc h': ['.lock-touch-core', 'h'], 'viewport w': ['body', 'w'] })
 add({ id: 'vault-lock-pw', group: 'vault tab L2', screen: 'lock', state: 'password', surface: 'vault', need: 'locked', measure: both(pageLockM, outline('.lock-screen', 3)), reach: async (c) => {
   const p = await c.vault(); await p.getByRole('heading', { name: /^(Enter your password|Pass is locked)$/ }).waitFor(); await settle(p, 600); return p } })
 add({ id: 'vault-lock-pin', group: 'vault tab L2', screen: 'lock', state: 'PIN', surface: 'vault', need: 'locked', stubbed: 'lockInfo answers pin:true', measure: pageLockM, reach: async (c) => {
