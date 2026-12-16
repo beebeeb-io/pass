@@ -25,18 +25,40 @@ type Theme = 'light' | 'dark'
 type Surface = 'popup' | 'inline' | 'prompt' | 'verify' | 'vault'
 type Mode = 'signed-out' | 'locked' | 'unlocked'
 /** Messages to the service worker that a page answers itself: `reply` replaces the answer, `firstVault` moves that vault to the front of the real `vaults` answer. */
-type Stubs = { reply?: Record<string, unknown>; firstVault?: string; tabUrl?: string }
+type Stubs = { reply?: Record<string, unknown>; firstVault?: string; tabUrl?: string; delay?: Record<string, number>; noCache?: boolean }
 type Ctx = { ctx: BrowserContext; id: string; vaultUrl: string; fixture: string; theme: Theme; popup: (s?: Stubs) => Promise<Page>; web: (url: string) => Promise<Page>; vault: (hash?: string, init?: string) => Promise<Page>; op: (name: string, ...a: unknown[]) => Promise<any> }
-type St = { id: string; group: string; screen: string; state: string; surface: Surface; need: Mode; stubbed?: string; unreachable?: string; reach: (c: Ctx) => Promise<Page> }
+type St = { id: string; group: string; screen: string; state: string; surface: Surface; need: Mode; stubbed?: string; unreachable?: string; measure?: (p: Page) => Promise<Record<string, unknown>>; reach: (c: Ctx) => Promise<Page> }
 
 const VIEW: Record<Surface, { width: number; height: number }> = {
-  popup: { width: 360, height: 560 }, inline: { width: 960, height: 600 }, prompt: { width: 960, height: 600 },
+  popup: { width: 380, height: 600 }, inline: { width: 960, height: 600 }, prompt: { width: 960, height: 600 },
   verify: { width: 480, height: 600 }, vault: { width: 1280, height: 800 },
 }
 const settle = (p: Page, ms = 500) => p.waitForTimeout(ms)
 const personal: Stubs = { firstVault: 'Personal' }
 const siteTab = (url: string): Stubs => ({ ...personal, tabUrl: url })
 const clickRow = (p: Page, title: string) => p.locator('button.row', { hasText: title }).first().click()
+
+
+// Pixel numbers read from the live DOM, stored in the manifest as `metrics` (the UI leg compares them with the frame's CSS).
+type Ax = 'w' | 'h' | 'x' | 'y' | 'fs' | 'gap'
+const m = (p: Page, spec: Record<string, [string, Ax, number?]>): Promise<Record<string, unknown>> => p.evaluate((sp) => {
+  const o: Record<string, unknown> = {}
+  for (const [k, [s, a, n]] of Object.entries(sp as Record<string, [string, string, number?]>)) {
+    const all = document.querySelectorAll(s); const e = all[n ?? 0]
+    if (!e) { o[k] = null; continue }
+    const r = e.getBoundingClientRect()
+    if (a === 'fs') o[k] = getComputedStyle(e).fontSize
+    else if (a === 'gap') { const q = all[(n ?? 0) + 1]; o[k] = q ? +(q.getBoundingClientRect().top - r.bottom).toFixed(1) : null }
+    else o[k] = +(a === 'w' ? r.width : a === 'h' ? r.height : a === 'x' ? r.x : r.y).toFixed(1)
+  }
+  return o
+}, spec)
+// PROBE=1 prints a class outline of what a selector holds (to find the right selectors for a measure).
+const probe = async (p: Page, sel: string) => { if (!process.env.PROBE) return; console.log('PROBE', sel, await p.evaluate((s) => { const w = (e: Element, d: number): string => { const r = e.getBoundingClientRect(); const own = e.tagName.toLowerCase() + (e.className && typeof e.className === 'string' ? '.' + e.className.trim().split(/\s+/).join('.') : '') + ' ' + Math.round(r.width) + 'x' + Math.round(r.height); return '  '.repeat(d) + own + '\n' + (d < 4 ? [...e.children].slice(0, 6).map((c) => w(c, d + 1)).join('') : '') }; const e = document.querySelector(s); return e ? w(e, 0) : 'none' }, sel)) }
+const popM = (p: Page) => m(p, { 'body w': ['body', 'w'], 'body h': ['body', 'h'], 'row h': ['button.row', 'h'], 'row tile w': ['button.row > :first-child', 'w'], 'row tile h': ['button.row > :first-child', 'h'], 'search h': ['.search', 'h'], 'chip h': ['.chip', 'h'], 'bar h': ['.bar', 'h'] })
+const pageM = (p: Page) => m(p, { 'sidebar w': ['.side', 'w'], 'list column w': ['.listcol', 'w'], 'list row h': ['.il-row', 'h'], 'list row tile w': ['.il-row .il-av', 'w'], 'list row tile h': ['.il-row .il-av', 'h'], 'topbar h': ['.topbar', 'h'], 'search h': ['.searchbox', 'h'], 'detail tile w': ['.item .fav', 'w'], 'detail field h': ['.cf', 'h'], 'detail field gap': ['.cf', 'gap'], 'detail field w': ['.cf', 'w'], 'viewport w': ['body', 'w'] })
+const detM = (p: Page) => m(p, { 'body w': ['body', 'w'], 'body h': ['body', 'h'], 'field h': ['.cf', 'h'], 'field gap': ['.cf', 'gap'], 'field w': ['.cf', 'w'], 'head tile w': ['.head .tile', 'w'] })
+const edM = (p: Page) => m(p, { 'body w': ['body', 'w'], 'form w': ['form.ed', 'w'], 'field label box h': ['form.ed label', 'h'], 'field label box h (2nd)': ['form.ed label', 'h', 1], 'field gap': ['form.ed label', 'gap'], 'input h': ['form.ed label input', 'h'] })
 
 // Every popup answers the password-health badge itself: the real report asks the breach service, which rate limits repeated runs and keeps the worker busy.
 const NO_HEALTH = { ok: true, value: { weak: [], reused: [], http: [], missing2fa: [], old: [], breached: [] } }
@@ -113,8 +135,10 @@ add({ id: 'popup-search-none', group: 'popup', screen: 'items', state: 'search w
   const p = await c.popup(personal); await p.getByPlaceholder('Search Pass').fill('zzzz'); await p.getByText('No match').waitFor(); return p } })
 add({ id: 'popup-filter-cards', group: 'popup', screen: 'items', state: 'type chip: Cards', need: 'unlocked', reach: async (c) => {
   const p = await c.popup(personal); await p.locator('.chip', { hasText: /^Cards$/ }).click(); await settle(p, 300); return p } })
-add({ id: 'popup-empty', group: 'popup', screen: 'items', state: 'empty vault', need: 'unlocked', stubbed: 'items answers []', reach: async (c) => {
-  const p = await c.popup({ ...personal, reply: { items: { ok: true, value: [] } } }); await p.getByText('This vault is empty').waitFor(); return p } })
+add({ id: 'popup-empty', group: 'popup', screen: 'items', state: 'empty vault (a real empty vault, "Empty", made on first use)', need: 'unlocked', measure: popM, reach: async (c) => {
+  if (!(await c.op('vaults')).some((v: { name: string }) => v.name === 'Empty')) await c.op('createVault', 'Empty')
+  if (process.env.PROBE) { const ev = (await c.op('vaults')).find((v: { name: string }) => v.name === 'Empty'); try { console.log('EMPTYITEMS', JSON.stringify(await c.op('items', ev.id)).slice(0, 200)) } catch (e) { console.log('EMPTYITEMS ERR', String(e).slice(0, 200)) } }
+  const p = await c.popup({ firstVault: 'Empty' }); await p.getByText(/(This|Your) vault is empty/).waitFor(); await settle(p, 400); return p } })
 add({ id: 'popup-no-vaults', group: 'popup', screen: 'items', state: 'no vault yet', need: 'unlocked', stubbed: 'vaults answers []', reach: async (c) => {
   const p = await c.popup({ reply: { vaults: { ok: true, value: [] } } }); await p.getByText('No vaults yet').waitFor(); return p } })
 add({ id: 'popup-error', group: 'popup', screen: 'items', state: 'could not load, Try again', need: 'unlocked', stubbed: 'vaults answers an error', reach: async (c) => {
@@ -157,6 +181,95 @@ add({ id: 'vault-settings-autofill', group: 'vault tab', screen: 'settings', sta
 add({ id: 'vault-lock', group: 'vault tab', screen: 'lock screen', state: 'locked with password', surface: 'vault', need: 'unlocked', reach: async (c) => {
   const p = await c.vault(); await p.getByRole('region', { name: t('itemlist.title') }).waitFor(); await lockNow(p); await settle(p, 500); return p } })
 
+
+// ---- pass-ext-feel UI leg (L1): the new look, one state per design frame ----
+const popupMenu = (cls: string, open: (p: Page) => Promise<void>) => async (c: Ctx) => { const p = await c.popup({ ...personal, ...(cls === 'x' ? {} : {}) }); await p.locator('.list .row, button.row').first().waitFor(); await settle(p, 400); await open(p); await p.locator('.pop.' + cls).waitFor(); await settle(p, 300); return p }
+add({ id: 'popup-home', group: 'popup L1', screen: 'home', state: 'suggested for this site and Recent', need: 'unlocked', stubbed: 'chrome.tabs.query answers a https://mail.example.com/login tab', measure: popM, reach: async (c) => {
+  const p = await c.popup(siteTab('https://mail.example.com/login')); await p.getByText(/Suggested for/).waitFor({ timeout: 4000 }).catch(() => undefined); await settle(p, 500); return p } }) // the minimal seed has no site URL, so the Suggested group may be absent
+add({ id: 'popup-menu', group: 'popup L1', screen: 'hamburger menu', state: 'open', need: 'unlocked', measure: async (p) => ({ ...(await popM(p)), ...(await m(p, { 'menu w': ['.pop.main-menu', 'w'], 'menu item h': ['.pop.main-menu .pop-item', 'h'] })) }),
+  reach: popupMenu('main-menu', (p) => p.locator('button.hb').first().click()) })
+add({ id: 'popup-plus-menu', group: 'popup L1', screen: '+ menu', state: 'open', need: 'unlocked', measure: async (p) => ({ ...(await popM(p)), ...(await m(p, { 'menu w': ['[role=menu]', 'w'], 'menu item h': ['[role=menu] [role=menuitem]', 'h'] })) }),
+  reach: async (c) => { const p = await c.popup(personal); await p.locator('button.row').first().waitFor(); await settle(p, 400); await p.locator('button.plus-btn').click(); await settle(p, 400); return p } })
+add({ id: 'popup-vault-switcher', group: 'popup L1', screen: 'vault switcher', state: 'open', need: 'unlocked', measure: async (p) => ({ ...(await popM(p)), ...(await m(p, { 'menu w': ['.pop.vault-menu', 'w'], 'menu item h': ['.pop.vault-menu .pop-item', 'h'] })) }),
+  reach: popupMenu('vault-menu', (p) => p.locator('button.vault-btn').click()) })
+add({ id: 'popup-recent', group: 'popup L1', screen: 'recent', state: 'Recent chip, grouped by day', need: 'unlocked', measure: popM, reach: async (c) => {
+  const p = await c.popup(personal); await p.locator('.chip', { hasText: /^Recent$/ }).click(); await settle(p, 500); return p } })
+add({ id: 'popup-loading', group: 'popup L1', screen: 'loading', state: 'frame and skeleton rows before the list arrives', need: 'unlocked', stubbed: 'vaults and items answers are held back 6 s', measure: popM, reach: async (c) => {
+  const p = await c.popup({ ...personal, noCache: true, delay: { vaults: 6000, items: 6000 } }); await p.locator('.skeleton').waitFor({ timeout: 4000 }); await probe(p, 'body'); return p } })
+add({ id: 'popup-item-login', group: 'popup L1', screen: 'item', state: 'login, password hidden', need: 'unlocked', measure: detM, reach: async (c) => {
+  const p = await c.popup(personal); await clickRow(p, 'Northwind Mail'); await settle(p, 500); return p } })
+add({ id: 'popup-item-note', group: 'popup L1', screen: 'item', state: 'secure note', need: 'unlocked', measure: detM, reach: async (c) => {
+  const p = await c.popup(personal); await clickRow(p, 'Passport scan locations'); await settle(p, 500); return p } })
+add({ id: 'popup-item-card', group: 'popup L1', screen: 'item', state: 'payment card', need: 'unlocked', measure: detM, reach: async (c) => {
+  const p = await c.popup(personal); await clickRow(p, 'Visa personal'); await settle(p, 500); return p } })
+add({ id: 'popup-item-identity', group: 'popup L1', screen: 'item', state: 'identity', need: 'unlocked', measure: detM, reach: async (c) => {
+  const p = await c.popup(personal); await clickRow(p, 'Ada (home)'); await settle(p, 500); return p } })
+add({ id: 'popup-edit-reused', group: 'popup L1', screen: 'edit item', state: 'edit a login whose password is reused (Health banner)', need: 'unlocked', measure: edM, reach: async (c) => {
+  const p = await c.popup({ firstVault: 'Work' }); await clickRow(p, 'Team wiki'); await p.locator('button.edit', { hasText: 'Edit' }).click(); await p.getByRole('heading', { name: 'Edit item' }).waitFor(); await settle(p, 600); return p } })
+add({ id: 'popup-new-login-L1', group: 'popup L1', screen: 'edit item', state: 'new login, empty', need: 'unlocked', measure: edM, reach: async (c) => {
+  const p = await c.popup(personal); await p.locator('button.plus-btn').click(); await p.getByRole('menuitem', { name: /Login/ }).first().click(); await p.getByRole('heading', { name: /^New login/ }).waitFor(); await settle(p, 500); return p } })
+add({ id: 'popup-new-card', group: 'popup L1', screen: 'edit item', state: 'new card', need: 'unlocked', measure: edM, reach: async (c) => {
+  const p = await c.popup(personal); await p.locator('button.plus-btn').click(); await p.getByRole('menuitem', { name: /Card/ }).first().click(); await p.getByRole('heading', { name: /^New card/ }).waitFor(); await settle(p, 500); return p } })
+add({ id: 'popup-generator-pin', group: 'popup L1', screen: 'generator', state: 'PIN', need: 'unlocked', reach: async (c) => {
+  const p = await c.popup(personal); await p.locator('button.plus-btn').click(); await p.getByRole('menuitem', { name: /Generate password/ }).click(); await p.locator('.chip', { hasText: 'PIN' }).click(); await settle(p, 500); return p } })
+const colourOf = (p: Page) => p.evaluate(() => {
+  const get = (sel: string) => { const e = document.querySelector(sel); return e ? getComputedStyle(e).color : null }
+  const probeVar = (v: string) => { const d = document.createElement('i'); d.style.color = 'var(' + v + ')'; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c }
+  return { 'digit span colour': get('.pw-d'), '--pw-digit resolves to': probeVar('--pw-digit'), 'symbol span colour': get('.pw-s'), '--pw-symbol resolves to': probeVar('--pw-symbol'), 'digit spans': document.querySelectorAll('.pw-d').length, 'symbol spans': document.querySelectorAll('.pw-s').length }
+})
+add({ id: 'popup-generator-colours', group: 'popup L1', screen: 'generator', state: 'password with digits and symbols (the colour check)', need: 'unlocked', measure: colourOf, reach: async (c) => {
+  const p = await c.popup(personal); await p.locator('button.plus-btn').click(); await p.getByRole('menuitem', { name: /Generate password/ }).click(); await p.locator('.gen-out:not(:empty)').waitFor(); await settle(p, 500); return p } })
+
+
+add({ id: 'popup-generator-passphrase-L1', group: 'popup L1', screen: 'generator', state: 'passphrase', need: 'unlocked', reach: async (c) => {
+  const p = await c.popup(personal); await p.locator('button.plus-btn').click(); await p.getByRole('menuitem', { name: /Generate password/ }).click(); await p.locator('.chip', { hasText: 'Passphrase' }).click(); await settle(p, 600); return p } })
+// Site icons (task 41): logins with a known site go through the server's icon proxy (the local API runs from server branch pass-ext-feel/server-integ).
+const iconM = (p: Page) => p.evaluate(() => { const f = [...document.querySelectorAll('.fav')]; const ic = f.filter((e) => e.classList.contains('has-icon')); const r = ic[0]?.getBoundingClientRect(); const im = ic[0]?.querySelector('img') as HTMLImageElement | null
+  return { 'tiles': f.length, 'tiles with an icon': ic.length, 'icon tile w': r ? Math.round(r.width) : null, 'icon tile h': r ? Math.round(r.height) : null, 'img natural w': im?.naturalWidth ?? null, 'img src': im ? im.src.replace(/^[a-z-]+:\/\/[^/]+/, '<origin>').slice(0, 80) : null } })
+add({ id: 'popup-icons', group: 'popup L1', screen: 'home', state: 'logins with a known site show the site icon', need: 'unlocked', measure: iconM, reach: async (c) => {
+  const vs = await c.op('vaults'); const pv = vs.find((v: { name: string }) => v.name === 'Personal')
+  const rows = await c.op('items', pv.id)
+  let n = 0
+  for (const [title, url] of [['GitHub', 'https://github.com'], ['Wikipedia', 'https://www.wikipedia.org'], ['Mozilla', 'https://www.mozilla.org']] as const) {
+    if (rows.some((r: { item: { title: string } }) => r.item.title === title)) continue
+    const id = '00000000-0000-4000-8000-' + String(900 + n++).padStart(12, '0')
+    await c.op('saveItem', pv.id, id, { v: 2, type: 'login', title, created: Date.now(), updated: Date.now(), fields: [{ id: id.slice(0, -3) + '901', name: 'Username', kind: 'text', value: 'ada' }, { id: id.slice(0, -3) + '902', name: 'Password', kind: 'hidden', value: 'pw-' + title + '-Zx9!' }], sections: [], urls: [url], totp: undefined, notes: '', tags: [], favorite: false, pinned: false, passkeys: [], attachments: [] }, 0)
+  }
+  const p = await c.popup(personal); await p.locator('button.row').first().waitFor(); await settle(p, 4000); return p } })
+
+// vault tab as the page (1280x800)
+const vstub = (c: Ctx, s: Stubs) => c.vault('', stubInit({ ...s, reply: { healthReport: NO_HEALTH, ...s.reply } }))
+const pageNav = (p: Page) => p.getByRole('navigation', { name: t('shell.nav.label') })
+const openRow = async (c: Ctx, title: string) => {
+  await c.op('setSetting', 'extLinkedShown', 'done'); const p = await c.vault(); const l = p.getByRole('region', { name: t('itemlist.title') }); await l.waitFor()
+  await pageNav(p).getByRole('button', { name: /^Personal/ }).first().click(); await l.getByText(title).first().click(); await settle(p, 800); return p
+}
+add({ id: 'vault-list-L1', group: 'vault tab L1', screen: 'items', state: 'all items, first one open', surface: 'vault', need: 'unlocked', measure: async (p) => { await probe(p, 'body'); return pageM(p) }, reach: async (c) => {
+  await c.op('setSetting', 'extLinkedShown', 'done'); const p = await c.vault(); await p.getByRole('region', { name: t('itemlist.title') }).waitFor(); await settle(p, 1000); return p } })
+add({ id: 'vault-item-login', group: 'vault tab L1', screen: 'item', state: 'login', surface: 'vault', need: 'unlocked', measure: async (p) => { await probe(p, '.item'); return pageM(p) }, reach: (c) => openRow(c, 'Northwind Mail') })
+add({ id: 'vault-item-note', group: 'vault tab L1', screen: 'item', state: 'note', surface: 'vault', need: 'unlocked', reach: (c) => openRow(c, 'Passport scan locations') })
+add({ id: 'vault-item-card', group: 'vault tab L1', screen: 'item', state: 'card', surface: 'vault', need: 'unlocked', reach: (c) => openRow(c, 'Visa personal') })
+add({ id: 'vault-item-identity', group: 'vault tab L1', screen: 'item', state: 'identity', surface: 'vault', need: 'unlocked', reach: (c) => openRow(c, 'Ada (home)') })
+add({ id: 'vault-empty', group: 'vault tab L1', screen: 'items', state: 'empty vault (the real vault "Empty")', surface: 'vault', need: 'unlocked', measure: pageM, reach: async (c) => {
+  if (!(await c.op('vaults')).some((v: { name: string }) => v.name === 'Empty')) await c.op('createVault', 'Empty')
+  await c.op('setSetting', 'extLinkedShown', 'done'); const p = await c.vault(); await p.getByRole('region', { name: t('itemlist.title') }).waitFor()
+  await pageNav(p).getByRole('button', { name: /^Empty/ }).first().click(); await settle(p, 1500); await probe(p, 'body'); return p } })
+add({ id: 'vault-loading', group: 'vault tab L1', screen: 'items', state: 'loading skeleton', surface: 'vault', need: 'unlocked', stubbed: 'items answers are held back 10 s', measure: pageM, reach: async (c) => {
+  await c.op('setSetting', 'extLinkedShown', 'done'); const p = await vstub(c, { delay: { items: 10000 } }); await p.locator('.sk-row, .sk-list').first().waitFor({ timeout: 5000 }); await probe(p, 'body'); return p } })
+add({ id: 'vault-health', group: 'vault tab L1', screen: 'health', state: 'Health page', surface: 'vault', need: 'unlocked', measure: async (p) => { await probe(p, '.hl'); return m(p, { 'card h': ['.hl-card', 'h'], 'card w': ['.hl-card', 'w'], 'row h': ['.hl-row', 'h'], 'sidebar w': ['.side', 'w'] }) }, reach: async (c) => {
+  await c.op('setSetting', 'extLinkedShown', 'done'); const p = await c.vault(); await p.getByRole('region', { name: t('itemlist.title') }).waitFor()
+  await pageNav(p).getByRole('button', { name: /Health/ }).first().click(); await p.locator('.hl-card').first().waitFor({ timeout: 20000 }); await settle(p, 1500); return p } })
+
+// wizard (vault.html#welcome, step kept in chrome.storage.local)
+const wizard = (n: number) => async (c: Ctx) => {
+  const p = await c.vault('#welcome')
+  await p.evaluate((s) => (globalThis as any).chrome.storage.local.set({ 'wizard:step': s }), n); await p.reload(); await p.locator('.wz-rail').waitFor(); await settle(p, 800); return p
+}
+const wizM = (p: Page) => m(p, { 'rail w': ['.wz-rail', 'w'], 'title fs': ['.wz-body h1', 'fs'], 'title (any h) fs': ['.wz-body h1, .wz-body h2', 'fs'], 'rail step h': ['.wz-step', 'h'], 'viewport w': ['body', 'w'] })
+add({ id: 'wizard-1', group: 'wizard', screen: 'welcome', state: 'step 1', surface: 'vault', need: 'signed-out', measure: async (p) => { await probe(p, '.wz-root'); return wizM(p) }, reach: wizard(1) })
+add({ id: 'wizard-2', group: 'wizard', screen: 'your account', state: 'step 2', surface: 'vault', need: 'signed-out', measure: wizM, reach: wizard(2) })
+add({ id: 'wizard-3', group: 'wizard', screen: 'desktop app', state: 'step 3', surface: 'vault', need: 'signed-out', measure: wizM, reach: wizard(3) })
+
 // ---- locked popup (last: it locks the worker) ----
 add({ id: 'popup-locked', group: 'popup', screen: 'locked', state: 'password form', need: 'locked', reach: async (c) => { const p = await c.popup(); await p.getByRole('heading', { name: 'Pass is locked' }).waitFor(); return p } })
 add({ id: 'popup-locked-wrong', group: 'popup', screen: 'locked', state: 'wrong password', need: 'locked', stubbed: 'unlock answers wrong_password', reach: async (c) => {
@@ -171,6 +284,30 @@ add({ id: 'popup-locked-passkey', group: 'popup', screen: 'locked', state: 'pass
 add({ id: 'popup-session-ended', group: 'popup', screen: 'locked', state: 'session ended, sign in again', need: 'locked', stubbed: 'lockInfo answers sessionEnded:true', reach: async (c) => {
   const p = await c.popup({ reply: { lockInfo: { ok: true, value: { pin: false, passkey: false, attempts: 0, waitUntilMs: 0, sessionEnded: true } } } }); await p.getByText('Your session ended').waitFor(); return p } })
 
+
+// In-page cards: each card is an extension iframe placed at the field. Measure the iframe, the field and the card inside it.
+const inpageM = async (p: Page): Promise<Record<string, unknown>> => {
+  const o: Record<string, unknown> = {}
+  const box = (b: { x: number; y: number; width: number; height: number } | null) => (b ? { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height) } : null)
+  const fields = ['#password', '#username']
+  for (const f of fields) o['field ' + f] = box(await p.locator(f).first().boundingBox().catch(() => null))
+  const frames = p.frames().filter((f) => /chrome-extension:\/\/.*(inpage|frame|card)/.test(f.url()))
+  o['extension iframes'] = frames.length
+  const list: unknown[] = []
+  for (const f of frames) {
+    const el = await f.frameElement().catch(() => null)
+    const b = el ? box(await el.boundingBox()) : null
+    const inner = await f.evaluate(() => { const r = document.body.getBoundingClientRect(); const cards = document.querySelectorAll('[role=dialog], .card, .menu, .kit, main, .sg'); return { bodyW: Math.round(r.width), bodyH: Math.round(r.height), text: (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 80), cards: cards.length } }).catch(() => null)
+    list.push({ url: f.url().replace(/^chrome-extension:\/\/[a-z]+/, '<ext>'), iframe: b, inner })
+  }
+  o['iframes'] = list
+  return o
+}
+for (const s of states) if (/^(inline|prompt)-/.test(s.id) && !s.measure) s.measure = inpageM
+
+// States that stub the worker's answers (or hold them back) also leave a list cache behind that the next popup would paint: they run last, before the locked ones.
+const LATE = /^(popup-empty|popup-no-vaults|popup-error|popup-health-badge|popup-loading|vault-empty|vault-loading|popup-filter-cards)$/
+{ const late = [...states.filter((s) => LATE.test(s.id) && s.id !== 'popup-filter-cards'), ...states.filter((s) => s.id === 'popup-filter-cards')] /* the Cards chip is remembered by the popup, so it goes last */; const rest = states.filter((s) => !LATE.test(s.id)); const at = rest.findIndex((s) => s.id === 'popup-locked'); states.splice(0, states.length, ...rest.slice(0, at < 0 ? rest.length : at), ...late, ...(at < 0 ? [] : rest.slice(at))) }
 if (has('--list')) { for (const s of states) console.log(`${s.id}\t${s.surface}\t${s.need}${s.stubbed ? '\tstub' : ''}${s.unreachable ? '\tunreachable' : ''}`); process.exit(0) }
 
 // ---- run ----
@@ -206,13 +343,15 @@ async function ensure(mode: Mode) {
 }
 
 type Shot = { theme: Theme; width: number; viewport: string; file: string }
-const out: { id: string; group: string; screen: string; state: string; session: string; status: 'ok' | 'unreachable'; reason?: string; stubbed?: string; shots: Shot[] }[] = []
+const out: { id: string; group: string; screen: string; state: string; session: string; status: 'ok' | 'unreachable'; reason?: string; stubbed?: string; metrics?: Record<string, unknown>; shots: Shot[] }[] = []
 function stubInit(s: Stubs): string {
   return `(() => { const S = ${JSON.stringify(s)}; const send = chrome.runtime.sendMessage.bind(chrome.runtime);
     chrome.runtime.sendMessage = (m, ...rest) => { const op = m && m.t === 'popup' ? m.op : undefined
+      if (op && S.delay && S.delay[op]) { const ms = S.delay[op]; return new Promise((res) => setTimeout(res, ms)).then(() => send(m, ...rest)) }
       if (op && S.reply && S.reply[op] !== undefined) return Promise.resolve(S.reply[op])
       if (op === 'vaults' && S.firstVault) return send(m, ...rest).then((r) => r && r.ok ? { ok: true, value: [...r.value.filter((v) => v.name === S.firstVault), ...r.value.filter((v) => v.name !== S.firstVault)] } : r)
-      return send(m, ...rest) }
+      return send(m, ...rest).then((r) => { if (r && r.ok === false) console.error('SWFAIL ' + op + ' ' + String(r.error).slice(0, 150)); return r }) }
+    try { chrome.storage.session.remove(S.noCache ? ['popup:view', 'popup:list'] : ['popup:view']) } catch (e) {} // the popup reopens where it was left; every state starts at the list
     if (S.tabUrl) chrome.tabs.query = async () => [{ id: 1, url: S.tabUrl, active: true }] })()`
 }
 
@@ -229,6 +368,7 @@ for (const st of todo) {
         ctx, id: L.extensionId, vaultUrl: L.vaultUrl, fixture: fx.url, theme, op,
         popup: async (s = {}) => {
           const p = await track(await ctx.newPage(), VIEW.popup)
+          if (process.env.PROBE) { p.on('console', (m) => { if (m.type() === 'error') console.log('CONSOLE', m.text().slice(0, 240)) }); p.on('pageerror', (e) => console.log('PAGEERROR', String(e).slice(0, 240))) }
           await p.addInitScript(stubInit({ ...s, reply: { healthReport: NO_HEALTH, ...s.reply } })); await p.goto(`chrome-extension://${L.extensionId}/popup.html`)
           // The worker's wasm session is single-threaded: a call that overlaps another (the health report of a page just closed) fails once. Load again.
           for (let n = 0; n < 4; n++) {
@@ -251,6 +391,7 @@ for (const st of todo) {
       try {
         const page = await st.reach(c)
         await sleep(200)
+        if (st.measure && !rec.metrics) rec.metrics = await st.measure(page)
         const file = `${st.id}-${theme}.png`
         await page.screenshot({ path: join(OUT, file), animations: 'disabled' })
         const v = page.viewportSize()!
@@ -258,6 +399,7 @@ for (const st of todo) {
       } catch (e) {
         const pg = open[open.length - 1]
         if (pg) await pg.screenshot({ path: join(OUT, `_failed-${st.id}-${theme}.png`) }).catch(() => {})
+        if (pg && process.env.PROBE) console.log('FAILTEXT', ((await pg.locator('body').innerText().catch(() => '')) as string).replace(/\s+/g, ' ').slice(0, 300))
         throw e
       } finally { for (const p of open) await p.close().catch(() => {}); await sleep(800) }
     }
