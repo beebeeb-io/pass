@@ -220,6 +220,23 @@ const colourOf = (p: Page) => p.evaluate(() => {
 add({ id: 'popup-generator-colours', group: 'popup L1', screen: 'generator', state: 'password with digits and symbols (the colour check)', need: 'unlocked', measure: colourOf, reach: async (c) => {
   const p = await c.popup(personal); await p.locator('button.plus-btn').click(); await p.getByRole('menuitem', { name: /Generate password/ }).click(); await p.locator('.gen-out:not(:empty)').waitFor(); await settle(p, 500); return p } })
 
+
+add({ id: 'popup-generator-passphrase-L1', group: 'popup L1', screen: 'generator', state: 'passphrase', need: 'unlocked', reach: async (c) => {
+  const p = await c.popup(personal); await p.locator('button.plus-btn').click(); await p.getByRole('menuitem', { name: /Generate password/ }).click(); await p.locator('.chip', { hasText: 'Passphrase' }).click(); await settle(p, 600); return p } })
+// Site icons (task 41): logins with a known site go through the server's icon proxy (the local API runs from server branch pass-ext-feel/server-integ).
+const iconM = (p: Page) => p.evaluate(() => { const f = [...document.querySelectorAll('.fav')]; const ic = f.filter((e) => e.classList.contains('has-icon')); const r = ic[0]?.getBoundingClientRect(); const im = ic[0]?.querySelector('img') as HTMLImageElement | null
+  return { 'tiles': f.length, 'tiles with an icon': ic.length, 'icon tile w': r ? Math.round(r.width) : null, 'icon tile h': r ? Math.round(r.height) : null, 'img natural w': im?.naturalWidth ?? null, 'img src': im ? im.src.replace(/^[a-z-]+:\/\/[^/]+/, '<origin>').slice(0, 80) : null } })
+add({ id: 'popup-icons', group: 'popup L1', screen: 'home', state: 'logins with a known site show the site icon', need: 'unlocked', measure: iconM, reach: async (c) => {
+  const vs = await c.op('vaults'); const pv = vs.find((v: { name: string }) => v.name === 'Personal')
+  const rows = await c.op('items', pv.id)
+  let n = 0
+  for (const [title, url] of [['GitHub', 'https://github.com'], ['Wikipedia', 'https://www.wikipedia.org'], ['Mozilla', 'https://www.mozilla.org']] as const) {
+    if (rows.some((r: { item: { title: string } }) => r.item.title === title)) continue
+    const id = '00000000-0000-4000-8000-' + String(900 + n++).padStart(12, '0')
+    await c.op('saveItem', pv.id, id, { v: 2, type: 'login', title, created: Date.now(), updated: Date.now(), fields: [{ id: id.slice(0, -3) + '901', name: 'Username', kind: 'text', value: 'ada' }, { id: id.slice(0, -3) + '902', name: 'Password', kind: 'hidden', value: 'pw-' + title + '-Zx9!' }], sections: [], urls: [url], totp: undefined, notes: '', tags: [], favorite: false, pinned: false, passkeys: [], attachments: [] }, 0)
+  }
+  const p = await c.popup(personal); await p.locator('button.row').first().waitFor(); await settle(p, 4000); return p } })
+
 // vault tab as the page (1280x800)
 const vstub = (c: Ctx, s: Stubs) => c.vault('', stubInit({ ...s, reply: { healthReport: NO_HEALTH, ...s.reply } }))
 const pageNav = (p: Page) => p.getByRole('navigation', { name: t('shell.nav.label') })

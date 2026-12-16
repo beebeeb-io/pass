@@ -82,6 +82,8 @@ export const FRAME_MAP: Record<string, Entry> = {
   'popup-new-login-L1': m('23-login-new'),
   'popup-new-card': m('49-editor-card'),
   'popup-generator-pin': m('27-generator-pin'),
+  'popup-generator-passphrase-L1': m('26-generator-passphrase'),
+  'popup-icons': m('13-popup-home'),
   'popup-generator-colours': m('25-generator-password'),
   'vault-list-L1': m('35-page-all-items'),
   'vault-item-login': m('35-page-all-items', '17-detail-login'),
