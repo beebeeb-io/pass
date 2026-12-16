@@ -25,7 +25,7 @@ type Theme = 'light' | 'dark'
 type Surface = 'popup' | 'inline' | 'prompt' | 'verify' | 'vault'
 type Mode = 'signed-out' | 'locked' | 'unlocked'
 /** Messages to the service worker that a page answers itself: `reply` replaces the answer, `firstVault` moves that vault to the front of the real `vaults` answer. */
-type Stubs = { reply?: Record<string, unknown>; firstVault?: string; tabUrl?: string; delay?: Record<string, number> }
+type Stubs = { reply?: Record<string, unknown>; firstVault?: string; tabUrl?: string; delay?: Record<string, number>; noCache?: boolean }
 type Ctx = { ctx: BrowserContext; id: string; vaultUrl: string; fixture: string; theme: Theme; popup: (s?: Stubs) => Promise<Page>; web: (url: string) => Promise<Page>; vault: (hash?: string, init?: string) => Promise<Page>; op: (name: string, ...a: unknown[]) => Promise<any> }
 type St = { id: string; group: string; screen: string; state: string; surface: Surface; need: Mode; stubbed?: string; unreachable?: string; measure?: (p: Page) => Promise<Record<string, unknown>>; reach: (c: Ctx) => Promise<Page> }
 
@@ -191,7 +191,7 @@ add({ id: 'popup-vault-switcher', group: 'popup L1', screen: 'vault switcher', s
 add({ id: 'popup-recent', group: 'popup L1', screen: 'recent', state: 'Recent chip, grouped by day', need: 'unlocked', measure: popM, reach: async (c) => {
   const p = await c.popup(personal); await p.locator('.chip', { hasText: /^Recent$/ }).click(); await settle(p, 500); return p } })
 add({ id: 'popup-loading', group: 'popup L1', screen: 'loading', state: 'frame and skeleton rows before the list arrives', need: 'unlocked', stubbed: 'vaults and items answers are held back 6 s', measure: popM, reach: async (c) => {
-  const p = await c.popup({ ...personal, delay: { vaults: 6000, items: 6000 } }); await p.locator('.skeleton').waitFor({ timeout: 4000 }); await probe(p, 'body'); return p } })
+  const p = await c.popup({ ...personal, noCache: true, delay: { vaults: 6000, items: 6000 } }); await p.locator('.skeleton').waitFor({ timeout: 4000 }); await probe(p, 'body'); return p } })
 add({ id: 'popup-item-note', group: 'popup L1', screen: 'item', state: 'secure note', need: 'unlocked', measure: async (p) => { await probe(p, 'body'); return popM(p) }, reach: async (c) => {
   const p = await c.popup(personal); await clickRow(p, 'Passport scan locations'); await settle(p, 500); return p } })
 add({ id: 'popup-item-card', group: 'popup L1', screen: 'item', state: 'payment card', need: 'unlocked', reach: async (c) => {
@@ -329,6 +329,7 @@ function stubInit(s: Stubs): string {
       if (op && S.reply && S.reply[op] !== undefined) return Promise.resolve(S.reply[op])
       if (op === 'vaults' && S.firstVault) return send(m, ...rest).then((r) => r && r.ok ? { ok: true, value: [...r.value.filter((v) => v.name === S.firstVault), ...r.value.filter((v) => v.name !== S.firstVault)] } : r)
       return send(m, ...rest) }
+    if (S.noCache) try { chrome.storage.session.remove('popup:list') } catch (e) {}
     if (S.tabUrl) chrome.tabs.query = async () => [{ id: 1, url: S.tabUrl, active: true }] })()`
 }
 
@@ -376,6 +377,7 @@ for (const st of todo) {
       } catch (e) {
         const pg = open[open.length - 1]
         if (pg) await pg.screenshot({ path: join(OUT, `_failed-${st.id}-${theme}.png`) }).catch(() => {})
+        if (pg && process.env.PROBE) console.log('FAILTEXT', ((await pg.locator('body').innerText().catch(() => '')) as string).replace(/\s+/g, ' ').slice(0, 300))
         throw e
       } finally { for (const p of open) await p.close().catch(() => {}); await sleep(800) }
     }
