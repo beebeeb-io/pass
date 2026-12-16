@@ -313,7 +313,7 @@ fn devices(s: &State, t: &Theme) -> El {
     if s.open.is_some() {
         c = c.child(
             row().child(
-                outline("dev-approve", "Approve a new device", t)
+                outline("dev-approve", "Sign in a new device", t)
                     .on_press(|s: &mut State| s.open_link_approve()),
             ),
         );

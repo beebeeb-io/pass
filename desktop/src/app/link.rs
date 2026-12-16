@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use beebeeb_pass::link::PendingLink;
 
 use super::*;
-use crate::flow::link::{Ended, Fail2, Proof, Qr};
+use crate::flow::link::{Asking, Ended, Fail2, Proof, Qr, Verdict};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -44,6 +44,13 @@ pub enum ApprPhase {
     Done {
         device: String,
     },
+    /// The pairing code is being proved and looked up.
+    Finding,
+    /// Who is asking, and the six digits both screens must show, before the person decides.
+    Compare {
+        device: String,
+        short_code: String,
+    },
     Ended(Ended),
 }
 
@@ -60,6 +67,10 @@ pub struct LinkState {
     pub cancel: Arc<AtomicBool>,
     /// The code typed on the approving device.
     pub code: TextEdit,
+    /// The pairing code shown by the extension or browser that asks to sign in.
+    pub pairing: TextEdit,
+    /// What the person pressed on the compare screen; the claim job takes it.
+    pub verdict: Arc<Mutex<Option<Verdict>>>,
     /// The password, when the platform unlock is not there to prove it is the person.
     pub password: TextEdit,
     pub problem: Option<&'static str>,
@@ -75,6 +86,8 @@ impl LinkState {
             })),
             cancel: Arc::new(AtomicBool::new(false)),
             code: TextEdit::default(),
+            pairing: TextEdit::default(),
+            verdict: Arc::new(Mutex::new(None)),
             password: TextEdit::default().secure(),
             problem: None,
         }
@@ -138,8 +151,14 @@ impl State {
         self.link.cancel = Arc::new(AtomicBool::new(false));
         self.link.mode = mode;
         self.link.code.clear();
+        self.link.pairing.clear();
         self.link.password.clear();
         self.link.problem = None;
+        *self
+            .link
+            .verdict
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         let mut g = self
             .link
             .shared
@@ -306,6 +325,98 @@ impl State {
         }
     }
 
+    /// Sign in a new device: the pairing code and the code from its screen (the extension or a new browser).
+    /// Hello (or the password) proves it is the person, the request is found and the person sees who asks.
+    pub fn link_claim(&mut self) {
+        let pairing = self.link.pairing.text.trim().to_string();
+        let code = self.link.code.text.trim().to_string();
+        if pairing.is_empty() || code.is_empty() {
+            self.link.problem = Some("Type both codes shown on the new device.");
+            return;
+        }
+        let Some(bag) = self.keybag.clone() else {
+            return;
+        };
+        let use_hello = self.hello_ok && bag.has_hello();
+        let proof = if use_hello {
+            Proof::Hello
+        } else {
+            let pw = Zeroizing::new(self.link.password.text.clone());
+            if pw.is_empty() {
+                self.link.problem = Some("Enter your password to continue.");
+                return;
+            }
+            Proof::Password(pw)
+        };
+        self.link.password.clear();
+        self.link.problem = None;
+        *self
+            .link
+            .verdict
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.link_set(ApprPhase::Finding);
+        let (session, api, rep, cancel, verdict) = (
+            self.session.clone(),
+            self.api.clone(),
+            self.link_report(),
+            self.link.cancel.clone(),
+            self.link.verdict.clone(),
+        );
+        let started = rune::task::spawn("pass-link-claim", move || {
+            let Some(net) = flow::link::job_net(&session, &api) else {
+                return rep.set(|g| g.appr = ApprPhase::Ended(Ended::Failed(Fail2::SessionEnded)));
+            };
+            let (r1, r2) = (rep.clone(), rep.clone());
+            let result = flow::link::claim_and_approve(
+                &net,
+                &bag,
+                &proof,
+                &pairing,
+                &code,
+                &cancel,
+                move |Asking { device, short_code }| {
+                    r1.set(|g| g.appr = ApprPhase::Compare { device, short_code })
+                },
+                move || {
+                    let v = verdict
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    if v == Some(Verdict::Approve) {
+                        r2.set(|g| {
+                            if let ApprPhase::Compare { device, .. } = &g.appr {
+                                g.appr = ApprPhase::Working {
+                                    device: device.clone(),
+                                };
+                            }
+                        });
+                    }
+                    v
+                },
+            );
+            rep.set(|g| {
+                g.appr = match result {
+                    Ok(device) => ApprPhase::Done { device },
+                    Err(e) => ApprPhase::Ended(e),
+                }
+            });
+        });
+        if started.is_err() {
+            self.link.problem = Some("Beebeeb couldn't start that. Try again.");
+            self.link_set(ApprPhase::List(None));
+        }
+    }
+
+    /// The compare screen's answer: the job on the worker takes it.
+    pub fn link_decide(&mut self, v: Verdict) {
+        *self
+            .link
+            .verdict
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(v);
+    }
+
     /// Deny a request (PM-A16): the server drops it and the new device sees "denied".
     pub fn link_deny(&mut self) {
         let ApprPhase::Review { link_id, .. } = self.link.snapshot().1 else {
@@ -384,6 +495,12 @@ impl State {
                 g.appr = ApprPhase::Review {
                     link_id: "a".into(),
                     device: dev,
+                }
+            }
+            "link-compare" => {
+                g.appr = ApprPhase::Compare {
+                    device: dev,
+                    short_code: "482 913".into(),
                 }
             }
             "link-working" => g.appr = ApprPhase::Working { device: dev },
