@@ -145,12 +145,36 @@ fn reopen_through_copy(
     let mut sess = lock(s);
     match sess.sign_in(&bag.email, pw) {
         Ok(SignInOutcome::SignedIn) => {}
-        Ok(_) => {
-            // Accepted but a second step is due: not something this screen can finish.
-            sess.sign_out();
-            return Err(Fail::WrongPassword);
-        }
+        // Accepted but a second step is due: the lock screen asks for the code (`unlock_with_code`). The half
+        // sign-in stays in the session until then.
+        Ok(_) => return Err(Fail::NeedsCode),
         Err(_) => return Err(Fail::WrongPassword),
+    }
+    let r = reopen_signed_in(&mut sess, dir, bag, pw, turn_on_hello);
+    if r.is_err() {
+        sess.sign_out();
+    }
+    r
+}
+
+/// The code step of a changed-elsewhere unlock: the second factor completes the sign-in `reopen_through_copy`
+/// started, then the copy opens as usual. A wrong code keeps the half sign-in so the code can be retried; any
+/// other failure ends it.
+pub fn unlock_with_code(
+    s: &Shared,
+    dir: &Path,
+    bag: &Keybag,
+    pw: &str,
+    code: &str,
+    turn_on_hello: bool,
+) -> Result<Opened, Fail> {
+    let mut sess = lock(s);
+    if let Err(e) = sess.second_factor(code.trim()) {
+        return Err(match sign_in_fail(&e) {
+            Fail::NoNetwork => Fail::NoNetwork,
+            Fail::RateLimited => Fail::RateLimited,
+            _ => Fail::WrongCode,
+        });
     }
     let r = reopen_signed_in(&mut sess, dir, bag, pw, turn_on_hello);
     if r.is_err() {

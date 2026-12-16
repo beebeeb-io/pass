@@ -11,6 +11,8 @@ import { listenPasskeys } from './passkeys-bg.ts'
 import { listenExternal } from './external.ts'
 import { listenLive } from './live-bg.ts'
 import { createHeartbeat } from './sw-wake.ts'
+import { createSessionCheck } from './session-check.ts'
+import type { PassCore } from '../../ui/src/pass/core.ts'
 import { CLIP_ALARM, createClipClear, createOffscreenOps } from './clip-clear.ts'
 import { createResume } from './resume.ts'
 import { gate } from './resume-gate.ts'
@@ -75,6 +77,9 @@ async function keepAlive() {
 // Chrome stops an idle worker after 30 s, which would drop the session (and the held lists) and lock the vault: while unlocked, a
 // cheap extension API call every 20 s keeps it. A worker that has stopped anyway comes back locked, below.
 createHeartbeat({ state: () => pass.state(), ping: () => chrome.runtime.getPlatformInfo() }).start()
+// A password change on another device ends this session on the server: a read every 30 s while unlocked notices the 401 and shows
+// the right state within a minute (see session-check.ts).
+createSessionCheck({ core: () => (livePass as unknown as { core: PassCore }).core }).start()
 // A service-worker (re)start has dropped the in-memory session: locked, never signed out. The sealed key, PIN and
 // passkey records and the snapshot stay in chrome.storage.local.
 void chrome.alarms.clear(KEEPALIVE_ALARM)
