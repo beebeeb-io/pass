@@ -126,6 +126,13 @@ pub fn auto_lock_words(i: usize) -> String {
     }
 }
 
+/// An online password unlock (no offline note) asks for the server's password copy in the background.
+fn ensure_copy_after(session: &Shared, r: &Result<Opened, Fail>, password: Zeroizing<String>) {
+    if r.as_ref().is_ok_and(|o| o.note.is_none()) {
+        flow::ensure_copy_later(session, password);
+    }
+}
+
 impl State {
     /// An unlock (or the Hello step) failed: say why, and count it.
     pub fn unlock_failed(&mut self, f: &Fail) {
@@ -191,12 +198,10 @@ impl State {
         self.problem = None;
         let (session, dir) = (self.session.clone(), self.dir.clone());
         self.spawn(move || {
-            Done::Opened(flow::unlock(
-                &session,
-                &dir,
-                &bag,
-                How::PasswordTurnOnHello(pw),
-            ))
+            let again = pw.clone();
+            let r = flow::unlock(&session, &dir, &bag, How::PasswordTurnOnHello(pw));
+            ensure_copy_after(&session, &r, again);
+            Done::Opened(r)
         });
     }
 
@@ -222,7 +227,12 @@ impl State {
         self.password.clear();
         self.problem = None;
         let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.spawn(move || Done::Opened(flow::unlock(&session, &dir, &bag, How::Password(pw))));
+        self.spawn(move || {
+            let again = pw.clone();
+            let r = flow::unlock(&session, &dir, &bag, How::Password(pw));
+            ensure_copy_after(&session, &r, again);
+            Done::Opened(r)
+        });
     }
 
     /// Unlock with the platform unlock: the prompt runs on the worker, the key is bound to the credential.

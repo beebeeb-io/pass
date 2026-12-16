@@ -196,7 +196,31 @@ impl State {
             return self.upgrade_signed_in();
         }
         self.problem = None;
-        self.screen = if self.signin_password.is_some() || self.keybag.is_none() {
+        // First sign-in with the password at hand: the server's password copy may open the vault, so the 12 words
+        // are asked only without a usable one.
+        if let Some(password) = self.signin_password.clone() {
+            let (session, dir, api, email, hello) = (
+                self.session.clone(),
+                self.dir.clone(),
+                self.api.clone(),
+                self.email.text.clone(),
+                self.hello_ok,
+            );
+            self.spawn(move || {
+                match flow::open_with_copy(&session, &dir, &api, &email, &password, hello) {
+                    Ok(Some(opened)) => {
+                        Done::Apply(Box::new(move |s: &mut State| s.opened(opened)))
+                    }
+                    Ok(None) => Done::Apply(Box::new(|s: &mut State| s.screen = Screen::Recovery)),
+                    Err(f) => Done::Apply(Box::new(move |s: &mut State| {
+                        s.screen = Screen::Recovery;
+                        s.problem = Some(f.words());
+                    })),
+                }
+            });
+            return;
+        }
+        self.screen = if self.keybag.is_none() {
             Screen::Recovery
         } else {
             Screen::Locked

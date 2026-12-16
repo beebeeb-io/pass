@@ -718,6 +718,8 @@ mod tests {
         let mut s = local_vault();
         s.signin_password = Some(Zeroizing::new("pw".into()));
         s.pass_on();
+        // The password copy is tried first (a job); without a usable copy the words step shows.
+        settle(&mut s);
         assert_eq!(
             s.screen,
             Screen::Recovery,
