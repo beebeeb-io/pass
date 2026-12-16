@@ -7,8 +7,8 @@
 //! The share lives in the same pattern as the PIN's: the server keeps `sha256(verifier)`, `verifier = HKDF(r, ".../verifier/v1")`.
 //! Routes: `POST /v1/pass/resume {device_id, verifier}` -> `{server_share}`; public `POST /v1/pass/resume/unlock` (200 share | 410
 //! gone); `DELETE /v1/pass/resume/{device_id}`.
-use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use beebeeb_core::kdf::MasterKey;
 use hkdf::Hkdf;
 use serde::Deserialize;
@@ -20,6 +20,7 @@ use crate::http::HttpDriver;
 
 const INFO_KEY: &[u8] = b"beebeeb/pass/resume/key/v1";
 const INFO_VERIFIER: &[u8] = b"beebeeb/pass/resume/verifier/v1";
+const INFO_LOCAL: &[u8] = b"beebeeb/pass/resume/local/v2";
 const VER_PLAIN: u8 = 1;
 const VER_SHARED: u8 = 2;
 
@@ -65,12 +66,20 @@ fn key(r: &[u8], share: Option<&[u8]>) -> Result<Zeroizing<[u8; 32]>, PassError>
     hkdf32(&ikm, INFO_KEY)
 }
 
+/// The local part of an on-disk record: derived from `r` one way, so the disk holds neither `r` (which opens the memory record)
+/// nor a key: with the server share it opens the blob, without it nothing. The share request's verifier derives from it too.
+pub fn local_part(r: &[u8]) -> Result<Zeroizing<[u8; 32]>, PassError> {
+    check_r(r)?;
+    hkdf32(r, INFO_LOCAL)
+}
+
 /// True when the blob needs the server share to open (version 2).
 pub fn blob_needs_share(blob: &[u8]) -> bool {
     blob.first() == Some(&VER_SHARED)
 }
 
-/// Seals the master key under `r` (and the share, when given).
+/// Seals the master key under the secret `r` (no share: the memory record), or, with a share, under the local part and the
+/// share: pass `local_part(r)` as `r` then, so the disk record's secret is never `r` itself.
 pub fn export_resume(
     master: &MasterKey,
     r: &[u8],
@@ -236,6 +245,30 @@ mod tests {
             "r alone is not enough"
         );
         assert!(open_resume(&blob, &r, Some(&[6u8; 32])).is_err());
+    }
+
+    #[test]
+    fn local_part_is_one_way_and_alone_opens_nothing() {
+        let r = [1u8; 32];
+        let local = local_part(&r).unwrap();
+        assert_ne!(&local[..], &r[..]);
+        let share = [5u8; 32];
+        let disk = export_resume(&master(), &local[..], Some(&share)).unwrap();
+        assert!(open_resume(&disk, &local[..], None).is_err());
+        assert!(
+            open_resume(&disk, &r, Some(&share)).is_err(),
+            "r is not the disk secret"
+        );
+        assert_eq!(
+            open_resume(&disk, &local[..], Some(&share))
+                .unwrap()
+                .to_bytes()[..],
+            [9u8; 32]
+        );
+        assert_ne!(
+            &*verifier_b64(&local[..]).unwrap(),
+            &*verifier_b64(&r).unwrap()
+        );
     }
 
     #[test]

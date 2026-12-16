@@ -1,7 +1,7 @@
 // Session resume (44): keeps the unlocked session across a dead or restarted worker, and (with a server share) across a browser
 // restart, for the time the user chose. The key rule is core's: this file only moves two opaque records and a deadline.
 //  - memory record  chrome.storage.session  { r, blob (no share), until }   gone with the browser
-//  - disk record    chrome.storage.local    { r, blob (needs the server's share), until }   a copied profile alone cannot open it:
+//  - disk record    chrome.storage.local    { r: local part (not r), blob (needs the server's share), until }   a copied profile alone cannot open it:
 //    the share is released by the server only while the device row stands (sign-out elsewhere, device removed: it is gone)
 // Wiped on every lock, sign-out, install/update and once until passes. Never logged.
 import { IMMEDIATE_LOCK_MIN } from '../../ui/src/pass/types.ts'
@@ -15,7 +15,7 @@ type Area = { get(k: string | string[]): Promise<Record<string, unknown>>; set(i
 export interface ResumePass {
   state(): Promise<string>
   autoLockMinutes(): Promise<number>
-  exportResume(): Promise<{ r: string; mem: string; disk?: string } | undefined>
+  exportResume(): Promise<{ r: string; mem: string; disk?: string; local?: string } | undefined>
   resumeFrom(rec: { r: string; blob: string }): Promise<'ok' | 'gone' | 'retry'>
 }
 export interface ResumeOps {
@@ -86,7 +86,8 @@ export function createResume(o: ResumeOps) {
         const ex = await o.pass.exportResume()
         if (!ex || my !== epoch || (await o.pass.state()) !== 'unlocked') return
         await o.mem.set({ [MEM_KEY]: { r: ex.r, blob: ex.mem, until } satisfies Rec })
-        if (ex.disk) await o.disk.set({ [DISK_KEY]: { r: ex.r, blob: ex.disk, until } satisfies Rec })
+        // The disk record holds the local part, never r (r stays in memory): its blob opens only with the server's share too.
+        if (ex.disk && ex.local) await o.disk.set({ [DISK_KEY]: { r: ex.local, blob: ex.disk, until } satisfies Rec })
         else await o.disk.remove(DISK_KEY)
       }
       lastWrite = now()

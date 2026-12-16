@@ -13,7 +13,7 @@ function rig(minutes = 30 * 24 * 60) {
   const pass = {
     state: async () => st.state,
     autoLockMinutes: async () => st.minutes,
-    exportResume: async () => ({ r: 'R' + ++st.n, mem: 'M' + st.n, disk: st.disk ? 'D' + st.n : undefined }),
+    exportResume: async () => ({ r: 'R' + ++st.n, mem: 'M' + st.n, disk: st.disk ? 'D' + st.n : undefined, local: st.disk ? 'L' + st.n : undefined }),
     resumeFrom: async (rec: unknown) => { st.resumed.push(rec); if (st.resumeOut === 'ok') st.state = 'unlocked'; return st.resumeOut },
   }
   const r = createResume({ pass, mem, disk, now: () => t, rearm: (m) => void st.rearmed.push(m) })
@@ -23,7 +23,8 @@ function rig(minutes = 30 * 24 * 60) {
 test('first touch after an unlock writes both records with until = now + the chosen time', async () => {
   const x = rig(); await x.r.touch()
   expect(x.mem.d[MEM_KEY]).toEqual({ r: 'R1', blob: 'M1', until: x.now() + 30 * 24 * 3600_000 })
-  expect(x.disk.d[DISK_KEY]).toEqual({ r: 'R1', blob: 'D1', until: x.now() + 30 * 24 * 3600_000 })
+  expect(x.disk.d[DISK_KEY]).toEqual({ r: 'L1', blob: 'D1', until: x.now() + 30 * 24 * 3600_000 })
+  expect(JSON.stringify(x.disk.d)).not.toContain('R1') // r itself never reaches the disk
 })
 
 test('touches refresh until, throttled to about 10 s, without a new export', async () => {
@@ -65,7 +66,7 @@ test('start: after a browser restart only the disk record is left and it resumes
   const x = rig(); await x.r.touch()
   delete x.mem.d[MEM_KEY]; x.st.state = 'locked'
   expect(await x.r.start()).toBe('resumed')
-  expect(x.st.resumed).toEqual([{ r: 'R1', blob: 'D1' }])
+  expect(x.st.resumed).toEqual([{ r: 'L1', blob: 'D1' }])
 })
 
 test('start: after until, the records are wiped and nothing resumes', async () => {
