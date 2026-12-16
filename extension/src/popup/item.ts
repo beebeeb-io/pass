@@ -6,7 +6,7 @@ import { copyField, countdownRing, favTile } from '../../../ui/src/app/ui.ts'
 import { copyText } from '../../../ui/src/app/clipboard.ts'
 import type { Field, Item, ItemRow } from '../../../ui/src/pass.ts'
 import type { PopupView } from '../popup-state.ts'
-import { pass, app, h, icon, iconBtn, show, toast, track, st, lockBtn, armClear } from './common.ts'
+import { pass, app, h, icon, iconBtn, show, toast, track, st, armClear } from './common.ts'
 import { editScreen } from './edit.ts'
 import { popover, popItem } from './menu.ts'
 import { siteOf } from './format.ts'
@@ -28,6 +28,19 @@ export function safeHref(raw: string): string | undefined {
 const fmtExpiry = (v: string) => { const m = /^(\d{4})-(\d{2})/.exec(v.trim()); return m ? `${m[2]} / ${m[1]!.slice(2)}` : v }
 const fmtDay = (v: string) => { const t = Date.parse(v); return Number.isFinite(t) && /^\d{4}-\d{2}-\d{2}/.test(v) ? new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }) : v }
 const CARD_LABEL: Record<string, string> = { cardholder: 'Cardholder', number: 'Number', expiry: 'Expires', cvc: 'CVC', cvv: 'CVC', pin: 'PIN' }
+
+/** Card number (frame 21): masked, but the last group stays readable. Re-applies after the eye toggles the shared paint. */
+function keepLastGroup(el: HTMLElement, value: string) {
+  const vl = el.querySelector('.vl') as HTMLElement | null
+  const digits = value.replace(/\D/g, '')
+  if (!vl || digits.length < 8) return
+  const last = digits.slice(-(digits.length % 4 || 4))
+  const groups = Math.ceil(digits.length / 4) - 1
+  const masked = [...Array(groups).fill('\u2022\u2022\u2022\u2022'), last].join(' ')
+  const apply = () => { if (vl.classList.contains('dots') && vl.textContent !== masked) vl.textContent = masked }
+  new MutationObserver(apply).observe(vl, { attributes: true, childList: true, characterData: true, subtree: true })
+  apply()
+}
 
 export function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
   st.onEsc = back
@@ -70,7 +83,9 @@ export function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
         : /password/.test(name) && f.kind === 'hidden' ? 'key' : /address/.test(name) ? 'pin' : (Object.hasOwn(KIND_ICON, f.kind) ? KIND_ICON[f.kind]! : 'user')
       const shown = f.kind === 'month' && isCard ? fmtExpiry(f.value) : f.kind === 'date' ? fmtDay(f.value) : f.value
       const href = f.kind === 'url' ? safeHref(f.value) : undefined
-      return cf({ icon: ic, label: isCard ? (CARD_LABEL[name] ?? f.name) : f.name, value: shown, copy: f.value, secret, mono: MONO_KINDS.has(f.kind) && !secret, multi, actions: href ? [open(href)] : [] })
+      const el = cf({ icon: ic, label: isCard ? (CARD_LABEL[name] ?? f.name) : f.name, value: shown, copy: f.value, secret, mono: MONO_KINDS.has(f.kind) && !secret, multi, actions: href ? [open(href)] : [] })
+      if (isCard && name === 'number' && secret) keepLastGroup(el, f.value)
+      return el
     }
     const code = (secret: string) => {
       const ring = h('span', { class: 'ringwrap', role: 'timer' })
@@ -114,7 +129,7 @@ export function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
     } }, icon('menu'))
     show(
       h('div', { class: 'bar' }, h('button', { class: 'ib back', type: 'button', title: 'Back', 'aria-label': 'Back', onclick: back }, icon('back'), h('span', { style: 'position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)' }, 'Back')),
-        h('span', { class: 'bar-r' }, h('button', { class: 'edit', type: 'button', onclick: () => editScreen(vaultId, r, r.item.type, () => itemScreen(vaultId, r, back)) }, icon('edit', 14), 'Edit'), more, lockBtn())),
+        h('span', { class: 'bar-r' }, h('button', { class: 'edit', type: 'button', onclick: () => editScreen(vaultId, r, r.item.type, () => itemScreen(vaultId, r, back)) }, icon('edit', 14), 'Edit'), more)),
       h('div', { class: 'head detail' }, favTile(it, 56, d0 ? siteIcon(d0) : undefined),
         h('div', {}, h('h1', {}, it.title), h('span', { class: 'sub' }, subtitle(it) || (TYPE_LABEL[it.type] ?? it.type)))),
       ...rows,

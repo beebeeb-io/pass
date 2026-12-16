@@ -106,7 +106,7 @@ export function generatorScreen(back: () => void, onUse?: (value: string) => voi
   show(h('div', { class: 'bar' }, h('button', { class: 'link back', onclick: back }, icon('back', 14), 'Back'), h('div', { class: 'bar-title' }, 'Generator'), lockBtn()),
     h('div', { class: 'gen-body' }, tabs,
       h('div', { class: 'gen-result' }, h('div', { class: 'gen-valrow' }, out, h('div', { class: 'gen-ibs' }, regen, copy)), meter, note, err),
-      h('div', { class: 'gen-optcard' }, opts), useBtn))
+      h('div', { class: 'gen-optcard' }, opts), h('div', { class: 'gen-bottom' }, useBtn)))
   drawOpts()
   void make()
 }

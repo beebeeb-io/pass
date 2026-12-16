@@ -28,7 +28,7 @@ export function editScreen(vaultId: string, row: ItemRow | undefined, type: Item
   const draft: Item = row ? structuredClone(row.item) : blankItem(type)
   const shown = new Set<string>()
   const added = new Set<string>() // fields made in this session: their name is editable and the X removes them
-  let confirmDelete = false, adding = false, reused = 0, siteErr = ''
+  let confirmDelete = false, adding = false, reused = 0, siteErr = '', vaultName = 'Personal'
   const err = h('div', { class: 'error', hidden: '' })
   const fail = (msg: string, conflict = false) => {
     err.replaceChildren(msg, ...(conflict ? [h('button', { class: 'link', type: 'button', onclick: () => void render() }, 'Reload')] : []))
@@ -104,7 +104,7 @@ export function editScreen(vaultId: string, row: ItemRow | undefined, type: Item
       else rows.push(x.el)
     }
     const titleIn = text(draft.title, (v) => { draft.title = v }, { autofocus: '', 'aria-label': 'Title', placeholder: 'Title' })
-    titleIn.style.fontSize = '18px'; titleIn.style.fontWeight = '600'
+    titleIn.classList.add('pe-title')
     const title = ef({ icon: 'note', label: 'Title', input: titleIn, actions: [favTile({ title: draft.title || '?', type: draft.type }, 40)], noIcon: true })
     const urls = draft.urls.filter(Boolean)
     const addIn = text('', () => { siteErr = ''; sErr.hidden = true }, { placeholder: 'https://', 'aria-label': 'Website', class: 'ed-site-in' })
@@ -128,13 +128,14 @@ export function editScreen(vaultId: string, row: ItemRow | undefined, type: Item
     sites.querySelector('label')?.removeAttribute('for')
     const notesIn = area(draft.notes, (v) => { draft.notes = v }, draft.type === 'note' ? 10 : 3, draft.type === 'note' ? 'Note' : 'Notes')
     const notes = ef({ icon: 'note', label: draft.type === 'note' ? 'Note' : 'Notes', input: notesIn, secret: draft.type === 'note', noIcon: draft.type === 'note' })
+    const vaultRow = draft.type === 'note' ? h('div', { class: 'ef ed-vault' }, icon('lock', 18), h('div', { class: 'col' }, h('div', { class: 'lb' }, 'Vault'), h('span', { class: 'ed-vault-n' }, vaultName)), icon('chev', 14)) : undefined
     const save = h('button', { class: 'primary', type: 'submit', form: 'ed-form' }, row ? 'Save changes' : 'Save')
     const form = h('form', { class: 'ed', id: 'ed-form' },
       ...(reused > 0 ? [callout({ tone: 'bad', icon: 'shield', body: h('span', {}, `This password is also used on ${reused} other site${reused === 1 ? '' : 's'}. `, h('button', { class: 'link', type: 'button', onclick: () => void generate() }, 'Generate a new one')) })] : []),
       title, ...rows,
       h('button', { class: 'chip', type: 'button', onclick: () => { const f: Field = { id: newFieldId(), name: '', kind: 'text', value: '' }; added.add(f.id); draft.fields.push(f); draw() } }, '+ Add field'),
       ...(draft.type === 'login' ? [ef({ icon: 'lock', label: '2FA secret key', input: text(draft.totp ?? '', (v) => { draft.totp = v }, { placeholder: 'Base32 secret or otpauth:// link', type: shown.has('totp') ? 'text' : 'password', 'aria-label': '2FA secret key' }), secret: true })] : []),
-      ...(draft.type !== 'note' ? [sites] : []), notes, err,
+      ...(draft.type !== 'note' ? [sites] : []), notes, ...(vaultRow ? [vaultRow] : []), err,
       ...(row ? [confirmDelete
         ? h('div', { class: 'ed-del' }, h('span', {}, 'Delete this item for good?'),
             h('button', { class: 'danger', type: 'button', onclick: del }, 'Delete'), h('button', { class: 'link', type: 'button', onclick: () => { confirmDelete = false; draw() } }, 'Keep'))
@@ -163,6 +164,7 @@ export function editScreen(vaultId: string, row: ItemRow | undefined, type: Item
   // Health (frame 24): a password reused on other items shows its banner here, where it can be fixed.
   const pw0 = row?.item.fields.find((f) => f.kind === 'hidden' && /pass/i.test(f.name) && !/key/i.test(f.name))
   if (row && pw0?.value) void Promise.resolve(pass.healthReport?.([vaultId])).then((rep) => { const g = rep?.reused.find((x) => x.includes(row.id)); if (g && g.length > 1) { reused = g.length - 1; draw() } }).catch(() => undefined)
+  if (type === 'note') void Promise.resolve(pass.vaults()).then((vs) => { const n = vs.find((x) => x.id === vaultId)?.name; if (n) { vaultName = n; draw() } }).catch(() => undefined)
   const del = async () => {
     try { await pass.deleteItem(vaultId, row!.id, row!.revision); await render() }
     catch (e) { if (await notEnabledInstead()) return; const m = (e as Error).message; confirmDelete = false; draw(); fail(m, m === CONFLICT_MSG) }
