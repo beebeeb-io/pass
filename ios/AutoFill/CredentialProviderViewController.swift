@@ -651,14 +651,20 @@ final class AutoFillModel: ObservableObject {
         else { rankedCache = LoginRank.sections(inputs, page: page, usage: usages) }
         byIdCache = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         guard mode == .codes else { codeLoginsCache = []; return }
+        let pinned = LastFill.current(host: page.host).flatMap { l in all.first { $0.id == l.itemId && $0.vaultId == l.vaultId && $0.hasCode } }
         let withCode = all.filter { $0.hasCode }
         let ids = Dictionary(withCode.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let codeInputs = withCode.map { RankInput(id: $0.id, vaultId: $0.vaultId, title: $0.title, urls: $0.urls) }
         codeLoginsCache = LoginRank.ordered(codeInputs, page: page, usage: usages).filter { $0.tier != .usedHere }.compactMap { ids[$0.id] }
             .filter { r in r.urls.contains { Site.offersCode(saved: $0, onHost: page.host) } }
+        // The login just filled here (under 3 minutes ago) goes first, even though "used here" logins are left out above.
+        if let pinned { codeLoginsCache = [pinned] + codeLoginsCache.filter { $0.id != pinned.id || $0.vaultId != pinned.vaultId } }
     }
     var searchResults: [AFItem] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        if q.isEmpty, mode == .text, let l = LastFill.current(host: ""), let i = all.firstIndex(where: { $0.id == l.itemId && $0.vaultId == l.vaultId }) {
+            var a = all; a.insert(a.remove(at: i), at: 0); return a   // a plain text field: the login just filled is first
+        }
         return q.isEmpty ? all : all.filter { $0.title.lowercased().contains(q) || $0.user.lowercased().contains(q) }
     }
 
@@ -847,6 +853,7 @@ final class AutoFillModel: ObservableObject {
         guard let s, !host.isEmpty || app != nil else { s?.lock(); deliver(); return }
         var u = usages.first { $0.vaultId == r.vaultId } ?? LoginUsage(vaultId: r.vaultId)
         if let app, host.isEmpty { u.record(itemId: r.id, app: app) } else { u.record(itemId: r.id, page: page) }
+        if mode == .passwords { LastFill.record(itemId: r.id, vaultId: r.vaultId, host: host) }
         let (usage, vault) = (u, r.vaultId)
         let gate = FillGate()
         let fire: @Sendable () -> Void = {

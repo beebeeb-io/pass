@@ -148,3 +148,34 @@ func localMasterKeyMatches(_ words: String, storage: LocalStorage = GroupStorage
     do { try localCheckMasterKey(storage: storage, words: words); return true }
     catch PassFfiError.Failed(let m) where m.contains("wrong_words") || m.contains("wrong_phrase") { return false }
 }
+
+/// pass-ios-launch 102: which login the last password fill used, so a one-time-code request for the same site within
+/// 3 minutes offers that login first. {item id, vault id, host, time} only: no secret, no code. In the app group's
+/// UserDefaults under one key; cleared when it expires, on lock and on sign-out.
+struct LastFill: Codable, Equatable {
+    static let key = "lastfill.v1"
+    static let ttl: TimeInterval = 180
+    let itemId: String, vaultId: String, host: String, at: TimeInterval
+
+    private static func defaults() -> UserDefaults? { UserDefaults(suiteName: GroupStorage.groupId) }
+
+    static func record(itemId: String, vaultId: String, host: String, now: Date = .now, in d: UserDefaults? = defaults()) {
+        guard !host.isEmpty, let d,
+              let data = try? JSONEncoder().encode(LastFill(itemId: itemId, vaultId: vaultId, host: host.lowercased(),
+                                                            at: now.timeIntervalSince1970)) else { return }
+        d.set(data, forKey: key)
+    }
+
+    /// The record while it is under 3 minutes old and the asking page is the same site (an empty `host`, a plain text
+    /// field, matches any). An expired record is removed.
+    static func current(host: String, now: Date = .now, in d: UserDefaults? = defaults()) -> LastFill? {
+        guard let d, let data = d.data(forKey: key), let r = try? JSONDecoder().decode(LastFill.self, from: data) else { return nil }
+        let age = now.timeIntervalSince1970 - r.at
+        guard age >= 0, age < ttl else { d.removeObject(forKey: key); return nil }
+        let h = host.lowercased()
+        guard h.isEmpty || h == r.host || h.hasSuffix("." + r.host) || r.host.hasSuffix("." + h) else { return nil }
+        return r
+    }
+
+    static func clear(in d: UserDefaults? = defaults()) { d?.removeObject(forKey: key) }
+}

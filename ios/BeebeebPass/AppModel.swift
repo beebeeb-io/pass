@@ -410,6 +410,7 @@ final class AppModel: ObservableObject {
         pendingLock = Task.detached(priority: .userInitiated) { await before?.value; locking.lock() }
         items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []
         VaultIndex.shared.clear(); HealthStore.shared.clear(); RecentUse.shared.clear()   // no decrypted item outlives a lock
+        LastFill.clear()
         shownRevision = nil
         live.stop()
         faceIdFailed = false
@@ -585,6 +586,7 @@ final class AppModel: ObservableObject {
         await PasskeyIdentities.clear()   // po-i16
         ItemCache.clear()
         LoginUsage.removeAll()
+        LastFill.clear()
         session.signOut()
         store.wipe()
         items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []; password = ""; email = ""
