@@ -11,6 +11,7 @@ import { createRequire } from 'node:module'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { assertLocalBuild } from '../guard.mjs'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -166,6 +167,7 @@ async function readyOf(d, url, attr) {
   } finally { await d.close(); await d.switchTo().window(t[0]) }
 }
 
+assertLocalBuild(resolve(here, browser === 'firefox' ? '../../dist-firefox' : '../../dist')) // aborts before any browser starts
 const { d, ext } = await launch()
 globalThis.__probe = async () => { // when a card never fills: does the worker answer at all?
   const keep = await d.getWindowHandle()

@@ -1,6 +1,7 @@
 // Serves web/dist with the headers from nginx.conf, opens it in headless Chromium, clicks through the sign-in
 // screen and reports every CSP / Trusted Types violation and console error. Exit 1 on any.
 // Usage: bun run csp-check   (build first; BB_API_URL puts its origin into connect-src, like the dev server)
+import '../fidelity/guard.ts'
 import { chromium } from '@playwright/test'
 import { existsSync } from 'node:fs'
 import { join, normalize } from 'node:path'

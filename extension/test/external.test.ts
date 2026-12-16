@@ -23,11 +23,11 @@ test('built manifest: prod externally_connectable is only pass.beebeeb.io, with 
   // build.ts uses cwd-relative paths, so build in the extension dir into dist and read it
   const cwd = join(import.meta.dir, '..')
   const run = (env: Record<string, string>) => {
-    const r = Bun.spawnSync(['bun', 'run', 'build.ts'], { cwd, env: { ...process.env, BB_API_URL: '', ...env } })
+    const r = Bun.spawnSync(['bun', 'run', 'build.ts'], { cwd, env: { ...process.env, BB_API_URL: '', BB_RELEASE: '', ...env } })
     expect(r.exitCode).toBe(0)
     return JSON.parse(readFileSync(join(cwd, 'dist/manifest.json'), 'utf8'))
   }
-  const prod = run({})
+  const prod = run({ BB_RELEASE: '1' })
   expect(prod.externally_connectable).toEqual({ matches: PROD })
   for (const s of ['16', '32', '48', '128']) {
     expect(prod.icons[s]).toBe(`icons/icon-${s}.png`)
@@ -41,17 +41,17 @@ test('built manifest: prod externally_connectable is only pass.beebeeb.io, with 
 test('built manifest: prod has no localhost in content_scripts or web_accessible_resources; dev and e2e builds keep them', () => {
   const cwd = join(import.meta.dir, '..')
   const run = (env: Record<string, string>) => {
-    const r = Bun.spawnSync(['bun', 'run', 'build.ts'], { cwd, env: { ...process.env, BB_API_URL: '', BB_E2E: '', ...env } })
+    const r = Bun.spawnSync(['bun', 'run', 'build.ts'], { cwd, env: { ...process.env, BB_API_URL: '', BB_E2E: '', BB_RELEASE: '', ...env } })
     expect(r.exitCode).toBe(0)
     return JSON.parse(readFileSync(join(cwd, 'dist/manifest.json'), 'utf8'))
   }
   const matches = (m: any): string[] => [...m.content_scripts, ...m.web_accessible_resources].flatMap((x: any) => x.matches)
   const local = (m: string) => m.includes('localhost') || m.includes('127.0.0.1')
-  const prod = run({})
+  const prod = run({ BB_RELEASE: '1' })
   expect(matches(prod).length).toBeGreaterThan(0)
   expect(matches(prod).some(local)).toBe(false)
   expect(JSON.stringify(prod)).not.toContain('127.0.0.1')
-  for (const env of [{ BB_API_URL: 'http://localhost:3001/api' }, { BB_E2E: '1' }] as Record<string, string>[]) {
+  for (const env of [{ BB_API_URL: 'http://localhost:3001/api' }, { BB_API_URL: 'http://localhost:3001/api', BB_E2E: '1' }] as Record<string, string>[]) {
     const m = run(env)
     for (const x of [...m.content_scripts, ...m.web_accessible_resources]) {
       expect(x.matches).toContain('http://localhost/*')

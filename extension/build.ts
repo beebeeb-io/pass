@@ -1,4 +1,8 @@
 import { cp, mkdir, rm } from 'node:fs/promises'
+import { checkApiUrl } from './scripts/guard.mjs'
+
+// Dev and test builds need BB_API_URL=<local>; only BB_RELEASE=1 (scripts/package-store.sh) builds the production API.
+const { release } = (() => { try { return checkApiUrl() } catch (e) { console.error(`build refused: ${(e as Error).message}`); process.exit(1) } })()
 
 // `--firefox` writes dist-firefox/ from the same sources with a Firefox manifest.
 const firefox = process.argv.includes('--firefox')
@@ -12,15 +16,15 @@ const res = await Bun.build({
   target: 'browser',
   format: 'esm',
   minify: false,
-  // Dev builds only: BB_API_URL=http://localhost:3001/api. Unset → production API.
+  // Dev builds: BB_API_URL=http://localhost:3001/api (required). Release (BB_RELEASE=1): empty define → the production default in ui.
   // BB_E2E=1 (Playwright only): the prompt shadow root is open so a test can click it. Production builds leave it closed.
-  define: { BB_API_URL: JSON.stringify(process.env.BB_API_URL ?? ''), BB_E2E: JSON.stringify(process.env.BB_E2E ? '1' : '') },
+  define: { BB_API_URL: JSON.stringify(release ? '' : process.env.BB_API_URL!), BB_E2E: JSON.stringify(process.env.BB_E2E ? '1' : '') },
 })
 // The MAIN-world hook runs in the page: an IIFE, so none of its top-level names become page globals.
 // external-bridge is a content script (a classic script, no export allowed), so it is an IIFE too.
 const main = await Bun.build({
   entrypoints: ['src/passkeys-main.ts', 'src/external-bridge.ts'], outdir: out, target: 'browser', format: 'iife', minify: false,
-  define: { BB_API_URL: JSON.stringify(process.env.BB_API_URL ?? ''), BB_E2E: JSON.stringify(process.env.BB_E2E ? '1' : '') },
+  define: { BB_API_URL: JSON.stringify(release ? '' : process.env.BB_API_URL!), BB_E2E: JSON.stringify(process.env.BB_E2E ? '1' : '') },
 })
 if (!res.success || !main.success) {
   for (const l of [...res.logs, ...main.logs]) console.error(l)
@@ -28,15 +32,15 @@ if (!res.success || !main.success) {
 }
 // A dev API origin gets its host permission in the built manifest only; the committed manifest stays production-only.
 const manifest = JSON.parse(await Bun.file('manifest.json').text())
-if (process.env.BB_API_URL) {
+if (!release) {
   // Dev only: the page policy may also reach the dev API.
-  manifest.content_security_policy.extension_pages = manifest.content_security_policy.extension_pages.replace("connect-src 'self'", `connect-src 'self' ${new URL(process.env.BB_API_URL).origin} ${new URL(process.env.BB_API_URL).origin.replace(/^http/, 'ws')}`)
-  manifest.host_permissions.push(`${new URL(process.env.BB_API_URL).origin}/*`)
+  manifest.content_security_policy.extension_pages = manifest.content_security_policy.extension_pages.replace("connect-src 'self'", `connect-src 'self' ${new URL(process.env.BB_API_URL!).origin} ${new URL(process.env.BB_API_URL!).origin.replace(/^http/, 'ws')}`)
+  manifest.host_permissions.push(`${new URL(process.env.BB_API_URL!).origin}/*`)
   // Dev only: the local web app may say hello too.
   manifest.externally_connectable.matches.push('http://localhost/*', 'http://127.0.0.1/*')
 }
-// Production drops the local-origin matches; only a dev (BB_API_URL) or e2e (BB_E2E) build keeps them.
-if (!process.env.BB_API_URL && !process.env.BB_E2E) {
+// Production drops the local-origin matches; only a dev build keeps them.
+if (release) {
   const local = (m: string) => /^https?:\/\/(localhost|127\.0\.0\.1)([:/]|$)/.test(m)
   for (const c of manifest.content_scripts) c.matches = c.matches.filter((m: string) => !local(m))
   for (const w of manifest.web_accessible_resources) w.matches = w.matches.filter((m: string) => !local(m))

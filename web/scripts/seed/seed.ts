@@ -5,6 +5,7 @@
 //                        a pending emergency invite, a contact (E) who has asked for access, one used-up Send link
 //   B  pf-b@example.com  owns "Studio" (shared whole with A) and "Solo" (one item shared with A)
 //   C  pf-c@example.com  plain account; the local API grants Pass to everyone (BB_PASS_FOR_ALL), see the README for not-enabled
+import '../../fidelity/guard.ts'
 import { chromium, expect, type Browser, type Page } from '@playwright/test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'

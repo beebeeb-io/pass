@@ -2,6 +2,7 @@
 // Chromium and writes a class outline (tag.class WxH, a few levels) of each frame (#f01 ... #f66) to <out>/frames-px.json, so a
 // capture's metrics (manifest.json) can be read next to the frame's own sizes.
 //   bun run fidelity/ext/frame-px.ts --html <journey-a.html> [--out <dir>] [--only <regex on frame id>] [--depth <n>]
+import '../guard.ts'
 import { chromium } from '@playwright/test'
 import { writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'

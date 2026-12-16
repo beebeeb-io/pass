@@ -1,6 +1,7 @@
 // Captures every state of screens.ts, light and dark, at 1440x900 and 390x844, into out/current/<id>-<theme>-<w>.png and
 // out/current/manifest.json. Headless Chromium against the 00a local stack (localhost only). No Rust.
 //   bun run fidelity/capture.ts [--only <regex on id>] [--list] [--out <dir>] [--headed] [--base http://localhost:<port>]
+import './guard.ts'
 import './env.ts'
 import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
