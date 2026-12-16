@@ -65,7 +65,9 @@ function viewAccount(ctx: Ctx, body: HTMLElement) {
     ...grp(t('account.pass'),
       h('button', { class: 'row', type: 'button', onclick: lockSet('autolock') }, icon('clock', 18), txt(t('account.autolock')), icon('chevron-right', 16)),
       h('button', { class: 'row', type: 'button', onclick: lockSet('autolock') }, icon('eye', 18), txt(t('account.ask')), icon('chevron-right', 16))),
-    ...grp(t('account.plan'), out(ctx, t('account.plan'), undefined, t('account.planHint'), '/settings/billing')))
+    ...grp(t('account.plan'), out(ctx, t('account.plan'), undefined, t('account.planHint'), '/settings/billing')),
+    // Devices, account activity, sign out and delete live on the Security tab; nothing else led there (61: the panes were unreachable).
+    ...grp(t('account.security.title'), h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'account', tab: 'security' }) }, icon('key', 18), txt(t('account.security.devicesRow')), icon('chevron-right', 16))))
 }
 
 function viewSecurity(ctx: Ctx, body: HTMLElement) {

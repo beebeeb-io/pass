@@ -51,6 +51,7 @@ export const FRAME_MAP: Record<string, Entry> = {
   'signup-done': m('PM-A44'),
   'signup-vault-none': u('PM-03c', 'create-first-vault step not drawn'),
   'signup-vault-empty': m('PM-03c'),
+  'account-change-password': m('38-settings-change-password'), // design/pass-ext-2026-12/frames
   'notenabled': u('PM-A46', 'closed-beta "Pass is off for this account" dead end not drawn'),
   // item list / vault shell
   'list-empty-favourites': u('PM-03c', 'empty favourites not drawn'),

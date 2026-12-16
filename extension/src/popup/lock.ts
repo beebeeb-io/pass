@@ -140,7 +140,7 @@ function pinView(info: LockInfo, withTouch: boolean, go: (v: View, n?: string) =
     : h('span', {})
   const keys = h('div', { class: 'lk-keys' }, ...'123456789'.split('').map((d) => key(d, () => press(d))), fp, key('0', () => press('0')), del)
   const root = h('div', { class: 'lk lk-pin', tabindex: '-1' }, lockBar(),
-    h('h1', { style: 'margin-top: 62px' }, 'Enter your PIN'), sub, dots, keys,
+    h('h1', { style: 'margin-top: 32px' }, 'Enter your PIN'), sub, dots, keys,
     ...(info.passkey ? [h('div', { style: 'margin: 14px 12px 0' }, openPass())] : []),
     h('div', { class: 'lk-foot' }, link('Use your password', () => go('password'))))
   root.addEventListener('keydown', (ev) => {
@@ -159,7 +159,7 @@ function passwordView(info: LockInfo, email: string, withTouch: boolean, go: (v:
   ]
   const stay = h('div', {})
   show(h('div', { class: 'lk' }, lockBar(),
-    h('h1', { style: 'margin-top: 86px' }, 'Enter your password'), h('p', { class: 'lk-sub', style: 'margin-bottom: 36px' }, sub),
+    h('h1', { style: 'margin-top: 44px' }, 'Enter your password'), h('p', { class: 'lk-sub', style: 'margin-bottom: 22px' }, sub),
     ...(note ? [h('div', { style: 'margin-bottom: 10px' }, banner('shield', note))] : []),
     authForm('unlock', email), stay,
     ...(alts.length ? [h('div', { class: 'lk-pw-alts' }, ...alts)] : []),

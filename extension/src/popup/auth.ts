@@ -141,7 +141,7 @@ export function authForm(kind: 'sign-in' | 'unlock', email: string, opts: AuthOp
   const pw = el('input', { type: 'password', autocomplete: 'current-password', ...(kind === 'unlock' || email ? { autofocus: '' } : {}) })
   const pwBox = lkField('Account password', pw, 'lock', true)
   const label = kind === 'sign-in' || ended ? 'Sign in' : 'Unlock'
-  const go = el('button', { class: 'lk-go', type: 'submit' }, label)
+  const go = el('button', { class: 'lk-go', type: 'submit', ...(kind === 'unlock' ? { style: 'margin-top: 6px' } : {}) }, label) // frame 11: 16 px between field and button
   const form = el('form', { class: 'lk-form' }, slot,
     ...(kind === 'unlock' ? [em] : [lkField('Email', em, mailIcon())]), pwBox, go)
   const retry = el('button', { class: 'lk-go', type: 'submit' }, 'Try again')

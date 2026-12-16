@@ -72,7 +72,7 @@ const states: St[] = []
 const add = (s: Omit<St, 'surface'> & { surface?: Surface }) => states.push({ surface: 'popup', ...s })
 
 // ---- signed out (first: the session signs in after these) ----
-add({ id: 'popup-signin', group: 'popup', screen: 'sign in', state: 'empty form', need: 'signed-out', reach: async (c) => { const p = await c.popup(); await p.getByRole('heading', { name: 'Sign in to Beebeeb' }).waitFor(); return p } })
+add({ id: 'popup-signin', group: 'popup', screen: 'sign in', state: 'empty form', need: 'signed-out', reach: async (c) => { const p = await c.popup(); await p.getByRole('heading', { name: 'Sign in, or start a new vault.' }).waitFor(); return p } })
 add({ id: 'popup-signin-filled', group: 'popup', screen: 'sign in', state: 'email and password typed', need: 'signed-out', reach: async (c) => {
   const p = await c.popup(); await p.getByLabel('Email').fill('ada@example.com'); await p.getByLabel('Account password').fill('correct horse battery'); return p } })
 add({ id: 'popup-signin-wrong', group: 'popup', screen: 'sign in', state: 'server says no', need: 'signed-out', stubbed: 'signIn answers wrong_credentials (no account is hit)', reach: async (c) => {
@@ -303,7 +303,7 @@ add({ id: 'popup-signin-offline', group: 'popup L2', screen: 'sign in', state: '
   const p = await c.popup({ reply: { signIn: { ok: false, error: 'Failed to fetch' } } })
   await p.getByLabel('Email').fill('ada@example.com'); await p.getByLabel('Account password').fill('correct horse battery'); await p.getByRole('button', { name: 'Sign in' }).click(); await p.locator('.lk-offline').waitFor(); return p } })
 add({ id: 'popup-signin-L2', group: 'popup L2', screen: 'sign in', state: 'signed out, empty form', need: 'signed-out', measure: both(lockM, styleM('.lk-go', 'height')), reach: async (c) => {
-  const p = await c.popup(); await p.getByRole('heading', { name: 'Sign in to Beebeeb' }).waitFor(); await settle(p, 400); return p } })
+  const p = await c.popup(); await p.getByRole('heading', { name: 'Sign in, or start a new vault.' }).waitFor(); await settle(p, 400); return p } })
 add({ id: 'popup-offer', group: 'popup L2', screen: 'unlock faster offer', state: 'after a password unlock, Touch ID available but off', need: 'locked', stubbed: 'desktopStatus answers app found, not paired; navigator.platform reads MacIntel', measure: outline('.lk-offer', 2), reach: async (c) => {
   await c.op('setSetting', 'offer_snooze', 0)
   const q = await c.popup({ reply: { desktopStatus: { ok: true, value: { host: true, paired: false, app: 'open' } } }, platform: 'MacIntel' })
@@ -312,9 +312,11 @@ add({ id: 'popup-offer', group: 'popup L2', screen: 'unlock faster offer', state
 
 // item view and popup editors (22)
 const openNorthwind = async (c: Ctx) => { const p = await c.popup(personal); await clickRow(p, 'Northwind Mail'); await p.locator('.cf').first().waitFor(); await settle(p, 500); return p }
-add({ id: 'popup-item-copied', group: 'popup L2', screen: 'item', state: 'password copied (field says Copied)', need: 'unlocked', measure: detM, reach: async (c) => {
+add({ id: 'popup-item-copied', group: 'popup L2', screen: 'item', state: 'password copied (field says Copied)', need: 'unlocked', stubbed: 'clipboard write answered by the page (headless Chromium denies it)', measure: detM, reach: async (c) => {
   await c.ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: `chrome-extension://${c.id}` }).catch(() => undefined)
-  const p = await openNorthwind(c); await p.locator('.cf[data-secret="1"] .cf-btn:not(.cf-eye)').first().click(); await p.getByText(/Copied/).first().waitFor({ timeout: 4000 }).catch(() => undefined); await settle(p, 300); return p } })
+  const p = await openNorthwind(c); await p.bringToFront(); await p.evaluate(() => { (navigator.clipboard as { writeText: (t: string) => Promise<void> }).writeText = async () => {} }) // headless Chromium denies the clipboard write (no focus), so no "Copied" ever showed; the page answers it itself
+  // the pill lives 2 s (COPIED_MS): shoot while it shows
+await p.locator('.cf[data-secret="1"] .cf-btn:not(.cf-eye)').first().click(); await p.locator('.cf.copied').first().waitFor({ timeout: 1500 }).catch(() => undefined); return p } })
 add({ id: 'popup-item-shown', group: 'popup L2', screen: 'item', state: 'password revealed (digits and symbols coloured)', need: 'unlocked', measure: both(detM, colourOf), reach: async (c) => {
   const p = await openNorthwind(c); await p.locator('.cf[data-secret="1"] .cf-eye').first().click(); await settle(p, 400); return p } })
 const newFromPlus = (word: RegExp, title: RegExp) => async (c: Ctx) => {

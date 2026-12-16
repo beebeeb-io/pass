@@ -143,7 +143,7 @@ export function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
     )
     ;[document.scrollingElement, app.querySelector?.('.screen')].forEach((e, i) => { if (e && scrolled[i]) (e as HTMLElement).scrollTop = scrolled[i]! })
   }
-  st.openDetail = { vaultId, id: r.id, back, refresh: (next) => { r = next; it = next.item; draw() } }
+  st.openDetail = { vaultId, id: r.id, back, refresh: (next) => { const same = next.revision === r.revision && JSON.stringify(next.item) === JSON.stringify(it); r = next; it = next.item; if (!same) draw() /* a copy records its use, which refreshes the open item: a redraw there wiped the "Copied" pill within a frame */ } }
   draw()
 }
 

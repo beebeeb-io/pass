@@ -24,6 +24,7 @@ export async function launchExtension(opts: { headless?: boolean; build?: boolea
   const ctx = await chromium.launchPersistentContext(profile, {
     channel: 'chromium', // full Chromium: the headless shell cannot load extensions
     headless: false,
+    ...(process.env.FID_SCALE ? { deviceScaleFactor: Number(process.env.FID_SCALE) } : {}), // fidelity capture at 2x
     args: [
       `--disable-extensions-except=${dist}`,
       `--load-extension=${dist}`,

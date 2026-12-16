@@ -49,7 +49,7 @@ async function reset(l: Live) {
   await l.ctx.setOffline(false).catch(() => {})
   await l.ctx.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
   const p = l.page
-  const locked = p.getByRole('heading', { name: /^Pass is locked$/ })
+  const locked = p.getByRole('heading', { name: /^(Pass is locked|Enter your password|Enter your PIN)$/ })
   if (await locked.isVisible().catch(() => false)) {
     await p.getByRole('button', { name: /Use password instead/ }).click({ timeout: 1000 }).catch(() => {})
     await p.getByLabel(/^Password$/).fill(A.password); await p.getByRole('button', { name: /^Unlock$/ }).click()
