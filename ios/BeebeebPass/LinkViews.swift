@@ -256,7 +256,13 @@ struct ApproveFlowView: View {
             }
         }
         .background(t.bg)
-        .task { await m.loadPending() }
+        .task {
+            await m.loadPending()
+            #if DEBUG
+            // Launch with -bb-scan-signin-code XXXXX-XXXXX: the typed code, looked up on open (the sim has no camera).
+            if let p = UserDefaults.standard.string(forKey: "bb-scan-signin-code"), pairing.isEmpty { pairing = p; go() }
+            #endif
+        }
     }
 
     // PI-A12
@@ -369,7 +375,8 @@ struct ApproveFlowView: View {
                     let c = code
                     gate = IdentityRequest(sheetId: "reauth-approve", title: String(localized: "Approve a sign-in"),
                                            message: String(localized: "Enter your account password to send your keys to \(r.name)."),
-                                           button: String(localized: "Approve")) { _ in await m.approve(r, code: c) }
+                                           button: String(localized: "Approve"), biometryFirst: true,
+                                           reason: String(localized: "Approve a sign-in on \(r.name)")) { _ in await m.approve(r, code: c) }
                 }
                     .disabled(code.trimmingCharacters(in: .whitespaces).isEmpty)
                 Button { Task { await m.deny(r) } } label: { Text("Deny").font(.headline).frame(maxWidth: .infinity) }

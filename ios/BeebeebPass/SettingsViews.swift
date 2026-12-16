@@ -90,6 +90,7 @@ struct SettingsView: View {
 
     private var accountBody: some View {
         List {
+            Section { SignInNewDeviceButton().listRowBackground(t.card) }
             Section {
                 Button { vaultsSheet = true } label: { row("lock", "Vaults", app.vaults.count.formatted(), chevron: true) }
                     .buttonStyle(.plain)
