@@ -19,6 +19,9 @@ export function applyTheme(theme: Settings['theme']): void {
   try { localStorage.setItem(THEME_MIRROR, theme) } catch { /* no storage here (private mode, service worker) */ }
 }
 
+/** Top of Settings: approve a new device (opens the camera where there is one, else a field for the pairing code or link). */
+const newDeviceBtn = (ctx: Ctx) => h('button', { class: 'sm signin-new', type: 'button', onclick: () => ctx.go({ k: 'approve' }) }, icon('smartphone', 15), ' ', t('link.newDevice'))
+
 /** A value + chevron row control: opens a menu with the options (replaces a native select). */
 function valueBtn(label: string, opts: [string, string][], cur: string, on: (v: string) => void): HTMLButtonElement {
   const shown = () => opts.find(([v]) => v === cur)?.[1] ?? cur
@@ -285,7 +288,7 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     let body: Node[]
     try { body = await BODY[tab]() } catch (e) { body = [h('div', { class: 'error', role: 'alert' }, ctx.fail(e))] }
     if (mine !== seq) return
-    main.replaceChildren(...body)
+    main.replaceChildren(newDeviceBtn(ctx), ...body)
     wrap.replaceChildren(settingsRail(ctx, tab, goTab), main)
     const f = focusAfter; focusAfter = undefined
     if (f) setTimeout(f, 0)

@@ -43,7 +43,6 @@ export const en: Record<string, string> = {
   'auth.err.offline.body': 'Connect to sign in. Nothing was sent.',
   'auth.err.email': 'Enter your email first.',
   'auth.err.password': 'Enter your password.',
-  'auth.err.password.first': 'Enter your password first.',
 
   'auth.unlock.title': 'Pass is locked',
   'auth.unlock.sub': 'Enter your password to unlock your vaults.',

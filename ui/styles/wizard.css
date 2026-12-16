@@ -152,3 +152,4 @@
 .wz-im-sum { border-radius: var(--r-l); background: var(--surface-lift); box-shadow: var(--elev-card); padding: 0 18px; }
 .wz-im-sum div { display: flex; justify-content: space-between; align-items: center; height: 64px; font-size: 15px; font-weight: 600; }
 .wz-im-sum div + div { box-shadow: 0 -1px 0 var(--hairline); } .wz-im-sum span { font: 400 13px var(--mono); color: var(--ink-3); }
+.wz-device { display: inline-flex; align-items: center; gap: 8px; margin-top: 14px; }

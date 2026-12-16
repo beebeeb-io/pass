@@ -39,7 +39,7 @@ export function recoverScreen(root: HTMLElement, pass: PassApi, opts: AppOptions
     draw([h('h1', {}, t('recover.title')), h('p', { class: 'sub' }, t('recover.options.sub')),
       h('div', { class: 'rc-opts' },
         card('key', t('recover.opt.phrase'), t('recover.opt.phrase.sub'), wide('primary', t('recover.opt.phrase.go'), () => stepPhrase())),
-        card('vault', t('recover.opt.device'), t('recover.opt.device.sub'), wide('', t('recover.opt.device.go'), () => linkScreen(root, pass, opts, done))),
+        card('vault', t('recover.opt.device'), t('recover.opt.device.sub'), wide('', t('recover.opt.device.go'), () => linkScreen(root, pass, opts, done, true))),
         card('lock', t('recover.opt.neither'), t('recover.opt.neither.sub'), wide('', t('recover.opt.neither.go'), stepDead)))],
     { label: t('recover.signin'), onClick: () => void done() })
   }

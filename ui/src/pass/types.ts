@@ -105,6 +105,13 @@ export interface SessionLike {
   linkApproveTyped?(linkId: string, code: string): Promise<void>
   linkDeny?(linkId: string): Promise<void>
   linkCancel?(linkId: string): void
+  // device link, no account session on the new device: QR + pairing code, approved by a signed-in device
+  linkStartAnon?(deviceName: string): Promise<LinkStart>
+  linkShortCode?(linkId: string): string | undefined
+  linkFinishDevice?(linkId: string, deviceSecret: Uint8Array): Promise<Uint8Array>
+  linkClaimBySession?(scanned: string, code: string): Promise<LinkClaim>
+  linkClaimByCode?(pairing: string, code: string): Promise<LinkClaim>
+  linkAnonReview?(linkId: string, code: string): Promise<{ deviceName: string; shortCode: string } | null>
   // account
   stepUp?(password: string): Promise<string>
   /** Password copy (50): opens the server's copy after a password sign-in (false: none usable); `ensurePasswordCopy` puts one there
@@ -275,7 +282,8 @@ export type PassState = 'signed-out' | 'locked' | 'unlocked' | 'not-enabled'
 export interface LockInfo { pin: boolean; passkey: boolean; /** The wasm build can unlock with a passkey (probed at runtime). Offers need it. */ passkeyAvailable?: boolean; attempts: number; waitUntilMs: number; sessionEnded: boolean; /** Why the screen is locked, when known: the page started locked, or travel mode was just turned on. */ lockReason?: 'travel' | 'reload' }
 export type Role = 'owner' | 'manager' | 'editor' | 'viewer'
 
-export interface LinkStart { linkId: string; qrSvgPath: string; size: number; code: string }
+export interface LinkStart { linkId: string; qrSvgPath: string; size: number; code: string; /** Anonymous link: what the approver can type instead of scanning (XXXXX-XXXXX). */ pairingCode?: string }
+export interface LinkClaim { linkId: string; deviceName: string; createdAt: number }
 export type LinkPoll = 'waiting' | 'approved' | 'denied' | 'expired'
 export interface LinkRequest { linkId: string; deviceName: string; createdAt: number; code?: string }
 export interface SessionInfo { id: string; deviceName: string; createdAt: number; lastSeen: number; current: boolean }
@@ -420,6 +428,16 @@ export interface PassApi {
   linkDeny(linkId: string): Promise<void>
   /** The new device abandons a link: drops its state in wasm (an approved master key included). Optional: the extension proxy has no op for it. */
   linkCancel?(linkId: string): void
+  /** New browser with no sign-in at all: QR + pairing code. Approval signs it in AND unlocks it (`linkFinishDevice`), no password. */
+  linkStartAnon(deviceName: string): Promise<LinkStart>
+  /** The 6 digits both screens show once the approver answered; undefined before. */
+  linkShortCode(linkId: string): Promise<string | undefined>
+  /** After `linkPoll` said approved on an anonymous link: adopts the minted session and opens the vault. Returns a device-registration notice. */
+  linkFinishDevice(linkId: string): Promise<string | undefined>
+  /** Approver: finds the new device by what its QR says (`beebeeb-link:…`) or by its pairing code, and answers with the typed code. */
+  linkClaim(scannedOrPairing: string, code: string): Promise<LinkClaim>
+  /** Approver: null until the new device answered, then what to compare before approving. */
+  linkAnonReview(linkId: string, code: string): Promise<{ deviceName: string; shortCode: string } | null>
   // sign-up and recovery
   /** Resolves the digits in the e-mail code (core's sign-up policy). */
   signUpStart(email: string): Promise<number>

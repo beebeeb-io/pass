@@ -32,3 +32,11 @@
 .approve-pick { width: 100%; background: none; border: 0; border-bottom: 1px solid var(--line, currentColor); font: inherit; color: inherit; text-align: left; cursor: pointer; }
 .approve-rows .approve-pick:last-child { border-bottom: 0; }
 .approve-pick:hover { background: var(--hover, rgba(127,127,127,.1)); }
+.link-codes { display: flex; justify-content: center; gap: 24px; flex-wrap: wrap; }
+.link-codebox { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.link-pairing { font-size: 16px; }
+.link-compare { display: flex; flex-direction: column; align-items: center; gap: 2px; background: var(--amber-bg); border-radius: 12px; padding: 10px 14px; }
+.link-compare b { font-size: 24px; letter-spacing: 0.2em; }
+.scan-row { display: flex; }
+.scan-video { width: 100%; max-height: 220px; border-radius: 12px; background: #000; object-fit: cover; }
+.signin-new { align-self: flex-start; margin-bottom: 12px; }
