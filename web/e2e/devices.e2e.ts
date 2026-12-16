@@ -11,7 +11,7 @@ test('device link: B shows a code, A approves it, B unlocks without the phrase (
   // The signed-in link (the phrase screen's "approve from another device"): B signs in with email + password first, then shows the code.
   await b.page.getByLabel(t('auth.field.email')).fill(a.email)
   await b.page.getByLabel(tx('auth.field.password')).fill(a.password)
-  await b.page.getByRole('button', { name: t('auth.signin.submit') }).click()
+  await b.page.getByRole('button', { name: t('auth.signin.submit'), exact: true }).click()
   await b.page.getByRole('button', { name: t('auth.phrase.approve') }).click()
   const code = (await b.page.getByLabel(t('link.code')).or(b.page.locator('[aria-label="' + t('link.code') + '"]')).first().innerText()).replace(/[^A-Z0-9]/gi, '')
   expect(code).toHaveLength(8)
