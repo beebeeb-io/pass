@@ -20,6 +20,8 @@ tungstenite = { version = "0.29", default-features = false, features = ["handsha
 zeroize = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }
+# QR reader for the camera scan in the approve entry: pure Rust (MIT), no service, no network, no image crate.
+rqrr = "0.9"
 
 [features]
 # Turns the unix browser link on in release builds (off by default; see beebeeb-pass-nm ipc/unix.rs).
@@ -39,10 +41,19 @@ objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSArray"
 objc2-app-kit = { version = "0.3", features = ["NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSApplication"] }
 objc2-local-authentication = { version = "0.3", features = ["LAContext", "LAError", "block2"] }
 block2 = "0.6"
+# The camera: AVFoundation is the platform's own capture API (Apple's frameworks, no third-party camera crate); these are
+# the same objc2 binding crates the window stack already builds.
+objc2-av-foundation = "0.3"
+objc2-core-media = "0.3"
+objc2-core-video = "0.3"
+dispatch2 = "0.3"
 
 # Linux: the Secret Service seals the browser pair keys (no service: the link stays off).
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["sync-secret-service", "crypto-rust", "vendored"] }
+
+[dev-dependencies]
+qrcode = { version = "0.14", default-features = false }
 
 [[bin]]
 name = "beebeeb-pass"

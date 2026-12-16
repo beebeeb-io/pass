@@ -6,6 +6,7 @@
 mod app;
 mod browser;
 mod browsers;
+mod camera;
 #[cfg(debug_assertions)]
 mod demo;
 mod draft;

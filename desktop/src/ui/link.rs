@@ -3,7 +3,7 @@
 
 #[allow(unused_imports)]
 use super::*;
-use crate::app::link::{ApprPhase, Mode, NewPhase};
+use crate::app::link::{ApprPhase, Mode, NewPhase, ScanPhase};
 use crate::flow::link::{Ended, Qr, Verdict};
 
 const CELL: f32 = 5.0;
@@ -95,6 +95,68 @@ fn problem_link(s: &State, t: &Theme) -> El {
     }
 }
 
+/// The camera way in (the QR on the new device) beside the typed short code, which stays as the fallback.
+fn scan_block(s: &State, t: &Theme) -> El {
+    let (phase, scanned) = s.link.scan_state();
+    let mut c = col().gap(8.0);
+    if scanned {
+        c = c
+            .child(label(
+                "link-scanned",
+                "Code scanned. Now type the code shown on the new device.",
+                type_::BODY,
+                t.text,
+            ))
+            .child(
+                outline("link-scan-again", "Use the short code instead", t)
+                    .on_press(|s: &mut State| s.link_scan_clear()),
+            );
+        return c;
+    }
+    match phase {
+        ScanPhase::Looking => {
+            c = c
+                .child(
+                    label(
+                        "link-scanning",
+                        "Camera on. Hold the code on the new device in front of it.",
+                        type_::BODY,
+                        t.text_secondary,
+                    )
+                    .wrap(),
+                )
+                .child(
+                    outline("link-scan-stop", "Stop the camera", t)
+                        .on_press(|s: &mut State| s.link_scan_stop()),
+                );
+        }
+        ScanPhase::Idle | ScanPhase::Failed(_) => {
+            if let ScanPhase::Failed(words) = phase {
+                c = c.child(
+                    label(
+                        "link-scan-problem",
+                        words,
+                        type_::STATUS,
+                        crate::tokens::red_text(t.dark),
+                    )
+                    .wrap(),
+                );
+            }
+            c = c.child(
+                outline("link-scan", "Scan with camera", t).on_press(|s: &mut State| s.link_scan()),
+            );
+        }
+    }
+    c.child(input(
+        "link-pairing-input",
+        "Short code",
+        "XXXXX-XXXXX",
+        &s.link.pairing,
+        t,
+        |s: &mut State| &mut s.link.pairing,
+    ))
+}
+
 fn done_button(t: &Theme) -> El {
     primary("link-done", "Done", t).on_press(|s: &mut State| s.close_link())
 }
@@ -106,7 +168,7 @@ fn approve(s: &State, phase: &ApprPhase, t: &Theme) -> El {
                 .gap(10.0)
                 .child(label("title", "Sign in a new device", H1, t.text))
                 .child(label("lede", "On the new device, open Beebeeb Pass and choose to sign in with another device. Type the two codes it shows. Only approve a sign-in you started.", type_::BODY, t.text_secondary).wrap())
-                .child(input("link-pairing-input", "Short code", "XXXXX-XXXXX", &s.link.pairing, t, |s: &mut State| &mut s.link.pairing))
+                .child(scan_block(s, t))
                 .child(input("link-code-input", "Code", "Code on the new device", &s.link.code, t, |s: &mut State| &mut s.link.code));
             if !(s.hello_ok && s.keybag.as_ref().is_some_and(|k| k.has_hello())) {
                 c = c.child(input(
