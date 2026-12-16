@@ -42,6 +42,7 @@ const CSS = `
 .lk-cells input:focus { outline: none; box-shadow: inset 0 0 0 1px var(--amber-deep, var(--jewel)), 0 0 0 3px color-mix(in oklch, var(--jewel) 14%, transparent); }
 .lk-what { margin: 0 0 18px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
 .lk-what li { display: flex; gap: 12px; align-items: center; padding: 10px 12px; border-radius: 12px; background: var(--card); box-shadow: inset 0 0 0 1px var(--hairline), var(--cp-sh); font-size: 12px; line-height: 16px; color: var(--ink-3); }
+.lk.lk-err .lk-what { display: none; } /* an error takes the cards' room so the form and its buttons stay inside the 600 px popup (frames 45, 46) */
 .lk-what li .ic { flex: none; color: var(--ink-2); }
 .lk-what li b { display: block; font-size: 13px; line-height: 18px; color: var(--ink); font-weight: 600; }
 .lk-offer-scrim { position: fixed; inset: 0; z-index: 80; background: oklch(0 0 0 / .55); display: flex; align-items: flex-end; }
@@ -157,6 +158,7 @@ export function authForm(kind: 'sign-in' | 'unlock', email: string, opts: AuthOp
     } catch (e) {
       const m = (e as Error).message ?? ''
       wasOffline = offline(m)
+      form.closest('.lk')?.classList.add('lk-err')
       slot.replaceChildren(banner(wasOffline ? 'info' : 'shield', wasOffline ? OFFLINE_TEXT : plainError(m, kind === 'unlock')))
       invalid(pwBox, !wasOffline); markBad(pw, !wasOffline)
       if (wasOffline) { go.replaceWith(retry); if (!form.querySelector('.lk-offline')) form.append(el('button', { class: 'lk-alt lk-offline', type: 'button', onclick: () => openVaultTab() }, 'Open the offline copy')) }

@@ -45,6 +45,7 @@ export function generatorScreen(back: () => void, onUse?: (value: string) => voi
       else v = await pass.generatePin(pinLen)
       if (my !== seq) return
       value = v
+      out.classList.toggle('gen-pin', mode === 'pin')
       out.replaceChildren(readablePassword(v))
       let bits: number
       try { bits = mode === 'password' ? await pass.entropy(o) : (await pass.strength(v)).bits } catch { bits = NaN }
@@ -93,7 +94,7 @@ export function generatorScreen(back: () => void, onUse?: (value: string) => voi
       : [slider('Digits', 4, 12, () => pinLen, (n) => { pinLen = n })]))
   }
   tabs.append(segmented<GenMode>({ label: 'Type', value: mode, options: MODES.map(([value, label]) => ({ value, label })),
-    onChange: (m) => { mode = m; value = ''; out.replaceChildren(); drawOpts(); void make() } }))
+    onChange: (m) => { mode = m; value = ''; out.replaceChildren(); out.classList.toggle('gen-pin', m === 'pin'); drawOpts(); void make() } }))
   tabs.firstElementChild?.classList.add('full')
 
   const useBtn = h('button', { class: 'primary gen-use', type: 'button', onclick: () => {
