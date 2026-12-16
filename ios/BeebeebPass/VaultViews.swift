@@ -467,15 +467,18 @@ func cardNumber(_ item: PassItem) -> String? {
 struct FocusedItemView: View {
     @EnvironmentObject var app: AppModel
     let row: VaultItem
-    @State private var ready = false
     init(row: VaultItem) { self.row = row }   // "item-open" begins at the tap (Home, Search rows), not here: a NavigationLink builds this view when its row renders
     var body: some View {
-        Group {
-            if ready { ItemView(row: row) } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
-        }
+        // pass-ios-launch 97: the item shows in the push itself (no spinner frame, then a second full layout of ItemView). Selecting
+        // the item's vault publishes on the AppModel and reloads its list: that waits until the push transition is over.
+        ItemView(row: row)
         // The item shows at once from `row`; making its vault the selected one and reloading that vault never blocks it (measured: 250 ms of
         // spinner on 1000 items offline, a network pull more when synced).
-        .task { Perf.mark("item.open"); app.focusNow(vaultOf: row); ready = true; Perf.mark("item.ready"); await Task.yield(); Signpost.end("item-open") }
+        .task {
+            Perf.mark("item.open"); await Task.yield(); Signpost.end("item-open"); Perf.mark("item.ready")
+            try? await Task.sleep(for: .milliseconds(450))
+            app.focusNow(vaultOf: row)
+        }
     }
 }
 
