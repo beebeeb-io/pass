@@ -8,7 +8,7 @@ test('the detail copies through copyField and the shared Clipboard; only secrets
   const s = src('item.ts')
   expect(s).toContain('copyField(')
   expect(s).toContain("from '../../../ui/src/app/clipboard.ts'")
-  expect(s).toMatch(/if \(secret\) armClear\(value\)/)
+  expect(s).toContain('armClear(value, secret)') // a non-secret sends secret:false, which drops a pending clear
   expect(s).toContain('countdownRing(')
   expect(s).toContain('Fill on this page')
   expect(s).not.toContain('navigator.clipboard.writeText(value)')
