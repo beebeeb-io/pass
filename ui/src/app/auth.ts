@@ -2,7 +2,7 @@ import type { PassApi } from '../pass.ts'
 import { errMessage } from '../pass.ts'
 import { t } from '../i18n.ts'
 import type { AppOptions } from './ctx.ts'
-import { h, icon, lockup } from './dom.ts'
+import { h, icon } from './dom.ts'
 import { callout, field } from './ui.ts'
 import { offerAfterSignIn } from './lockscreen.ts'
 import { linkScreen } from './link.ts'
@@ -64,8 +64,8 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
   const leave = (fn: () => void) => { carry = undefined; toLink = false; fn() }
   const external = (fn: typeof signupScreen) => leave(() => fn(root, pass, opts, done))
   const input = (attrs: Record<string, unknown>) => h('input', attrs)
-  const frame = (kids: (Node | string)[], backOpt?: { label: string; onClick: () => void }) =>
-    root.replaceChildren(authShell(kids as Node[], { back: backOpt }))
+  const frame = (kids: (Node | string)[], backOpt?: { label: string; onClick: () => void }, privacy = false) =>
+    root.replaceChildren(authShell(kids as Node[], { back: backOpt, privacy }))
   const pwField = (label: string, autocomplete = 'current-password') => {
     const pw = input({ type: 'password', autocomplete, 'aria-invalid': false })
     const eye = h('button', { class: 'ib', type: 'button', 'aria-label': t('auth.field.show') }, icon('eye', 16))
@@ -174,14 +174,15 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
     }
     const needEmail = () => { if (emailIn.value.trim()) return false; emailF.setError(t('auth.err.email')); emailIn.focus(); return true }
     const needPw = (key = 'auth.err.password') => { if (pw.value) return false; pwF.setError(t(key)); if (!emailF.el.querySelector('[aria-invalid]')) pw.focus(); return true }
-    const dev = h('button', { class: 'lg wide', type: 'button', onclick: () => viaDevice() }, icon('smartphone', 16), t('auth.signin.device'))
+    const dev = h('button', { class: 'link', type: 'button', onclick: () => viaDevice() }, t('auth.signin.device'))
     const form = h('form', { class: 'auth-form auth-signin', novalidate: true },
       emailF.el, pwF.el, info, gone,
-      h('div', { class: 'auth-row2' },
-        h('button', { class: 'link', type: 'button', onclick: () => external(recoverScreen) }, t('auth.signin.forgot')),
-        ...(unlocking || !PASSKEY_SIGNIN ? [] : [h('button', { class: 'link', type: 'button', onclick: () => void passkey() }, icon('passkey', 14), t('auth.signin.passkey'))])),
       h('div', { class: 'auth-actions' }, go,
-        ...(unlocking ? [] : [h('div', { class: 'auth-or' }, t('auth.signin.or')), dev])))
+        h('div', { class: 'auth-links' },
+          h('button', { class: 'link', type: 'button', onclick: () => external(recoverScreen) }, t('auth.signin.forgot')),
+          ...(unlocking ? [] : [h('span', { 'aria-hidden': 'true' }, '·'), h('button', { class: 'link', type: 'button', onclick: () => external(signupScreen) }, t('auth.signin.create'))]),
+          ...(unlocking || !PASSKEY_SIGNIN ? [] : [h('button', { class: 'link', type: 'button', onclick: () => void passkey() }, icon('passkey', 14), t('auth.signin.passkey'))])),
+        ...(unlocking ? [] : [h('div', { class: 'auth-links' }, dev)])))
     function viaDevice() {
       clear()
       // The server starts a link only for a signed-in session, so the password sign-in runs first.
@@ -229,13 +230,12 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
         showErr(e)
       }
     })
-    frame([lockup({ size: 22 }), h('h1', {}, t(unlocking ? 'auth.unlock.title' : 'auth.signin.title')),
+    frame([h('h1', {}, t(unlocking ? 'auth.unlock.title' : 'auth.signin.title')),
       h('p', { class: 'sub' }, t(unlocking ? 'auth.unlock.sub' : 'auth.signin.sub')),
       off,
       form,
-      unlocking
-        ? h('button', { class: 'link', type: 'button', onclick: async () => { carry = undefined; await pass.signOut(); await done() } }, t('auth.unlock.other'))
-        : h('p', { class: 'auth-foot' }, t('auth.signin.new'), ' ', h('button', { class: 'link', type: 'button', onclick: () => external(signupScreen) }, t('auth.signin.create')))])
+      ...(unlocking ? [h('button', { class: 'link', type: 'button', onclick: async () => { carry = undefined; await pass.signOut(); await done() } }, t('auth.unlock.other'))] : [])],
+      undefined, true)
     ;(unlocking ? pw : em ? pw : emailIn).focus()
   }
 
