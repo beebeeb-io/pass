@@ -5,10 +5,10 @@ import UIKit
 
 /// pass-ios-launch 100: a launch-argument script for the Instruments recording, so no XCUITest is attached (its taps make the
 /// app build the whole accessibility tree on the main thread, a quarter of the earlier samples).
-/// Inert unless the bundle is the TEST variant (io.beebeeb.pass.ios.test) AND the argument -BBLaunchScript is given; the prod
+/// Inert unless the bundle is the TEST variant (io.beebeeb.pass.ios.test) AND the argument -BBPerfScript is given; the prod
 /// app never runs it. Throwaway offline vault, password below, no real data. Milliseconds and step names only are logged.
-///   -BBLaunchScript seed  -BBPerfCount 1243   makes the offline vault with that many items, then exits.
-///   -BBLaunchScript run   [-BBPerfDelay 6]    unlocks with the password (the real unlock path), then, after the delay:
+///   -BBPerfScript seed  -BBPerfCount 1243   makes the offline vault with that many items, then exits.
+///   -BBPerfScript run   [-BBPerfDelay 6]    unlocks with the password (the real unlock path), then, after the delay:
 ///        step "item-open" (the list's row selected as a tap does, then back), step "search-open" (the search tab selected).
 /// Each step is an os_signpost interval of category "perfscript" (subsystem io.beebeeb.pass.timing).
 enum LaunchScript {
@@ -20,11 +20,11 @@ enum LaunchScript {
 
     static var mode: String? {
         guard Bundle.main.bundleIdentifier == testBundle else { return nil }
-        return UserDefaults.standard.string(forKey: "BBLaunchScript")
+        return UserDefaults.standard.string(forKey: "BBPerfScript")
     }
 
     @MainActor static func runIfRequested(_ app: AppModel) async {
-        NSLog("lscript entry bundle=%@ mode=%@ args=%@", Bundle.main.bundleIdentifier ?? "-", UserDefaults.standard.string(forKey: "BBPerfScript") ?? "-", ProcessInfo.processInfo.arguments.joined(separator: " "))
+        NSLog("lscript entry bundle=%@ mode=%@ args=%@", Bundle.main.bundleIdentifier ?? "-", mode ?? "-", "")
         guard let mode else { return }
         if mode == "seed" {
             // A plain dispatch thread, not a Swift task: the detached-task form never started in the Release build.
