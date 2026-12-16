@@ -212,22 +212,23 @@ function header() {
 
 // ---- the in-page frame ----
 const PAD = 12 // the card's margin inside the frame (room for its shadow); the iframe sits PAD outside where the card should be
-const FRAME_W = 340 + 2 * PAD
+/** The card widths the frames draw: suggestions and locked 340 (31, 12), 2FA 270 (32), save and update 310 (33, 34). */
+const cardW = (c: FrameCard): number => (c === 'otp' ? 270 : c === 'save' || c === 'update' ? 310 : 340)
 let frame: HTMLIFrameElement | undefined
 let promptOpen = false
 let openAtMs = 0 // epoch ms of the pointer event that opened the card (the speed measurement's start)
 let unlockSpent = false // the once-per-page auto Touch ID: set when it was asked for, never set again after
-function place(card: HTMLElement, anchor: HTMLElement, fresh = true) {
+function place(card: HTMLElement, anchor: HTMLElement, fresh = true, w = 340) {
   if (fresh) openedAt = Date.now()
   const r = anchor.getBoundingClientRect()
-  card.style.left = `${Math.max(8, Math.min(r.left, innerWidth - 328)) - PAD}px`
+  card.style.left = `${Math.max(8, Math.min(r.left, innerWidth - (w - 12))) - PAD}px`
   card.style.top = `${Math.min(r.bottom + 4, innerHeight - 60) - PAD}px`
 }
 let menuCard: HTMLElement | undefined // the open frame
 // The open card is tied to its field: one observer, a few listeners and a short href check, all set up when a card opens and removed when it closes.
 let unwatchFn: (() => void) | undefined
 function unwatchAnchor() { unwatchFn?.(); unwatchFn = undefined }
-function watchAnchor(card: HTMLElement, input: HTMLInputElement) {
+function watchAnchor(card: HTMLElement, input: HTMLInputElement, w = 340) {
   unwatchAnchor()
   const href = location.href
   const check = () => {
@@ -235,7 +236,7 @@ function watchAnchor(card: HTMLElement, input: HTMLInputElement) {
     const r = input.getBoundingClientRect()
     const s = anchorState(input.isConnected, input.isConnected && visible(input), r, innerWidth, innerHeight)
     if (s === 'gone' || location.href !== href) closeMenu()
-    else place(card, input, false)
+    else place(card, input, false, w)
   }
   const mo = new MutationObserver(check)
   mo.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'hidden', 'open', 'disabled'] })
@@ -267,12 +268,12 @@ function openFrame(card: FrameCard, gesture: 'click' | 'focus' | 'none', role: R
   const f = document.createElement('iframe')
   f.title = 'Beebeeb Pass'
   f.src = chrome.runtime.getURL('inpage.html')
-  for (const [k, v] of [['position', 'fixed'], ['z-index', '2147483647'], ['border', '0'], ['margin', '0'], ['padding', '0'], ['width', `${FRAME_W}px`], ['max-width', 'none'], ['height', '0'],
+  for (const [k, v] of [['position', 'fixed'], ['z-index', '2147483647'], ['border', '0'], ['margin', '0'], ['padding', '0'], ['width', `${cardW(card) + 2 * PAD}px`], ['max-width', 'none'], ['height', '0'],
     ['color-scheme', 'light dark'], ['background', 'transparent'], ['opacity', '1'], ['filter', 'none'], ['clip-path', 'none']]) f.style.setProperty(k, v, 'important')
   frame = f; menuCard = f; promptOpen = card === 'save' || card === 'update'
   openAtMs = Math.round(performance.timeOrigin + t0)
   ui().append(f)
-  if (input) { place(f, input); watchAnchor(f, input) } else { openedAt = Date.now(); f.style.setProperty('right', `${16 - PAD}px`, 'important'); f.style.setProperty('top', `${16 - PAD}px`, 'important') }
+  if (input) { place(f, input, true, cardW(card)); watchAnchor(f, input, cardW(card)) } else { openedAt = Date.now(); f.style.setProperty('right', `${16 - PAD}px`, 'important'); f.style.setProperty('top', `${16 - PAD}px`, 'important') }
   void send({ t: 'frameOpen', open: { card, role, gesture, autoUnlock, t0: openAtMs } })
 }
 const openPrompt = (card: 'save' | 'update') => openFrame(card, 'none', null)
