@@ -49,7 +49,7 @@ export function editScreen(vaultId: string, row: ItemRow | undefined, type: Item
   /** editField with the copy icon first, then the extra buttons (frame 24: copy, new, eye). */
   const ef = (o: { icon: string; label: string; input: HTMLInputElement | HTMLTextAreaElement; actions?: HTMLElement[]; secret?: boolean; noIcon?: boolean }) => {
     const el = editField({ icon: o.icon, label: o.label, input: o.input, actions: o.actions,
-      onCopy: async () => { const v = o.input.value; if (!v) return; await copyText(pass, v, o.label, !!o.secret); if (o.secret) armClear(v) } })
+      onCopy: async () => { const v = o.input.value; if (!v) return; await copyText(pass, v, o.label, !!o.secret); armClear(v, !!o.secret) } })
     const cb = el.querySelector('button.cf-btn[title="Copy"]')
     const first = el.querySelector('.cf-btn:not([title="Copy"]), .ib')
     if (cb && first && first !== cb) el.insertBefore(cb, first)
@@ -123,7 +123,7 @@ export function editScreen(vaultId: string, row: ItemRow | undefined, type: Item
       ...urls.map((u) => h('span', { class: 'ed-chip', 'data-url': u }, favTile({ title: hostOf(u) }, 20), h('span', { class: 'v' }, hostOf(u)),
         iconBtn('x', 'Remove website', () => { draft.urls = urls.filter((x) => x !== u); draw() }))),
       adding ? h('span', { class: 'ed-chip ed-chip-in' }, addIn) : h('button', { class: 'ed-chip ed-add', type: 'button', onclick: () => { adding = true; draw(); (document.querySelector?.('.ed-site-in') as HTMLElement | null)?.focus?.() } }, icon('plus', 14), 'Add'))
-    const sites = h('div', { class: 'ed-sec ed-sites' }, editField({ icon: 'globe', label: 'Websites', input: sitesIn, onCopy: async () => { if (urls.length) await copyText(pass, urls.join('\n'), 'website', false) } }), sErr)
+    const sites = h('div', { class: 'ed-sec ed-sites' }, editField({ icon: 'globe', label: 'Websites', input: sitesIn, onCopy: async () => { if (urls.length) await copyText(pass, urls.join('\n'), 'website', false); armClear('', false) } }), sErr)
     sites.querySelector('.col')?.append(chips)
     sites.querySelector('label')?.removeAttribute('for')
     const notesIn = area(draft.notes, (v) => { draft.notes = v }, draft.type === 'note' ? 10 : 3, draft.type === 'note' ? 'Note' : 'Notes')

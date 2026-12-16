@@ -36,7 +36,7 @@ export function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
   /** Every copy goes through the shared Clipboard: a secret clears after 30 s (the background keeps the timer once the popup closes), a username or website stays. */
   const copy = async (value: string, label: string, secret: boolean) => {
     await copyText(pass, value, label, secret)
-    if (secret) armClear(value)
+    armClear(value, secret)
     void pass.recordUse(vaultId, r.id, usageKey(it), Date.now())
   }
   const sendLink = async () => {
