@@ -345,6 +345,7 @@ for (const st of todo) {
         ctx, id: L.extensionId, vaultUrl: L.vaultUrl, fixture: fx.url, theme, op,
         popup: async (s = {}) => {
           const p = await track(await ctx.newPage(), VIEW.popup)
+          if (process.env.PROBE) { p.on('console', (m) => { if (m.type() === 'error') console.log('CONSOLE', m.text().slice(0, 240)) }); p.on('pageerror', (e) => console.log('PAGEERROR', String(e).slice(0, 240))) }
           await p.addInitScript(stubInit({ ...s, reply: { healthReport: NO_HEALTH, ...s.reply } })); await p.goto(`chrome-extension://${L.extensionId}/popup.html`)
           // The worker's wasm session is single-threaded: a call that overlaps another (the health report of a page just closed) fails once. Load again.
           for (let n = 0; n < 4; n++) {
