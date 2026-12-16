@@ -7,7 +7,14 @@ const ROWS: [string, string, string][] = [
   ['Hetzner Robot', 'guus', '#d50c2d'], ['Mattermost', 'guus@beebeeb.io', '#1e325c'],
 ]
 
-function popPicture(): HTMLElement {
+export /** Brand colour by CSSOM: a style attribute is blocked by the extension CSP. */
+function fav(t: string, c: string): HTMLElement {
+  const e = h('span', { class: 'p-fav' }, t[0]!.toLowerCase())
+  e.style.background = c
+  return e
+}
+
+export function popPicture(): HTMLElement {
   const chip = (t: string, on = false) => h('span', { class: 'p-chip' + (on ? ' on' : '') }, t)
   return h('div', { class: 'wz-pop', 'aria-hidden': 'true' },
     h('div', { class: 'p-hd' }, h('span', { class: 'p-ib' }, icon('menu', 16)), h('b', {}, 'Personal'), icon('chevron-down', 12),
@@ -16,7 +23,7 @@ function popPicture(): HTMLElement {
     h('div', { class: 'p-chips' }, chip('All', true), chip('Recent'), chip('Logins'), chip('Notes'), chip('Cards')),
     h('div', { class: 'p-sec' }, 'Recent'),
     h('div', { class: 'p-list' }, ...ROWS.map(([t, s, c]) => h('div', { class: 'p-row' },
-      h('span', { class: 'p-fav', style: 'background:' + c }, t[0]!.toLowerCase()), h('div', {}, h('b', {}, t), h('small', {}, s))))))
+      fav(t, c), h('div', {}, h('b', {}, t), h('small', {}, s))))))
 }
 
 export function step(w: WizardCtx): HTMLElement {

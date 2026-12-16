@@ -17,7 +17,7 @@ export type Found = 'found' | 'not-found'
 export const foundState = (s: DesktopStatus | undefined): Found => (s && s.host && s.app !== 'closed' ? 'found' : 'not-found')
 
 const opt = (ic: string, title: string, sub: string, color?: string) =>
-  h('div', { class: 'wz-opt' }, h('span', { class: 'ico', style: color ? 'color:' + color : false }, icon(ic, 20)), h('div', { class: 'col' }, h('b', {}, title), h('div', { class: 'd2' }, sub)))
+  h('div', { class: 'wz-opt' }, h('span', { class: 'ico' + (color ? ' ok' : '') }, icon(ic, 20)), h('div', { class: 'col' }, h('b', {}, title), h('div', { class: 'd2' }, sub)))
 
 function model(os: string): HTMLElement {
   return h('div', { class: 'wz-vis' }, h('div', { class: 'wz-flow narrow' },

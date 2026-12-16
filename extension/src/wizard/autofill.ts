@@ -25,35 +25,6 @@ export function summaryLine(a: Autofill): string {
   return (on.length ? 'On: ' + on.join(', ') : 'All off') + skip
 }
 
-const CSS = `
-.wz-af-rows { border-radius: var(--r-l); background: var(--surface-lift); box-shadow: var(--elev-card); padding: 0 18px; }
-.wz-af-row { display: flex; align-items: center; gap: 14px; min-height: 66px; color: var(--ink-3); }
-.wz-af-row + .wz-af-row { box-shadow: 0 -1px 0 var(--hairline); }
-.wz-af-row .col { flex: 1; min-width: 0; } .wz-af-row b { display: block; font-size: 15px; font-weight: 600; color: var(--ink); }
-.wz-af-row small { display: block; font-size: 12.5px; color: var(--ink-3); margin-top: 2px; }
-.wz-never { margin-top: 24px; } .wz-never > span { font-size: 13px; color: var(--ink-3); }
-.wz-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.wz-chip { height: 32px; padding: 0 6px 0 14px; border-radius: 999px; display: inline-flex; align-items: center; gap: 4px; background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--ink); font-size: 14px; font-weight: 500; }
-.wz-chip button { width: 24px; height: 24px; min-height: 0; padding: 0; border: 0; background: transparent; border-radius: 50%; color: var(--ink-3); display: grid; place-items: center; }
-.wz-chip button:hover { color: var(--ink); background: var(--sel); }
-.wz-addsite { height: 32px; display: inline-flex; align-items: center; gap: 6px; padding: 0 14px 0 10px; border-radius: 999px; background: var(--well); box-shadow: var(--well-sh); color: var(--ink-3); }
-.wz-addsite input { height: auto; width: 150px; padding: 0; border: 0; background: transparent; box-shadow: none; outline: none; font-size: 14px; color: var(--ink); }
-.wz-af-prev { width: 380px; }
-.wz-af-prev .pg { border-radius: var(--r-l); background: oklch(0.95 0.004 260); height: 300px; overflow: hidden; box-shadow: var(--elev-card); }
-.wz-af-prev .bar { height: 26px; background: oklch(0.88 0.006 260); }
-.wz-af-prev .form { margin: 24px; padding: 20px 16px; border-radius: 10px; background: #fff; color: oklch(0.2 0.01 260); height: 150px; }
-.wz-af-prev .form b { display: block; font-size: 14px; margin-bottom: 12px; } .wz-af-prev .form small { font-size: 11px; }
-.wz-af-prev .inp { height: 30px; border-radius: 8px; border: 1.5px solid oklch(0.62 0.1 200); margin-top: 4px; background: #fff; }
-.wz-af-prev .card { position: absolute; left: 40px; right: -4px; top: 108px; display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 12px; background: oklch(0.22 0.006 70); color: #fff; box-shadow: 0 18px 36px -10px oklch(0 0 0 / 0.5); }
-.wz-af-prev .fav { width: 30px; height: 30px; border-radius: 8px; background: oklch(0.55 0.09 185); display: grid; place-items: center; flex: none; }
-.wz-af-prev .card b { display: block; font-size: 13px; color: #fff; margin: 0; } .wz-af-prev .card small { color: oklch(0.7 0.01 70); font-size: 11.5px; }
-.wz-af-prev .card kbd { margin-left: auto; font: 11px var(--mono); padding: 3px 7px; border-radius: 6px; background: oklch(0.32 0.006 70); }
-.wz-af-prev .wrap { position: relative; } .wz-af-prev p { text-align: center; color: var(--ink-3); font-size: 13px; margin: 16px 0 0; }
-`
-export function injectCss(id: string, css: string): void {
-  if (typeof document === 'undefined' || document.getElementById(id)) return
-  const s = document.createElement('style'); s.id = id; s.textContent = css; document.head.append(s)
-}
 
 function preview(): HTMLElement {
   return h('div', { class: 'wz-vis' }, h('div', { class: 'wz-af-prev', 'aria-hidden': 'true' },
@@ -64,7 +35,6 @@ function preview(): HTMLElement {
 }
 
 export function step(w: WizardCtx): HTMLElement {
-  injectCss('wz-autofill-css', CSS)
   const { pass } = w
   let cur: Autofill | undefined
   const rows = h('div', { class: 'wz-af-rows' })

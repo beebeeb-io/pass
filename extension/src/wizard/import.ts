@@ -4,7 +4,6 @@
 import { h, icon } from '../../../ui/src/app/dom.ts'
 import { IMPORT_MAX_BYTES, importCounts, sourceName } from '../../../ui/src/app/model.ts'
 import type { ImportFormatInfo, ImportPreview } from '../../../ui/src/pass/types.ts'
-import { injectCss } from './autofill.ts'
 import type { WizardCtx } from './index.ts'
 
 /** The tiles of the frame: [label, icon, prefix of the registry's manager name]. CSV has no manager: the file decides. */
@@ -37,23 +36,7 @@ export function summaryRows(p: ImportPreview): [string, number][] {
     ...(other ? [['Other items', other] as [string, number]] : [])]
 }
 
-const CSS = `
-.wz-im-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-.wz-im-tile { height: 76px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; border: 0; border-radius: var(--r-l); background: var(--surface-lift); box-shadow: var(--elev-card); color: var(--ink); font-size: 14px; font-weight: 600; }
-.wz-im-tile svg { color: var(--ink-2); } .wz-im-tile:hover { background: var(--sel); } .wz-im-tile.on { box-shadow: var(--elev-card), 0 0 0 2px var(--jewel); }
-.wz-im-drop { margin-top: 12px; height: 76px; display: flex; align-items: center; justify-content: center; gap: 10px; border-radius: var(--r-l); box-shadow: inset 0 0 0 1px var(--hairline); color: var(--ink-3); font-size: 14px; cursor: pointer; position: relative; }
-.wz-im-drop.over { box-shadow: inset 0 0 0 2px var(--jewel); color: var(--ink); } .wz-im-drop input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; }
-.wz-im-side { width: 332px; display: flex; flex-direction: column; gap: 12px; }
-.wz-im-file { display: flex; gap: 14px; padding: 16px; border-radius: var(--r-l); background: var(--surface-lift); box-shadow: var(--elev-card); }
-.wz-im-file .ico { width: 44px; height: 44px; flex: none; border-radius: var(--r-m); display: grid; place-items: center; background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--ink-2); }
-.wz-im-file b { display: block; font-size: 16px; font-weight: 600; word-break: break-all; } .wz-im-file small { display: block; font-size: 13px; color: var(--ink-3); margin-top: 2px; line-height: 1.4; }
-.wz-im-sum { border-radius: var(--r-l); background: var(--surface-lift); box-shadow: var(--elev-card); padding: 0 18px; }
-.wz-im-sum div { display: flex; justify-content: space-between; align-items: center; height: 64px; font-size: 15px; font-weight: 600; }
-.wz-im-sum div + div { box-shadow: 0 -1px 0 var(--hairline); } .wz-im-sum span { font: 400 13px var(--mono); color: var(--ink-3); }
-`
-
 export function step(w: WizardCtx): HTMLElement {
-  injectCss('wz-import-css', CSS)
   const { pass } = w
   let formats: ImportFormatInfo[] = []
   let group: ImportFormatInfo[] = []

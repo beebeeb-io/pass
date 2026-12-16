@@ -1,5 +1,6 @@
 // Wizard step 8 (Done): what is on and what was skipped, from the summary the earlier steps filled in, and Open Pass.
 import { h, icon } from '../../../ui/src/app/dom.ts'
+import { popPicture } from './welcome.ts'
 import type { WizardCtx, WizardSummary } from './index.ts'
 
 export interface DoneLine { on: boolean; text: string; note?: string }
@@ -17,13 +18,13 @@ export function doneLines(s: WizardSummary): DoneLine[] {
 }
 
 export function step(w: WizardCtx): HTMLElement {
-  const lines = doneLines(w.summary).map((l) => h('div', { style: 'display:flex;align-items:center;gap:14px;font-size:15px;margin-bottom:12px' },
-    h('span', { style: 'width:24px;height:24px;border-radius:50%;display:grid;place-items:center;flex:none;background:' + (l.on ? 'color-mix(in oklch, var(--ok) 14%, transparent);color:var(--ok)' : 'var(--cp-bg);color:var(--ink-3)') }, icon(l.on ? 'check' : 'chevron-right', 13)),
-    h('span', { style: 'flex:1' }, l.text), ...(l.note ? [h('span', { style: 'font-size:12.5px;color:var(--ink-3)' }, l.note)] : [])))
+  const lines = doneLines(w.summary).map((l) => h('div', { class: 'wz-dl' },
+    h('span', { class: 'wz-dot' + (l.on ? ' on' : '') }, icon(l.on ? 'check' : 'chevron-right', 13)),
+    h('span', { class: 'tx' }, l.text), ...(l.note ? [h('span', { class: 'nt' }, l.note)] : [])))
   const open = () => { location.href = location.pathname }
   return h('div', { class: 'wz-split' }, h('div', { class: 'wz-cl' }, h('div', {},
     h('h1', {}, 'You are set.'), h('p', { class: 'wz-lead' }, 'Open Pass on any login page. It already knows which logins fit.'),
     ...lines,
     h('p', { class: 'wz-why' }, 'Press Ctrl+Shift+L to open Pass from the keyboard. Everything here can be changed in Settings.'),
-    h('div', { class: 'wz-acts' }, h('button', { class: 'wz-pbtn', type: 'button', onclick: open }, 'Open Pass')))))
+    h('div', { class: 'wz-acts' }, h('button', { class: 'wz-pbtn', type: 'button', onclick: open }, 'Open Pass')))), h('div', { class: 'wz-vis' }, popPicture()))
 }

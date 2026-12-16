@@ -34,20 +34,18 @@ export function step(w: WizardCtx): HTMLElement {
 
   const optCard = (m: Method, ico: string, title: string, sub: string, rec: boolean) => {
     const on = method === m
-    const card = h('button', { type: 'button', class: 'wz-opt', role: 'radio', 'aria-checked': on ? 'true' : 'false',
-      style: 'width:100%;text-align:left;border:0;color:inherit;margin-bottom:10px;cursor:pointer;' + (on ? 'box-shadow:var(--elev-card),0 0 0 1.5px var(--amber)' : ''),
-      onclick: () => { method = m; err.hidden = true; draw() } },
+    const card = h('button', { type: 'button', class: 'wz-opt wz-optb' + (on ? ' on' : ''), role: 'radio', 'aria-checked': on ? 'true' : 'false',
+            onclick: () => { method = m; err.hidden = true; draw() } },
       h('span', { class: 'ico' }, icon(ico, 20)),
-      h('div', { class: 'col', style: 'flex:1' }, h('b', {}, title, ...(rec ? [' ', h('span', { class: 'wz-tag' }, 'Recommended')] : [])), h('div', { class: 'd2' }, sub)),
-      h('span', { style: 'color:var(--amber)' }, on ? icon('check', 18) : h('span', {})))
+      h('div', { class: 'col' }, h('b', {}, title, ...(rec ? [' ', h('span', { class: 'wz-tag' }, 'Recommended')] : [])), h('div', { class: 'd2' }, sub)),
+      h('span', { class: 'wz-radio' }, on ? icon('check', 14) : ''))
     return card
   }
 
   const seg = h('div', { class: 'wz-seg', role: 'group', 'aria-label': 'Stay unlocked for' },
     ...STAY_UNLOCKED_CHOICES.map((m) => h('button', { type: 'button', class: m === stay ? 'on' : '', 'aria-pressed': m === stay ? 'true' : 'false', onclick: () => { stay = m; draw() } }, stayLabel(m))))
-  const toggle = h('button', { type: 'button', role: 'switch', 'aria-checked': sleep ? 'true' : 'false', 'aria-label': 'Lock when the computer sleeps',
-    style: 'width:44px;height:26px;border-radius:999px;border:0;padding:3px;display:flex;flex:none;cursor:pointer;justify-content:' + (sleep ? 'flex-end' : 'flex-start') + ';background:' + (sleep ? 'var(--jewel)' : 'var(--well)'),
-    onclick: () => { sleep = !sleep; draw() } }, h('span', { style: 'width:20px;height:20px;border-radius:50%;background:#fff' }))
+  const toggle = h('button', { type: 'button', class: 'wz-sw', role: 'switch', 'aria-checked': sleep ? 'true' : 'false', 'aria-label': 'Lock when the computer sleeps',
+    onclick: () => { sleep = !sleep; draw() } }, h('span', {}))
 
   const go = h('button', { class: 'wz-pbtn', type: 'button' }) as HTMLButtonElement
   go.addEventListener('click', async () => {
@@ -71,14 +69,14 @@ export function step(w: WizardCtx): HTMLElement {
   })
 
   const sheet = () => h('div', { class: 'wz-vis' },
-    h('div', { 'aria-hidden': 'true', style: 'width:270px;padding:22px 22px 18px;border-radius:28px;background:var(--surface-lift);box-shadow:var(--elev-card);display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center' },
-      h('div', { style: 'width:56px;height:56px;border-radius:14px;background:var(--jewel);color:var(--on-jewel);display:grid;place-items:center;font-weight:700;font-size:30px' }, 'b'),
-      h('b', { style: 'font-size:13px;line-height:1.35' }, win ? 'Verify your identity to unlock Beebeeb Pass.' : 'Touch ID or enter your password to unlock Beebeeb Pass.'),
-      h('span', { style: 'color:var(--ink-2)' }, icon('fingerprint', 44)),
-      h('small', { style: 'color:var(--ink-3)' }, bio),
-      h('div', { style: 'width:100%;padding:7px;border-radius:8px;background:var(--cp-bg);font-size:12.5px' }, win ? 'Use PIN...' : 'Use Password...'),
-      h('div', { style: 'width:100%;padding:7px;border-radius:8px;background:var(--cp-bg);font-size:12.5px' }, 'Cancel')),
-    h('p', { class: 'wz-why', style: 'text-align:center;max-width:30ch' }, 'This is the prompt ' + (win ? 'Windows' : 'macOS') + ' shows. Beebeeb Pass never sees your fingerprint.'))
+    h('div', { 'aria-hidden': 'true', class: 'wz-sheet' },
+      h('div', { class: 'sh-app' }, 'b'),
+      h('b', {}, win ? 'Verify your identity to unlock Beebeeb Pass.' : 'Touch ID or enter your password to unlock Beebeeb Pass.'),
+      h('span', { class: 'sh-fp' }, icon('fingerprint', 44)),
+      h('small', {}, bio),
+      h('div', { class: 'sh-btn' }, win ? 'Use PIN...' : 'Use Password...'),
+      h('div', { class: 'sh-btn' }, 'Cancel')),
+    h('p', { class: 'wz-why wz-c' }, 'This is the prompt ' + (win ? 'Windows' : 'macOS') + ' shows. Beebeeb Pass never sees your fingerprint.'))
 
   function draw(): void {
     pinA.value = method === 'pin' ? pinA.value : ''
@@ -89,11 +87,10 @@ export function step(w: WizardCtx): HTMLElement {
         h('div', { role: 'radiogroup', 'aria-label': 'Unlock method' },
           optCard('bio', 'fingerprint', bio, win ? 'Your face, fingerprint or PIN through Windows Hello.' : 'Or your Mac password. On Windows this is Windows Hello.', recommended(paired) === 'bio'),
           optCard('pin', 'lock', 'PIN', 'Six digits. Five wrong tries and Pass asks for your password.', recommended(paired) === 'pin')),
-        ...(method === 'pin' ? [h('div', { class: 'wz-fields', style: 'margin-bottom:14px' }, field('New PIN', pinA), field('Repeat the PIN', pinB))] : []),
-        h('div', { class: 'wz-codelab', style: 'margin:6px 0 8px' }, 'Stay unlocked for'), seg,
-        h('div', { style: 'display:flex;align-items:center;gap:16px' },
-          h('div', { style: 'flex:1' }, h('b', { style: 'font-size:14.5px' }, 'Lock when the ' + (win ? 'computer' : 'Mac') + ' sleeps'),
-            h('div', { class: 'd2', style: 'font-size:13px;color:var(--ink-3)' }, 'Recommended on laptops you carry around.')), toggle),
+        ...(method === 'pin' ? [h('div', { class: 'wz-fields wz-pins' }, field('New PIN', pinA), field('Repeat the PIN', pinB))] : []),
+        h('div', { class: 'wz-codelab wz-stay' }, 'Stay unlocked for'), seg,
+        h('div', { class: 'wz-sleep' },
+          h('div', {}, h('b', {}, 'Lock when the ' + (win ? 'computer' : 'Mac') + ' sleeps'), h('div', { class: 'd2' }, 'Recommended on laptops you carry around.')), toggle),
         err,
         h('div', { class: 'wz-acts' }, go, h('button', { class: 'wz-ghost', type: 'button', onclick: () => w.back() }, 'Back')))),
       ...(method === 'bio' ? [sheet()] : []))
