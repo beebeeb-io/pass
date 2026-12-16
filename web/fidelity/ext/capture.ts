@@ -134,7 +134,7 @@ add({ id: 'popup-search-none', group: 'popup', screen: 'items', state: 'search w
 add({ id: 'popup-filter-cards', group: 'popup', screen: 'items', state: 'type chip: Cards', need: 'unlocked', reach: async (c) => {
   const p = await c.popup(personal); await p.locator('.chip', { hasText: /^Cards$/ }).click(); await settle(p, 300); return p } })
 add({ id: 'popup-empty', group: 'popup', screen: 'items', state: 'empty vault', need: 'unlocked', stubbed: 'items answers []', reach: async (c) => {
-  const p = await c.popup({ ...personal, reply: { items: { ok: true, value: [] } } }); await p.getByText('This vault is empty').waitFor(); return p } })
+  const p = await c.popup({ ...personal, reply: { items: { ok: true, value: [] } } }); await p.getByText(/(This|Your) vault is empty/).waitFor(); return p } })
 add({ id: 'popup-no-vaults', group: 'popup', screen: 'items', state: 'no vault yet', need: 'unlocked', stubbed: 'vaults answers []', reach: async (c) => {
   const p = await c.popup({ reply: { vaults: { ok: true, value: [] } } }); await p.getByText('No vaults yet').waitFor(); return p } })
 add({ id: 'popup-error', group: 'popup', screen: 'items', state: 'could not load, Try again', need: 'unlocked', stubbed: 'vaults answers an error', reach: async (c) => {
@@ -283,6 +283,9 @@ const inpageM = async (p: Page): Promise<Record<string, unknown>> => {
 }
 for (const s of states) if (/^(inline|prompt)-/.test(s.id) && !s.measure) s.measure = inpageM
 
+// States that stub the worker's answers (or hold them back) also leave a list cache behind that the next popup would paint: they run last, before the locked ones.
+const LATE = /^(popup-empty|popup-no-vaults|popup-error|popup-health-badge|popup-loading|vault-empty|vault-loading)$/
+{ const late = states.filter((s) => LATE.test(s.id)); const rest = states.filter((s) => !LATE.test(s.id)); const at = rest.findIndex((s) => s.need === 'locked'); states.splice(0, states.length, ...rest.slice(0, at < 0 ? rest.length : at), ...late, ...(at < 0 ? [] : rest.slice(at))) }
 if (has('--list')) { for (const s of states) console.log(`${s.id}\t${s.surface}\t${s.need}${s.stubbed ? '\tstub' : ''}${s.unreachable ? '\tunreachable' : ''}`); process.exit(0) }
 
 // ---- run ----
