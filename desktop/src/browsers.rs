@@ -358,7 +358,8 @@ fn firefox_hello_allowed_unix(origin: &str, host: &Path) -> bool {
     let Some(home) = std::env::var_os("HOME") else {
         return false;
     };
-    let path = firefox_manifest_path(Path::new(&home), cfg!(target_os = "macos"));
+    // A sandboxed macOS app's $HOME is its container; the manifest is in the real home (as register_host writes it).
+    let path = firefox_manifest_path(&real_home(Path::new(&home)), cfg!(target_os = "macos"));
     std::fs::read_to_string(path).is_ok_and(|t| firefox_origin_ok(origin, &t, host))
 }
 
