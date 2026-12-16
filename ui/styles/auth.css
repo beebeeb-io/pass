@@ -22,7 +22,7 @@
 .authshell .field .inp:focus-within, .authshell .field > input:focus { border-color: var(--amber-deep); }
 .authshell .field .inp[aria-invalid=true] { border-color: var(--red); }
 .authshell button.primary.lg, .signup button.primary { min-height: 48px; height: 48px; border-radius: 12px; font-weight: 600; color: #1A1714; border: 0;
-  background: linear-gradient(180deg, color-mix(in oklch, var(--amber) 78%, white), var(--amber)); box-shadow: 0 6px 22px color-mix(in oklch, var(--amber) 32%, transparent); }
+  background: var(--amber); box-shadow: 0 6px 22px color-mix(in oklch, var(--amber) 32%, transparent); }
 .authshell button.primary.lg:disabled, .signup button.primary:disabled { box-shadow: none; }
 .auth-links { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px 10px; color: var(--ink-3); font-size: var(--fs-sub); }
 .auth-links button.link { font-size: var(--fs-sub); font-weight: 400; color: var(--ink-2); text-decoration: underline; }

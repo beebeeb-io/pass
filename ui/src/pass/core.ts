@@ -128,5 +128,6 @@ export function plainError(raw: string, unlock = false): string {
     return unlock ? 'That password is not right. Nothing was unlocked.' : 'That email and password do not match an account. Nothing was unlocked.'
   if (/invalid recovery \w+|wrong[_ ]phrase/i.test(text)) return 'That is not a valid master key. Check the 12 words and their order.'
   if (/pin_wrong/i.test(text)) return 'Wrong PIN'
+  if (/email and password are required/i.test(text)) return 'Enter your email and your password.'
   return text.replace(/_/g, ' ')
 }
