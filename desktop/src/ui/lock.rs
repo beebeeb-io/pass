@@ -91,6 +91,35 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
         ));
     }
     let pin = u.pin_mode && u.has_pin && !u.ended;
+    if u.code_pw.is_some() {
+        c = c
+            .child(notice(
+                "code-needed",
+                "Your password was changed on another device",
+                "Enter the code from your authenticator app (or a backup code) to open the vault with the new password.",
+                false,
+                t,
+            ))
+            .child(input_submit(
+                "unlock-code",
+                "Code",
+                "6-digit or backup code",
+                &u.code,
+                t,
+                |s: &mut State| &mut s.lock_ui.code,
+                |s: &mut State, _| s.submit_lock_code(),
+            ))
+            .child(problem(s, t))
+            .child(
+                primary("unlock-code-submit", if s.busy { "Unlocking…" } else { "Unlock" }, t)
+                    .on_press(|s: &mut State| s.submit_lock_code()),
+            )
+            .child(
+                outline("unlock-code-back", "Back", t)
+                    .on_press(|s: &mut State| s.cancel_lock_code()),
+            );
+        return lock_card(t, c);
+    }
     if pin {
         c = c
             .child(input_submit(
