@@ -6,6 +6,7 @@ class El {
   listeners: Record<string, (ev?: any) => void> = {}
   attrs: Record<string, string> = {}
   className = ''
+  style: Record<string, string> = {}
   text = ''
   constructor(public tag: string) {}
   append(...k: (El | string)[]) { for (const x of k) { if (typeof x === 'string') this.text += x; else this.children.push(x) } }
