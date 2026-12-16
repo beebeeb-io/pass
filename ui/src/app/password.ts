@@ -138,8 +138,9 @@ export function passwordPanel(ctx: Ctx): HTMLElement {
 
   let others = true
   const sw = toggleSwitch({ label: t('password.others'), checked: true, onChange: (v) => { others = v } })
-  const card = h('label', { class: 'pw-others', for: 'pw-others' }, h('div', { class: 'txt' }, h('span', { class: 't' }, t('password.others')), h('span', { class: 's' }, t('password.others.sub'))), sw)
+  const card = h('div', { class: 'pw-others' }, h('div', { class: 'txt' }, h('span', { class: 't' }, t('password.others')), h('span', { class: 's' }, t('password.others.sub'))), sw)
   sw.id = 'pw-others'
+  card.addEventListener('click', (e) => { if (e.target !== sw) sw.click() })
 
   const leave = () => ctx.go({ k: 'account', tab: 'account' })
   const go = h('button', { class: 'primary pw-go', type: 'submit' }, t('password.go')) as HTMLButtonElement
@@ -201,5 +202,8 @@ export function passwordPanel(ctx: Ctx): HTMLElement {
 
   root.append(settingsRail(ctx, 'autolock'), body)
   body.append(h('h1', {}, t('password.title')), h('p', { class: 'pw-sub' }, t('password.sub')), form)
+  // shell.ts (not owned here) lays 'password' out as a list panel; the rail needs the whole window like the other settings panes.
+  // Remove this once its modeOf names 'password'.
+  queueMicrotask(() => root.closest('[data-mode]')?.setAttribute('data-mode', 'settings'))
   return root
 }
