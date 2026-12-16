@@ -69,6 +69,14 @@ export async function adopt(core: PassCore, s: SessionLike) {
   attachSnapshot(core)
   await loadOfflineSnapshot(core) // no network: the stored snapshot makes the list readable (read-only)
 }
+/** A session a device link opened (the wasm session is already the core's, so no `adopt`): the one wasm queue (a resume export or a
+ *  list racing the registration threw "recursive use of an object"), the unlock-time setting and the lock timer. */
+export async function adoptLinked(core: PassCore): Promise<void> {
+  reasons.delete(core); unlockedOnce.add(core)
+  await core.loadAutoLock()
+  armAutoLock(core)
+  attachSnapshot(core)
+}
 /** The sealed session was refused or its PIN is gone: forget it so the next unlock is a full sign-in. */
 export async function endSession(core: PassCore, alsoPin = false) {
   release(core)
