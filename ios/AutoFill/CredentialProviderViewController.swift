@@ -130,7 +130,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         if text {
             m.mode = .text
             m.pickText = { [weak self] value in
-                self?.extensionContext.completeRequest(withTextToInsert: value, completionHandler: nil)
+                AutoFillModel.textLog.notice("text insert: handing \(value.count) characters to iOS")
+                self?.extensionContext.completeRequest(withTextToInsert: value) { expired in
+                    AutoFillModel.textLog.notice("text insert: iOS completed, expired=\(expired)")
+                }
             }
         }
         if let save {
@@ -894,6 +897,7 @@ final class AutoFillModel: ObservableObject {
             text = c.code
         }
         textOptions = []
+        Self.textLog.notice("text insert: field tapped, code=\(o.isCode)")
         finish(r) { [weak self] in self?.pickText?(text) }
     }
 
@@ -1475,6 +1479,7 @@ final class AutoFillModel: ObservableObject {
 
     /// Set when Face ID matched; `load` logs the milliseconds to the ready list (the launch measurement, nothing else is logged).
     private var faceIdMatchedAt: Date?
+    static let textLog = Logger(subsystem: "io.beebeeb.pass.autofill", category: "text-insert")
     private static let timing = Logger(subsystem: "io.beebeeb.pass.timing", category: "autofill-faceid")
 
     private func load(_ l: Loaded) {
