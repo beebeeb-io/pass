@@ -11,6 +11,7 @@ import { classifyFill, clickSafe, fillableBox, opensMenu, pickNewPassword } from
 import type { FillKind, FillRole, KindMsg, KindReply } from './detect.ts'
 import { anchorState } from './card-anchor.ts'
 import { startPasskeyBridge } from './passkeys-content.ts'
+import { startOtp } from './inpage/otp.ts'
 import type { FillPickMsg, FrameCard, FrameEvent, Msg, Reply } from './messages.ts'
 
 const send = (m: Msg): Promise<Reply> =>
@@ -454,5 +455,7 @@ async function checkPending() {
   else if (r.offer) openPrompt(r.offer.kind === 'new' ? 'save' : 'update')
 }
 void checkPending()
+// The 2FA card (29): offered by itself, top right, when a one-time-code field is on the page.
+startOtp({ find: () => (neverHere ? undefined : inputsIn(document).find((i) => roleOf(i) === 'otp')), shown: () => !!menuCard, open: (i) => { menuFor = i; openFrame('otp', 'none', 'otp') }, close: () => closeMenu() })
 // Passkeys: the MAIN-world hook (passkeys-main.js) asks through window.postMessage; this answers over a port to the worker.
 startPasskeyBridge({ ui, el: el as never, header })
