@@ -64,6 +64,7 @@ struct BeebeebPassApp: App {
             .onReceive(model.$stage.dropFirst()) { if $0 == .unlocked { LaunchTiming.mark("unlocked"); Signpost.begin("unlocked-to-list") } }   // willSet: the moment the derivation ended
             .task { await autofill.refresh() }
             .task { await DebugSeed.runIfRequested() }
+            .task { await LaunchScript.runIfRequested(model) }
             .task { if model.stage == .signedOut { await model.detectDrive() } }
             .modifier(CredentialExchange.ImportHandler(model: model))
             .modifier(AddCodeHost(model: model))
