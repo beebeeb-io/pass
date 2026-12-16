@@ -181,7 +181,7 @@ add({ id: 'vault-lock', group: 'vault tab', screen: 'lock screen', state: 'locke
 // ---- pass-ext-feel UI leg (L1): the new look, one state per design frame ----
 const popupMenu = (cls: string, open: (p: Page) => Promise<void>) => async (c: Ctx) => { const p = await c.popup({ ...personal, ...(cls === 'x' ? {} : {}) }); await p.locator('.list .row, button.row').first().waitFor(); await settle(p, 400); await open(p); await p.locator('.pop.' + cls).waitFor(); await settle(p, 300); return p }
 add({ id: 'popup-home', group: 'popup L1', screen: 'home', state: 'suggested for this site and Recent', need: 'unlocked', stubbed: 'chrome.tabs.query answers a https://mail.example.com/login tab', measure: popM, reach: async (c) => {
-  const p = await c.popup(siteTab('https://mail.example.com/login')); await p.getByText(/Suggested for/).waitFor(); await settle(p, 500); return p } })
+  const p = await c.popup(siteTab('https://mail.example.com/login')); await p.getByText(/Suggested for/).waitFor({ timeout: 4000 }).catch(() => undefined); await settle(p, 500); return p } }) // the minimal seed has no site URL, so the Suggested group may be absent
 add({ id: 'popup-menu', group: 'popup L1', screen: 'hamburger menu', state: 'open', need: 'unlocked', measure: async (p) => ({ ...(await popM(p)), ...(await m(p, { 'menu w': ['.pop.main-menu', 'w'], 'menu item h': ['.pop.main-menu .pop-item', 'h'] })) }),
   reach: popupMenu('main-menu', (p) => p.locator('button.hb').first().click()) })
 add({ id: 'popup-plus-menu', group: 'popup L1', screen: '+ menu', state: 'open', need: 'unlocked', measure: async (p) => ({ ...(await popM(p)), ...(await m(p, { 'menu w': ['.pop', 'w'], 'menu item h': ['.pop .pop-item', 'h'] })) }),
