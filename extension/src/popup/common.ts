@@ -129,7 +129,7 @@ export const errText = (e: unknown) => plainError((e as Error).message)
 export const settle = <T,>(p: Promise<T>) => p.then((v) => ({ ok: true as const, v }), (e: unknown) => ({ ok: false as const, e }))
 export const lockBtn = () => h('button', { class: 'ib', type: 'button', title: 'Lock', 'aria-label': 'Lock', onclick: async () => { await pass.lock(); await render() } }, icon('lock'))
 /** A code copied from the popup arms the same 30 s clear the background runs. */
-export const armClear = (text: string) => { try { void chrome.runtime.sendMessage({ t: 'armClear', text }) } catch { /* no background */ } }
+export const armClear = (text: string, secret = true) => { try { void chrome.runtime.sendMessage({ t: 'armClear', text, secret }) } catch { /* no background */ } }
 export const emptyState = (ic: string, title: string, body: string, ...act: Node[]) =>
   h('div', { class: 'empty-state' }, h('span', { class: 'tile' }, icon(ic, 22)), h('h2', {}, title), h('p', {}, body), ...act)
 /** Load failure (frame 53's words, 29's layout): title, body, one Try again. */
