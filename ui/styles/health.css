@@ -23,9 +23,11 @@
 .hl-txt { display: flex; flex-direction: column; gap: 2px; }
 .hl-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hl-meta { font-family: var(--mono); font-size: var(--fs-cap); color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hl-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
-.hl-card { display: flex; align-items: center; gap: 12px; min-height: 90px; padding: 16px 20px; border: 0; border-radius: 22px; text-align: left; background: var(--card-bg, var(--surface-lift)); box-shadow: var(--card-sh, var(--elev-card)); }
+.hl-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; width: 100%; }
+.hl-card { display: flex; align-items: center; gap: 12px; box-sizing: border-box; height: 88px; min-width: 0; padding: 0 20px; border: 0; border-radius: 22px; text-align: left; background: var(--card-bg, var(--surface-lift)); box-shadow: var(--card-sh, var(--elev-card)); }
 .hl-num { font-family: var(--mono); font-size: 26px; color: var(--ink); }
+.hl-rows { width: 100%; max-width: none; align-self: stretch; box-sizing: border-box; }
+.hl-card .hl-ic { width: 40px; height: 40px; border-radius: 12px; }
 .hl-rows .hl-row { min-height: 64px; padding: 10px 12px; }
 .hl-rows .row + .row { border-top: 1px solid var(--hair); }
 .hl-badge { font-size: var(--fs-cap); font-weight: 600; padding: 3px 10px; border-radius: 999px; }
