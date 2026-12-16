@@ -262,6 +262,27 @@ add({ id: 'popup-locked-passkey', group: 'popup', screen: 'locked', state: 'pass
 add({ id: 'popup-session-ended', group: 'popup', screen: 'locked', state: 'session ended, sign in again', need: 'locked', stubbed: 'lockInfo answers sessionEnded:true', reach: async (c) => {
   const p = await c.popup({ reply: { lockInfo: { ok: true, value: { pin: false, passkey: false, attempts: 0, waitUntilMs: 0, sessionEnded: true } } } }); await p.getByText('Your session ended').waitFor(); return p } })
 
+
+// In-page cards: each card is an extension iframe placed at the field. Measure the iframe, the field and the card inside it.
+const inpageM = async (p: Page): Promise<Record<string, unknown>> => {
+  const o: Record<string, unknown> = {}
+  const box = (b: { x: number; y: number; width: number; height: number } | null) => (b ? { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height) } : null)
+  const fields = ['#password', '#username']
+  for (const f of fields) o['field ' + f] = box(await p.locator(f).first().boundingBox().catch(() => null))
+  const frames = p.frames().filter((f) => /chrome-extension:\/\/.*(inpage|frame|card)/.test(f.url()))
+  o['extension iframes'] = frames.length
+  const list: unknown[] = []
+  for (const f of frames) {
+    const el = await f.frameElement().catch(() => null)
+    const b = el ? box(await el.boundingBox()) : null
+    const inner = await f.evaluate(() => { const r = document.body.getBoundingClientRect(); const cards = document.querySelectorAll('[role=dialog], .card, .menu, .kit, main, .sg'); return { bodyW: Math.round(r.width), bodyH: Math.round(r.height), text: (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 80), cards: cards.length } }).catch(() => null)
+    list.push({ url: f.url().replace(/^chrome-extension:\/\/[a-z]+/, '<ext>'), iframe: b, inner })
+  }
+  o['iframes'] = list
+  return o
+}
+for (const s of states) if (/^(inline|prompt)-/.test(s.id) && !s.measure) s.measure = inpageM
+
 if (has('--list')) { for (const s of states) console.log(`${s.id}\t${s.surface}\t${s.need}${s.stubbed ? '\tstub' : ''}${s.unreachable ? '\tunreachable' : ''}`); process.exit(0) }
 
 // ---- run ----
