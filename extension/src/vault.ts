@@ -10,6 +10,7 @@ const root = document.getElementById('app')!
 const nonce = verifyNonce(location.hash)
 if (nonce) mountVerify(root, nonce)
 else if (location.hash === '#welcome') mountWizard(root, remotePass())
+else if (location.hash === '#welcome-account') mountWizard(root, remotePass(), 2) // the popup's "Create an account": step 2, sign-up side
 else {
   const pass = remotePass()
   lockOnLeave(leaveSignal)

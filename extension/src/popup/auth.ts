@@ -39,6 +39,10 @@ const CSS = `
 .lk-cells { display: flex; justify-content: center; gap: 8px; margin-top: 17px; }
 .lk-cells input { width: 46px; height: 60px; padding: 0; text-align: center; font-size: 22px; font-family: var(--mono); border-radius: 12px; background: var(--well, var(--cp-bg)); border: 0; box-shadow: inset 0 0 0 1px var(--hairline); color: var(--ink); }
 .lk-cells input:focus { outline: none; box-shadow: inset 0 0 0 1px var(--amber-deep, var(--jewel)), 0 0 0 3px color-mix(in oklch, var(--jewel) 14%, transparent); }
+.lk-what { margin: 0 0 18px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.lk-what li { display: flex; gap: 12px; align-items: center; padding: 10px 12px; border-radius: 12px; background: var(--card); box-shadow: inset 0 0 0 1px var(--hairline), var(--cp-sh); font-size: 12px; line-height: 16px; color: var(--ink-3); }
+.lk-what li .ic { flex: none; color: var(--ink-2); }
+.lk-what li b { display: block; font-size: 13px; line-height: 18px; color: var(--ink); font-weight: 600; }
 .lk-offer-scrim { position: fixed; inset: 0; z-index: 80; background: oklch(0 0 0 / .55); display: flex; align-items: flex-end; }
 .lk-offer { width: 100%; height: 342px; box-sizing: border-box; padding: 26px 22px 0; border-radius: 20px 20px 0 0; background: var(--card); box-shadow: var(--glass-sh); display: flex; flex-direction: column; align-items: center; text-align: center; }
 .lk-offer .tid-s { width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--jewel); }
@@ -180,10 +184,13 @@ export async function signInScreen() {
   lockStyles()
   const email = await pass.email().catch(() => '')
   const links = el('div', { class: 'lk-links' },
-    el('button', { class: 'link', type: 'button', onclick: () => openVaultTab() }, 'Forgot password?'), '·',
-    el('button', { class: 'link', type: 'button', onclick: () => openVaultTab() }, 'Create an account'))
-  show(el('div', { class: 'lk' }, lockBar(false, true), el('h1', { style: 'margin-top: 62px' }, 'Sign in to Beebeeb'), el('p', { class: 'lk-sub', style: 'margin-bottom: 31px' }, 'Use your beebeeb.io account.'),
-    authForm('sign-in', email), links,
+    el('button', { class: 'link', type: 'button', onclick: () => openVaultTab('#welcome-account') }, 'Forgot password?'), '·',
+    el('button', { class: 'link', type: 'button', onclick: () => openVaultTab('#welcome-account') }, 'Create an account'))
+  const what = el('ul', { class: 'lk-what' },
+    el('li', {}, icon('laptop', 18), el('span', {}, el('b', {}, 'Encrypted in this browser'), 'Your password unlocks the key. Nothing readable leaves.')),
+    el('li', {}, icon('server', 18), el('span', {}, el('b', {}, 'Stored in the EU'), 'Beebeeb keeps the sealed blob and cannot open it.')))
+  show(el('div', { class: 'lk' }, lockBar(false, true), el('h1', { style: 'margin-top: 22px' }, 'Sign in, or start a new vault.'), el('p', { class: 'lk-sub', style: 'margin-bottom: 18px' }, 'Beebeeb Pass fills logins, 2FA codes and passkeys. Use your beebeeb.io account.'),
+    what, authForm('sign-in', email), links,
     el('div', { class: 'lk-foot' }, el('span', {}, icon('lock', 14), 'Your password never leaves this device.'))))
 }
 
