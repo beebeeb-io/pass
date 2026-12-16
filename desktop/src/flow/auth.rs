@@ -77,6 +77,43 @@ pub fn recover(
     r
 }
 
+/// First sign-in, after the password, any two-step code and the Pass check: try the server's password copy. `Ok(None)`:
+/// no usable copy (none stored, a stale one, an older server, offline); nothing is installed and the sign-in
+/// stays, so the master key step shows. `Ok(Some)`: finished exactly as after the 12 words.
+pub fn open_with_copy(
+    s: &Shared,
+    dir: &Path,
+    api: &str,
+    email: &str,
+    password: &str,
+    want_hello: bool,
+) -> Result<Option<Opened>, Fail> {
+    let mut sess = lock(s);
+    let token = sess.token();
+    let copy = crate::net::block_on(beebeeb_pass::password_copy::open_password_copy(
+        &mut sess.auth,
+        password,
+    ));
+    if !matches!(copy, Ok(true)) {
+        return Ok(None);
+    }
+    let Some(master) = sess
+        .auth
+        .master_key()
+        .map(|m| beebeeb_core::kdf::MasterKey::from_bytes(*m.to_bytes()))
+    else {
+        return Ok(None);
+    };
+    let r = recover_finish(&mut sess, dir, api, email, password, &master, want_hello);
+    if r.is_err() {
+        sess.lock();
+        if let Some(t) = token {
+            sess.adopt_session(&t);
+        }
+    }
+    r.map(Some)
+}
+
 fn recover_finish(
     sess: &mut Session,
     dir: &Path,
@@ -190,6 +227,194 @@ mod tests {
         st.leave();
         assert_eq!(st.words(), "");
         assert!(st.error().is_none());
+    }
+
+    // ---- password copy (keys at stake) ----
+
+    use crate::net::{fake, Backend, Net};
+    use beebeeb_core::kdf::MasterKey;
+    use std::sync::atomic::Ordering;
+
+    const ACCOUNT: &str = "0b6f1c1e-5d52-4a2b-9a57-3f6b0c2a9d11";
+    const OLD: &str = "old password for the test 1";
+    const NEW: &str = "new password for the test 2";
+
+    /// The fake Pass server plus the two password-copy routes; the copy is sealed by core, as the extension does.
+    struct WithCopy {
+        inner: fake::Server,
+        wrap: Option<Vec<u8>>,
+    }
+
+    impl Backend for WithCopy {
+        fn call(
+            &self,
+            method: &str,
+            path: &str,
+            body: Option<String>,
+        ) -> Result<(u16, String), TransportError> {
+            if self.inner.offline.load(Ordering::SeqCst) {
+                return Err(TransportError::Network("connection refused".into()));
+            }
+            match (method, path.trim_start_matches('/')) {
+                ("GET", "v1/auth/me") => Ok((200, format!(r#"{{"user_id":"{ACCOUNT}"}}"#))),
+                ("GET", "v1/auth/password-wrap") => Ok((
+                    200,
+                    match &self.wrap {
+                        Some(w) => format!(
+                            r#"{{"stored":true,"password_counter":1,"password_wrap":"{}"}}"#,
+                            beebeeb_pass::api::b64(w)
+                        ),
+                        None => r#"{"stored":false,"password_counter":1}"#.into(),
+                    },
+                )),
+                _ => self.inner.call(method, path, body),
+            }
+        }
+    }
+
+    fn tmp(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("bbpass-{tag}-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn keybag_bytes(dir: &Path) -> Vec<u8> {
+        let f = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.file_name().is_some_and(|n| n == "account.json"))
+            .expect("account.json exists");
+        std::fs::read(f).unwrap()
+    }
+
+    /// A device holding a keybag under OLD, and a server whose copy is sealed under NEW (password changed elsewhere).
+    fn changed_elsewhere(
+        tag: &str,
+    ) -> (Shared, fake::Server, std::path::PathBuf, Keybag, MasterKey) {
+        let (phrase, _) = beebeeb_core::recovery::generate_recovery_phrase().unwrap();
+        let master = beebeeb_pass::auth::master_from_phrase(&phrase).unwrap();
+        let server = fake::Server::default();
+        server.seed_proof(&master);
+        let wrap = beebeeb_core::password_wrap::wrap_master_key(&master, NEW, ACCOUNT).unwrap();
+        let net = Net::new(WithCopy {
+            inner: server.clone(),
+            wrap: Some(wrap.to_bytes()),
+        });
+        let s: Shared = Arc::new(Mutex::new(Session::new(net)));
+        let dir = tmp(tag);
+        let bag = Keybag::create(
+            "http://test/api",
+            "guus@beebeeb.io",
+            &master,
+            "tok-old",
+            OLD,
+            None,
+        )
+        .unwrap();
+        bag.save(&dir).unwrap();
+        (s, server, dir, bag, master)
+    }
+
+    #[test]
+    fn a_refused_or_offline_try_leaves_the_keybag_byte_identical() {
+        let (s, server, dir, bag, _) = changed_elsewhere("pc-refused");
+        let before = keybag_bytes(&dir);
+        // The fake has no sign-in route: the server refuses the typed password.
+        let r = crate::flow::unlock(&s, &dir, &bag, How::Password(Zeroizing::new(NEW.into())));
+        assert!(matches!(r, Err(Fail::WrongPassword)));
+        assert_eq!(keybag_bytes(&dir), before);
+        // Offline: still a wrong password, still untouched.
+        server.offline.store(true, Ordering::SeqCst);
+        let r = crate::flow::unlock(&s, &dir, &bag, How::Password(Zeroizing::new(NEW.into())));
+        assert!(matches!(r, Err(Fail::WrongPassword)));
+        assert_eq!(keybag_bytes(&dir), before);
+        // The old keybag still opens with the old password.
+        assert!(Keybag::load(&dir).unwrap().open_password(OLD).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_password_changed_elsewhere_opens_through_the_copy_and_the_new_keybag_opens_with_the_new_password(
+    ) {
+        let (s, _server, dir, bag, master) = changed_elsewhere("pc-new");
+        let mut sess = lock(&s);
+        sess.adopt_session("tok-new");
+        let o = crate::flow::lock::reopen_signed_in(&mut sess, &dir, &bag, NEW, false).unwrap();
+        let fresh = o.keybag.expect("a new keybag");
+        let on_disk = Keybag::load(&dir).unwrap();
+        for k in [&fresh, &on_disk] {
+            let (m, token) = k.open_password(NEW).unwrap();
+            assert_eq!(m.to_bytes(), master.to_bytes());
+            assert_eq!(token, "tok-new");
+            assert!(k.open_password(OLD).is_err());
+        }
+        // A typo never opens the copy: nothing is installed.
+        drop(sess);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_wrong_password_never_opens_the_copy() {
+        let (s, _server, dir, bag, _) = changed_elsewhere("pc-typo");
+        let before = keybag_bytes(&dir);
+        let mut sess = lock(&s);
+        sess.adopt_session("tok-new");
+        let r =
+            crate::flow::lock::reopen_signed_in(&mut sess, &dir, &bag, "a typo password 99", false);
+        assert!(matches!(r, Err(Fail::WrongPassword)));
+        assert!(!sess.auth.is_unlocked());
+        assert_eq!(keybag_bytes(&dir), before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn first_sign_in_opens_with_the_copy_and_writes_the_keybag_under_the_password() {
+        let (s, _server, dir, _bag, master) = changed_elsewhere("pc-first");
+        std::fs::remove_file(dir.join("account.json")).unwrap();
+        lock(&s).adopt_session("tok-1");
+        let o = open_with_copy(&s, &dir, "http://test/api", "guus@beebeeb.io", NEW, false)
+            .unwrap()
+            .expect("the copy opens");
+        let (m, _) = o.keybag.unwrap().open_password(NEW).unwrap();
+        assert_eq!(m.to_bytes(), master.to_bytes());
+        assert!(Keybag::load(&dir).is_some());
+        // A typo: no copy opens, no keybag is written; the words step is what remains.
+        std::fs::remove_file(dir.join("account.json")).unwrap();
+        lock(&s).lock();
+        let none = open_with_copy(
+            &s,
+            &dir,
+            "http://test/api",
+            "guus@beebeeb.io",
+            "typo typo typo 12",
+            false,
+        )
+        .unwrap();
+        assert!(none.is_none() && Keybag::load(&dir).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_local_only_vault_never_asks_the_server() {
+        let dir = tmp("pc-local");
+        let server = fake::Server::default();
+        let mut st = crate::app::State::with(
+            dir.clone(),
+            Net::new(server.clone()),
+            "http://test/api".into(),
+            false,
+        );
+        st.test_make_local("a long local test password 42");
+        assert!(st.is_local(), "{:?}", st.problem);
+        let before = server.calls();
+        let r = crate::flow::unlock_local(
+            &st.session,
+            &dir,
+            How::Password(Zeroizing::new("not the password 1234".into())),
+        );
+        assert!(matches!(r, Err(Fail::WrongPassword)));
+        assert_eq!(server.calls(), before);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
