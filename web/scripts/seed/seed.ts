@@ -8,7 +8,7 @@
 import { chromium, expect, type Browser, type Page } from '@playwright/test'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { signUp as signUpApp, type Account, createItem, createFirstVault, openItem, openTool, unlockWithPassword } from '../../e2e/lib/app.ts'
+import { signUp as signUpApp, type Account, createItem, createFirstVault, openItem, openTool, saveButton, unlockWithPassword } from '../../e2e/lib/app.ts'
 import { t, tx } from '../../e2e/lib/t.ts'
 import { FILE_PASSWORD, VAULTS, writeBeebeebFile } from './data.ts'
 
@@ -55,7 +55,11 @@ async function submitShare(p: Page, ok: RegExp) {
 }
 
 const nav = (p: Page) => p.getByRole('navigation', { name: t('shell.nav.label') })
-const selectVault = (p: Page, name: string) => nav(p).getByRole('button', { name: new RegExp(`^${name}`) }).first().click()
+/** Switches the vault and waits for the switch to draw (the picker names it): a tool opened before that is redrawn from its start. */
+async function selectVault(p: Page, name: string) {
+  await nav(p).getByRole('button', { name: new RegExp(`^${name}`) }).first().click()
+  await expect(p.getByRole('button', { name: 'Choose a vault' })).toContainText(name) // shell.vault.pick, shell.ts's own catalog
+}
 
 async function importVault(page: Page, v: (typeof VAULTS)[number]) {
   const path = writeBeebeebFile(tmp, v)
@@ -66,8 +70,9 @@ async function importVault(page: Page, v: (typeof VAULTS)[number]) {
   await page.getByLabel(t('import.file.label')).setInputFiles(path)
   await page.getByLabel(t('import.password.label')).fill(FILE_PASSWORD)
   await page.getByRole('button', { name: t('import.password.open') }).click()
-  const commit = page.getByRole('button', { name: /^Import \d+ items? into/ })
-  await expect(commit).toContainText(v.name, { timeout: 60_000 })
+  // the target vault is in the button's accessible name ("Import 12 items into Personal"), its text reads "Import 12 items"
+  const commit = page.getByRole('button', { name: new RegExp(`^Import \\d+ items? into ${v.name}$`) })
+  await expect(commit).toBeVisible({ timeout: 60_000 })
   await commit.click()
   await expect(page.getByRole('heading', { name: /Import finished|Imported with some items left out/ })).toBeVisible({ timeout: 120_000 })
   log(`imported ${v.name} (${v.items.length} items)`)
@@ -91,7 +96,7 @@ async function seedA(browser: Browser, b: Acct, bPage: Page) {
     await openItem(page, hist)
     await page.getByRole('button', { name: t('item.edit'), exact: true }).click()
     await page.getByLabel(t('editor.notes')).fill(v)
-    await page.getByRole('button', { name: tx('editor.save') }).click()
+    await saveButton(page).click() // a note's editor says Done
     await expect(page.getByRole('button', { name: t('item.edit'), exact: true })).toBeVisible()
   }
   log('history')
