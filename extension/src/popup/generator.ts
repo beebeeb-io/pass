@@ -104,7 +104,7 @@ export function generatorScreen(back: () => void, onUse?: (value: string) => voi
   } }, onUse ? 'Use this password' : 'Copy password')
   const regen = iconBtn('gen', 'Regenerate', () => void make())
   const copy = iconBtn('copy', 'Copy', () => { if (value) void navigator.clipboard.writeText(value).then(() => pass.touch()).then(() => toast('Copied')) })
-  show(h('div', { class: 'bar' }, h('button', { class: 'ib back', type: 'button', title: 'Back', 'aria-label': 'Back', onclick: back }, icon('back')), h('div', { class: 'bar-title' }, 'Generator'), lockBtn()),
+  show(h('div', { class: 'bar' }, h('button', { class: 'ib back', type: 'button', title: 'Back', 'aria-label': 'Back', onclick: back }, icon('back')), h('div', { class: 'bar-title' }, 'Generator'), h('span', { class: 'bar-gap', 'aria-hidden': 'true' })),
     h('div', { class: 'gen-body' }, tabs,
       h('div', { class: 'gen-result' }, h('div', { class: 'gen-valrow' }, out, h('div', { class: 'gen-ibs' }, regen, copy)), meter, note, err),
       h('div', { class: 'gen-optcard' }, opts), h('div', { class: 'gen-bottom' }, useBtn)))

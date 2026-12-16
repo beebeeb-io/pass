@@ -15,7 +15,7 @@ const CSS = `
 .lk-theme { width: 36px; height: 36px; min-height: 0; padding: 0; border: 0; border-radius: 10px; background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--ink-2); }
 .lk h1 { margin: 0; font-size: 22px; line-height: 28px; font-weight: 600; text-align: center; color: var(--ink); }
 .lk .lk-sub { margin: 4px 0 0; font-size: 13px; line-height: 18px; text-align: center; color: var(--ink-3); }
-.lk .lk-sub.bad { color: color-mix(in oklch, var(--red) 60%, white); }
+.lk .lk-sub.bad { color: light-dark(oklch(0.42 0.17 25), color-mix(in oklch, var(--red) 60%, white)); }
 .lk-foot { margin-top: auto; padding: 0 0 22px; display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 12px; line-height: 16px; color: var(--ink-3); text-align: center; }
 .lk-foot .ic { vertical-align: -3px; margin-right: 6px; }
 .lk-foot b { color: var(--ink); font-weight: 700; }
@@ -28,6 +28,7 @@ const CSS = `
 .lk-field .lk-in { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .lk-field .lk-lbl { font-size: 11px; line-height: 14px; color: var(--ink-3); }
 .lk-field input, .lk-field textarea { height: 22px; padding: 0; border: 0; background: transparent; box-shadow: none; font-size: 16px; line-height: 22px; color: var(--ink); width: 100%; outline: none; }
+.lk-field input[aria-invalid="true"] { box-shadow: none; outline: none; } /* the red ring is on the field, not on the input inside it */
 .lk-field input[type=password] { letter-spacing: .12em; }
 .lk-field textarea { height: auto; font-size: 14px; line-height: 20px; resize: none; }
 .lk-field.tall { height: auto; min-height: 96px; padding-top: 12px; padding-bottom: 12px; align-items: flex-start; }
@@ -35,7 +36,7 @@ const CSS = `
 .lk-go { height: 48px; min-height: 48px; border-radius: 12px; border: 0; font-size: 15px; font-weight: 700; background: linear-gradient(180deg, oklch(0.88 0.16 88), oklch(0.8 0.17 82)); color: var(--on-jewel, oklch(0.22 0.01 70)); box-shadow: var(--jewel-glow); width: 100%; }
 .lk-go[disabled] { opacity: .6; }
 .lk-alt { height: 44px; min-height: 44px; border-radius: 12px; border: 0; width: 100%; font-size: 14px; font-weight: 600; background: var(--card); color: var(--ink); box-shadow: inset 0 0 0 1px var(--hairline), var(--cp-sh); }
-.lk-banner { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 12px; font-size: 13px; line-height: 18px; color: color-mix(in oklch, var(--red) 55%, white); background: color-mix(in oklch, var(--red) 14%, var(--ground)); box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--red) 22%, transparent); }
+.lk-banner { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 12px; font-size: 13px; line-height: 18px; color: light-dark(oklch(0.42 0.17 25), color-mix(in oklch, var(--red) 55%, white)); background: color-mix(in oklch, var(--red) 14%, var(--ground)); box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--red) 22%, transparent); }
 .lk-banner .ic { flex: none; margin-top: 1px; }
 .lk-cells { display: flex; justify-content: center; gap: 8px; margin-top: 17px; }
 .lk-cells input { width: 46px; height: 60px; padding: 0; text-align: center; font-size: 22px; font-family: var(--mono); border-radius: 12px; background: var(--well, var(--cp-bg)); border: 0; box-shadow: inset 0 0 0 1px var(--hairline); color: var(--ink); }
@@ -174,8 +175,8 @@ export const betaPill = () => el('span', { class: 'beta-pill' }, 'Beta')
 export async function notEnabledScreen() {
   lockStyles()
   const email = await pass.email().catch(() => '')
-  show(el('div', { class: 'lk' }, lockBar(false),
-    el('div', { class: 'title-row', style: 'display:flex;justify-content:center;align-items:center;gap:8px;margin-top:30px' }, el('h1', {}, 'Pass isn\'t enabled for your account yet'), betaPill()),
+  show(el('div', { class: 'lk' }, lockBar(false, true),
+    el('h1', { style: 'margin-top: 30px' }, 'Pass isn\'t enabled for your account yet'),
     el('p', { class: 'lk-sub' }, 'Beebeeb Pass is in a closed beta. We turn it on for accounts one by one.'),
     ...(email ? [el('p', { class: 'lk-sub' }, email)] : []),
     el('div', { class: 'lk-form', style: 'margin-top: 20px' },

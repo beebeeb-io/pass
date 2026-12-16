@@ -69,7 +69,12 @@ function viewAccount(ctx: Ctx, body: HTMLElement) {
       h('button', { class: 'row', type: 'button', onclick: lockSet('autolock') }, icon('clock', 18), txt(t('account.autolock')), icon('chevron-right', 16)),
       h('button', { class: 'row', type: 'button', onclick: lockSet('autolock') }, icon('eye', 18), txt(t('account.ask')), icon('chevron-right', 16))),
     // Devices, account activity, sign out and delete live on the Security tab; nothing else led there (61: the panes were unreachable).
-    ...grp(t('account.security.title'), h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'account', tab: 'security' }) }, icon('key', 18), txt(t('account.security.devicesRow')), icon('chevron-right', 16))))
+    ...grp(t('account.security.title'), h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'account', tab: 'security' }) }, icon('key', 18), txt(t('account.security.devicesRow')), icon('chevron-right', 16))),
+    // Frame 55 ends the pane with Sign out; it asks first, as on the Security tab.
+    h('div', { class: 'acc-actions start' }, h('button', { class: 'acc-signout', type: 'button', onclick: () => {
+      void confirmDialog({ title: t('account.devices.confirmThis'), body: t('account.devices.confirmThisBody'), confirm: t('account.devices.this'), cancel: t('account.devices.cancel'), danger: true })
+        .then((ok) => { if (ok) void (async () => { try { await ctx.pass.signOut() } catch { /* wiped locally either way */ } await ctx.render() })() })
+    } }, icon('log-out', 16), ' ', t('account.security.signoutPass'))))
 }
 
 function viewSecurity(ctx: Ctx, body: HTMLElement) {
