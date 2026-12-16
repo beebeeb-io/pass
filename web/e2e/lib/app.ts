@@ -1,5 +1,7 @@
 import { expect, type Browser, type BrowserContext, type Page, type Request } from '@playwright/test'
 import { t, tx } from './t.ts'
+import { TYPE_LABEL } from '../../../ui/src/list.ts'
+import type { ItemType } from '../../../ui/src/pass/types.ts'
 
 export const MAILPIT = process.env.E2E_MAILPIT_URL ?? 'http://localhost:8025'
 export const PASSWORD = 'correct horse battery staple 42!'
@@ -65,8 +67,13 @@ export async function signUpWithVault(page: Page, name = 'Personal'): Promise<Ac
 export async function createFirstVault(page: Page, name = 'Personal') {
   await page.getByLabel(t('vaults.none.name')).fill(name)
   await page.getByRole('button', { name: t('vaults.none.create') }).click()
-  await expect(page.getByRole('region', { name: t('itemlist.title') })).toBeVisible()
+  await expect(itemsOrEmpty(page)).toBeVisible()
 }
+
+/** The item list, or the whole-page "Your vault is empty" state that replaces it while the vault has no items (shell frame 41;
+ * the string is shell.state.empty.title in shell.ts's own catalog, which e2e/lib/t.ts does not load). */
+const itemsOrEmpty = (page: Page) =>
+  page.getByRole('region', { name: t('itemlist.title') }).or(page.getByRole('heading', { name: 'Your vault is empty' })).first()
 
 /** From the welcome screen, click Sign in; if the form is already open, do nothing. Waits for either (isVisible does not wait). */
 export async function openSignIn(page: Page) {
@@ -88,7 +95,7 @@ export async function signIn(page: Page, a: Pick<Account, 'email' | 'password'> 
     for (let i = 0; i < 12; i++) await page.getByLabel(t('auth.phrase.word', { n: i + 1 }), { exact: true }).fill(a.phrase[i]!)
     await page.getByRole('button', { name: t('auth.phrase.submit') }).click()
   }
-  await expect(page.getByRole('region', { name: t('itemlist.title') })).toBeVisible({ timeout: 60_000 })
+  await expect(itemsOrEmpty(page)).toBeVisible({ timeout: 60_000 })
 }
 
 /** A second browser context with its own storage. */
@@ -137,9 +144,17 @@ export async function openTool(page: Page, key: string) {
 /** The editor's submit button: Save, or Done for a note (editor.ts). */
 export const saveButton = (page: Page) => page.getByRole('button', { name: new RegExp(`^(${t('editor.save')}|${t('editor.done')})$`) })
 
+/** The + menu (ui.ts typeMenu) offers these six types by their type word; every other type is picked in the editor's More menu. */
+const MENU_WORD: Partial<Record<ItemType, string>> = { login: 'Login', note: 'Note', card: 'Card', identity: 'Identity', passkey: 'Passkey', ssh: 'Server' }
+
 export async function createItem(page: Page, newKey: string, title: string, fields: [RegExp, string][] = []) {
+  const type = newKey.replace(/^shell\.new\./, '') as ItemType
   await page.getByRole('button', { name: t('shell.newItem') }).first().click()
-  await page.getByRole('menuitem', { name: t(newKey) }).click()
+  await page.getByRole('menuitem', { name: MENU_WORD[type] ?? MENU_WORD.login!, exact: true }).click()
+  if (!MENU_WORD[type]) {
+    await page.getByRole('group', { name: t('editor.type.menu') }).getByRole('button', { name: t('editor.type.more') }).click()
+    await page.getByRole('menuitem', { name: TYPE_LABEL[type], exact: true }).click()
+  }
   await page.getByLabel(t('editor.title')).fill(title)
   for (const [label, value] of fields) await page.getByLabel(label).first().fill(value)
   await saveButton(page).click()
