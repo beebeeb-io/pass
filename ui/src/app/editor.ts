@@ -341,7 +341,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     }, options: [...MAIN_TYPES.map((k) => ({ value: k as string, label: typeName(k) })), { value: 'more', label: main ? t('editor.type.more') : TYPE_LABEL[draft.type] }] })
     seg.classList.add('full', 'ed-seg')
     if (row) seg.querySelectorAll('button').forEach((b) => b.setAttribute('disabled', ''))
-    const typeRow = [seg]
+    const typeRow = row ? [] : [seg] // frame 51: an existing item has no type picker
     const sections = draft.sections!.map((s) => h('div', { class: 'ed-section' },
       confirm === 's:' + s.id
         ? h('div', { class: 'ed-field ed-confirm', role: 'alertdialog' }, h('div', { class: 't' }, t('editor.section.removeAsk', { name: s.name || '…' })),
@@ -359,7 +359,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     const vaultRow = h('button', { class: 'ed-vault', type: 'button', disabled: !!row || ctx.vaults.length < 2 || undefined, onclick: (ev: Event) => menu(ev.currentTarget as HTMLElement, [ctx.vaults.map((v) => ({ label: v.name, icon: 'lock', run: () => { target = v; draw() } }))], t('editor.vault')) },
       icon('lock', 14), h('span', { class: 'k' }, t('editor.vault')), h('span', { class: 'v' }, (row ? ctx.vault : target).name), icon('chevron-right', 14))
     const banner = reusedN > 0 && !!pw0 && draft.fields.find((f) => canGenerate(f))?.value === pw0.value
-      ? [h('div', { class: 'ed-banner', role: 'status' }, icon('hl-alert', 18), h('div', {}, h('div', {}, reusedN === 1 ? 'This password is also used on 1 other site.' : `This password is also used on ${reusedN} other sites.`),
+      ? [h('div', { class: 'ed-banner', role: 'status' }, icon('hl-alert', 18), h('div', {}, reusedN === 1 ? 'This password is also used on 1 other site. ' : `This password is also used on ${reusedN} other sites. `,
           h('button', { class: 'link', type: 'button', onclick: () => void generateNew() }, 'Generate a new one')))] : []
     const form = h('form', { class: 'ed', novalidate: true }, ...banner, ...typeRow,
       (() => { const f = ef({ label: t('editor.title'), icon: typeGlyph(draft.type), input: text(draft.title, (v) => { draft.title = v; if (titleErr) { titleErr = ''; f.setError() } }, { placeholder: TITLE_PH[draft.type] ?? t('editor.title.ph'), 'data-fid': 'title', class: 'ed-title' }) }); if (titleErr) f.setError(titleErr); return f.el })(),
