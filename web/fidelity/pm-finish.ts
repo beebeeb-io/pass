@@ -1,3 +1,4 @@
+import './guard.ts'
 import { webkit, chromium, devices } from '@playwright/test'
 import { loadSeed } from './lib.ts'
 import { signIn } from '../e2e/lib/app.ts'

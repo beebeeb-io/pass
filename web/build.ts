@@ -26,6 +26,14 @@ const wasmBytes = new Uint8Array(await Bun.file(wasmSrc).arrayBuffer())
 const wasmName = `beebeeb_pass_wasm_bg-${hash(wasmBytes)}.wasm`
 await Bun.write(`${out}/assets/${wasmName}`, wasmBytes)
 
+// No API default: a dev or test build needs a local BB_API_URL; only BB_RELEASE=1 (the production image) builds the production API (incident 12-16).
+const apiUrl = (() => {
+  const u = process.env.BB_API_URL ?? ''
+  if (process.env.BB_RELEASE === '1') { if (u && u !== 'https://api.beebeeb.io/api') throw new Error(`BB_RELEASE=1 builds the production API only, not ${u}`); return 'https://api.beebeeb.io/api' }
+  if (!u) throw new Error('BB_API_URL is required (e.g. http://localhost:3001/api); production builds need BB_RELEASE=1')
+  if (!['localhost', '127.0.0.1', '[::1]', ...(process.env.BB_LOCAL_HOSTS ?? '').split(',').filter(Boolean)].includes(new URL(u).hostname)) throw new Error(`refusing a non-local BB_API_URL (${u}) without BB_RELEASE=1`)
+  return u
+})()
 const devId = process.env.BB_DEV ? 'jakpgmdokgefemkokciimljinncamiej' : ''
 // Release builds (no BB_DEV) detect 'installed' with the Chrome Web Store ID; dev/e2e builds keep the manifest-key ID.
 const chromeStoreId = 'bgeoohifkjnkofoldimneekfmdffebib'
@@ -37,7 +45,7 @@ const res = await Bun.build({
   format: 'esm',
   minify: true,
   define: {
-    BB_API_URL: JSON.stringify(process.env.BB_API_URL ?? 'https://api.beebeeb.io/api'),
+    BB_API_URL: JSON.stringify(apiUrl),
     BB_WASM_URL: JSON.stringify(`/assets/${wasmName}`),
     BB_VERSION: JSON.stringify(sha),
     // Store listings of the browser extension. Empty url = not published: no onboarding step, no Settings link.

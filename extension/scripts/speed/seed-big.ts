@@ -5,6 +5,7 @@
 //   cd web && bun run ../extension/scripts/speed/seed-big.ts      (web/ supplies @playwright/test)
 // Env: PASS_WEB_URL (default http://localhost:5175), E2E_MAILPIT_URL (default http://localhost:8026), SPEED_OUT (credentials, default
 // ~/.local/state/pass-local/seed-big.json, mode 600; never printed).
+import '../../../web/fidelity/guard.ts'
 import { mkdirSync, writeFileSync, chmodSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'

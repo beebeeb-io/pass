@@ -11,11 +11,13 @@ import { createRequire } from 'node:module'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { assertLocalBuild } from '../guard.mjs'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const arg = (n, d) => { const i = process.argv.indexOf(n); return i < 0 ? d : process.argv[i + 1] }
 const browser = arg('--browser', 'firefox')
+try { assertLocalBuild(resolve(here, browser === 'firefox' ? '../../dist-firefox' : '../../dist')) } catch (e) { console.error(e.message); process.exit(1) } // aborts before any browser starts
 const runs = Number(arg('--runs', '10'))
 const label = arg('--label', 'run')
 const also = (arg('--also', '') || '').split(',').filter(Boolean)

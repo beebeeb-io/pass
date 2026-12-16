@@ -7,6 +7,7 @@
 import { createRequire } from 'node:module'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { assertLocalBuild } from '../guard.mjs'
 const arg = (n, d) => { const i = process.argv.indexOf(n); return i < 0 ? d : process.argv[i + 1] }
 const browser = arg('--browser', 'firefox'), runs = Number(arg('--runs', '3')), out = arg('--out')
 const acct = JSON.parse(readFileSync(process.env.ACCT, 'utf8'))
@@ -20,6 +21,7 @@ const results = []
 const rec = (run, name, ok, detail) => { results.push({ run, case: name, ok, detail }); console.log(JSON.stringify({ run, case: name, ok, detail })) }
 
 async function launch() {
+  assertLocalBuild(EXT) // aborts before any browser starts
   if (browser === 'firefox') {
     const o = new firefox.Options(); o.setBinary(process.env.FIREFOX_BIN); o.addArguments('-headless')
     o.setPreference('extensions.webextensions.uuids', JSON.stringify({ [FF_ID]: FF_UUID }))

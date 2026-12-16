@@ -6,6 +6,7 @@
 import { createRequire } from 'node:module'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { assertLocalBuild } from '../../../extension/scripts/guard.mjs'
 const arg = (n, d) => { const i = process.argv.indexOf(n); return i < 0 ? d : process.argv[i + 1] }
 const OUT = resolve(arg('--out', 'out/ext-firefox')); mkdirSync(OUT, { recursive: true })
 const scales = arg('--scales', '1,2').split(',').map(Number), themes = arg('--themes', 'light,dark').split(',')
@@ -15,6 +16,7 @@ const { Builder, By, until } = req('selenium-webdriver')
 const firefox = req('selenium-webdriver/firefox')
 const FF_ID = 'pass@beebeeb.io', FF_UUID = '6f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b'
 const EXT = resolve(process.env.EXT_DIR)
+assertLocalBuild(EXT) // aborts before any browser starts (dev builds never reach production)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const results = []
 let d, first

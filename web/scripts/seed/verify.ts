@@ -1,4 +1,5 @@
 // Signs A, B and C (from seed.json) in through the real UI. Localhost only. Usage: bun run scripts/seed/verify.ts [seed.json]
+import '../../fidelity/guard.ts'
 import { chromium } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'

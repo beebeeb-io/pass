@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { API_URL } from '../../playwright.config.ts'
+import { assertLocalBuild } from '../../../extension/scripts/guard.mjs'
 
 const extDir = resolve(import.meta.dirname, '../../../extension')
 
@@ -20,6 +21,7 @@ export function buildExtension(): string {
 /** headless: Chromium's new headless mode (`--headless=new`), which loads extensions; false needs a display. */
 export async function launchExtension(opts: { headless?: boolean; build?: boolean } = {}): Promise<Launched> {
   const dist = opts.build === false ? join(extDir, 'dist') : buildExtension()
+  assertLocalBuild(dist) // aborts before any browser starts (also for build: false)
   const profile = mkdtempSync(join(tmpdir(), 'pass-ext-'))
   const ctx = await chromium.launchPersistentContext(profile, {
     channel: 'chromium', // full Chromium: the headless shell cannot load extensions

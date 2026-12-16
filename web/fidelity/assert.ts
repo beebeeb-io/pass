@@ -1,6 +1,7 @@
 // Reaches one state of screens.ts (same steps and session handling as capture.ts) and evaluates JS expressions in the page.
 // Prints `ok` or `FAIL: <value>` per check; exit code 1 on any fail. Localhost only.
 //   bun run fidelity/assert.ts --base http://localhost:<port> --state <id> [--width 1440|390] [--theme light|dark] --check '<js>' [--check '<js>' ...]
+import './guard.ts'
 import './env.ts'
 import { chromium } from '@playwright/test'
 import { STATES } from './screens.ts'
