@@ -94,14 +94,17 @@ export function generatorScreen(back: () => void, onUse?: (value: string) => voi
       : [slider('Digits', 4, 12, () => pinLen, (n) => { pinLen = n })]))
   }
   tabs.append(segmented<GenMode>({ label: 'Type', value: mode, options: MODES.map(([value, label]) => ({ value, label })),
-    onChange: (m) => { mode = m; value = ''; out.replaceChildren(); out.classList.toggle('gen-pin', m === 'pin'); drawOpts(); void make() } }))
+    onChange: (m) => { mode = m; label(); value = ''; out.replaceChildren(); out.classList.toggle('gen-pin', m === 'pin'); drawOpts(); void make() } }))
   tabs.firstElementChild?.classList.add('full')
 
   const useBtn = h('button', { class: 'primary gen-use', type: 'button', onclick: () => {
     if (!value) return
     if (onUse) { const v = value; value = ''; seq++; out.replaceChildren(); onUse(v) }
     else void navigator.clipboard.writeText(value).then(() => pass.touch()).then(() => toast('Copied'))
-  } }, onUse ? 'Use this password' : 'Copy password')
+  } })
+  const noun = () => (mode === 'pin' ? 'PIN' : mode === 'passphrase' ? 'passphrase' : 'password')
+  const label = () => { useBtn.textContent = onUse ? `Use this ${noun()}` : `Copy ${noun()}` }
+  label()
   const regen = iconBtn('gen', 'Regenerate', () => void make())
   const copy = iconBtn('copy', 'Copy', () => { if (value) void navigator.clipboard.writeText(value).then(() => pass.touch()).then(() => toast('Copied')) })
   show(h('div', { class: 'bar' }, h('button', { class: 'ib back', type: 'button', title: 'Back', 'aria-label': 'Back', onclick: back }, icon('back')), h('div', { class: 'bar-title' }, 'Generator'), h('span', { class: 'bar-gap', 'aria-hidden': 'true' })),

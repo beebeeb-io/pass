@@ -1,5 +1,5 @@
 .acc .acc-body { gap: 12px; }
-.acc h1 { margin: 0; font-size: 24px; line-height: 32px; font-weight: 650; }
+.acc .set-main h1, .acc h1 { margin: 0; font-size: 24px; line-height: 32px; font-weight: 650; }
 /* Frame 55: roomy rows (68 px with a second line), a 44 px avatar, the second profile line muted, the rail line runs to the bottom. */
 .acc .row:has(.s) { min-height: 68px; }
 .acc .row { min-height: 56px; }
@@ -12,7 +12,7 @@
 .acc-gl { margin: 8px 0 -6px 14px; }
 .acc-sub { color: var(--ink-3); font-size: var(--fs-sub); margin: 0; }
 .acc-profile { display: flex; align-items: center; gap: 12px; padding: var(--pad); }
-.acc-avatar { width: 44px; height: 44px; font-size: var(--fs-title); }
+.acc .acc-avatar { width: 44px; height: 44px; font-size: var(--fs-title); }
 .acc-email { font-family: var(--mono); font-size: var(--fs-body); color: var(--ink-2); overflow-wrap: anywhere; }
 .acc-static { cursor: default; }
 .acc-static:hover { background: none; }

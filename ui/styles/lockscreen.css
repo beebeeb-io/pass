@@ -58,7 +58,7 @@
 .lock-card .field .inp > .ic, .lock-card .field .inp .act { margin-top: -18px; }
 .lock-card .field .inp:focus-within { border-color: var(--amber-deep); }
 .lock-card button.primary { min-height: 48px; height: 48px; border-radius: 12px; font-weight: 600; color: #1A1714; border: 0;
-  background: linear-gradient(180deg, color-mix(in oklch, var(--amber) 78%, white), var(--amber)); box-shadow: 0 6px 22px color-mix(in oklch, var(--amber) 32%, transparent); }
+  background: var(--amber); box-shadow: 0 6px 22px color-mix(in oklch, var(--amber) 32%, transparent); }
 .lock-card button.primary:disabled { box-shadow: none; }
 .lock-card button.alt.lg { min-height: 48px; border-radius: 12px; font-weight: 600; background: var(--card); border: 1px solid var(--hair); }
 .lock-card > button.alt { margin-top: 0; }

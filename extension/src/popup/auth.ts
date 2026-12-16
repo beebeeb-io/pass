@@ -33,7 +33,7 @@ const CSS = `
 .lk-field textarea { height: auto; font-size: 14px; line-height: 20px; resize: none; }
 .lk-field.tall { height: auto; min-height: 96px; padding-top: 12px; padding-bottom: 12px; align-items: flex-start; }
 .lk-field .lk-eye { width: 32px; height: 32px; min-height: 0; padding: 0; border: 0; border-radius: 8px; background: var(--cp-bg); color: var(--ink-2); flex: none; }
-.lk-go { height: 48px; min-height: 48px; border-radius: 12px; border: 0; font-size: 15px; font-weight: 700; background: linear-gradient(180deg, oklch(0.88 0.16 88), oklch(0.8 0.17 82)); color: var(--on-jewel, oklch(0.22 0.01 70)); box-shadow: var(--jewel-glow); width: 100%; }
+.lk-go { height: 48px; min-height: 48px; border-radius: 12px; border: 0; font-size: 15px; font-weight: 700; background: var(--jewel); color: var(--on-jewel, oklch(0.22 0.01 70)); box-shadow: var(--jewel-glow); width: 100%; }
 .lk-go[disabled] { opacity: .6; }
 .lk-alt { height: 44px; min-height: 44px; border-radius: 12px; border: 0; width: 100%; font-size: 14px; font-weight: 600; background: var(--card); color: var(--ink); box-shadow: inset 0 0 0 1px var(--hairline), var(--cp-sh); }
 .lk-banner { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 12px; font-size: 13px; line-height: 18px; color: light-dark(oklch(0.42 0.17 25), color-mix(in oklch, var(--red) 55%, white)); background: color-mix(in oklch, var(--red) 14%, var(--ground)); box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--red) 22%, transparent); }
