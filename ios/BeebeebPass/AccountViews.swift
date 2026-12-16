@@ -309,6 +309,7 @@ struct DevicesView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         List {
+            Section { SignInNewDeviceButton().listRowBackground(t.card) }
             Section {
                 if !loaded { ProgressView().frame(maxWidth: .infinity).listRowBackground(t.card) }
                 ForEach(rows) { r in
