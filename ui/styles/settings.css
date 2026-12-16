@@ -24,7 +24,7 @@ button.set-mback { display: none; align-items: center; gap: 4px; align-self: fle
 .set-row:has(.pill) { min-height: 40px; }
 .set-row + .set-row::before, .set-row + .set-pin::before, .set-pin + .set-row::before { content: ''; position: absolute; top: 0; left: 44px; right: 0; height: 1px; background: var(--hair); }
 .set-btn { cursor: pointer; } .set-btn:hover { background: var(--sel); }
-.set-row .txt { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.set-row .txt { display: flex; flex-direction: column; flex: 1; min-width: 120px; }
 .set-row .t { font-weight: 500; font-size: var(--fs-body); } .set-row .s { color: var(--ink-3); font-size: var(--fs-cap); line-height: var(--lh-cap); }
 .set-row .ctl { display: flex; gap: 8px; align-items: center; margin-left: auto; }
 .set-val { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; padding: 0; min-height: 0; height: auto; color: var(--ink-3); font: inherit; font-size: var(--fs-body); cursor: pointer; }

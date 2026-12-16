@@ -153,7 +153,13 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   }
 
   async function load() {
-    try { ctx.rows = await pass.items(ctx.vault.id); loadErr = '' } catch (e) {
+    const want = ctx.vault.id
+    try {
+      const rows = await pass.items(want)
+      if (want !== ctx.vault.id) return // the vault was switched while this read was out: its rows are not this list's
+      ctx.rows = rows; loadErr = ''
+    } catch (e) {
+      if (want !== ctx.vault.id) return
       if (/locked/i.test((e as Error).message) || (await notEnabled(pass))) return void render()
       loadErr = fail(e)
       // the vault may simply be gone (deleted, member removed): re-read the list, and show no sync error for that
@@ -175,7 +181,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     void refreshVaults(ctx).then(async (moved) => { if (moved) await load(); drawAll() }).catch(() => undefined)
   })
   async function setVault(v: Vault) {
-    ctx.vault = v; ctx.sel = undefined; ctx.filter = {}; search.value = ''; panel = { k: 'item' }; view = 'list'; setNav(false)
+    ctx.vault = v; ctx.rows = []; ctx.sel = undefined; ctx.filter = {}; search.value = ''; panel = { k: 'item' }; view = 'list'; setNav(false)
     await load(); drawAll(); record('push')
   }
   let sideReady = false
