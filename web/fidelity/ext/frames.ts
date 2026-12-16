@@ -74,6 +74,7 @@ export const FRAME_MAP: Record<string, Entry> = {
   'popup-vault-switcher': m('16-popup-vault-switcher'),
   'popup-recent': m('28-popup-recent'),
   'popup-loading': m('30-popup-loading'),
+  'popup-item-login': m('17-detail-login'),
   'popup-item-note': m('20-detail-note'),
   'popup-item-card': m('21-detail-card'),
   'popup-item-identity': m('22-detail-identity'),

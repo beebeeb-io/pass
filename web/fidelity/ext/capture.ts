@@ -56,7 +56,9 @@ const m = (p: Page, spec: Record<string, [string, Ax, number?]>): Promise<Record
 // PROBE=1 prints a class outline of what a selector holds (to find the right selectors for a measure).
 const probe = async (p: Page, sel: string) => { if (!process.env.PROBE) return; console.log('PROBE', sel, await p.evaluate((s) => { const w = (e: Element, d: number): string => { const r = e.getBoundingClientRect(); const own = e.tagName.toLowerCase() + (e.className && typeof e.className === 'string' ? '.' + e.className.trim().split(/\s+/).join('.') : '') + ' ' + Math.round(r.width) + 'x' + Math.round(r.height); return '  '.repeat(d) + own + '\n' + (d < 4 ? [...e.children].slice(0, 6).map((c) => w(c, d + 1)).join('') : '') }; const e = document.querySelector(s); return e ? w(e, 0) : 'none' }, sel)) }
 const popM = (p: Page) => m(p, { 'body w': ['body', 'w'], 'body h': ['body', 'h'], 'row h': ['button.row', 'h'], 'row tile w': ['button.row > :first-child', 'w'], 'row tile h': ['button.row > :first-child', 'h'], 'search h': ['.search', 'h'], 'chip h': ['.chip', 'h'], 'bar h': ['.bar', 'h'] })
-const pageM = (p: Page) => m(p, { 'sidebar w': ['.side', 'w'], 'list column w': ['.listcol', 'w'], 'list row h': ['.il-row', 'h'], 'list row tile w': ['.il-row .tile', 'w'], 'viewport w': ['body', 'w'] })
+const pageM = (p: Page) => m(p, { 'sidebar w': ['.side', 'w'], 'list column w': ['.listcol', 'w'], 'list row h': ['.il-row', 'h'], 'list row tile w': ['.il-row .il-av', 'w'], 'list row tile h': ['.il-row .il-av', 'h'], 'topbar h': ['.topbar', 'h'], 'search h': ['.searchbox', 'h'], 'detail tile w': ['.item .fav', 'w'], 'detail field h': ['.cf', 'h'], 'detail field gap': ['.cf', 'gap'], 'detail field w': ['.cf', 'w'], 'viewport w': ['body', 'w'] })
+const detM = (p: Page) => m(p, { 'body w': ['body', 'w'], 'body h': ['body', 'h'], 'field h': ['.cf', 'h'], 'field gap': ['.cf', 'gap'], 'field w': ['.cf', 'w'], 'head tile w': ['.head .tile', 'w'] })
+const edM = (p: Page) => m(p, { 'body w': ['body', 'w'], 'form w': ['form.ed', 'w'], 'field label box h': ['form.ed label', 'h'], 'field label box h (2nd)': ['form.ed label', 'h', 1], 'field gap': ['form.ed label', 'gap'], 'input h': ['form.ed label input', 'h'] })
 
 // Every popup answers the password-health badge itself: the real report asks the breach service, which rate limits repeated runs and keeps the worker busy.
 const NO_HEALTH = { ok: true, value: { weak: [], reused: [], http: [], missing2fa: [], old: [], breached: [] } }
@@ -186,7 +188,7 @@ add({ id: 'popup-home', group: 'popup L1', screen: 'home', state: 'suggested for
   const p = await c.popup(siteTab('https://mail.example.com/login')); await p.getByText(/Suggested for/).waitFor({ timeout: 4000 }).catch(() => undefined); await settle(p, 500); return p } }) // the minimal seed has no site URL, so the Suggested group may be absent
 add({ id: 'popup-menu', group: 'popup L1', screen: 'hamburger menu', state: 'open', need: 'unlocked', measure: async (p) => ({ ...(await popM(p)), ...(await m(p, { 'menu w': ['.pop.main-menu', 'w'], 'menu item h': ['.pop.main-menu .pop-item', 'h'] })) }),
   reach: popupMenu('main-menu', (p) => p.locator('button.hb').first().click()) })
-add({ id: 'popup-plus-menu', group: 'popup L1', screen: '+ menu', state: 'open', need: 'unlocked', measure: async (p) => ({ ...(await popM(p)), ...(await m(p, { 'menu w': ['.pop', 'w'], 'menu item h': ['.pop .pop-item', 'h'] })) }),
+add({ id: 'popup-plus-menu', group: 'popup L1', screen: '+ menu', state: 'open', need: 'unlocked', measure: async (p) => ({ ...(await popM(p)), ...(await m(p, { 'menu w': ['[role=menu]', 'w'], 'menu item h': ['[role=menu] [role=menuitem]', 'h'] })) }),
   reach: async (c) => { const p = await c.popup(personal); await p.locator('button.row').first().waitFor(); await settle(p, 400); await p.locator('button.plus-btn').click(); await settle(p, 400); return p } })
 add({ id: 'popup-vault-switcher', group: 'popup L1', screen: 'vault switcher', state: 'open', need: 'unlocked', measure: async (p) => ({ ...(await popM(p)), ...(await m(p, { 'menu w': ['.pop.vault-menu', 'w'], 'menu item h': ['.pop.vault-menu .pop-item', 'h'] })) }),
   reach: popupMenu('vault-menu', (p) => p.locator('button.vault-btn').click()) })
@@ -194,17 +196,19 @@ add({ id: 'popup-recent', group: 'popup L1', screen: 'recent', state: 'Recent ch
   const p = await c.popup(personal); await p.locator('.chip', { hasText: /^Recent$/ }).click(); await settle(p, 500); return p } })
 add({ id: 'popup-loading', group: 'popup L1', screen: 'loading', state: 'frame and skeleton rows before the list arrives', need: 'unlocked', stubbed: 'vaults and items answers are held back 6 s', measure: popM, reach: async (c) => {
   const p = await c.popup({ ...personal, noCache: true, delay: { vaults: 6000, items: 6000 } }); await p.locator('.skeleton').waitFor({ timeout: 4000 }); await probe(p, 'body'); return p } })
-add({ id: 'popup-item-note', group: 'popup L1', screen: 'item', state: 'secure note', need: 'unlocked', measure: async (p) => { await probe(p, 'body'); return popM(p) }, reach: async (c) => {
+add({ id: 'popup-item-login', group: 'popup L1', screen: 'item', state: 'login, password hidden', need: 'unlocked', measure: detM, reach: async (c) => {
+  const p = await c.popup(personal); await clickRow(p, 'Northwind Mail'); await settle(p, 500); return p } })
+add({ id: 'popup-item-note', group: 'popup L1', screen: 'item', state: 'secure note', need: 'unlocked', measure: detM, reach: async (c) => {
   const p = await c.popup(personal); await clickRow(p, 'Passport scan locations'); await settle(p, 500); return p } })
-add({ id: 'popup-item-card', group: 'popup L1', screen: 'item', state: 'payment card', need: 'unlocked', reach: async (c) => {
+add({ id: 'popup-item-card', group: 'popup L1', screen: 'item', state: 'payment card', need: 'unlocked', measure: detM, reach: async (c) => {
   const p = await c.popup(personal); await clickRow(p, 'Visa personal'); await settle(p, 500); return p } })
-add({ id: 'popup-item-identity', group: 'popup L1', screen: 'item', state: 'identity', need: 'unlocked', reach: async (c) => {
+add({ id: 'popup-item-identity', group: 'popup L1', screen: 'item', state: 'identity', need: 'unlocked', measure: detM, reach: async (c) => {
   const p = await c.popup(personal); await clickRow(p, 'Ada (home)'); await settle(p, 500); return p } })
-add({ id: 'popup-edit-reused', group: 'popup L1', screen: 'edit item', state: 'edit a login whose password is reused (Health banner)', need: 'unlocked', measure: async (p) => { await probe(p, 'body'); return m(p, { 'body w': ['body', 'w'], 'input h': ['input', 'h'], 'input h (2nd)': ['input', 'h', 1], 'input gap': ['.screen input', 'gap'] }) }, reach: async (c) => {
+add({ id: 'popup-edit-reused', group: 'popup L1', screen: 'edit item', state: 'edit a login whose password is reused (Health banner)', need: 'unlocked', measure: edM, reach: async (c) => {
   const p = await c.popup({ firstVault: 'Work' }); await clickRow(p, 'Team wiki'); await p.locator('button.edit', { hasText: 'Edit' }).click(); await p.getByRole('heading', { name: 'Edit item' }).waitFor(); await settle(p, 600); return p } })
-add({ id: 'popup-new-login-L1', group: 'popup L1', screen: 'edit item', state: 'new login, empty', need: 'unlocked', measure: async (p) => { await probe(p, 'body'); return m(p, { 'body w': ['body', 'w'], 'input h': ['input', 'h'], 'input h (2nd)': ['input', 'h', 1] }) }, reach: async (c) => {
+add({ id: 'popup-new-login-L1', group: 'popup L1', screen: 'edit item', state: 'new login, empty', need: 'unlocked', measure: edM, reach: async (c) => {
   const p = await c.popup(personal); await p.locator('button.plus-btn').click(); await p.getByRole('menuitem', { name: /Login/ }).first().click(); await p.getByRole('heading', { name: /^New login/ }).waitFor(); await settle(p, 500); return p } })
-add({ id: 'popup-new-card', group: 'popup L1', screen: 'edit item', state: 'new card', need: 'unlocked', measure: async (p) => m(p, { 'body w': ['body', 'w'], 'input h': ['input', 'h'] }), reach: async (c) => {
+add({ id: 'popup-new-card', group: 'popup L1', screen: 'edit item', state: 'new card', need: 'unlocked', measure: edM, reach: async (c) => {
   const p = await c.popup(personal); await p.locator('button.plus-btn').click(); await p.getByRole('menuitem', { name: /Card/ }).first().click(); await p.getByRole('heading', { name: /^New card/ }).waitFor(); await settle(p, 500); return p } })
 add({ id: 'popup-generator-pin', group: 'popup L1', screen: 'generator', state: 'PIN', need: 'unlocked', reach: async (c) => {
   const p = await c.popup(personal); await p.locator('button.plus-btn').click(); await p.getByRole('menuitem', { name: /Generate password/ }).click(); await p.locator('.chip', { hasText: 'PIN' }).click(); await settle(p, 500); return p } })
