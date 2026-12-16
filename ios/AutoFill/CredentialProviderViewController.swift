@@ -130,9 +130,15 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         if text {
             m.mode = .text
             m.pickText = { [weak self] value in
-                AutoFillModel.textLog.notice("text insert: handing \(value.count) characters to iOS")
-                self?.extensionContext.completeRequest(withTextToInsert: value) { expired in
-                    AutoFillModel.textLog.notice("text insert: iOS completed, expired=\(expired)")
+                // The sheet's own search field may still hold the keyboard: let go of it first, so iOS routes the text to the field
+                // the user was typing in and not to this sheet.
+                self?.view.endEditing(true)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    guard let self else { return }
+                    AutoFillModel.textLog.notice("text insert: handing \(value.count) characters to iOS")
+                    self.extensionContext.completeRequest(withTextToInsert: value) { expired in
+                        AutoFillModel.textLog.notice("text insert: iOS completed, expired=\(expired)")
+                    }
                 }
             }
         }
