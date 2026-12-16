@@ -7,9 +7,6 @@ import os
 @MainActor
 final class PrebuiltTabs: ObservableObject {
     @Published var building = false
-    /// True while MainTabs selects the search tab behind the lock screen to build it (pass-ios-launch 97): the search view then
-    /// does not raise the keyboard. Plain flag, read from the main actor only.
-    nonisolated(unsafe) static var warmingSearch = false
 }
 
 /// The tabs of the unlocked app: Home, Vaults, Health and the search tab (the system's round search button beside the tab
@@ -64,8 +61,6 @@ struct MainTabs: View {
     @State private var tab = MainTab.home
     #endif
     @EnvironmentObject private var app: AppModel
-    @EnvironmentObject private var prebuilt: PrebuiltTabs
-    @State private var warming = false
     @ObservedObject private var exchange = CredentialExchangeInbox.shared
     @State private var showExchangeImport = false
     @State private var paths: [MainTab: NavigationPath] = [:]
@@ -133,18 +128,7 @@ struct MainTabs: View {
             Tab("Search", systemImage: "magnifyingglass", value: MainTab.search, role: .search) { stack(.search) { SearchView() } }
         }
         // Selecting the round search button activates the search field of the search tab (iOS 26).
-        .tabViewSearchActivation(warming ? .automatic : .searchTabSelection)
-        // pass-ios-launch 97: a tab's content is built when it is first selected, so the search tab's first build (313-387 ms
-        // hang at the first tap) is paid here, behind the lock screen, while the derivation runs: select it once, go back.
-        .task {
-            guard prebuilt.building, tab == .home else { return }
-            warming = true; PrebuiltTabs.warmingSearch = true
-            tab = .search
-            try? await Task.sleep(for: .milliseconds(120))
-            if tab == .search { tab = .home }
-            try? await Task.sleep(for: .milliseconds(50))
-            warming = false; PrebuiltTabs.warmingSearch = false
-        }
+        .tabViewSearchActivation(.searchTabSelection)
         .environment(\.selectTab, SelectTabAction { tab = $0 })
         .environment(\.appHandle, AppHandle(model: app))
         .environment(\.accountPush, AccountPushAction { push($0) })
