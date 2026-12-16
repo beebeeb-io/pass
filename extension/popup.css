@@ -136,3 +136,23 @@ button.primary.big { min-height: 48px; border-radius: 12px; font-size: 15px; gap
 .menu.type-menu { width: 238px; min-width: 0; box-sizing: border-box; padding: 8px 6px 9px; }
 .menu.type-menu .menu-item { height: 40px; margin-bottom: 4px; }
 .menu.type-menu .menu-sep { margin: 5px 8px 7px; }
+
+/* ---- Fix D (UI leg L2 items 8-10): generator, editor and detail bar sizes. frames 17, 20-21, 23, 25-27. ---- */
+.gen-opt, .gen-card label.gen-opt { min-height: 64px; }
+.gen-tabs .seg button { min-height: 40px; height: 40px; }
+.screen:has(.gen-bottom) { padding-bottom: 0; }
+.gen-bottom { position: sticky; bottom: 0; margin: auto -12px 0; padding: 12px 12px 16px; height: 76px; box-sizing: border-box; background: var(--ground); z-index: 3; flex: none; }
+.gen-bottom .gen-use, .gen-bottom button.primary { width: 100%; min-height: 48px; height: 48px; border-radius: 12px; font-size: 15px; background: var(--jewel); border-color: transparent; box-shadow: var(--jewel-glow); color: var(--on-jewel, oklch(0.22 0.01 70)); }
+.ed .ef:has(input.pe-title) { min-height: 72px; }
+.ed input.pe-title { font-size: 20px; line-height: 26px; font-weight: 600; }
+.ed-sites { display: block; width: 100%; }
+.ed-sites .ef { align-items: flex-start; padding-block: 12px; width: 100%; box-sizing: border-box; }
+.ed-sites .ef .col { flex: 1 1 auto; }
+.ed-vault { min-height: 48px; }
+.ed-vault .lb { margin: 0; }
+.ed-vault-n { font-size: 14px; line-height: 18px; color: var(--ink); }
+.ed-vault > .ic:last-child { color: var(--ink-3); margin-left: auto; }
+.bar .ib.back, .bar-r .ib { position: relative; display: inline-grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 50%; background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--ink-2); }
+.bar .ib.back:hover, .bar-r .ib:hover { background: var(--sel); }
+.bar-r button.edit { justify-content: center; height: 36px; min-height: 0; padding: 0 16px; border: 0; border-radius: 18px; background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--ink); font-size: 14px; font-weight: 600; }
+.bar-r button.edit:hover { background: var(--sel); }
