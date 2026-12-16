@@ -135,6 +135,7 @@ add({ id: 'popup-filter-cards', group: 'popup', screen: 'items', state: 'type ch
   const p = await c.popup(personal); await p.locator('.chip', { hasText: /^Cards$/ }).click(); await settle(p, 300); return p } })
 add({ id: 'popup-empty', group: 'popup', screen: 'items', state: 'empty vault (a real empty vault, "Empty", made on first use)', need: 'unlocked', measure: popM, reach: async (c) => {
   if (!(await c.op('vaults')).some((v: { name: string }) => v.name === 'Empty')) await c.op('createVault', 'Empty')
+  if (process.env.PROBE) { const ev = (await c.op('vaults')).find((v: { name: string }) => v.name === 'Empty'); try { console.log('EMPTYITEMS', JSON.stringify(await c.op('items', ev.id)).slice(0, 200)) } catch (e) { console.log('EMPTYITEMS ERR', String(e).slice(0, 200)) } }
   const p = await c.popup({ firstVault: 'Empty' }); await p.getByText(/(This|Your) vault is empty/).waitFor(); await settle(p, 400); return p } })
 add({ id: 'popup-no-vaults', group: 'popup', screen: 'items', state: 'no vault yet', need: 'unlocked', stubbed: 'vaults answers []', reach: async (c) => {
   const p = await c.popup({ reply: { vaults: { ok: true, value: [] } } }); await p.getByText('No vaults yet').waitFor(); return p } })
@@ -206,14 +207,14 @@ add({ id: 'popup-new-login-L1', group: 'popup L1', screen: 'edit item', state: '
 add({ id: 'popup-new-card', group: 'popup L1', screen: 'edit item', state: 'new card', need: 'unlocked', measure: async (p) => m(p, { 'body w': ['body', 'w'], 'input h': ['input', 'h'] }), reach: async (c) => {
   const p = await c.popup(personal); await p.locator('button.plus-btn').click(); await p.getByRole('menuitem', { name: /Card/ }).first().click(); await p.getByRole('heading', { name: /^New card/ }).waitFor(); await settle(p, 500); return p } })
 add({ id: 'popup-generator-pin', group: 'popup L1', screen: 'generator', state: 'PIN', need: 'unlocked', reach: async (c) => {
-  const p = await c.popup(personal); await p.getByRole('button', { name: 'Generator' }).click(); await p.locator('.chip', { hasText: 'PIN' }).click(); await settle(p, 500); return p } })
+  const p = await c.popup(personal); await p.locator('button.plus-btn').click(); await p.getByRole('menuitem', { name: /Generate password/ }).click(); await p.locator('.chip', { hasText: 'PIN' }).click(); await settle(p, 500); return p } })
 const colourOf = (p: Page) => p.evaluate(() => {
   const get = (sel: string) => { const e = document.querySelector(sel); return e ? getComputedStyle(e).color : null }
   const probeVar = (v: string) => { const d = document.createElement('i'); d.style.color = 'var(' + v + ')'; document.body.append(d); const c = getComputedStyle(d).color; d.remove(); return c }
   return { 'digit span colour': get('.pw-d'), '--pw-digit resolves to': probeVar('--pw-digit'), 'symbol span colour': get('.pw-s'), '--pw-symbol resolves to': probeVar('--pw-symbol'), 'digit spans': document.querySelectorAll('.pw-d').length, 'symbol spans': document.querySelectorAll('.pw-s').length }
 })
 add({ id: 'popup-generator-colours', group: 'popup L1', screen: 'generator', state: 'password with digits and symbols (the colour check)', need: 'unlocked', measure: colourOf, reach: async (c) => {
-  const p = await c.popup(personal); await p.getByRole('button', { name: 'Generator' }).click(); await p.locator('.gen-out:not(:empty)').waitFor(); await settle(p, 500); return p } })
+  const p = await c.popup(personal); await p.locator('button.plus-btn').click(); await p.getByRole('menuitem', { name: /Generate password/ }).click(); await p.locator('.gen-out:not(:empty)').waitFor(); await settle(p, 500); return p } })
 
 // vault tab as the page (1280x800)
 const vstub = (c: Ctx, s: Stubs) => c.vault('', stubInit({ ...s, reply: { healthReport: NO_HEALTH, ...s.reply } }))
