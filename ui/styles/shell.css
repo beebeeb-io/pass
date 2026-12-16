@@ -143,6 +143,11 @@ button.nav.more[aria-expanded="true"] .chev { transform: rotate(90deg); }
 .app[data-mode="settings"] .detail .backbtn:not(:has(+ .set)) { display: inline-flex; }
 .app[data-mode="settings"] > .side, .app[data-mode="settings"] .topbar { display: none; }
 .app[data-mode="settings"] { grid-template-columns: minmax(0, 1fr); }
+/* Settings fill the window (frame 37: content 904); health is a 904 column too (frame 36: three cards of 292, gap 14). */
+@media (min-width: 720px) {
+  .app[data-mode="settings"] .detail { max-width: none; padding: 0 32px 0 0; }
+  .app[data-mode="tool"] .detail:has(.hl) { max-width: calc(904px + 24px + var(--pad)); }
+}
 @media (max-width: 719px) {
   .app[data-mode="tool"] .detailcol, .app[data-mode="settings"] .detailcol { display: block; }
   .app[data-mode="tool"] .detail { max-width: none; }

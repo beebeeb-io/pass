@@ -107,7 +107,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
   // Health (frame 24): a password reused on other items shows its banner here, where it can be fixed.
   let reusedN = 0
   const pw0 = row?.item.fields.find((f) => f.kind === 'hidden' && /pass/i.test(f.name) && !/key/i.test(f.name))
-  if (row && pw0?.value) void pass.healthReport([ctx.vault.id]).then((r) => { const g = r.reused.find((x) => x.includes(row.id)); if (g && wrap.isConnected) { reusedN = g.length - 1; draw() } }).catch(() => undefined)
+  if (row && pw0?.value) void pass.healthReport([ctx.vault.id]).then((r) => { const g = r.reused.find((x) => x.includes(row.id)); if (g && g.length > 1) { reusedN = g.length - 1; draw() } }).catch(() => undefined)
   const generateNew = async () => {
     const f = draft.fields.find((x) => canGenerate(x)); if (!f) return
     try { f.value = await pass.generate(DEFAULT_GEN); shown.add(f.id); reusedN = 0; draw() } catch (e) { showErr(ctx.fail(e)) }
