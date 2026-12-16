@@ -21,11 +21,11 @@ export const dropSnapshot = (core: PassCore): Promise<void> => core.env.local.re
 /** Async session methods (the wasm borrow is held until they settle) that the wrapper below queues without a snapshot hook.
  *  test/wasm-queue.test.ts fails when an async method of SessionLike is in neither this list, the wrap() calls below, nor
  *  UNQUEUED_ASYNC, so a new wasm call cannot bypass the one queue. */
-export const OTHER_QUEUED = ['products', 'importCommit', 'pinSet', 'pinRemove', 'passkeyEnrollOptions', 'linkPending', 'linkApproveTyped', 'linkDeny',
+export const OTHER_QUEUED = ['products', 'importCommit', 'pinSet', 'pinRemove', 'passkeyEnrollOptions', 'linkPending', 'linkApproveTyped', 'linkDeny', 'linkClaimBySession', 'linkClaimByCode', 'linkAnonReview',
   'stepUp', 'deleteAccount', 'sessions', 'revokeSession', 'revokeOthers', 'devices', 'activity', 'registerDevice', 'deleteVault', 'travelState', 'exportResume', 'resumeRemove', 'openPasswordCopy', 'ensurePasswordCopy', 'changePassword']
 /** Run before the wrapper exists (sign-in and unlock paths) or end the session (sign-out), so they cannot be queued. */
 export const UNQUEUED_ASYNC = ['signIn', 'verifySecondFactor', 'unlockWithRecoveryPhrase', 'signOutRemote', 'resumeSealed', 'unlockPassword',
-  'pinUnlock', 'passkeySignIn', 'passkeyUnlock', 'resumeFromDesktop', 'resume', 'linkStart', 'linkPoll', 'linkFinish']
+  'pinUnlock', 'passkeySignIn', 'passkeyUnlock', 'resumeFromDesktop', 'resume', 'linkStart', 'linkPoll', 'linkFinish', 'linkStartAnon', 'linkFinishDevice']
 
 /** Hooks the session once. wasm-bindgen async methods hold a borrow on the session until they finish, and a second call made
  *  meanwhile throws "recursive use of an object" (an upload racing the list refresh). So every async session call goes through

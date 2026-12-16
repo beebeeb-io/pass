@@ -4,7 +4,14 @@
 use beebeeb_pass::link::{self, LinkStatus};
 use wasm_bindgen::prelude::*;
 
-use crate::session::{PassSession, err, pe, to_js};
+use crate::session::{err, pe, to_js, PassSession};
+
+fn claim_js(i: &link::LinkRequestInfo) -> Result<JsValue, JsError> {
+    to_js(&serde_json::json!({
+        "linkId": i.link_id, "deviceName": i.device_name, "createdAt": i.created_at,
+        "expiresAt": i.expires_at, "country": i.country,
+    }))
+}
 
 #[wasm_bindgen]
 impl PassSession {
@@ -96,6 +103,30 @@ impl PassSession {
             ),
             None => Ok(JsValue::NULL),
         }
+    }
+
+    /// Approver of an anonymous link, from what its QR says (`beebeeb-link:v2:…`): proves the account key,
+    /// finds the link and answers its PAKE message with the typed `code`. `{linkId, deviceName, createdAt}`;
+    /// then poll `linkAnonReview` and approve with `linkApproveTyped`.
+    #[wasm_bindgen(js_name = linkClaimBySession)]
+    pub async fn link_claim_by_session(
+        &self,
+        scanned: &str,
+        code: &str,
+    ) -> Result<JsValue, JsError> {
+        let i = link::link_claim_by_session(&self.auth, scanned, code)
+            .await
+            .map_err(pe)?;
+        claim_js(&i)
+    }
+
+    /// [`linkClaimBySession`] for a link found by the pairing code its new device shows (`XXXXX-XXXXX`).
+    #[wasm_bindgen(js_name = linkClaimByCode)]
+    pub async fn link_claim_by_code(&self, pairing: &str, code: &str) -> Result<JsValue, JsError> {
+        let i = link::link_claim_by_code(&self.auth, pairing, code)
+            .await
+            .map_err(pe)?;
+        claim_js(&i)
     }
 
     /// Approver: `[{linkId, deviceName, createdAt}]`.

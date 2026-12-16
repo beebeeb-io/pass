@@ -121,6 +121,11 @@ export class Pass implements PassApi {
   linkApprove(...a: Parameters<PassApi['linkApprove']>): ReturnType<PassApi['linkApprove']> { return link.linkApprove(this.core, ...a) }
   linkDeny(...a: Parameters<PassApi['linkDeny']>): ReturnType<PassApi['linkDeny']> { return link.linkDeny(this.core, ...a) }
   linkCancel(linkId: string): void { link.linkCancel(this.core, linkId) }
+  linkStartAnon(...a: Parameters<PassApi['linkStartAnon']>): ReturnType<PassApi['linkStartAnon']> { return link.linkStartAnon(this.core, ...a) }
+  linkShortCode(...a: Parameters<PassApi['linkShortCode']>): ReturnType<PassApi['linkShortCode']> { return link.linkShortCode(this.core, ...a) }
+  linkFinishDevice(...a: Parameters<PassApi['linkFinishDevice']>): ReturnType<PassApi['linkFinishDevice']> { return link.linkFinishDevice(this.core, ...a) }
+  linkClaim(...a: Parameters<PassApi['linkClaim']>): ReturnType<PassApi['linkClaim']> { return link.linkClaim(this.core, ...a) }
+  linkAnonReview(...a: Parameters<PassApi['linkAnonReview']>): ReturnType<PassApi['linkAnonReview']> { return link.linkAnonReview(this.core, ...a) }
   signUpStart(...a: Parameters<PassApi['signUpStart']>): ReturnType<PassApi['signUpStart']> { return signup.signUpStart(this.core, ...a) }
   signUpVerifyEmail(...a: Parameters<PassApi['signUpVerifyEmail']>): ReturnType<PassApi['signUpVerifyEmail']> { return signup.signUpVerifyEmail(this.core, ...a) }
   signUpAcceptTerms(...a: Parameters<PassApi['signUpAcceptTerms']>): ReturnType<PassApi['signUpAcceptTerms']> { return signup.signUpAcceptTerms(this.core, ...a) }

@@ -152,7 +152,8 @@ function viewDevices(ctx: Ctx, body: HTMLElement) {
   void load()
 
   body.replaceChildren(
-    h('h1', {}, t('account.devices.title')), h('p', { class: 'acc-sub' }, t('account.devices.sub')), list, err,
+    h('h1', {}, t('account.devices.title')), h('p', { class: 'acc-sub' }, t('account.devices.sub')),
+    h('button', { class: 'sm signin-new', type: 'button', onclick: () => ctx.go({ k: 'approve' }) }, icon('smartphone', 15), ' ', t('link.newDevice')), list, err,
     h('div', { class: 'acc-actions start' },
       h('button', { type: 'button', onclick: () => { void confirm(t('account.devices.confirmOthers'), t('account.devices.confirmOthersBody'), t('account.devices.others'),
         async () => { await ctx.pass.revokeOthers(); await load() }) } }, t('account.devices.others'))))

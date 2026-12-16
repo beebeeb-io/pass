@@ -2,7 +2,7 @@
 import { registerDevice } from './auth.ts'
 import { ensureCopy } from './password.ts'
 import type { PassCore } from './core.ts'
-import type { PassApi, SessionLike } from './types.ts'
+import type { LinkClaim, PassApi, SessionLike } from './types.ts'
 
 const need = <K extends keyof SessionLike>(s: SessionLike, k: K): NonNullable<SessionLike[K]> => {
   const f = s[k]
@@ -60,4 +60,34 @@ export function linkCancel(core: PassCore, linkId: string): void {
 
 export async function linkDeny(core: PassCore, linkId: string): Promise<void> {
   await need(core.s(), 'linkDeny')(linkId)
+}
+
+/** New browser, no sign-in: the relay starts an anonymous link (QR + pairing code); the approver's device does the rest. */
+export async function linkStartAnon(core: PassCore, deviceName: string): ReturnType<PassApi['linkStartAnon']> {
+  return need(await linkSession(core), 'linkStartAnon')(deviceName)
+}
+
+export async function linkShortCode(core: PassCore, linkId: string): Promise<string | undefined> {
+  return core.session?.linkShortCode?.(linkId) ?? undefined
+}
+
+/** After approval: adopts the session the relay minted and opens the vault with the delivered key. No password: the key is
+ *  sealed for this device under a random secret that is dropped here (a lock or reload asks for the password or phrase, as
+ *  any sign-in does). */
+export async function linkFinishDevice(core: PassCore, linkId: string): Promise<string | undefined> {
+  const s = await linkSession(core)
+  const secret = crypto.getRandomValues(new Uint8Array(32))
+  try { await need(s, 'linkFinishDevice')(linkId, secret) } finally { secret.fill(0) }
+  core.touch()
+  return registerDevice(core)
+}
+
+/** Approver: a QR text (`beebeeb-link:…`) finds the link by its session id, anything else is read as the pairing code. */
+export async function linkClaim(core: PassCore, scannedOrPairing: string, code: string): Promise<LinkClaim> {
+  const v = scannedOrPairing.trim()
+  return v.startsWith('beebeeb-link:') ? need(core.s(), 'linkClaimBySession')(v, code) : need(core.s(), 'linkClaimByCode')(v, code)
+}
+
+export async function linkAnonReview(core: PassCore, linkId: string, code: string): ReturnType<PassApi['linkAnonReview']> {
+  return need(core.s(), 'linkAnonReview')(linkId, code)
 }
