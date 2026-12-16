@@ -7,6 +7,7 @@ import { settingsRail } from './settings.ts'
 import { callout, confirmDialog, pill } from './ui.ts'
 import { fmtDate } from './format.ts'
 import { t } from '../i18n.ts'
+import { takePasswordNotice } from './password.ts'
 
 type Tab = 'account' | 'security' | 'devices' | 'activity' | 'delete'
 
@@ -51,9 +52,13 @@ function viewAccount(ctx: Ctx, body: HTMLElement) {
   void ctx.pass.email().then((e) => { email.textContent = e; avatar.textContent = (e[0] || '').toUpperCase() }).catch(() => {})
   // The API carries no display name and no verified flag for web, so neither is shown (the pill only when the API says so).
   const lockSet = (tab: 'autolock') => () => ctx.go({ k: 'settings', tab })
+  const done = takePasswordNotice()
   body.replaceChildren(
     h('h1', {}, t('account.title')),
+    ...(done ? [callout({ tone: 'ok', icon: 'check', body: done.done }), ...(done.device ? [callout({ tone: 'warn', icon: 'alert', body: done.device })] : [])] : []),
     h('div', { class: 'group acc-profile' }, avatar, email),
+    ...grp(t('account.signin'),
+      h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'password' }) }, icon('lock', 18), txt(t('account.changePassword'), t('account.changePasswordSub')), icon('chevron-right', 16))),
     ...grp(t('account.recovery'),
       h('div', { class: 'row acc-static' }, icon('key', 18), txt(t('account.phrase'), t('account.phraseSub')))),
     h('p', { class: 'note' }, t('account.phraseNote')),
