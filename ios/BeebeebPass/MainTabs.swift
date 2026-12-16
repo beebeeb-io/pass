@@ -81,6 +81,11 @@ struct MainTabs: View {
     }
     #endif
 
+    private func selectScripted(_ n: Notification) {
+        guard let raw = n.object as? Int, let t = MainTab(rawValue: raw) else { return }
+        tab = t
+    }
+
     private func path(_ t: MainTab) -> Binding<NavigationPath> {
         Binding(get: { paths[t] ?? NavigationPath() }, set: { paths[t] = $0 })
     }
@@ -136,8 +141,7 @@ struct MainTabs: View {
         .onAppear { if UserDefaults.standard.integer(forKey: "BBDebugTab") == 3 { push(.settings) } }
         #endif
         .onChange(of: tab) { _, t in Perf.mark("tab.\(t)") }
-        .onReceive(NotificationCenter.default.publisher(for: PerfScript.selectTab)) { if let n = $0.object as? Int, let t = MainTab(rawValue: n) { tab = t } }   // pass-ios-launch 100: only PerfScript posts it
-        .onReceive(PerfScript.shared.$tab) { if let t = $0 { tab = t } }   // task 100: scripted run, test variant only
+        .onReceive(NotificationCenter.default.publisher(for: LaunchScript.selectTab)) { selectScripted($0) }   // pass-ios-launch 100: only LaunchScript posts it
         .onChange(of: app.vaultTabRequests) { _, _ in tab = .home }
         .modifier(AutoLockWatcher())
         // Credential Exchange: another app's export waits in the inbox until the vault is unlocked (this view only exists then).

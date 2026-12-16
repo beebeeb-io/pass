@@ -5,22 +5,22 @@ import UIKit
 
 /// pass-ios-launch 100: a launch-argument script for the Instruments recording, so no XCUITest is attached (its taps make the
 /// app build the whole accessibility tree on the main thread, a quarter of the earlier samples).
-/// Inert unless the bundle is the TEST variant (io.beebeeb.pass.ios.test) AND the argument -BBPerfScript is given; the prod
+/// Inert unless the bundle is the TEST variant (io.beebeeb.pass.ios.test) AND the argument -BBLaunchScript is given; the prod
 /// app never runs it. Throwaway offline vault, password below, no real data. Milliseconds and step names only are logged.
-///   -BBPerfScript seed  -BBPerfCount 1243   makes the offline vault with that many items, then exits.
-///   -BBPerfScript run   [-BBPerfDelay 6]    unlocks with the password (the real unlock path), then, after the delay:
+///   -BBLaunchScript seed  -BBPerfCount 1243   makes the offline vault with that many items, then exits.
+///   -BBLaunchScript run   [-BBPerfDelay 6]    unlocks with the password (the real unlock path), then, after the delay:
 ///        step "item-open" (the list's row selected as a tap does, then back), step "search-open" (the search tab selected).
 /// Each step is an os_signpost interval of category "perfscript" (subsystem io.beebeeb.pass.timing).
-enum PerfScript {
+enum LaunchScript {
     static let testBundle = "io.beebeeb.pass.ios.test"
     static let password = "perf-pw-1234"
-    static let selectTab = Notification.Name("BBPerfScriptSelectTab")
+    static let selectTab = Notification.Name("BBLaunchScriptSelectTab")
     private static let poster = OSSignposter(subsystem: "io.beebeeb.pass.timing", category: "perfscript")
     private static let log = Logger(subsystem: "io.beebeeb.pass.timing", category: "perfscript")
 
     static var mode: String? {
         guard Bundle.main.bundleIdentifier == testBundle else { return nil }
-        return UserDefaults.standard.string(forKey: "BBPerfScript")
+        return UserDefaults.standard.string(forKey: "BBLaunchScript")
     }
 
     @MainActor static func runIfRequested(_ app: AppModel) async {
@@ -50,7 +50,8 @@ enum PerfScript {
         let t0 = DispatchTime.now().uptimeNanoseconds
         await body()
         poster.endInterval(name, st)
-        log.notice("perf step \(\("\(name)"), privacy: .public) wall ms=\((DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000, privacy: .public)")
+        let key = "\(name)"
+        log.notice("perf step \(key, privacy: .public) wall ms=\((DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000, privacy: .public)")
     }
 
     private static func seed() async {
