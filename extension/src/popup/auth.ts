@@ -186,7 +186,9 @@ export async function signInScreen() {
   const email = await pass.email().catch(() => '')
   const links = el('div', { class: 'lk-links' },
     el('button', { class: 'link', type: 'button', onclick: () => openVaultTab('#welcome-account') }, 'Forgot password?'), '·',
-    el('button', { class: 'link', type: 'button', onclick: () => openVaultTab('#welcome-account') }, 'Create an account'))
+    el('button', { class: 'link', type: 'button', onclick: () => openVaultTab('#welcome-account') }, 'Create an account'), '·',
+    // The QR needs a page that stays open while the other device approves: a popup closes when it loses focus.
+    el('button', { class: 'link', type: 'button', onclick: () => openVaultTab('#signin-device') }, 'Sign in with another device'))
   const wi = (n: string): Node => (typeof document.createElementNS === 'function' ? uiIcon(n, 18) : el('span', { class: 'ic' }))
   const what = el('ul', { class: 'lk-what' },
     el('li', {}, wi('laptop'), el('span', {}, el('b', {}, 'Encrypted in this browser'), 'Your password unlocks the key. Nothing readable leaves.')),

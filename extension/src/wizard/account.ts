@@ -4,6 +4,7 @@ import { errMessage } from '../../../ui/src/pass.ts'
 import { h, icon } from '../../../ui/src/app/dom.ts'
 import { classify, parsePhrase } from '../../../ui/src/app/auth.ts'
 import { signupScreen } from '../../../ui/src/app/signup.ts'
+import { linkScreen } from '../../../ui/src/app/link.ts'
 import type { AppOptions } from '../../../ui/src/app/ctx.ts'
 import type { WizardCtx } from './index.ts'
 
@@ -84,7 +85,9 @@ export function step(w: WizardCtx): HTMLElement {
       h('div', { class: 'wz-fields' }, inf('Email', 'mail', em), inf('Account password', 'lock', pw, eye)),
       err,
       h('p', { class: 'wz-why' }, 'Your password never leaves this device. We cannot reset it for you, so Pass asks you to save a recovery key.'),
-      h('div', { class: 'wz-acts' }, go, h('button', { class: 'wz-ghost', type: 'button', onclick: () => create() }, 'I need an account')))
+      h('div', { class: 'wz-acts' }, go, h('button', { class: 'wz-ghost', type: 'button', onclick: () => create() }, 'I need an account')),
+      // First-class: a QR on this screen, approved on a device that is already signed in. No email, no password typed here.
+      h('button', { class: 'wz-ghost wz-device', type: 'button', onclick: () => device() }, icon('smartphone', 16), 'Sign in with another device'))
     form.addEventListener('submit', (ev) => {
       ev.preventDefault()
       void busy(go, err, async () => {
@@ -147,6 +150,17 @@ export function step(w: WizardCtx): HTMLElement {
       if (st === 'signed-out' || st === 'not-enabled') return signIn()
       await finish(await pass.email().catch(() => email))
     })
+  }
+
+  function device(): void {
+    const slot = h('div', { class: 'wz-embed' })
+    put(slot)
+    linkScreen(slot, pass, OPTS, async () => {
+      // Ends on approval (signed in and unlocked) or when the person backs out to "Sign in".
+      const st = await pass.state()
+      if (st === 'unlocked') return finish(await pass.email().catch(() => email))
+      return signIn()
+    }, true)
   }
 
   function signedIn(who: string): void {
