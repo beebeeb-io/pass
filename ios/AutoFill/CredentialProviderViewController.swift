@@ -1742,7 +1742,7 @@ struct AFSearchField: View {
         .accessibilityElement(children: active ? .contain : .combine)   // idle: one button named by its prompt
         .accessibilityAddTraits(active ? [] : .isButton)
         .modifier(AFSearchRow(active: active))
-        .onAppear { if active { focused = true } }
+        .task { if active { await Task.yield(); try? await Task.sleep(nanoseconds: 150_000_000); focused = true } }   // after the field is in the hierarchy: FocusState set in the build frame is dropped
     }
 }
 
