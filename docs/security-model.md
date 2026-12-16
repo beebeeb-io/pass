@@ -30,6 +30,27 @@ Keys and the token live in wasm memory only while unlocked. Reload, a new tab or
 | a server database copy | the PIN share and a hash of the verifier, but not the local salt or blob |
 | the unlocked page (XSS, malicious extension) | everything the open vault shows; this is why the CSP forbids inline script, `unsafe-eval` and untrusted DOM sinks (Trusted Types) |
 
+## Password copy on the server
+- **What is stored.** One row per account: the master key sealed with AES-256-GCM under a key from the account
+  password (Argon2id 256 MiB, t=4, p=2, random 32-byte salt, then HKDF), bound to the account id, 93 bytes
+  (core `password_wrap`, `crates/beebeeb-pass/src/password_copy.rs`). The server seals the row again at rest with its
+  own wrapping key. The server never sees the password or the master key.
+- **Who can guess, and at what cost.** Whoever holds both a copy of the database and the server's wrapping key can
+  guess the account password offline, one Argon2id run (256 MiB) per guess, and a right guess opens the vault. Before
+  this copy the 12 words were also needed. A strong password is the only protection against that attacker; the
+  sign-up gate (length, breach check) is the same one the password change uses.
+- **When it is served.** `GET /v1/auth/password-wrap` hands out the blob only to a session from a fresh password
+  sign-in (within 10 minutes); any other session learns only whether a copy exists. A stolen session alone gets
+  nothing to guess against. It is written only with a password step-up (`PUT`, `X-Confirm-Token`).
+- **What a client does with it.** `open_password_copy` opens it with the password just typed, then proves the key
+  against the account (`prove_account_key`) before any key is installed; a copy that does not open, or opens to
+  another account's key, installs nothing. `ensure_password_copy` writes one only after a step-up with that password,
+  so an old local password writes nothing. `change_password` sends the new copy in the same request as the new
+  password.
+- **What makes it stale.** A copy is tied to the account's password counter. A reset, a recovery, or a change made
+  by a client that sends no copy (the Drive apps for now) moves the counter: the server then reports `stored: false`,
+  and the next new device asks for the 12 words once, until a client signed in with the password puts a new copy.
+
 ## Known limits
 - **PIN is 6 digits** (10^6 values). With only the local PIN record it is safe offline, because its key needs the
   server's share and 3 wrong tries delete it. With both halves (the record and a copy of the server's database) an
