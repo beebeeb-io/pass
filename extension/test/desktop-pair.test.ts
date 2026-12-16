@@ -100,7 +100,18 @@ test('app_closed schedules a retry and the status says closed', async () => {
   const { d } = await open()
   rx({ t: 'app_closed' }); await tick()
   expect(alarms).toContain(RETRY_ALARM)
-  expect(await d.desktopStatus()).toMatchObject({ app: 'closed', paired: true })
+  const s = d.desktopStatus(); await tick(); rx({ t: 'app_closed' }) // the probe asks the host again
+  expect(await s).toMatchObject({ app: 'closed', paired: true })
+})
+
+test('unpaired status probes the host without sending anything: running app = locked, app_closed = closed', async () => {
+  const d = createDesktopPair(host(), env(), port, { alarms: { create: () => {}, clear: () => {} } })
+  const s1 = d.desktopStatus(); await tick(); rx({ t: 'app_closed' })
+  expect(await s1).toMatchObject({ host: true, app: 'closed', paired: false })
+  expect(await d.desktopStatus()).toMatchObject({ app: 'locked', paired: false }) // silence = the app took the hello
+  const s3 = d.desktopStatus(); await tick(); dc('Specified native messaging host not found.')
+  expect(await s3).toMatchObject({ host: false, app: 'closed' })
+  expect(sent).toEqual([]) // a probe never begins a pairing
 })
 
 test('unlockWithDesktop sends request_unlock and resolves on the resumed session', async () => {
