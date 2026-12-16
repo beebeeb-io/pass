@@ -74,7 +74,7 @@ struct SearchView: View {
             // One tap on the search tab: the field is up with the keyboard (when the system has not raised it itself).
             .onAppear {
                 recompute(timed: false)
-                guard !typed else { return }
+                guard !typed, !PrebuiltTabs.warmingSearch else { return }
                 Task { try? await Task.sleep(for: .milliseconds(150)); focused = true }
             }
             // 100 ms pause in typing before the filter runs (pass-ios-launch 90); an emptied field answers at once.
