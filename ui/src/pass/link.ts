@@ -1,6 +1,7 @@
 // Device link: a new browser asks (QR + code), a signed-in device approves. Every key step runs in wasm.
 import { registerDevice } from './auth.ts'
 import { ensureCopy } from './password.ts'
+import { adoptLinked } from './lock.ts'
 import type { PassCore } from './core.ts'
 import type { LinkClaim, PassApi, SessionLike } from './types.ts'
 
@@ -29,6 +30,7 @@ export async function linkFinish(core: PassCore, linkId: string, password: strin
   const s = await linkSession(core)
   const sealed = await need(s, 'linkFinish')(linkId, password)
   if (!s.isUnlocked()) s.unlockSealed(sealed, password)
+  await adoptLinked(core)
   const em = (await core.email()).toLowerCase()
   await core.env.local.set({ sealed: { email: em, b64: btoa(String.fromCharCode(...sealed)) } })
   core.touch()
@@ -72,12 +74,13 @@ export async function linkShortCode(core: PassCore, linkId: string): Promise<str
 }
 
 /** After approval: adopts the session the relay minted and opens the vault with the delivered key. No password: the key is
- *  sealed for this device under a random secret that is dropped here (a lock or reload asks for the password or phrase, as
- *  any sign-in does). */
+ *  sealed for this device under a random secret that is dropped here. A reload or a worker restart resumes under the unlock
+ *  time (44, `resumeSession`: it needs the sealed session, not `sealed`); a plain lock asks for the password or phrase. */
 export async function linkFinishDevice(core: PassCore, linkId: string): Promise<string | undefined> {
   const s = await linkSession(core)
   const secret = crypto.getRandomValues(new Uint8Array(32))
   try { await need(s, 'linkFinishDevice')(linkId, secret) } finally { secret.fill(0) }
+  await adoptLinked(core)
   core.touch()
   return registerDevice(core)
 }

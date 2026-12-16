@@ -69,6 +69,14 @@ export async function adopt(core: PassCore, s: SessionLike) {
   attachSnapshot(core)
   await loadOfflineSnapshot(core) // no network: the stored snapshot makes the list readable (read-only)
 }
+/** A session a device link opened (the wasm session is already the core's, so no `adopt`): the one wasm queue (a resume export or a
+ *  list racing the registration threw "recursive use of an object"), the unlock-time setting and the lock timer. */
+export async function adoptLinked(core: PassCore): Promise<void> {
+  reasons.delete(core); unlockedOnce.add(core)
+  await core.loadAutoLock()
+  armAutoLock(core)
+  attachSnapshot(core)
+}
 /** The sealed session was refused or its PIN is gone: forget it so the next unlock is a full sign-in. */
 export async function endSession(core: PassCore, alsoPin = false) {
   release(core)
@@ -115,7 +123,8 @@ export async function resumeRemoveShare(core: PassCore): Promise<void> {
  *  drop it. 'retry': it may work later (offline). */
 export async function resumeSession(core: PassCore, rec: { r: string; blob: string }): Promise<'ok' | 'gone' | 'retry'> {
   const ss = await sealedSession(core)
-  if (!ss || !(await core.sealedBytes())) return 'gone'
+  // `sealed` is not required: a device signed in from a QR (65) never had a password to seal under, only the sealed session.
+  if (!ss) return 'gone'
   const s = await lockedSession(core)
   try {
     await need(s.resume?.bind(s), 'resume')(unb64(rec.blob), unb64(rec.r), ss, await deviceId(core))
