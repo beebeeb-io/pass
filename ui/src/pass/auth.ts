@@ -156,7 +156,15 @@ export async function registerDevice(core: PassCore): Promise<string | undefined
 }
 
 export async function needsPhrase(core: PassCore): Promise<boolean> {
-  return !(await core.sealedBytes())
+  if (await core.sealedBytes()) return false
+  // A device linked by QR holds `session` + `email` but never a `sealed` key. While its session is dropped (a lock, a reload) the
+  // normal lock screen is right (PIN, passkey, Touch ID; the password path falls back to a full sign-in). Once that sign-in is
+  // live and still has no key, the phrase is what is missing.
+  if (!core.session?.isSignedIn()) {
+    const kv = await core.env.local.get(['session', 'email'])
+    if (kv.session && kv.email) return false
+  }
+  return true
 }
 
 /** Does this 2FA failure leave the partial sign-in alive, so the next code can still open the vault? Only the partial
