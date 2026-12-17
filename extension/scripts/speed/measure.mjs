@@ -1,4 +1,4 @@
-// Speed measurement (Selenium): the in-page card and the picked login, in Firefox or Chrome, against the local stack through the delay proxy.
+// Speed measurement (Selenium): the in-page card (an iframe in the host shadow root) and the picked login, in Firefox or Chrome, against the local stack through the delay proxy.
 //   node extension/scripts/speed/measure.mjs --browser firefox|chrome --runs 10 [--label before] [--out file.json] [--also popup,vault]
 // Needs: dev builds with BB_E2E=1 (they set data attributes) against the proxy (BB_E2E=1 BB_API_URL=http://localhost:3101/api bun run build
 // and build:firefox), delay-proxy.ts running, the seed (seed-big.ts) done. Reads: the in-page host's data-shown-ms (pointer event -> card
@@ -98,12 +98,13 @@ async function signIn(d, ext) {
   await email.sendKeys(seed.email)
   await d.findElement(By.css('input[type=password]')).sendKeys(seed.password)
   await d.findElement(By.css('button.lk-go, button.primary')).click()
-  const next = await d.wait(until.elementLocated(By.css('textarea, button.row, .error:not([hidden])')), 60000)
+  const LIST = '.vl-r' // a list row: the redesigned rows are .row.vl-r (a button, or a div for the suggested login), no longer always button.row
+  const next = await d.wait(until.elementLocated(By.css(`textarea, ${LIST}, .error:not([hidden])`)), 60000).catch(async () => { throw new Error(`sign-in: no list, phrase box or error; the page says: ${(await d.findElement(By.css('body')).getText()).replace(/\s+/g, ' ').slice(0, 600)}`) })
   if ((await next.getTagName()) === 'textarea') {
     await next.sendKeys(seed.phrase)
     await d.findElement(By.css('button.lk-go, button.primary')).click()
   }
-  try { await d.wait(until.elementLocated(By.css('button.row')), 120000) } catch (e) {
+  try { await d.wait(until.elementLocated(By.css(LIST)), 120000) } catch (e) {
     throw new Error(`sign-in did not reach the list; the page says: ${(await d.findElement(By.css('body')).getText()).slice(0, 900)}`)
   }
   await d.close(); await d.switchTo().window(first)
@@ -114,12 +115,12 @@ async function pollHost(d, attr, ms = Number(process.env.POLL_MS ?? 40000)) {
   const t = Date.now()
   let seen = ''
   while (Date.now() - t < ms) {
-    if (attr === 'filledMs') seen = (await d.executeScript(`const h = (function(){ ${HOST} })(); const c = h && h.shadowRoot && h.shadowRoot.querySelector('.card'); return c ? c.textContent.slice(0, 80) : ''`)) || seen
+    if (attr === 'filledMs') seen = (await d.executeScript(`const h = (function(){ ${HOST} })(); return h ? (h.dataset.fillError ? 'fillError ' + h.dataset.fillError : (h.shadowRoot && h.shadowRoot.querySelector('iframe') ? 'frame open' : 'frame closed')) : 'no host'`)) || seen
     const v = await d.executeScript(`const h = (function(){ ${HOST} })(); return h ? (h.dataset.${attr} ?? null) : null`)
     if (v !== null) return Number(v)
     await sleep(15)
   }
-  const dump = await d.executeScript(`return [...document.documentElement.children].map((e) => e.tagName + (e.shadowRoot ? ' shadow: ' + (e.shadowRoot.querySelector('.card') || {}).textContent : '') + ' ' + JSON.stringify(e.dataset)).join(' | ')`)
+  const dump = await d.executeScript(`return [...document.documentElement.children].map((e) => e.tagName + (e.shadowRoot ? ' shadow: ' + (e.shadowRoot.querySelector('iframe') ? 'iframe' : 'no iframe') : '') + ' ' + JSON.stringify(e.dataset)).join(' | ')`)
   if (globalThis.__probe) console.log('worker probe:', await globalThis.__probe().catch((e) => String(e)))
   throw new Error(`no ${attr} within ${ms} ms; the card said last: ${seen}; the page has: ${dump}`)
 }
@@ -132,10 +133,15 @@ async function oneRun(d) {
   const shown = await pollHost(d, 'shownMs')
   await sleep(700) // the card ignores clicks for its first 500 ms
   if (shot && !shotDone) { shotDone = true; writeFileSync(shot, await d.takeScreenshot(), 'base64') }
+  // The redesigned card is an extension-origin iframe inside the host's (open, in BB_E2E builds) shadow root; its rows are buttons with a .tile.
   const host = await d.executeScript(`return (function(){ ${HOST} })()`)
   const root = await host.getShadowRoot()
-  const tile = await root.findElement(By.css('.tile'))
-  await d.actions().move({ origin: tile }).click().perform()
+  const iframe = await root.findElement(By.css('iframe'))
+  await d.switchTo().frame(iframe)
+  try {
+    const tile = await d.wait(until.elementLocated(By.css('button .tile')), 5000)
+    await d.actions().move({ origin: tile }).click().perform()
+  } finally { await d.switchTo().defaultContent() }
   const filled = await pollHost(d, 'filledMs')
   const at = await d.executeScript(`const h = (function(){ ${HOST} })(); return [Number(h.dataset.clickedAt), Number(h.dataset.filledAt)]`)
   const inside = (await proxyLog()).filter((x) => x.t >= at[0] && x.t <= at[1]).map((x) => x.req)
