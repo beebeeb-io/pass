@@ -1,8 +1,8 @@
 //! Password generator: 8-40 chars (default 20), four class toggles, at least one char per enabled class.
 
+use rand::Rng;
 use rand::rngs::OsRng;
 use rand::seq::SliceRandom;
-use rand::Rng;
 
 pub const MIN_LEN: usize = 8;
 pub const MAX_LEN: usize = 40;

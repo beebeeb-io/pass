@@ -4,7 +4,7 @@ use beebeeb_pass::generator::GeneratorOptions;
 use beebeeb_pass::totp::Totp;
 use beebeeb_pass_import::{Format, Import, ImportError};
 
-use crate::{now_ms, PassFfiError};
+use crate::{PassFfiError, now_ms};
 
 #[derive(uniffi::Record)]
 pub struct TotpState {

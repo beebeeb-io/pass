@@ -5,10 +5,10 @@ use std::rc::Rc;
 
 use base64::Engine;
 use beebeeb_core::opaque_protocol as op;
-use beebeeb_pass::account::{recover_finish, recover_start, step_up_with, SignUp};
-use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::TransportError;
-use serde_json::{json, Value};
+use beebeeb_pass::account::{SignUp, recover_finish, recover_start, step_up_with};
+use beebeeb_pass::http::HttpDriver;
+use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {

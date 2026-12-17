@@ -847,7 +847,9 @@ impl SecretService {
 #[cfg(target_os = "linux")]
 impl SecretStore for SecretService {
     fn put(&self, id: &str, secret: &[u8]) -> io::Result<()> {
-        Self::entry(id)?.set_secret(secret).map_err(io::Error::other)
+        Self::entry(id)?
+            .set_secret(secret)
+            .map_err(io::Error::other)
     }
     fn get(&self, id: &str) -> io::Result<Option<Vec<u8>>> {
         match Self::entry(id)?.get_secret() {

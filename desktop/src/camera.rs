@@ -46,12 +46,12 @@ pub fn scan(_cancel: &AtomicBool) -> Scan {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{decode_luma, Scan};
+    use super::{Scan, decode_luma};
     use block2::RcBlock;
     use dispatch2::DispatchQueue;
     use objc2::rc::Retained;
     use objc2::runtime::{Bool, NSObjectProtocol, ProtocolObject};
-    use objc2::{define_class, msg_send, AnyThread, DefinedClass};
+    use objc2::{AnyThread, DefinedClass, define_class, msg_send};
     use objc2_av_foundation::{
         AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceInput, AVCaptureOutput,
         AVCaptureSession, AVCaptureSessionPreset640x480, AVCaptureVideoDataOutput,

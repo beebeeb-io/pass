@@ -260,20 +260,22 @@ fn share_vault_calls() {
     s.finish_invite(uid.into()).unwrap_or(());
     s.fingerprint(uid.into()).unwrap_or_default();
     // Every wrapper must have reached the share API (or refused locally with a bad id, never panicked).
-    assert!(s
-        .set_role("nope".into(), uid.into(), "viewer".into())
-        .is_err());
+    assert!(
+        s.set_role("nope".into(), uid.into(), "viewer".into())
+            .is_err()
+    );
     assert!(s.remove_member("nope".into(), uid.into()).is_err());
     assert!(s.transfer_ownership("nope".into(), uid.into()).is_err());
-    assert!(s
-        .approve_invite(
+    assert!(
+        s.approve_invite(
             "nope".into(),
             uid.into(),
             String::new(),
             false,
             String::new()
         )
-        .is_err());
+        .is_err()
+    );
 }
 
 #[test]
@@ -289,8 +291,8 @@ fn share_item_learns_the_key_by_pulling_then_shares() {
         String::new(),
     );
     assert_req(&host, "GET", &format!("{v}/items?since=0"));
-    assert!(s
-        .share_item(
+    assert!(
+        s.share_item(
             v,
             new_id(),
             "a@beebeeb.io".into(),
@@ -298,7 +300,8 @@ fn share_item_learns_the_key_by_pulling_then_shares() {
             false,
             String::new()
         )
-        .is_err());
+        .is_err()
+    );
 }
 
 #[test]
@@ -529,9 +532,10 @@ fn emergency_calls() {
     assert!(s.emergency_accept("nope".into()).is_err());
     assert!(s.emergency_request("nope".into()).is_err());
     assert!(s.emergency_decide("nope".into(), false).is_err());
-    assert!(s
-        .emergency_confirm("nope".into(), false, String::new())
-        .is_err());
+    assert!(
+        s.emergency_confirm("nope".into(), false, String::new())
+            .is_err()
+    );
     assert!(s.emergency_open("nope".into()).is_err());
 }
 
@@ -632,9 +636,10 @@ fn export_encrypted_and_csv() {
     // calls must go through the session and refuse an empty password / token locally.
     assert!(s.export_encrypted(vec![v.clone()], String::new()).is_err());
     assert!(s.export_csv(vec![v.clone()], "  ".into()).is_err());
-    assert!(s
-        .export_encrypted(vec!["nope".into()], "pw".into())
-        .is_err());
+    assert!(
+        s.export_encrypted(vec!["nope".into()], "pw".into())
+            .is_err()
+    );
     assert!(s.export_csv(vec!["nope".into()], "tok".into()).is_err());
     let _ = s.export_encrypted(
         vec![v.clone()],
@@ -669,12 +674,14 @@ fn sign_up_and_recovery_start_over_the_host() {
     host.route("/v1/auth", 500, r#"{"error":"nope"}"#);
     assert!(sign_up_start(Arc::new(host.clone()), "a@beebeeb.io".into()).is_err());
     assert!(!host.reqs().is_empty());
-    assert!(recover_start(
-        Arc::new(host.clone()),
-        "a@beebeeb.io".into(),
-        "one two".into()
-    )
-    .is_err());
+    assert!(
+        recover_start(
+            Arc::new(host.clone()),
+            "a@beebeeb.io".into(),
+            "one two".into()
+        )
+        .is_err()
+    );
     assert!(
         recover_finish("new-password".into()).is_err(),
         "no recovery in progress"
@@ -778,9 +785,10 @@ fn attach_usage_upload_download_delete() {
     );
     // Download/delete need the stored item to carry the entry; at least prove they reach the server
     // and refuse an unknown attachment.
-    assert!(s
-        .attach_download(v.clone(), item.clone(), "nope".into())
-        .is_err());
+    assert!(
+        s.attach_download(v.clone(), item.clone(), "nope".into())
+            .is_err()
+    );
     host.clear();
     host.route("DELETE ", 200, "{}");
     let _ = s.attach_delete(v, item, entry["id"].as_str().unwrap().into());
@@ -791,8 +799,8 @@ fn attach_usage_upload_download_delete() {
         "{:?}",
         host.reqs()
     );
-    assert!(s
-        .attach_upload(
+    assert!(
+        s.attach_upload(
             "nope".into(),
             "x".into(),
             "n".into(),
@@ -800,7 +808,8 @@ fn attach_usage_upload_download_delete() {
             vec![],
             progress
         )
-        .is_err());
+        .is_err()
+    );
 }
 
 // ---- pin store lifetime ----

@@ -306,15 +306,17 @@ fn general(s: &State, t: &Theme) -> El {
         .child(page_title("general-title", "General", None, t));
     if !s.is_local() && s.open.is_some() {
         page = page.child(group(
-            vec![item_row(
-                "signin-device-row",
-                "Sign in a new device",
-                Some("Scan or type the code shown by the extension or another app"),
-                chevron("signin-device-chev", t),
-                false,
-                t,
-            )
-            .on_press(|s: &mut State| s.open_link_approve())],
+            vec![
+                item_row(
+                    "signin-device-row",
+                    "Sign in a new device",
+                    Some("Scan or type the code shown by the extension or another app"),
+                    chevron("signin-device-chev", t),
+                    false,
+                    t,
+                )
+                .on_press(|s: &mut State| s.open_link_approve()),
+            ],
             t,
         ));
     }

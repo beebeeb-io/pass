@@ -36,20 +36,20 @@ mod upgrade;
 mod usage;
 mod vault_delete;
 
-pub use account::{recover_finish, recover_start, sign_up_start, PassSignUp};
+pub use account::{PassSignUp, recover_finish, recover_start, sign_up_start};
 pub use attach::AttachProgress;
 pub use devices::revoke_with_secret;
-pub use erase::{EraseOutcome, EraseScan};
 pub use driver::{FetchError, HttpBytesReply, HttpFetch, HttpReply};
+pub use erase::{EraseOutcome, EraseScan};
 pub use health::strength;
 pub use import_push::{ImportClock, ImportProgress};
-pub use local::{local_exists, local_password_check, LocalCreate, LocalStorage, PasswordCheckFfi};
-pub use lock::{pin_valid, AttemptState};
+pub use local::{LocalCreate, LocalStorage, PasswordCheckFfi, local_exists, local_password_check};
+pub use lock::{AttemptState, pin_valid};
 pub use prove::AccountEntry;
 pub use send::send_open;
 pub use session::{
-    new_id, CleanupOutcome, CleanupScan, ImportOutcome, ImportPlanCounts, PassSession, SavedItem,
-    SignInResult, SyncResult, VaultCreated,
+    CleanupOutcome, CleanupScan, ImportOutcome, ImportPlanCounts, PassSession, SavedItem,
+    SignInResult, SyncResult, VaultCreated, new_id,
 };
 pub use tools::*;
 pub use upgrade::{

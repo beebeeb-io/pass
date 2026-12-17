@@ -3,16 +3,16 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
 use beebeeb_core::kdf::MasterKey;
 use beebeeb_core::opaque::compute_recovery_check;
 use beebeeb_core::opaque_protocol as op;
-use beebeeb_core::password_wrap::{open_master_key, wrap_master_key, PasswordWrap};
+use beebeeb_core::password_wrap::{PasswordWrap, open_master_key, wrap_master_key};
+use beebeeb_pass::TransportError;
 use beebeeb_pass::auth::AuthSession;
 use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::password_copy::{change_password, ensure_password_copy, open_password_copy};
-use beebeeb_pass::TransportError;
 
 const ACCOUNT: &str = "0b6f1c1e-5d52-4a2b-9a57-3f6b0c2a9d11";
 const OLD: &str = "old password for the test 1";
@@ -388,13 +388,15 @@ fn change_with_a_wrong_current_password_changes_nothing() {
     put_copy(&f, &master, OLD);
     let before = f.s().stored.clone();
     let mut a = unlocked(&f, &master);
-    assert!(block_on(change_password(
-        &mut a,
-        "wrong current password",
-        NEW,
-        false
-    ))
-    .is_err());
+    assert!(
+        block_on(change_password(
+            &mut a,
+            "wrong current password",
+            NEW,
+            false
+        ))
+        .is_err()
+    );
     assert!(f.s().writes.is_empty());
     assert_eq!(f.s().stored, before);
     assert_eq!(f.s().counter, 0);

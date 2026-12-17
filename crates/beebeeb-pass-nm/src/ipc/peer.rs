@@ -54,7 +54,9 @@ fn check_dir_meta(is_dir: bool, uid: u32, mode: u32, own: u32) -> io::Result<()>
     if !is_dir || uid != own || mode & 0o077 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!("socket directory is not a private per-user directory (needs 0700, owned by this user; found uid {uid} mode {mode:o}, dir {is_dir})"),
+            format!(
+                "socket directory is not a private per-user directory (needs 0700, owned by this user; found uid {uid} mode {mode:o}, dir {is_dir})"
+            ),
         ));
     }
     Ok(())
@@ -68,7 +70,7 @@ pub fn team_requirement(team: &str) -> String {
 #[cfg(target_os = "macos")]
 pub mod mac {
     use super::*;
-    use std::ffi::{c_char, c_void, CString};
+    use std::ffi::{CString, c_char, c_void};
     use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixStream;
 
@@ -190,7 +192,7 @@ mod tests {
 
     #[test]
     fn secure_dir_creates_0700_and_refuses_open_or_symlinked() {
-        use std::os::unix::fs::{symlink, PermissionsExt};
+        use std::os::unix::fs::{PermissionsExt, symlink};
         let t = tempfile::tempdir().unwrap();
         let own = own_uid();
         let d = t.path().join("a/b");

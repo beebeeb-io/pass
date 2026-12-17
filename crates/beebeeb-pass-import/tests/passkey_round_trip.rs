@@ -3,10 +3,10 @@
 //! same rp id, user name, user handle, credential id and private key, and must still sign an assertion that
 //! verifies against the ORIGINAL public key.
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64U;
 use base64::Engine;
-use beebeeb_core::webauthn_cred::{verify, CredentialKey};
-use beebeeb_pass::export::{cxf_document, document, ArchiveWriter};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64U;
+use beebeeb_core::webauthn_cred::{CredentialKey, verify};
+use beebeeb_pass::export::{ArchiveWriter, cxf_document, document};
 use beebeeb_pass::model::{Item, ItemType, Passkey};
 use beebeeb_pass::passkey_provider::get_with_client_data_hash;
 use beebeeb_pass_import::*;
