@@ -45,8 +45,8 @@ export type FrameEvent =
   | { t: 'fill'; username: string; password: string; at?: number }
   | { t: 'otp'; code: string }
 export type FrameMsg =
-  | { t: 'frameOpen'; open: FrameOpen }
-  | { t: 'frameInit' }
+  | { t: 'frameOpen'; open: FrameOpen; token: string }
+  | { t: 'frameInit'; token: string }
   | { t: 'frameEvent'; ev: FrameEvent }
   | { t: 'frameUnlock' }
 

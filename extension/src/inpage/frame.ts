@@ -11,8 +11,10 @@ import type { FrameOpen, Reply } from '../messages.ts'
 const PAD = 12 // .card margin: room for the shadow inside the iframe
 
 async function init(): Promise<FrameOpen | undefined> {
+  const token = location.hash.slice(1) // put there by content.ts; a frame a page made itself has none
+  if (!token) return undefined
   for (let n = 0; n < 8; n++) {
-    const r = await send<Reply>({ t: 'frameInit' })
+    const r = await send<Reply>({ t: 'frameInit', token })
     if (r.ok && r.open) return r.open
     await new Promise((res) => setTimeout(res, 40))
   }

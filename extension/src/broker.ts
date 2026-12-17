@@ -15,7 +15,7 @@ import type { DesktopOps } from './desktop-pair.ts'
 import type { FrameEvent, FrameOpen, Msg, Offer, PickTarget, PopupMsg, PopupReply, Reply } from './messages.ts'
 
 /** The parts of chrome.runtime.MessageSender the rules look at. */
-export interface Sender { id?: string; url?: string; frameId?: number; tab?: { id?: number; url?: string } }
+export interface Sender { id?: string; url?: string; frameId?: number; documentId?: string; tab?: { id?: number; url?: string } }
 export interface Host {
   extId: string
   /** Absolute URL of a file in the extension. */
@@ -494,17 +494,21 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts:
       // sender.url of the content script; a frame has no tab URL of its own to give); the frame reads its opening, answers events and asks for an unlock.
       if (m.t === 'frameOpen') {
         if (fromFrame) return false
-        void host.store.set({ [okey(tab)]: { open: (m as { open: FrameOpen }).open, url: pageUrl } }).then(() => send({ ok: true }))
+        // The token is the one the content script put in the iframe's address fragment (inside its closed shadow root): the first frame to show it is the frame of this record.
+        const token = (m as { token?: unknown }).token
+        if (typeof token !== 'string' || token.length < 16) return false
+        void host.store.set({ [okey(tab)]: { open: (m as { open: FrameOpen }).open, url: pageUrl, token } }).then(() => send({ ok: true }))
         return true
       }
       const frameOnly = m.t === 'frameInit' || m.t === 'frameEvent' || m.t === 'frameUnlock' || FRAME_ASKS.includes(m.t as string)
       if (frameOnly !== fromFrame && (frameOnly || fromFrame && ((m.t as string) === 'submitted' || (m.t as string) === 'submittedCard'))) return false // the page's typing reaches the worker from the content script only
-      type Rec = { open: FrameOpen; url: string }
+      type Rec = { open: FrameOpen; url: string; token?: string; bound?: { frameId?: number; documentId?: string } }
       const go = (url: string, rec?: Rec): boolean => {
-      if (m.t === 'frameInit') { send(rec ? { ok: true, open: rec.open } : { ok: false, error: 'unavailable' }); return true }
       if (m.t === 'frameEvent') {
         // Relayed as it is to this tab's top frame: only the extension can send it there, and the page can read none of it.
-        void host.sendToTab(tab, { t: 'frameEvent', ev: (m as { ev: FrameEvent }).ev }); send({ ok: true }); return true
+        void host.sendToTab(tab, { t: 'frameEvent', ev: (m as { ev: FrameEvent }).ev })
+        if ((m as { ev: FrameEvent }).ev?.t === 'close') void host.store.remove([okey(tab)]) // the record lives as long as the card
+        send({ ok: true }); return true
       }
       if (m.t === 'frameUnlock') {
         if (!desktop) { send({ ok: false, error: 'not_paired' }); return true }
@@ -545,9 +549,21 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts:
       }
       if (!fromFrame) return go(pageUrl!)
       // The frame: the site is the one the content script reported for this tab when it opened the frame, never anything in the message.
-      void host.store.get([okey(tab)]).then((g) => {
+      void host.store.get([okey(tab)]).then(async (g) => {
         const rec = g[okey(tab)] as Rec | undefined
-        if (!rec || !fillableUrl(rec.url)) return send({ ok: false, error: 'unavailable' })
+        const no = () => send({ ok: false, error: 'unavailable' })
+        if (!rec || !fillableUrl(rec.url)) return no()
+        // The tab must still be on the page the record was made for (a navigation leaves a stale record behind).
+        const now = sender.tab?.url
+        if (now) { try { if (new URL(now).origin !== new URL(rec.url).origin) return no() } catch { return no() } }
+        if (m.t === 'frameInit') {
+          // One use: the frame that shows this open's token is bound to it; autoUnlock is handed out once and cleared, so a reload cannot ask Touch ID again.
+          if (rec.bound || !rec.token || (m as { token?: unknown }).token !== rec.token) return no()
+          await host.store.set({ [okey(tab)]: { ...rec, bound: { frameId: sender.frameId, documentId: sender.documentId }, open: { ...rec.open, autoUnlock: false } } })
+          return send({ ok: true, open: rec.open })
+        }
+        // Everything else from a sub-frame of the tab: only from the frame that was bound by the token.
+        if (!rec.bound || rec.bound.frameId !== sender.frameId || rec.bound.documentId !== sender.documentId) return no()
         go(rec.url, rec)
       })
       return true
