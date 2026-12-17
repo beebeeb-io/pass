@@ -1,6 +1,7 @@
 // Settings (PM-15, 15c, 15e, 15f): a view with its own sidebar. General, Auto-lock, Autofill (extension) and Data live here;
 // Account, Security and Devices open the account panel. Every key step is a PassApi call; this file only draws.
 import { t } from '../i18n.ts'
+import { BROWSER_CLOSE_MIN, DEFAULT_AUTOLOCK_MIN, STAY_UNLOCKED_CHOICES } from '../pass/types.ts'
 import type { Autofill, Settings } from '../pass.ts'
 import { setSiteIconsEnabled } from './icons.ts'
 import { logoMark } from '../logo.ts'
@@ -67,7 +68,13 @@ const isMac = (): boolean => /Mac/i.test(typeof navigator === 'undefined' ? '' :
 const browserName = (): string => { const u = typeof navigator === 'undefined' ? '' : navigator.userAgent; return /Firefox/.test(u) ? 'Firefox' : /Edg\//.test(u) ? 'Edge' : /Chrome/.test(u) ? 'Chrome' : 'browser' }
 const chromeApi = (): any => (globalThis as any).chrome
 const ago = (ms: number): string => { const m = Math.floor(ms / 60000); return m < 1 ? t('set2.ago.now') : m < 60 ? t('set2.ago.min', { n: m }) : t('set2.ago.h', { n: Math.floor(m / 60) }) }
-const STAY: [number, string][] = [[15, 'set2.us.15'], [60, 'set2.us.60'], [240, 'set2.us.240'], [43200, 'set2.us.close']]
+const STAY_KEY: Record<number, string> = { 15: 'set2.us.15', 60: 'set2.us.60', 240: 'set2.us.240', [BROWSER_CLOSE_MIN]: 'set2.us.close' }
+/** The Stay-unlocked segments: the four wizard choices; the 30-day default (persisted) gets its own segment while it is the current value. */
+export const stayChoices = (min: number): [number, string][] => {
+  const c: [number, string][] = STAY_UNLOCKED_CHOICES.map((m) => [m, t(STAY_KEY[m])])
+  if (min === DEFAULT_AUTOLOCK_MIN) c.push([DEFAULT_AUTOLOCK_MIN, '30 days'])
+  return c
+}
 
 /** A card of rows; the first row of each card has no rule. */
 const card = (...rows: Node[]) => h('div', { class: 'group set-card' }, ...rows)
@@ -142,8 +149,8 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
         toast(/passkey_no_prf|NotSupported/.test(e instanceof Error ? e.name + e.message : String(e)) ? t('settings.passkey.noprf') : ctx.fail(e))
       }).finally(() => { pk.disabled = false })
     } })
-    const stayVal = STAY.find(([m]) => m === min)?.[0]
-    const stay = seg('Stay unlocked', STAY.map(([m, k]) => ({ value: String(m), label: t(k) })), String(stayVal ?? ''), (v) => void saved(pass.setAutoLockMinutes(Number(v))))
+    const choices = stayChoices(min)
+    const stay = seg('Stay unlocked', choices.map(([m, l]) => ({ value: String(m), label: l })), String(choices.find(([m]) => m === min)?.[0] ?? ''), (v) => void saved(pass.setAutoLockMinutes(Number(v))))
     const touchLabel = isMac() ? t('set2.us.touch') : t('set2.us.hello')
     const at = (info as { unlockedAt?: number }).unlockedAt ?? loadedAt
     const line = h('div', { class: 'callout ok set-line', role: 'status' }, icon('check', 16), h('div', {}, t(ask === 'always' ? 'set2.mk.line.always' : 'set2.mk.line.once', { n: ago(Date.now() - at) })))
