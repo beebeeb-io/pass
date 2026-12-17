@@ -2288,7 +2288,7 @@ struct AFLoginRow: View {
             AFTile(side: 34) { Text(String(item.title.prefix(1)).uppercased()).font(.subheadline.weight(.semibold)) }
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title).font(.callout.weight(.medium)).lineLimit(big ? 3 : 1).minimumScaleFactor(big ? 1 : 0.8)
-                Text(item.label).font(.caption.monospaced()).foregroundStyle(t.textSecondary)
+                Text(item.user.isEmpty ? (AutoFillModel.siteLine(item.urls) ?? item.title) : item.user).font(.caption.monospaced()).foregroundStyle(t.textSecondary)
                     .lineLimit(big ? 2 : 1).minimumScaleFactor(big ? 1 : 0.8)
                 if let site {
                     Text(site).font(.caption).foregroundStyle(t.textSecondary).lineLimit(big ? 2 : 1)

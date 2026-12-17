@@ -157,7 +157,12 @@ struct VaultItem: Identifiable, Hashable {
     let vaultId: String
     let item: PassItem
     /// The row's second line: username, or the first hidden field names for a server/API item.
-    var subtitle: String { item.username ?? item.urls.first ?? item.typeLabel }
+    var subtitle: String {
+        if let u = item.username { return u }
+        if let e = item.field("email"), !e.isEmpty { return e }
+        if let u = item.urls.first, let h = SiteText.hostPort(u) { return h }
+        return item.typeLabel
+    }
     /// Anchor for the whole-vault Share sheet of a vault with no items: only its vault id is read in that mode.
     static func anchor(vault: String) -> VaultItem? {
         let j = #"{"type":"note","title":"","created":0,"updated":0}"#
@@ -409,5 +414,25 @@ enum PeerPersist {
     static func load(blob: String?, into load: (String) throws -> Void) -> Bool {
         guard let blob, !blob.isEmpty else { return false }
         return (try? load(blob)) != nil
+    }
+}
+
+/// A website as text (shared with the AutoFill extension, which has no VaultIndex).
+enum SiteText {
+    /// "https://www.Airbnb.nl:8443/login?x=1" to "airbnb.nl:8443": host and port, no scheme, `www.`, path, query or fragment.
+    nonisolated static func hostPort(_ url: String) -> String? {
+        let h = split(url).0
+        return h.isEmpty ? nil : h
+    }
+
+    /// A website split into host[:port] (lowercase, no `www.`) and the rest (path, query, fragment).
+    nonisolated static func split(_ url: String) -> (String, String) {
+        var s = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let r = s.range(of: "://") { s = String(s[r.upperBound...]) }
+        let end = s.firstIndex { $0 == "/" || $0 == "?" || $0 == "#" } ?? s.endIndex
+        var host = String(s[..<end]).lowercased()
+        if let at = host.lastIndex(of: "@") { host = String(host[host.index(after: at)...]) }
+        if host.hasPrefix("www.") { host.removeFirst(4) }
+        return (host, String(s[end...]))
     }
 }

@@ -31,7 +31,7 @@ final class VaultIndex: ObservableObject {
 
     /// Per vault: the list and the revision it was pulled at, so the next refresh pulls only the rows since.
     private var held: [String: Held] = [:]
-    /// Item id -> folded search text (title, user name, URLs, tags), prepared once per refresh.
+    /// Item id -> folded search text (title, user name, URLs, tags, notes, visible fields), prepared once per refresh.
     private var texts: [String: String] = [:]
     /// Bumped by `clear()`: a refresh that began before it publishes nothing.
     private var generation = 0
@@ -170,14 +170,45 @@ final class VaultIndex: ObservableObject {
     /// Items of the scope whose title, user name, URLs or tags hold every word of the query (case and accent blind),
     /// of the given types (empty = every type), with a one-time code when `hasCode`. An empty query matches all.
     func search(_ query: String, types: Set<String>, hasCode: Bool) -> [VaultItem] {
-        let words = Self.fold(query).split(whereSeparator: \.isWhitespace)
-        return inScope.filter { r in
-            if !types.isEmpty, !types.contains(r.item.type), !(types.contains("passkey") && r.item.hasPasskey) { return false }
-            if hasCode, (r.item.totp ?? "").isEmpty { return false }
-            guard !words.isEmpty else { return true }
+        hits(query, types: types, hasCode: hasCode).map(\.row)
+    }
+
+    /// One search result: the item, its rank tier (0 title, website host incl. port, user name or email; 1 the rest of a website,
+    /// path and query; 2 tags, notes and other fields) and, for tier 2, the name of the field that matched.
+    struct Hit { let row: VaultItem; let tier: Int; let via: String? }
+
+    /// `search` with the rank: tier 0 first, then 1, then 2, each in the list's own (title) order.
+    func hits(_ query: String, types: Set<String>, hasCode: Bool) -> [Hit] {
+        let words = Self.fold(query).split(whereSeparator: \.isWhitespace).map(String.init)
+        var out: [Hit] = []
+        for r in inScope {
+            if !types.isEmpty, !types.contains(r.item.type), !(types.contains("passkey") && r.item.hasPasskey) { continue }
+            if hasCode, (r.item.totp ?? "").isEmpty { continue }
+            if words.isEmpty { out.append(Hit(row: r, tier: 0, via: nil)); continue }
             let text = texts[r.id] ?? Self.searchText(r.item)
-            return words.allSatisfy { text.contains($0) }
+            guard words.allSatisfy({ text.contains($0) }) else { continue }
+            let (tier, via) = Self.rank(r.item, words: words)
+            out.append(Hit(row: r, tier: tier, via: via))
         }
+        return out.enumerated().sorted { ($0.element.tier, $0.offset) < ($1.element.tier, $1.offset) }.map(\.element)
+    }
+
+    nonisolated static func hostPort(_ url: String) -> String? { SiteText.hostPort(url) }
+    nonisolated static func splitSite(_ url: String) -> (String, String) { SiteText.split(url) }
+
+    /// The tier of an item whose texts hold every word (see `Hit`).
+    nonisolated static func rank(_ it: PassItem, words: [String]) -> (Int, String?) {
+        let sites = it.urls.map(splitSite)
+        let head = fold(([it.title, it.username ?? "", it.field("email") ?? ""] + sites.map(\.0)).joined(separator: "\n"))
+        if words.allSatisfy({ head.contains($0) }) { return (0, nil) }
+        let site = fold(([head] + sites.map(\.1)).joined(separator: "\n"))
+        if words.allSatisfy({ site.contains($0) }) { return (1, nil) }
+        // Tier 2: name the first source that holds a word the website, title and user name do not.
+        let rest = words.filter { !site.contains($0) }
+        let sources: [(String, String)] = [(String(localized: "Notes"), it.notes), (String(localized: "Tags"), it.tags.joined(separator: " "))]
+            + it.fields.filter { $0.kind != "hidden" }.map { ($0.name, $0.value) }
+        let via = sources.first { s in rest.contains { fold(s.1).contains($0) } }?.0
+        return (2, via)
     }
 
     private func items(in scope: VaultScope) -> [VaultItem] {
@@ -190,7 +221,7 @@ final class VaultIndex: ObservableObject {
     }
 
     nonisolated static func searchText(_ it: PassItem) -> String {
-        fold(([it.title, it.username ?? "", it.field("email") ?? ""] + it.urls + it.tags).joined(separator: "\n"))
+        fold(([it.title, it.username ?? "", it.field("email") ?? "", it.notes] + it.urls + it.tags + it.fields.filter { $0.kind != "hidden" }.map(\.value)).joined(separator: "\n"))
     }
 
     nonisolated static func fold(_ s: String) -> String {

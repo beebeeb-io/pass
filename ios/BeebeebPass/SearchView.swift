@@ -25,6 +25,8 @@ struct SearchView: View {
     @State private var query = ""
     @State private var tokens: [SearchToken] = []
     @State private var results: [VaultItem] = []
+    /// Item id -> the field a tier-2 result matched in (notes, a tag, a custom field).
+    @State private var via: [String: String] = [:]
     @State private var pause: Task<Void, Never>?
     #if DEBUG
     @State private var lastMs = ""   // the proof reads the time of the last key from the accessibility tree
@@ -99,7 +101,9 @@ struct SearchView: View {
         let start = DispatchTime.now().uptimeNanoseconds
         if timed { Signpost.begin("search-key") }
         defer { if timed { Signpost.end("search-key") } }
-        results = typed ? index.search(query, types: types, hasCode: hasCode).filter { !tokens.contains(.favorite) || $0.item.favorite } : []
+        let hits = typed ? index.hits(query, types: types, hasCode: hasCode).filter { !tokens.contains(.favorite) || $0.row.item.favorite } : []
+        results = hits.map(\.row)
+        via = Dictionary(hits.compactMap { h in h.via.map { (h.row.id, $0) } }, uniquingKeysWith: { a, _ in a })
         if timed {
             let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
             #if DEBUG
@@ -136,12 +140,12 @@ struct SearchView: View {
                 Section("Recently added") { ForEach(recent) { resultRow($0) } }
             }
         } else if !results.isEmpty {
+            // No header: a section header under the system search field showed through the field text (TF 2409, 12-17).
             Section {
                 ForEach(results) { resultRow($0) }
-            } header: {
-                Text("^[\(results.count) result](inflect: true)").accessibilityIdentifier("search-count")
             } footer: {
-                Text("Search runs on this iPhone, over titles, usernames, websites and tags.")
+                Text("^[\(results.count) result](inflect: true) · Search runs on this iPhone, over titles, usernames, websites, tags and notes.")
+                    .accessibilityIdentifier("search-count")
             }
         }
     }
@@ -149,8 +153,8 @@ struct SearchView: View {
     /// Interfaces "Rows": monogram, title, "<host, username or type> · <vault>", the system chevron; copy and favorite in
     /// the swipe actions and the context menu.
     private func resultRow(_ row: VaultItem) -> some View {
-        let lead = ItemMonogram.host(row.item) ?? row.item.username ?? row.item.field("email") ?? row.item.typeLabel
-        let sub = [lead, index.vault(of: row)?.name].compactMap { $0 }.joined(separator: " · ")
+        // The user name or email, always; the host only when there is none (VaultItem.subtitle). A match in another field says which.
+        let sub = [row.subtitle, via[row.id].map { String(localized: "in \($0)") } ?? index.vault(of: row)?.name].compactMap { $0 }.joined(separator: " · ")
         let password = row.item.password.flatMap { $0.isEmpty ? nil : $0 }
         let username = row.item.username.flatMap { $0.isEmpty ? nil : $0 }
         return NavigationLink {

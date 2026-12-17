@@ -40,6 +40,42 @@ final class VaultIndexTests: XCTestCase {
         x.scope = .all
     }
 
+    private func login(_ id: String, _ title: String, user: String? = nil, urls: [String] = [], notes: String = "") throws -> VaultItem {
+        let f = user.map { #"[{"id":"u","name":"username","kind":"text","value":"\#($0)"}]"# } ?? "[]"
+        let u = urls.map { "\"\($0)\"" }.joined(separator: ",")
+        let j = #"{"type":"login","title":"\#(title)","created":1,"updated":1,"urls":[\#(u)],"notes":"\#(notes)","fields":\#(f)}"#
+        return VaultItem(id: id, vaultId: "va", item: try JSONDecoder().decode(PassItem.self, from: Data(j.utf8)))
+    }
+
+    /// pass-ios-launch 109: title, host (with port) and user name rank above a website's path and query, and those above notes.
+    func testSearchRanksHostAndTitleAbovePathAndNotes() throws {
+        let items = [
+            try login("a", "Airbnb", user: "a@x.io", urls: ["https://www.airbnb.nl/login?continue=https://accounts.google.com"]),
+            try login("b", "Termius", urls: ["https://account.termius.com/login?next=google"]),
+            try login("c", "Zed note", user: "z@x.io", urls: ["https://zed.io"], notes: "Sign in with Google"),
+            try login("d", "Mail", user: "me@google.com", urls: ["https://mail.example"]),
+            try login("e", "Google", urls: []),
+            try login("f", "Accounts", user: "f@x.io", urls: ["https://accounts.google.com"]),
+            try login("g", "Local", user: "l@x.io", urls: ["http://localhost:3001/app"]),
+        ]
+        let x = VaultIndex()
+        x.scope = .all
+        x.publish(VaultIndex.build(vaults: [VaultInfo(id: "va", name: "Personal", icon: "home")], held: ["va": .init(revision: 1, items: items)]))
+        let hits = x.hits("google", types: [], hasCode: false)
+        XCTAssertEqual(hits.map(\.tier), [0, 0, 0, 1, 1, 2])
+        XCTAssertEqual(Set(hits.prefix(3).map(\.row.id)), ["d", "e", "f"])
+        XCTAssertEqual(Set(hits.dropFirst(3).prefix(2).map(\.row.id)), ["a", "b"])
+        XCTAssertEqual(hits.last?.row.id, "c"); XCTAssertEqual(hits.last?.via, "Notes")
+        XCTAssertEqual(x.hits("localhost:3001", types: [], hasCode: false).first?.tier, 0)
+        XCTAssertEqual(VaultIndex.hostPort("https://www.Airbnb.nl:8443/login?x=1"), "airbnb.nl:8443")
+    }
+
+    /// The row's second line is the user name or email; the host only without one.
+    func testRowSubtitleIsUsernameThenHost() throws {
+        XCTAssertEqual(try login("a", "G", user: "me@x.io", urls: ["https://accounts.google.com"]).subtitle, "me@x.io")
+        XCTAssertEqual(try login("b", "G", urls: ["https://www.accounts.google.com/x"]).subtitle, "accounts.google.com")
+    }
+
     /// The Passkeys count is the chip's rule: a type "passkey" item with an empty passkeys list counts, once.
     func testPasskeyCountIncludesTypePasskeyWithEmptyList() throws {
         let j = #"{"type":"passkey","title":"Bare","created":1,"updated":1,"favorite":false,"tags":[],"fields":[]}"#
