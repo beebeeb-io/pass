@@ -118,6 +118,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                               })
         m.path = page.path
         m.openPass = { [weak self] in self?.openPass() }
+        Task.detached { await RankBoost.lowerIfExpired() }   // 105: a raise from an earlier fill that was never lowered
         // An App ID only for a page with no trusted website (`app(_:)` already says nil then; the host check is belt and braces).
         if page.host.isEmpty { m.app = app }
         m.wantedRecord = recordIdentifier
@@ -855,11 +856,18 @@ final class AutoFillModel: ObservableObject {
         if let app, host.isEmpty { u.record(itemId: r.id, app: app) } else { u.record(itemId: r.id, page: page) }
         if mode == .passwords { LastFill.record(itemId: r.id, vaultId: r.vaultId, host: host) }
         let (usage, vault) = (u, r.vaultId)
+        // 105: the code the QuickType bar offers next is the filled login's (a one-tap fill ends here as well as a list pick).
+        let boost: (item: AFItem, host: String)? = (mode == .passwords && !host.isEmpty) ? (r, host) : nil
         let gate = FillGate()
         let fire: @Sendable () -> Void = {
             Task { @MainActor in if gate.fire() { deliver() } }
         }
         DispatchQueue.global(qos: .userInitiated).async {
+            if let boost {
+                let it = boost.item
+                RankBoost.raiseAndWait(record: "\(it.vaultId)/\(it.id)", label: it.label, code: it.hasCode, urls: it.urls, host: boost.host, timeout: 0.7)
+                DispatchQueue.global().asyncAfter(deadline: .now() + LastFill.ttl + 1) { Task.detached { await RankBoost.lowerIfExpired() } }
+            }
             usage.save(session: s, vaultId: vault)
             s.lock()
             fire()

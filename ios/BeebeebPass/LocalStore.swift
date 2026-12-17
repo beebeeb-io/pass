@@ -155,6 +155,8 @@ func localMasterKeyMatches(_ words: String, storage: LocalStorage = GroupStorage
 struct LastFill: Codable, Equatable {
     static let key = "lastfill.v1"
     static let ttl: TimeInterval = 180
+    /// pass-ios-launch 105: the identities raised for the last fill (see `RankBoost`), so they can be lowered again.
+    static let rankKey = "lastfill.rank.v1"
     let itemId: String, vaultId: String, host: String, at: TimeInterval
 
     private static func defaults() -> UserDefaults? { UserDefaults(suiteName: GroupStorage.groupId) }
