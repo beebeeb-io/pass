@@ -12,4 +12,10 @@ impl PassSession {
     pub async fn products(&self) -> Result<JsValue, JsError> {
         to_js(&core::products(&self.auth).await.map_err(pe)?)
     }
+
+    /// The signed-in account's email (`GET /v1/auth/me`), lowercase; a device linked by QR has no typed email.
+    #[wasm_bindgen(js_name = accountEmail)]
+    pub async fn account_email(&self) -> Result<String, JsError> {
+        core::account_email(&self.auth).await.map_err(pe)
+    }
 }

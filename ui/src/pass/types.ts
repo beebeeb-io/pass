@@ -69,6 +69,8 @@ export interface SessionLike {
   signOutRemote(): Promise<void>
   /** `["drive"]` or `["drive","pass"]` (`GET /auth/me`). */
   products?(): Promise<string[]>
+  /** The signed-in account's email, lowercase (`GET /auth/me`). */
+  accountEmail?(): Promise<string>
   free?(): void
 
   // auth/session

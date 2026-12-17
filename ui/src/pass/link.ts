@@ -82,9 +82,8 @@ export async function linkFinishDevice(core: PassCore, linkId: string): Promise<
   try { await need(s, 'linkFinishDevice')(linkId, secret) } finally { secret.fill(0) }
   await adoptLinked(core)
   // No password here, so no `sealed`: the account email (GET /auth/me) is what makes a later lock a lock, not a sign-out.
-  // Needs the session's `accountEmail` (wasm, not in SessionLike yet); without it the email stays unknown.
   try {
-    const em = (await (s as SessionLike & { accountEmail?(): Promise<string> }).accountEmail?.())?.trim()
+    const em = (await s.accountEmail?.())?.trim()
     if (em) await core.env.local.set({ email: em })
   } catch { /* best effort: registerDevice below still reports its own failures */ }
   core.touch()
