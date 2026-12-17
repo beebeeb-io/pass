@@ -158,7 +158,7 @@ final class PasskeyModel: ObservableObject {
     // MARK: unlock
 
     func start() async {
-        if !isLocal && !isLinked && store.sealed == nil { phase = .error(String(localized: "Open Beebeeb Pass and sign in first.")); return }
+        if !isLocal && !isLinked && store.sealed == nil { phase = .error(String(localized: "Open Pass and sign in first.")); return }
         if hasFaceId { await unlockWithFaceId() } else { noSecret = true; phase = .handOver }
     }
 
@@ -166,7 +166,7 @@ final class PasskeyModel: ObservableObject {
     private func unlockLinked() async {
         guard store.sealedLinked != nil, store.sealedSession != nil else { markLinkedGone(); return }
         phase = .locked; faceIdFailed = false; linkedGone = false
-        switch await store.linkedSecret(reason: String(localized: "Unlock Beebeeb Pass to use a passkey")) {
+        switch await store.linkedSecret(reason: String(localized: "Unlock Pass to use a passkey")) {
         case .secret(var s):
             defer { s.resetBytes(in: 0..<s.count) }
             await open(secret: s, linked: true)
@@ -193,7 +193,7 @@ final class PasskeyModel: ObservableObject {
         if isLinked { await unlockLinked(); return }
         phase = .locked; faceIdFailed = false
         if isLocal {
-            switch await store.localFaceIdSecretResult(reason: String(localized: "Unlock Beebeeb Pass to use a passkey")) {
+            switch await store.localFaceIdSecretResult(reason: String(localized: "Unlock Pass to use a passkey")) {
             case .secret(var s):
                 defer { s.resetBytes(in: 0..<s.count) }
                 await open(secret: s)
@@ -203,7 +203,7 @@ final class PasskeyModel: ObservableObject {
         } else {
             guard store.sealedBio != nil, store.sealedSession != nil else { noSecret = true; phase = .handOver; return }
             do {
-                var s = try await store.faceIdSecret(reason: String(localized: "Unlock Beebeeb Pass to use a passkey"))
+                var s = try await store.faceIdSecret(reason: String(localized: "Unlock Pass to use a passkey"))
                 defer { s.resetBytes(in: 0..<s.count) }
                 await open(secret: s)
             } catch { faceIdFailed = true }
@@ -222,7 +222,7 @@ final class PasskeyModel: ObservableObject {
                     return .success(try PassSession.localOpenSecret(storage: GroupStorage.shared, fetch: f,
                                                                     credential: Self.localFaceCredential, secret: secret))
                 }
-                guard let sealed, let sealedSession else { throw PassFfiError.Failed(message: String(localized: "Open Beebeeb Pass and sign in first.")) }
+                guard let sealed, let sealedSession else { throw PassFfiError.Failed(message: String(localized: "Open Pass and sign in first.")) }
                 try ks.unlockWithSecret(acct, slot: linked ? .linked : .bio, sealed: sealed, secret: secret, sealedSession: sealedSession, deviceId: device, passwordFallback: false)
                 return .success(acct)
             } catch { return .failure(error) }
@@ -638,10 +638,10 @@ struct PasskeySheet: View {
 
     /// The extension never asks for the password (Argon2id, 256 MiB): the app unlocks the vault.
     private var handOver: some View {
-        AFMessage(symbol: "lock", title: m.noSecret ? String(localized: "Turn on Face ID in Pass") : String(localized: "Open Beebeeb Pass to unlock"),
+        AFMessage(symbol: "lock", title: m.noSecret ? String(localized: "Turn on Face ID in Pass") : String(localized: "Open Pass to unlock"),
                   text: m.noSecret
                     ? String(localized: "Turn on Face ID or passcode unlock in Pass to use AutoFill: open Pass, go to Settings, and switch on Unlock with Face ID.")
-                    : String(localized: "Open Beebeeb Pass and unlock it once. Then Face ID works here."),
+                    : String(localized: "Open Pass and unlock it once. Then Face ID works here."),
                   titleId: "pk-hand-over", textId: "pk-hand-over-text")
         .safeAreaInset(edge: .bottom) { AFHandOverButtons(open: m.openPass, cancel: { m.cancel() }, prefix: "pk") }
         #if DEBUG

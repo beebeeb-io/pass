@@ -16,7 +16,7 @@ struct Wordmark: View {
                     .foregroundStyle(t.textTertiary)
             }
         }
-        .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: "Beebeeb Pass"))
+        .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: "Pass"))
     }
 }
 

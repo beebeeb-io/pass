@@ -379,7 +379,7 @@ struct SettingsView: View {
                 }
             }
             .bbList(t)
-            .navigationTitle("Sign out of Beebeeb Pass?").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Sign out of Pass?").navigationBarTitleDisplayMode(.inline)
         }.presentationDetents([.fraction(0.62), .large]).bbSheet(t)
     }
 

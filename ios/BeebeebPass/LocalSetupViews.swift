@@ -303,7 +303,7 @@ struct WelcomeView: View {
         VStack(alignment: .leading, spacing: 0) {
             Wordmark().padding(.top, Space.xl)
             Spacer().frame(height: 72)
-            Text("Welcome to Beebeeb Pass").font(.largeTitle.weight(.bold)).tracking(-1)
+            Text("Welcome to Pass").font(.largeTitle.weight(.bold)).tracking(-1)
                 .fixedSize(horizontal: false, vertical: true)
             Text("Passwords, notes and keys, in one vault.").font(.body).foregroundStyle(t.textSecondary)
                 .padding(.top, Space.md)

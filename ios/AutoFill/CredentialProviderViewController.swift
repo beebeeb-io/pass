@@ -648,10 +648,10 @@ final class AutoFillModel: ObservableObject {
     }
     private var unlockReason: String {
         switch mode {
-        case .save: return String(localized: "Unlock Beebeeb Pass to save a password")
-        case .codes: return String(localized: "Unlock Beebeeb Pass to fill a one-time code")
-        case .text: return String(localized: "Unlock Beebeeb Pass to insert text")
-        case .passwords: return String(localized: "Unlock Beebeeb Pass to fill a login")
+        case .save: return String(localized: "Unlock Pass to save a password")
+        case .codes: return String(localized: "Unlock Pass to fill a one-time code")
+        case .text: return String(localized: "Unlock Pass to insert text")
+        case .passwords: return String(localized: "Unlock Pass to fill a login")
         }
     }
     /// The suggestions in the ranking rule's order and sections (SiteMatch.swift). Made once per page and login list
@@ -1413,7 +1413,7 @@ final class AutoFillModel: ObservableObject {
         saveFailed = false; itemError = false
         if isLocal { await startLocal(); return }
         if isLinked { await unlockLinked(); return }
-        if !signedIn { phase = .error(String(localized: "Open Beebeeb Pass and sign in first.")); return }
+        if !signedIn { phase = .error(String(localized: "Open Pass and sign in first.")); return }
         if hasFaceId { await unlockWithFaceId() } else { noSecret = true; phase = .handOver }
     }
 
@@ -1849,7 +1849,7 @@ struct AFHandOverButtons: View {
     var body: some View {
         VStack(spacing: 8) {
             if let open {
-                PrimaryButton(title: String(localized: "Open Pass", comment: "AutoFill sheet: opens the Beebeeb Pass app"),
+                PrimaryButton(title: String(localized: "Open Pass", comment: "AutoFill sheet: opens the Pass app"),
                               id: "\(prefix)-open-pass") { open() }
             }
             Button(String(localized: "Cancel")) { cancel() }.font(.headline).foregroundStyle(t.textSecondary)
@@ -1944,7 +1944,7 @@ struct AutoFillSheet: View {
                       : m.mode == .codes
                       ? String(localized: "Unlock to see the one-time codes saved for this site. Nothing is filled until you pick one.")
                       : m.isLocal
-                      ? String(localized: "Use Face ID, or open Beebeeb Pass to unlock it. Nothing is filled until you pick a login.")
+                      ? String(localized: "Use Face ID, or open Pass to unlock it. Nothing is filled until you pick a login.")
                       : String(localized: "Unlock to see the logins saved for this site. Nothing is filled until you pick one."),
                   titleId: "af-locked", offlineBadge: m.isLocal)
             .safeAreaInset(edge: .bottom) {
@@ -1963,12 +1963,12 @@ struct AutoFillSheet: View {
     /// cannot open here (an old-format seal) asks for one unlock in Pass.
     private var handOver: some View {
         AFMessage(symbol: "lock",
-                  title: m.noSecret || m.isLocal ? String(localized: "Turn on Face ID in Pass") : String(localized: "Open Beebeeb Pass to unlock"),
+                  title: m.noSecret || m.isLocal ? String(localized: "Turn on Face ID in Pass") : String(localized: "Open Pass to unlock"),
                   text: m.noSecret
                     ? String(localized: "Turn on Face ID or passcode unlock in Pass to use AutoFill: open Pass, go to Settings, and switch on Unlock with Face ID. Nothing is filled until you pick a login.")
                     : m.isLocal
                     ? String(localized: "Turn on Face ID in Pass to use AutoFill. Open Pass, go to Settings, and switch on Unlock with Face ID. Nothing is filled until you pick a login.")
-                    : String(localized: "Open Beebeeb Pass and unlock it once. Then Face ID works here. Nothing is filled until you pick a login."),
+                    : String(localized: "Open Pass and unlock it once. Then Face ID works here. Nothing is filled until you pick a login."),
                   titleId: "af-hand-over", textId: "af-hand-over-text")
             .safeAreaInset(edge: .bottom) {
                 AFHandOverButtons(open: m.openPass, cancel: { m.close() }, prefix: "af")
@@ -2581,14 +2581,14 @@ struct AutoFillConfigView: View {
                         .accessibilityHidden(true)
                 }
                 .frame(width: 112, height: 112).padding(.top, 48)
-                Text("Beebeeb Pass is on").font(.largeTitle.bold()).multilineTextAlignment(.center)
+                Text("Pass is on").font(.largeTitle.bold()).multilineTextAlignment(.center)
                     .accessibilityAddTraits(.isHeader).accessibilityIdentifier("af-config-title")
                 Text("Tap a login field in Safari or another app, then pick a login. Nothing is filled until you do.")
                     .font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
                 VStack(spacing: 0) {
                     if !hasVault {
                         configRow("key", "Set up Pass first",
-                                  "Open Beebeeb Pass to sign in, or to make a vault on this iPhone. Your logins show up here after that.",
+                                  "Open Pass to sign in, or to make a vault on this iPhone. Your logins show up here after that.",
                                   id: "af-config-setup")
                         Divider().padding(.leading, 56)
                     }

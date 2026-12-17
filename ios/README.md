@@ -9,7 +9,7 @@ Two variants, picked by the `PASS_VARIANT` build setting (see `project.yml`):
 | | prod | test |
 |---|---|---|
 | Bundle id | `io.beebeeb.pass.ios` | `io.beebeeb.pass.ios.test` |
-| Name | Beebeeb Pass | Beebeeb Pass Test |
+| Name (home screen) | Pass | Pass Test |
 | API (Release) | production | local dev API |
 | Goes to | App Store Connect / TestFlight | a phone, as a development install beside the real app |
 

@@ -364,7 +364,7 @@ final class AppModel: ObservableObject {
     func unlockWithFaceID() async {
         guard faceIdEnabled, !busy, let sealedBio = store.sealedBio, let sealedSession = store.sealedSession else { return }
         var secret: Data
-        do { secret = try await store.faceIdSecret(reason: "Unlock Beebeeb Pass") }
+        do { secret = try await store.faceIdSecret(reason: "Unlock Pass") }
         catch KeyStore.BioError.gone { disableFaceID(); error = "Face ID changed on this iPhone. Use your password."; return }
         catch { faceIdFailed = true; return }
         defer { KeyStore.wipe(&secret) }

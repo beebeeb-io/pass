@@ -226,7 +226,7 @@ extension AppModel {
     func localUnlockFaceID() async -> LocalLockAlert? {
         guard !busy else { return nil }
         var secret: Data
-        switch await KeyStore().localFaceIdSecretResult(reason: "Unlock Beebeeb Pass") {
+        switch await KeyStore().localFaceIdSecretResult(reason: "Unlock Pass") {
         case .cancelled: return .faceCancelled
         case .failed: return .faceFailed
         case .unavailable: error = "Face ID changed on this iPhone. Use your password."; return .faceFailed

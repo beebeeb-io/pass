@@ -11,7 +11,7 @@
   <key>CFBundlePackageType</key><string>XPC!</string>
   <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
   <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
-  <key>NSFaceIDUsageDescription</key><string>Face ID unlocks Beebeeb Pass to fill a login. Your face data stays with iOS.</string>
+  <key>NSFaceIDUsageDescription</key><string>Face ID unlocks Pass to fill a login. Your face data stays with iOS.</string>
   <key>BBApiBase</key><string>$(API_BASE)</string>
   <key>BBAppGroup</key><string>$(BB_APP_GROUP)</string>
   <key>NSExtension</key>

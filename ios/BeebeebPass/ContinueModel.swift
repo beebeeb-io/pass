@@ -56,7 +56,7 @@ extension AppModel {
         error = nil
         continueState = .prompting
         let key: [UInt8]
-        switch await seam.unwrap(String(localized: "Continue to Beebeeb Pass", comment: "Reason shown in the system Face ID or passcode sheet")) {
+        switch await seam.unwrap(String(localized: "Continue to Pass", comment: "Reason shown in the system Face ID or passcode sheet")) {
         case .key(let k): key = k
         case .cancelled: continueState = .cancelled; return
         case .failed, .unavailable: continueState = .failed; return
@@ -109,7 +109,7 @@ extension AppModel {
     func unlockLinked() async {
         guard isLinked, !busy, let sealed = store.sealedLinked, let sealedSession = store.sealedSession else { return }
         var secret: Data
-        switch await store.linkedSecret(reason: String(localized: "Unlock Beebeeb Pass", comment: "Reason shown in the system Face ID or passcode sheet")) {
+        switch await store.linkedSecret(reason: String(localized: "Unlock Pass", comment: "Reason shown in the system Face ID or passcode sheet")) {
         case .secret(let s): secret = s
         case .cancelled, .failed: faceIdFailed = true; return
         case .gone:

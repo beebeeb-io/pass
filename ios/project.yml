@@ -17,8 +17,8 @@ settings:
     BB_APP_ID_test: io.beebeeb.pass.ios.test
     BB_APP_GROUP_prod: group.io.beebeeb.pass
     BB_APP_GROUP_test: group.io.beebeeb.pass.test
-    BB_DISPLAY_NAME_prod: Beebeeb Pass
-    BB_DISPLAY_NAME_test: Beebeeb Pass Test
+    BB_DISPLAY_NAME_prod: Pass
+    BB_DISPLAY_NAME_test: Pass Test
     BB_ENT_SUFFIX_prod: ""
     BB_ENT_SUFFIX_test: "-Test"
     BB_APP_ID: $(BB_APP_ID_$(PASS_VARIANT))
