@@ -423,6 +423,8 @@ impl State {
     /// Sign in a new device: the pairing code and the code from its screen (the extension or a new browser).
     /// Hello (or the password) proves it is the person, the request is found and the person sees who asks.
     pub fn link_claim(&mut self) {
+        // The code is read: the camera must not keep running behind the claim.
+        self.link.scan_cancel.store(true, Ordering::Relaxed);
         let scanned = self
             .link
             .shared
@@ -550,6 +552,7 @@ impl State {
     /// Leave the screen: any running job stops; back to the vault, or to the master key step of a first sign-in.
     pub fn close_link(&mut self) {
         self.link.cancel.store(true, Ordering::Relaxed);
+        self.link.scan_cancel.store(true, Ordering::Relaxed);
         self.link.problem = None;
         self.screen = if self.open.is_some() {
             Screen::Vault
