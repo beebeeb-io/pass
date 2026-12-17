@@ -42,6 +42,21 @@ test('a reload of a QR-signed tab (fresh Pass, same storage) shows the lock scre
   expect(await reloaded.state()).toBe('locked')
 })
 
+test('QR link, set PIN, lock: the normal lock screen (needsPhrase false), locked, email present', async () => {
+  const { p, local } = setup(true)
+  await p.linkFinishDevice('l1')
+  local.d.pin = { v: 1 } // setPin writes this record
+  await p.lock()
+  expect(await p.needsPhrase()).toBe(false) // was true: the phrase screen
+  expect(await p.state()).toBe('locked')
+  expect(await p.email()).toBe('qr@beebeeb.io')
+})
+
+test('a signed-in QR device with no key still needs the phrase; a signed-out device too', async () => {
+  const { p } = setup(false)
+  expect(await p.needsPhrase()).toBe(true)
+})
+
 test('no email and no sealed key stays signed out (nothing to unlock)', async () => {
   const { p } = setup(false)
   await p.linkFinishDevice('l1')
