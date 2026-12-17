@@ -377,7 +377,6 @@ struct ApproveFlowView: View {
                     .frame(maxWidth: .infinity).padding(.vertical, 16)
                     .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
                     .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.accent, lineWidth: 2))
-                    .accessibilityElement(children: .combine)
                     LinkBanner(tone: .amber, icon: "exclamationmark.triangle", title: String(localized: "Only approve if the codes match"),
                                text: String(localized: "If the other screen shows a different code, or you did not start this sign-in, tap Deny."))
                 }

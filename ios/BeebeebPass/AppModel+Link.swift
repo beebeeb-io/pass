@@ -307,8 +307,12 @@ final class ApproveModel: ObservableObject {
                     if let v = AnonReviewed.parse(j) { return .success(v) }
                     return .failure(Failure(text: String(localized: "The other device did not answer. Check its screen and try again.")))
                 } catch let e {
+                    // The raw core error first: a wrong code is "confirmation_failed", which message() would turn into generic copy.
+                    let raw: String
+                    if case PassFfiError.Failed(let r) = e { raw = r } else { raw = "\(e)" }
+                    if raw.contains("confirmation_failed") { return .failure(Failure(text: "confirmation_failed")) }
                     let m = AppModel.message(e)
-                    if m.contains("link_waiting") { try? await Task.sleep(for: .seconds(1)); continue }
+                    if m.contains("link_waiting") || raw.contains("link_waiting") { try? await Task.sleep(for: .seconds(1)); continue }
                     return .failure(Failure(text: m))
                 }
             }
