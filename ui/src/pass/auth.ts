@@ -41,7 +41,8 @@ export async function state(core: PassCore, recheck = false): Promise<PassState>
     if (core.session && core.notEnabled) return 'not-enabled'
     const kv = await core.env.local.get(['sealed', 'session', 'email', 'ended'])
     // `ended` (a write got a 401) keeps the locked screen, in its ended view, also after a reload.
-    return kv.sealed && (kv.session || kv.ended) && kv.email ? 'locked' : 'signed-out'
+    // A device linked by QR has `session` + `email` but no `sealed` (no password was typed): still locked; unlock falls back to a full sign-in.
+    return kv.email && ((kv.sealed && (kv.session || kv.ended)) || kv.session) ? 'locked' : 'signed-out'
   }
   if (core.notEnabled && recheck) {
     await checkProducts(core, true)
