@@ -24,6 +24,8 @@ pub struct LockUi {
     /// The server ended the session: only the password (a full sign-in) opens the vault now.
     pub ended: bool,
     pub step: Option<Step>,
+    /// The Hello prompt running now was asked for by a paired browser: its answer goes back to the browser.
+    pub from_browser: bool,
     pub has_pin: bool,
     /// The PIN field is showing instead of the password.
     pub pin_mode: bool,
@@ -34,6 +36,10 @@ pub struct LockUi {
     pub new_password: TextEdit,
     /// The import pane shows the file password in clear (reset on open and on lock).
     pub show_import_password: bool,
+    /// The password was changed elsewhere on a two-step account: the typed password waits here (memory only)
+    /// while the code field shows; the flag says the Hello opt-in was what asked.
+    pub code_pw: Option<(Zeroizing<String>, bool)>,
+    pub code: TextEdit,
 }
 
 impl Default for LockUi {
@@ -42,6 +48,7 @@ impl Default for LockUi {
             hello_fails: 0,
             ended: false,
             step: None,
+            from_browser: false,
             has_pin: false,
             pin_mode: false,
             pin: TextEdit::default().secure(),
@@ -49,6 +56,8 @@ impl Default for LockUi {
             phrase: TextEdit::default(),
             new_password: TextEdit::default().secure(),
             show_import_password: false,
+            code_pw: None,
+            code: TextEdit::default(),
         }
     }
 }
@@ -123,15 +132,41 @@ pub fn auto_lock_words(i: usize) -> String {
     }
 }
 
+/// A changed-elsewhere unlock on a two-step account is not a failure: the screen asks for the code and keeps the
+/// typed password (in memory) for it.
+fn needs_code(r: Result<Opened, Fail>, pw: Zeroizing<String>, hello: bool) -> Done {
+    match r {
+        Err(Fail::NeedsCode) => Done::Apply(Box::new(move |s: &mut State| {
+            s.lock_ui.code_pw = Some((pw, hello));
+            s.lock_ui.code.clear();
+            s.problem = None;
+        })),
+        r => Done::Opened(r),
+    }
+}
+
+/// An online password unlock (no offline note) asks for the server's password copy in the background.
+fn ensure_copy_after(session: &Shared, r: &Result<Opened, Fail>, password: Zeroizing<String>) {
+    if r.as_ref().is_ok_and(|o| o.note.is_none()) {
+        flow::ensure_copy_later(session, password);
+    }
+}
+
 impl State {
     /// An unlock (or the Hello step) failed: say why, and count it.
     pub fn unlock_failed(&mut self, f: &Fail) {
+        let asked = std::mem::take(&mut self.lock_ui.from_browser);
+        self.lock_ui.code_pw = None;
+        self.lock_ui.code.clear();
         if *f == Fail::NotEnabled {
             return self.not_enabled();
         }
         self.problem = Some(f.words());
         if self.screen == Screen::Locked {
             self.lock_ui.failed(f);
+        }
+        if asked {
+            self.browser_unlock_failed(f);
         }
     }
 
@@ -184,12 +219,10 @@ impl State {
         self.problem = None;
         let (session, dir) = (self.session.clone(), self.dir.clone());
         self.spawn(move || {
-            Done::Opened(flow::unlock(
-                &session,
-                &dir,
-                &bag,
-                How::PasswordTurnOnHello(pw),
-            ))
+            let again = pw.clone();
+            let r = flow::unlock(&session, &dir, &bag, How::PasswordTurnOnHello(pw));
+            ensure_copy_after(&session, &r, again.clone());
+            needs_code(r, again, true)
         });
     }
 
@@ -215,7 +248,50 @@ impl State {
         self.password.clear();
         self.problem = None;
         let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.spawn(move || Done::Opened(flow::unlock(&session, &dir, &bag, How::Password(pw))));
+        self.spawn(move || {
+            let again = pw.clone();
+            let r = flow::unlock(&session, &dir, &bag, How::Password(pw));
+            ensure_copy_after(&session, &r, again.clone());
+            needs_code(r, again, false)
+        });
+    }
+
+    /// The code step: finish the sign-in the password started, then open through the server's copy.
+    pub fn submit_lock_code(&mut self) {
+        let Some(bag) = self.keybag.clone() else {
+            return;
+        };
+        let Some((pw, hello)) = self.lock_ui.code_pw.clone() else {
+            return;
+        };
+        let code = self.lock_ui.code.text.trim().to_string();
+        if self.busy {
+            return;
+        }
+        if code.is_empty() {
+            self.problem = Some("Enter the code.");
+            return;
+        }
+        self.lock_ui.code.clear();
+        self.problem = None;
+        let (session, dir) = (self.session.clone(), self.dir.clone());
+        self.spawn(
+            move || match flow::unlock_with_code(&session, &dir, &bag, &pw, &code, hello) {
+                Err(f @ (Fail::WrongCode | Fail::RateLimited | Fail::NoNetwork)) => {
+                    Done::Apply(Box::new(move |s: &mut State| s.problem = Some(f.words())))
+                }
+                r => Done::Opened(r),
+            },
+        );
+    }
+
+    /// Leave the code step: the half sign-in ends and the password field shows again.
+    pub fn cancel_lock_code(&mut self) {
+        self.lock_ui.code_pw = None;
+        self.lock_ui.code.clear();
+        self.problem = None;
+        let session = self.session.clone();
+        let _ = rune::task::spawn("pass-code-cancel", move || flow::sign_out_session(&session));
     }
 
     /// Unlock with the platform unlock: the prompt runs on the worker, the key is bound to the credential.
@@ -357,6 +433,10 @@ impl State {
         self.travel.password.clear();
         self.link
             .cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        // Auto-lock during a scan: the camera goes off with the lock.
+        self.link
+            .scan_cancel
             .store(true, std::sync::atomic::Ordering::Relaxed);
         self.link.code.clear();
         self.link.password.clear();
@@ -586,6 +666,35 @@ mod tests {
     }
 
     #[test]
+    fn the_camera_stops_on_back_claim_and_lock() {
+        use crate::net::{Net, fake::Server};
+        use std::sync::atomic::Ordering::Relaxed;
+        let dir = std::env::temp_dir().join(format!("bbpass-cam-{}", uuid::Uuid::new_v4()));
+        let mut s = State::with(
+            dir,
+            Net::new(Server::default()),
+            "http://t/api".into(),
+            false,
+        );
+        let arm = |s: &mut State| s.link.scan_cancel.store(false, Relaxed);
+        arm(&mut s);
+        s.close_link();
+        assert!(
+            s.link.scan_cancel.load(Relaxed),
+            "Back/Done stops the camera"
+        );
+        arm(&mut s);
+        s.link_claim();
+        assert!(s.link.scan_cancel.load(Relaxed), "a claim stops the camera");
+        arm(&mut s);
+        s.wipe_sensitive();
+        assert!(
+            s.link.scan_cancel.load(Relaxed),
+            "auto-lock stops the camera"
+        );
+    }
+
+    #[test]
     fn lock_empties_what_other_screens_hold() {
         use crate::net::{Net, fake::Server};
         let dir = std::env::temp_dir().join(format!("bbpass-lock-{}", uuid::Uuid::new_v4()));
@@ -629,6 +738,35 @@ mod tests {
             "an open link's worker is told to stop"
         );
         assert_eq!(s.screen, Screen::Locked);
+    }
+
+    /// A password changed elsewhere on a two-step account is the code step, not a failure; the password waits in
+    /// memory for it and goes with any other failure or when the step is left.
+    #[test]
+    fn a_needed_code_keeps_the_password_for_the_code_step_and_any_failure_drops_it() {
+        let dir = std::env::temp_dir().join(format!("bbpass-lock-{}", Uuid::new_v4()));
+        let mut s = State::with(
+            dir,
+            Net::new(crate::net::fake::Server::default()),
+            "http://test/api".into(),
+            false,
+        );
+        let Done::Apply(f) = needs_code(Err(Fail::NeedsCode), Zeroizing::new("pw".into()), false)
+        else {
+            panic!("the code step is an apply");
+        };
+        f(&mut s);
+        assert_eq!(
+            s.lock_ui.code_pw.as_ref().map(|(p, _)| p.as_str()),
+            Some("pw")
+        );
+        assert!(s.problem.is_none());
+        s.unlock_failed(&Fail::Expired);
+        assert!(s.lock_ui.code_pw.is_none());
+        assert!(matches!(
+            needs_code(Err(Fail::WrongPassword), Zeroizing::new("pw".into()), false),
+            Done::Opened(Err(Fail::WrongPassword))
+        ));
     }
 
     mod local {

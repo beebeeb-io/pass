@@ -1,5 +1,5 @@
 .cmdk-scrim { position: fixed; inset: 0; z-index: 60; display: flex; justify-content: center; align-items: center; padding: 16px; background: var(--scrim); }
-.cmdk { width: min(560px, 100%); max-height: 70vh; display: flex; flex-direction: column; background: var(--card); border-radius: 12px; box-shadow: 0 12px 40px color-mix(in oklch, black 18%, transparent), 0 0 0 .5px var(--hair); overflow: hidden; }
+.cmdk { width: min(600px, 100%); max-height: 70vh; display: flex; flex-direction: column; background: var(--card); border-radius: 12px; box-shadow: 0 12px 40px color-mix(in oklch, black 18%, transparent), 0 0 0 .5px var(--hair); overflow: hidden; }
 .cmdk-in { padding: 10px 16px; }
 .cmdk-count { padding: 0 16px 6px; font-size: var(--fs-cap); line-height: var(--lh-cap); font-weight: 600; color: var(--ink-3); }
 .cmdk-list { overflow-y: auto; display: flex; flex-direction: column; }

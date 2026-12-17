@@ -7,6 +7,7 @@ import { plainError } from './format.ts'
 import { authShell } from './authshell.ts'
 import { dialog, field, pill } from './ui.ts'
 import { t } from '../i18n.ts'
+import jsQR from '../vendor/jsQR.js'
 
 const POLL_MS = 2000
 const LIFETIME_S = 300
@@ -64,7 +65,9 @@ function cancelLink(pass: PassApi, linkId: string | undefined): void {
   try { (pass as { linkCancel?: (id: string) => unknown }).linkCancel?.(linkId) } catch { /* nothing to drop */ }
 }
 
-export function linkScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, done: () => Promise<void>): void {
+/** `anon`: the new browser has no sign-in at all (the sign-in screen's "another device"); the approver's device signs it in and
+ *  unlocks it. Without it the link belongs to a signed-in (locked) session and the password seals the key (phrase screen). */
+export function linkScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, done: () => Promise<void>, anon = false): void {
   const name = deviceName()
   let current: string | undefined
   /** Leaving the screen (back, sign in another way) or starting a new code ends the current link. */
@@ -78,7 +81,7 @@ export function linkScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, d
     cancelLink(pass, current); current = undefined
     shell(back(), h('h1', {}, t('link.title')), h('p', { class: 'sub', role: 'status' }, t('link.starting')))
     let s: LinkStart
-    try { s = await pass.linkStart(name) } catch (e) {
+    try { s = await (anon ? pass.linkStartAnon(name) : pass.linkStart(name)) } catch (e) {
       shell(back(), h('h1', {}, t('link.title')), h('div', { class: 'error' }, `${t('link.startFailed')} ${fail(e)}`),
         h('button', { class: 'primary', type: 'button', onclick: () => { void start() } }, t('link.newCode')), useEmail())
       return
@@ -94,10 +97,13 @@ export function linkScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, d
     const box = h('div', { class: 'link-qr' }, qr(s))
     const newBtn = h('button', { class: 'primary', type: 'button', hidden: true, onclick: () => { void start() } }, icon('gen', 15), ' ', t('link.newCode'))
     const err = h('div', { class: 'error', role: 'alert', hidden: true })
+    const compare = h('div', { class: 'link-compare', role: 'status', hidden: true })
     if (notice) { err.textContent = notice; err.removeAttribute('hidden') }
     shell(back(), h('h1', {}, t('link.title')), h('p', { class: 'sub' }, t('link.sub')), err, box,
-      h('div', { class: 'link-code', 'aria-label': t('link.code') }, pretty(s.code)),
-      h('div', { class: 'link-meta' }, ring, left, pl), asRow(), useEmail(), newBtn)
+      h('div', { class: 'link-codes' },
+        h('div', { class: 'link-codebox' }, h('span', { class: 'sub' }, t('link.code')), h('div', { class: 'link-code', 'aria-label': t('link.code') }, pretty(s.code))),
+        ...(s.pairingCode ? [h('div', { class: 'link-codebox' }, h('span', { class: 'sub' }, t('link.pairing')), h('div', { class: 'link-code link-pairing', 'aria-label': t('link.pairing') }, s.pairingCode))] : [])),
+      compare, h('div', { class: 'link-meta' }, ring, left, pl), asRow(), useEmail(), newBtn)
     const ends = Date.now() + LIFETIME_S * 1000
     let over = false
     const expire = () => {
@@ -118,9 +124,13 @@ export function linkScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, d
       if (over || busy) return
       busy = true
       try {
+        if (anon && compare.hidden) {
+          const sc = await pass.linkShortCode(s.linkId).catch(() => undefined)
+          if (sc && box.isConnected) { compare.replaceChildren(h('span', { class: 'sub' }, t('link.compare')), h('b', { class: 'mono' }, sc)); compare.removeAttribute('hidden') }
+        }
         const st = await pass.linkPoll(s.linkId)
         if (!box.isConnected || over) return
-        if (st === 'approved') { over = true; approved(s) }
+        if (st === 'approved') { over = true; if (anon) opening(s); else approved(s) }
         else if (st === 'denied') { over = true; cancelLink(pass, s.linkId); current = undefined; denied() }
         else if (st === 'expired') expire()
       } catch { /* a missed poll is retried */ } finally { busy = false }
@@ -130,6 +140,18 @@ export function linkScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, d
   const denied = () => shell(
     h('div', { class: 'link-center' }, h('span', { class: 'link-big' }, icon('lock', 30)), h('h1', {}, t('link.deniedTitle')), h('p', { class: 'sub' }, t('link.deniedBody'))),
     h('button', { class: 'primary', type: 'button', onclick: () => { void start() } }, t('link.newCode')), useEmail())
+
+  /** Anonymous link, approved: the session and the key arrive over the link; nothing to type. */
+  const opening = (s: LinkStart) => {
+    shell(h('div', { class: 'link-center' }, h('span', { class: 'link-big ok' }, '✓'), h('h1', {}, t('link.approvedTitle')), h('p', { class: 'sub', role: 'status' }, t('link.opening'))))
+    void (async () => {
+      try { const warn = await pass.linkFinishDevice(s.linkId); current = undefined; if (warn) toast(warn); await done() } catch (e) {
+        cancelLink(pass, s.linkId); current = undefined
+        shell(h('h1', {}, t('link.title')), h('div', { class: 'error', role: 'alert' }, `${t('link.finishFailedAnon')} ${fail(e)}`),
+          h('button', { class: 'primary', type: 'button', onclick: () => { void start() } }, t('link.newCode')), useEmail())
+      }
+    })()
+  }
 
   const approved = (s: LinkStart) => {
     const pw = h('input', { type: 'password', autocomplete: 'current-password', required: true })
@@ -156,10 +178,60 @@ export function linkScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, d
   void start()
 }
 
-type Stage = { k: 'enter' } | { k: 'pick'; reqs: LinkRequest[] } | { k: 'review'; req: LinkRequest } | { k: 'done'; name: string } | { k: 'denied'; name: string } | { k: 'expired' }
+type Stage = { k: 'enter' } | { k: 'wait'; claim: { linkId: string; deviceName: string; createdAt: number } } | { k: 'pick'; reqs: LinkRequest[] } | { k: 'review'; req: LinkRequest } | { k: 'done'; name: string } | { k: 'denied'; name: string } | { k: 'expired' }
 
 /** Optional facts the API may return about a request; only those present are shown. */
-type Facts = LinkRequest & { country?: string; ip?: string; ipAddress?: string; app?: string; appName?: string }
+type Facts = LinkRequest & { country?: string; ip?: string; ipAddress?: string; app?: string; appName?: string; shortCode?: string }
+
+/** Reads a QR from a video frame: the browser's BarcodeDetector where it has one, else the vendored jsQR on a canvas. */
+export function qrReader(): (v: HTMLVideoElement) => Promise<string | undefined> {
+  const BD = (globalThis as { BarcodeDetector?: new (o: { formats: string[] }) => { detect(v: HTMLVideoElement): Promise<{ rawValue: string }[]> } }).BarcodeDetector
+  const det = BD ? new BD({ formats: ['qr_code'] }) : undefined
+  let canvas: HTMLCanvasElement | undefined
+  return async (v) => {
+    if (det) { const hit = (await det.detect(v).catch(() => []))[0]; if (hit?.rawValue) return hit.rawValue }
+    if (!v.videoWidth || !v.videoHeight) return undefined
+    const k = Math.min(1, 720 / v.videoWidth)
+    const w = Math.round(v.videoWidth * k), hh = Math.round(v.videoHeight * k)
+    canvas ??= document.createElement('canvas')
+    canvas.width = w; canvas.height = hh
+    const g = canvas.getContext('2d', { willReadFrequently: true })
+    if (!g) return undefined
+    g.drawImage(v, 0, 0, w, hh)
+    return jsQR(g.getImageData(0, 0, w, hh).data, w, hh, { inversionAttempts: 'attemptBoth' })?.data || undefined
+  }
+}
+
+/** Reads a QR with the camera (getUserMedia; the camera is asked for only when this runs, from a tap). Calls `found` with its text and
+ *  stops; `stop` ends the camera. Returns null when the browser has no camera API; a refused camera calls `fail`: the typed field stays the way in. */
+export function scanner(found: (text: string) => void, fail: (msg: string) => void): { el: HTMLElement; stop: () => void } | null {
+  if (!navigator.mediaDevices?.getUserMedia) return null
+  const video = h('video', { class: 'scan-video', playsinline: true, muted: true, 'aria-label': t('approve.scanLabel') }) as HTMLVideoElement
+  let stream: MediaStream | undefined
+  let live = true
+  const stop = () => { live = false; stream?.getTracks().forEach((x) => x.stop()); video.srcObject = null; el.remove() }
+  const el = h('div', { class: 'scan' }, video, h('div', { class: 'sub scan-hint', role: 'status' }, t('approve.scanning')))
+  const read = qrReader()
+  void (async () => {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
+    } catch (e) {
+      const denied = /NotAllowed|Security|Permission/i.test((e as Error)?.name ?? '')
+      stop(); return fail(t(denied ? 'approve.denied' : 'approve.noCamera'))
+    }
+    try {
+      if (!live) return stream.getTracks().forEach((x) => x.stop())
+      video.srcObject = stream
+      await video.play()
+      while (live && video.isConnected) {
+        const text = await read(video).catch(() => undefined)
+        if (text) { stop(); return found(text) }
+        await new Promise((r) => setTimeout(r, 200))
+      }
+    } catch { stop(); fail(t('approve.noCamera')) }
+  })()
+  return { el, stop }
+}
 
 /** The approver's card: a dialog over the current view. The panel itself is an empty placeholder in the detail column. */
 export function approvePanel(ctx: Ctx, _panel?: Panel): HTMLElement {
@@ -167,11 +239,14 @@ export function approvePanel(ctx: Ctx, _panel?: Panel): HTMLElement {
   const wrap = h('div', { class: 'panel approve', hidden: true })
   let stage: Stage = { k: 'enter' }
   let typed = ''
+  let linked = ''
   let msg = ''
+  let waitSeq = 0
+  let cam: { stop: () => void } | undefined
   let closed = false
 
   const when = (r: LinkRequest) => new Date(r.createdAt < 1e12 ? r.createdAt * 1000 : r.createdAt).toLocaleTimeString()
-  const set = (s: Stage) => { stage = s; msg = ''; draw() }
+  const set = (s: Stage) => { cam?.stop(); cam = undefined; waitSeq++; stage = s; msg = ''; draw() }
   const dlgFail = (e: unknown) => plainError(new Error(errMessage((e as Error).message) || (e as Error).message))
 
   const dlg = dialog({ title: t('approve.title'), body: [], actions: [], onClose: () => { if (!closed) { closed = true; if (wrap.isConnected) ctx.go({ k: 'item' }) } } })
@@ -194,11 +269,31 @@ export function approvePanel(ctx: Ctx, _panel?: Panel): HTMLElement {
       const inp = h('input', { class: 'code-in', type: 'text', value: typed, autocomplete: 'off', spellcheck: 'false', maxlength: '9' })
       inp.addEventListener('input', () => { typed = pretty(inp.value); inp.value = typed })
       const fld = field({ label: t('approve.codeLabel'), input: inp, hint: t('approve.codeHint') })
+      const lk = h('input', { class: 'code-in link-in', type: 'text', value: linked, autocomplete: 'off', spellcheck: 'false', placeholder: t('approve.linkPlaceholder') }) as HTMLInputElement
+      lk.addEventListener('input', () => { linked = lk.value })
+      const lkf = field({ label: t('approve.linkLabel'), input: lk, hint: t('approve.linkHint') })
+      const camHost = h('div', { class: 'scan-host' })
+      const camBtn = h('button', { class: 'sm', type: 'button', onclick: () => {
+        if (cam) { cam.stop(); cam = undefined; return }
+        const sc = scanner((text) => { linked = text; cam = undefined; draw() }, (m) => { cam = undefined; msg = m; draw() })
+        if (!sc) { msg = t('approve.noCamera'); return draw() }
+        cam = sc; camHost.append(sc.el)
+      } }, icon('smartphone', 15), ' ', t('approve.scan'))
       const err = h('div', { class: 'error', role: 'alert', hidden: !msg }, msg)
       const go = h('button', { class: 'primary', type: 'submit' }, t('approve.continue'))
-      const form = h('form', { class: 'approve-form' }, h('p', { class: 'sub' }, t('approve.sub')), fld.el, err, h('div', { class: 'approve-go' }, go))
+      const form = h('form', { class: 'approve-form' }, h('p', { class: 'sub' }, t('approve.sub')), lkf.el, h('div', { class: 'scan-row' }, camBtn), camHost, fld.el, err, h('div', { class: 'approve-go' }, go))
       form.addEventListener('submit', async (ev) => {
         ev.preventDefault()
+        if (linked.trim()) {
+          // A new device with no sign-in (its QR or pairing code): answer it with the typed code, then wait for its short code.
+          if (norm(typed).length !== 8) { msg = t('approve.noMatch'); return draw() }
+          try { set({ k: 'wait', claim: await pass.linkClaim(linked.trim(), norm(typed)) }) } catch (e) {
+            const m = fail(e)
+            msg = /404|not.?found|expir|no longer|pairing/i.test(m) ? t('approve.noMatch') : /proven|key_proof|master_key|403|forbidden/i.test(m) ? t('approve.unproven') : dlgFail(e)
+            draw()
+          }
+          return
+        }
         let pending: LinkRequest[]
         try { pending = await pass.linkPending() } catch (e) { msg = dlgFail(e); return draw() }
         const c = norm(typed)
@@ -210,6 +305,25 @@ export function approvePanel(ctx: Ctx, _panel?: Panel): HTMLElement {
       })
       paint(t('approve.title'), [form], [])
       inp.focus()
+    } else if (stage.k === 'wait') {
+      const claim = stage.claim
+      const mine = waitSeq
+      const poll = async () => {
+        if (mine !== waitSeq || closed) return
+        try {
+          const r = await pass.linkAnonReview(claim.linkId, norm(typed))
+          if (mine !== waitSeq) return
+          if (r) return set({ k: 'review', req: { linkId: claim.linkId, deviceName: r.deviceName || claim.deviceName, createdAt: claim.createdAt, code: norm(typed), shortCode: r.shortCode } as LinkRequest })
+        } catch (e) {
+          if (mine !== waitSeq) return
+          void e
+          return set({ k: 'expired' })
+        }
+        setTimeout(() => { void poll() }, 1500)
+      }
+      void poll()
+      paint(t('approve.title'), [h('div', { class: 'link-center' }, h('p', { class: 'sub', role: 'status' }, t('approve.waiting', { name: claim.deviceName })))],
+        [h('button', { type: 'button', onclick: () => { void pass.linkDeny(claim.linkId).catch(() => undefined); finish() } }, t('approve.deny'))])
     } else if (stage.k === 'pick') {
       const rows = stage.reqs.map((r) => h('button', { class: 'approve-row approve-pick', type: 'button', onclick: () => set({ k: 'review', req: r }) },
         h('span', {}, r.deviceName), h('span', { class: 'sub' }, `${t('approve.askedAt')} ${when(r)}`)))
@@ -246,7 +360,7 @@ export function approvePanel(ctx: Ctx, _panel?: Panel): HTMLElement {
       const reported = [row(t('approve.name'), req.deviceName), (req.app ?? req.appName) ? row(t('approve.app'), (req.app ?? req.appName)!) : null].filter(Boolean) as HTMLElement[]
       const code = pretty(req.code || typed)
       const nodes = [h('p', { class: 'sub' }, t('approve.reviewSub')), group(t('approve.measured'), measured), group(t('approve.reported'), reported),
-        h('div', { class: 'approve-group' }, h('div', { class: 'k' }, t('approve.codeShown')), h('div', { class: 'approve-code' }, code)), err].filter(Boolean) as Node[]
+        h('div', { class: 'approve-group' }, h('div', { class: 'k' }, req.shortCode ? t('approve.shortShown') : t('approve.codeShown')), h('div', { class: 'approve-code' }, req.shortCode ?? code)), err].filter(Boolean) as Node[]
       paint(t('approve.reviewTitle', { name: req.deviceName }), nodes, [no, ok])
     } else {
       const s = stage

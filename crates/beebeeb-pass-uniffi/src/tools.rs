@@ -115,6 +115,7 @@ fn options(s: &GeneratorSpec) -> GeneratorOptions {
         uppercase: s.uppercase,
         digits: s.digits,
         symbols: s.symbols,
+        ..GeneratorOptions::default()
     }
 }
 

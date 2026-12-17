@@ -379,11 +379,7 @@ type Routed = (Vec<Route>, Vec<Uuid>, Vec<String>);
 /// Where each source vault goes: an owned vault of the same name (trimmed, case-insensitive), else a new
 /// one (`created`, a placeholder id until [`make_vault`] makes it), items outside a source vault to
 /// `fallback`. Also returns the ids of the vaults the account owns and the colours in use.
-fn route(
-    g: &mut Inner,
-    fallback: Uuid,
-    import: Import,
-) -> Result<Routed, PassFfiError> {
+fn route(g: &mut Inner, fallback: Uuid, import: Import) -> Result<Routed, PassFfiError> {
     let root = Inner::root_in(&g.auth, &g.local)?;
     let listed = block_on(g.client.list_vaults(root))?;
     let used: Vec<String> = listed.iter().map(|v| v.color.clone()).collect();

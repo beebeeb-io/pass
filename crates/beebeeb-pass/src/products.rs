@@ -32,6 +32,24 @@ fn parse_products(me: &Value) -> Vec<String> {
     }
 }
 
+/// The account's email from `GET /v1/auth/me`, as the server returns it (lowercase). Empty when the body has none.
+pub async fn account_email<D: HttpDriver>(auth: &AuthSession<D>) -> Result<String, PassError> {
+    let (status, text) = auth.driver().request("GET", "/v1/auth/me", None).await?;
+    if !(200..300).contains(&status) {
+        return Err(TransportError::Http { status, body: text }.into());
+    }
+    let me: Value = serde_json::from_str(&text).map_err(|e| crate::error::json_err(&e))?;
+    Ok(parse_email(&me))
+}
+
+fn parse_email(me: &Value) -> String {
+    me.get("email")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase()
+}
+
 pub fn has_pass(products: &[String]) -> bool {
     products.iter().any(|p| p == "pass")
 }
@@ -93,6 +111,19 @@ mod tests {
             body: body.into(),
         }
         .into()
+    }
+
+    #[test]
+    fn email_is_read_lowercase() {
+        let r = block_on(account_email(&AuthSession::new(Fake(
+            200,
+            r#"{"email":"Qr@Beebeeb.io","products":["drive"]}"#,
+        ))));
+        assert_eq!(r.unwrap(), "qr@beebeeb.io");
+        let none = block_on(account_email(&AuthSession::new(Fake(200, "{}"))));
+        assert_eq!(none.unwrap(), "");
+        let bad = block_on(account_email(&AuthSession::new(Fake(401, "{}"))));
+        assert!(bad.is_err());
     }
 
     #[test]

@@ -3,8 +3,11 @@
 import type { PassCore } from './core.ts'
 import * as auth from './auth.ts'
 import { attachSnapshot, loadOfflineSnapshot } from './snapshot.ts'
+import { ensureCopy } from './password.ts'
+import { autoLockMinutes } from './settings.ts'
 import { enrollPasskeyFlow, unlockPasskeyFlow } from './passkey-flow.ts'
 import type { LockInfo, SessionLike } from './types.ts'
+import { BROWSER_CLOSE_MIN } from './types.ts'
 
 /** The server deleted the PIN on the 3rd wrong try (410). `pin` + `session` are already wiped: sign in in full. */
 export class PinGone extends Error { constructor() { super('pin_gone') } }
@@ -41,8 +44,7 @@ const need = <T>(f: T | undefined, name: string): T => { if (!f) throw new Error
 
 /** Auto-lock: 0 (or less) = never while open, so nothing is scheduled and a pending alarm is cancelled. */
 export function armAutoLock(core: PassCore, minutes: number = core.autoLock): void {
-  if (!(minutes > 0)) core.env.cancelLock()
-  else core.env.scheduleLock(minutes)
+  core.env.scheduleLock(minutes) // the env reads 0 as never (web: no timer; extension: no lock alarm, keep-alive on)
 }
 
 function release(core: PassCore) {
@@ -69,6 +71,14 @@ export async function adopt(core: PassCore, s: SessionLike) {
   attachSnapshot(core)
   await loadOfflineSnapshot(core) // no network: the stored snapshot makes the list readable (read-only)
 }
+/** A session a device link opened (the wasm session is already the core's, so no `adopt`): the one wasm queue (a resume export or a
+ *  list racing the registration threw "recursive use of an object"), the unlock-time setting and the lock timer. */
+export async function adoptLinked(core: PassCore): Promise<void> {
+  reasons.delete(core); unlockedOnce.add(core)
+  await core.loadAutoLock()
+  armAutoLock(core)
+  attachSnapshot(core)
+}
 /** The sealed session was refused or its PIN is gone: forget it so the next unlock is a full sign-in. */
 export async function endSession(core: PassCore, alsoPin = false) {
   release(core)
@@ -81,6 +91,56 @@ export async function persistSession(core: PassCore): Promise<string | undefined
   const s = core.session
   if (!s || !s.isUnlocked()) return undefined
   return auth.registerDevice(core)
+}
+
+const b64 = (b: Uint8Array): string => { let s = ''; for (const c of b) s += String.fromCharCode(c); return btoa(s) }
+const unb64 = (s: string): Uint8Array => Uint8Array.from(atob(s), (c) => c.charCodeAt(0))
+
+/** What the host keeps to resume the unlocked session later (base64): `r` the secret, `mem` a blob for memory-only storage,
+ *  `disk` a blob that also needs the server's share (absent when the server has no such route: browser restart then locks). */
+export type ResumeExport = { r: string; mem: string; disk?: string; local?: string }
+
+/** Session resume (44): seals the unlocked session under a fresh random secret. The key rule is core's (exportResume). */
+export async function exportResume(core: PassCore): Promise<ResumeExport | undefined> {
+  const s = core.session
+  if (!s || !s.isUnlocked() || !s.exportResume) return undefined
+  const r = crypto.getRandomValues(new Uint8Array(32))
+  const dev = await deviceId(core)
+  // The server keeps the share only as long as the user's "stay unlocked" time (81), so a copied profile stops opening when it ends.
+  const minutes = Math.max(1, Math.ceil(await autoLockMinutes(core)))
+  const mem = await s.exportResume(r, dev, false, minutes)
+  let disk: Uint8Array | undefined
+  // Browser closes keeps no disk record, so no share is parked for one either.
+  try { if (minutes < BROWSER_CLOSE_MIN) disk = await s.exportResume(r, dev, true, minutes) } catch { /* no server share: memory-only record */ }
+  // The disk record keeps `local` (one-way from r) with its blob, never r: the blob opens only with local AND the server's share.
+  const local = disk && s.resumeLocalPart ? s.resumeLocalPart(r) : undefined
+  return { r: b64(r), mem: b64(mem), disk: disk && local ? b64(disk) : undefined, local: local && b64(local) }
+}
+
+/** Best effort, while still unlocked (call before the lock drops the session): the server forgets the share. */
+export async function resumeRemoveShare(core: PassCore): Promise<void> {
+  const s = core.session
+  if (!s || !s.isUnlocked() || !s.resumeRemove) return
+  try { await s.resumeRemove(await deviceId(core)) } catch { /* a server without the route, or offline: the record is wiped anyway */ }
+}
+
+/** Unlocks from a resume record. 'gone': it can never work (the server dropped the share, the session ended, a changed blob),
+ *  drop it. 'retry': it may work later (offline). */
+export async function resumeSession(core: PassCore, rec: { r: string; blob: string }): Promise<'ok' | 'gone' | 'retry'> {
+  const ss = await sealedSession(core)
+  // `sealed` is not required: a device signed in from a QR (65) never had a password to seal under, only the sealed session.
+  if (!ss) return 'gone'
+  const s = await lockedSession(core)
+  try {
+    await need(s.resume?.bind(s), 'resume')(unb64(rec.blob), unb64(rec.r), ss, await deviceId(core))
+  } catch (e) {
+    const m = e instanceof Error ? e.message : String(e)
+    if (endedError(e)) { await endSession(core); return 'gone' }
+    release(core)
+    return /resume_gone|decrypt|format|unavailable/i.test(m) ? 'gone' : 'retry'
+  }
+  await adopt(core, s)
+  return 'ok'
 }
 
 /** Lock keeps `sealed` and the stored `session` blob and drops the wasm session object: keys, token and cache are gone. */
@@ -147,6 +207,7 @@ export async function unlock(core: PassCore, password: string): Promise<'signed_
   }
   await adopt(core, s)
   await persistSession(core)
+  ensureCopy(core, password) // a password unlock: the server's copy, in the background
   return 'signed_in'
 }
 

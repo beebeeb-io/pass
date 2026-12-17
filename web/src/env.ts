@@ -89,8 +89,8 @@ export function webEnv(onLock: () => void = () => {}, onSignedOut: () => void = 
     sealMasterKey: async (phrase, password) => (await wasm()).PassSession.sealMasterKey(phrase, password),
     totpState: async (s, t) => (await wasm()).totpState(s, t) as TotpState,
     importPreview: async (f, d, p?: string) => (await wasm()).importPreview(f, d, p) as ImportPreview,
-    entropy: async (o) => (await wasm()).passwordEntropy(o.length, o.lower, o.upper, o.digits, o.symbols),
-    generate: async (o) => (await wasm()).generatePassword(o.length, o.lower, o.upper, o.digits, o.symbols),
+    entropy: async (o) => (await wasm()).passwordEntropy(o.length, o.lower, o.upper, o.digits, o.symbols, o.avoidAmbiguous),
+    generate: async (o) => (await wasm()).generatePassword(o.length, o.lower, o.upper, o.digits, o.symbols, o.avoidAmbiguous),
     tools,
     webauthn: browserWebauthn,
     // Sign-up and recovery run in core; the FetchDriver is the same one the session uses.

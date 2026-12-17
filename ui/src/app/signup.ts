@@ -6,7 +6,7 @@ import { errMessage } from '../pass.ts'
 import { ConfirmPositions } from '../pass/signup.ts'
 import type { AppOptions } from './ctx.ts'
 import { copyText } from './clipboard.ts'
-import { h, icon, lockup } from './dom.ts'
+import { h, icon } from './dom.ts'
 import { authShell } from './authshell.ts'
 import { plainError } from './format.ts'
 import { callout, field, strengthMeter } from './ui.ts'
@@ -251,7 +251,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
       if (!n) return
       go.setAttribute('disabled', '')
       out.setError()
-      draw(undefined, lockup(), h('div', { class: 'su-spin', role: 'status', 'aria-label': t('signup.creating.title') }), h('h1', {}, t('signup.creating.title')), h('p', { class: 'sub' }, t('signup.creating.sub')))
+      draw(undefined, h('div', { class: 'su-spin', role: 'status', 'aria-label': t('signup.creating.title') }), h('h1', {}, t('signup.creating.title')), h('p', { class: 'sub' }, t('signup.creating.sub')))
       try { await pass.signUpFinish(n); stepDone() } catch (e) {
         stepDevice()
         const m = errMessage((e as Error).message) || t('signup.error')
@@ -267,7 +267,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
   const stepDone = () => {
     const ok = h('span', { class: 'su-ok' }, icon('check', 30))
     const heading = h('h1', { tabindex: '-1' }, t('signup.done.title'))
-    draw(undefined, lockup(), ok, heading, h('p', { class: 'sub' }, t('signup.done.sub', { email })),
+    draw(undefined, ok, heading, h('p', { class: 'sub' }, t('signup.done.sub', { email })),
       callout({ tone: 'warn', icon: 'shield', title: t('signup.done.note.title'), body: t('signup.done.note.body') }),
       h('button', { class: 'primary', type: 'button', onclick: () => void done() }, t('signup.done.open')))
     heading.focus()

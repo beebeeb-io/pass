@@ -1,15 +1,18 @@
-// Content script (top frame only): detects login / sign-up fields, shows the inline Beebeeb Pass menu, fills on a
-// trusted click, and offers to save or update after a submit. A page can observe and script its own DOM, so nothing
-// from the vault is drawn before a trusted pointer or key gesture on a field, and the menu offers logins (and one-time
-// codes) for this exact site only. The closed shadow root is not a secrecy boundary; the guards are: top layer, !important
-// host styles, opacity and elementFromPoint checks, a 500 ms click delay. Cards and identities are never offered here.
+// Content script (top frame only): detects login / sign-up fields, places the in-page card, fills on a trusted click, and
+// offers to save or update after a submit. A page can observe and script its own DOM, so no card is drawn in it: every card
+// lives in the extension-owned iframe (inpage.html, src/inpage/), which the page can read nothing in and sees no key typed in.
+// This file keeps the field detection, the trusted-gesture gate (an isTrusted pointer or key only), the placement and the
+// card's lifetime (it follows its field and closes with it). Cards and identities are never offered here.
 import { logoMark } from '../../ui/src/logo.ts'
+import { autoUnlockFor } from './inpage/kit.ts'
 import { classify, formKind } from '../../ui/src/detect.ts'
 import type { FieldInfo, Role } from '../../ui/src/detect.ts'
 import { classifyFill, clickSafe, fillableBox, opensMenu, pickNewPassword } from './detect.ts'
 import type { FillKind, FillRole, KindMsg, KindReply } from './detect.ts'
+import { anchorState } from './card-anchor.ts'
 import { startPasskeyBridge } from './passkeys-content.ts'
-import type { FillPickMsg, MenuItem, Msg, Reply } from './messages.ts'
+import { startOtp } from './inpage/otp.ts'
+import type { FillPickMsg, FrameCard, FrameEvent, Msg, Reply } from './messages.ts'
 
 const send = (m: Msg): Promise<Reply> =>
   new Promise((res) => {
@@ -137,15 +140,18 @@ button.all{border-top:1px solid oklch(.90 .008 82);font-size:12px;color:oklch(.4
 `
 // @font-face does not apply inside a shadow root, so the bundled fonts are declared once on the page itself.
 // They are extension files (web_accessible_resources); a page CSP that blocks them just falls back to system fonts.
+// (Only the passkey prompts and the short toasts still draw here: they hold no vault data.)
+let fontsLoaded = false
 function pageFonts() {
-  if (document.getElementById('bb-pass-fonts')) return
-  const u = (f: string) => chrome.runtime.getURL(`fonts/${f}.woff2`)
-  const st = document.createElement('style')
-  st.id = 'bb-pass-fonts'
-  st.textContent = [[400, 'inter'], [500, 'inter'], [600, 'inter']].map(([w, n]) =>
-    `@font-face{font-family:'BB Inter';font-weight:${w};font-display:swap;src:url(${u(`${n}-latin-${w}-normal`)}) format('woff2')}`).join('') +
-    `@font-face{font-family:'BB Mono';font-weight:400;font-display:swap;src:url(${u('jetbrains-mono-latin-400-normal')}) format('woff2')}`
-  try { (document.head ?? document.documentElement).append(st) } catch { /* no fonts, system fallback */ }
+  if (fontsLoaded) return
+  // Loaded from bytes with the FontFace API: no extension address is written into the page (a style rule would hand the page the base URL of inpage.html).
+  fontsLoaded = true
+  const faces: [string, string, string][] = [['BB Inter', '400', 'inter-latin-400-normal'], ['BB Inter', '500', 'inter-latin-500-normal'], ['BB Inter', '600', 'inter-latin-600-normal'], ['BB Mono', '400', 'jetbrains-mono-latin-400-normal']]
+  for (const [family, weight, file] of faces) {
+    void fetch(chrome.runtime.getURL(`fonts/${file}.woff2`)).then((r) => r.arrayBuffer()).then(async (buf) => {
+      const ff = new FontFace(family, buf, { weight }); await ff.load(); document.fonts.add(ff)
+    }).catch(() => { /* a page CSP can block it: system fonts */ })
+  }
 }
 declare const BB_E2E: string | undefined
 let host: HTMLElement | undefined
@@ -153,18 +159,31 @@ const HOST_STYLE: [string, string][] = [['all', 'initial'], ['display', 'block']
   ['overflow', 'visible'], ['opacity', '1'], ['visibility', 'visible'], ['pointer-events', 'auto'], ['transform', 'none'], ['filter', 'none'],
   ['clip-path', 'none'], ['mask', 'none'], ['mix-blend-mode', 'normal'], ['isolation', 'isolate'], ['background', 'transparent'], ['border', '0'], ['margin', '0'], ['padding', '0']]
 let openedAt = 0
-/** Page-controlled styling can hide or cover the host; act on a click only if it is opaque, old enough, and what the pointer hit. */
-function safeClick(ev: Event): boolean {
-  if (!ev.isTrusted || !host) return false
+/** The host's own opacity, filter and clip chain, as page-controlled styling can hide or cover it. */
+function hostChain() {
   const opacities: string[] = []
   const effects: { filter: string; clipPath: string }[] = []
-  for (let n: Element | null = host; n; n = n.parentElement) {
+  for (let n: Element | null = host ?? null; n; n = n.parentElement) {
     const cs = getComputedStyle(n)
     opacities.push(cs.opacity); effects.push({ filter: cs.filter, clipPath: cs.clipPath })
   }
+  return { opacities, effects }
+}
+/** Page-controlled styling can hide or cover the host; act on a click only if it is opaque, old enough, and what the pointer hit. */
+function safeClick(ev: Event): boolean {
+  if (!ev.isTrusted || !host) return false
+  const { opacities, effects } = hostChain()
   const m = ev as MouseEvent
   const hit = typeof m.clientX === 'number' && (m.clientX || m.clientY) ? document.elementFromPoint(m.clientX, m.clientY) === host : true
   return clickSafe(Date.now() - openedAt, opacities, hit, effects)
+}
+/** The same checks for a pick made in the frame (the click itself happened in the extension's document): the host is opaque, old enough, and not covered where the card is. */
+function safeFrame(): boolean {
+  if (!host || !frame) return false
+  const r = frame.getBoundingClientRect()
+  const x = Math.max(0, Math.min(innerWidth - 1, r.left + r.width / 2)), y = Math.max(0, Math.min(innerHeight - 1, r.top + 30))
+  const { opacities, effects } = hostChain()
+  return clickSafe(Date.now() - openedAt, opacities, document.elementFromPoint(x, y) === host, effects)
 }
 let root: ShadowRoot | undefined
 function ui(): ShadowRoot {
@@ -192,27 +211,48 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '', 
 function header() {
   const h = el('div', 'hd'); const w = el('span'); w.append('beebeeb', el('span', 'io', '.io')); h.append(typeof document.createElementNS === 'function' ? logoMark(16, AMBER) : el('span', 'dot', 'b'), w, el('span', 'p', 'Pass')); return h
 }
-function place(card: HTMLElement, anchor: HTMLElement) {
-  openedAt = Date.now()
+
+// ---- the in-page frame ----
+const PAD = 12 // the card's margin inside the frame (room for its shadow); the iframe sits PAD outside where the card should be
+/** The card widths the frames draw: suggestions and locked 340 (31, 12), 2FA 270 (32), save and update 310 (33, 34). */
+const cardW = (c: FrameCard): number => (c === 'otp' ? 270 : c === 'save' || c === 'update' ? 310 : 340)
+let frame: HTMLIFrameElement | undefined
+let promptOpen = false
+let openAtMs = 0 // epoch ms of the pointer event that opened the card (the speed measurement's start)
+let unlockSpent = false // the once-per-page auto Touch ID: set when it was asked for, never set again after
+function place(card: HTMLElement, anchor: HTMLElement, fresh = true, w = 340) {
+  if (fresh) openedAt = Date.now()
   const r = anchor.getBoundingClientRect()
-  card.style.left = `${Math.max(8, Math.min(r.left, innerWidth - 328))}px`
-  card.style.top = `${Math.min(r.bottom + 4, innerHeight - 60)}px`
+  card.style.left = `${Math.max(8, Math.min(r.left, innerWidth - (w - 12))) - PAD}px`
+  card.style.top = `${Math.min(r.bottom + 4, innerHeight - 60) - PAD}px`
 }
-let menuCard: HTMLElement | undefined
-let menuApi: { focus: () => void; fill: () => void } | undefined
+let menuCard: HTMLElement | undefined // the open frame
+// The open card is tied to its field: one observer, a few listeners and a short href check, all set up when a card opens and removed when it closes.
+let unwatchFn: (() => void) | undefined
+function unwatchAnchor() { unwatchFn?.(); unwatchFn = undefined }
+function watchAnchor(card: HTMLElement, input: HTMLInputElement, w = 340) {
+  unwatchAnchor()
+  const href = location.href
+  const check = () => {
+    if (menuCard !== card) return unwatchAnchor()
+    const r = input.getBoundingClientRect()
+    const s = anchorState(input.isConnected, input.isConnected && visible(input), r, innerWidth, innerHeight)
+    if (s === 'gone' || location.href !== href) closeMenu()
+    else place(card, input, false, w)
+  }
+  const mo = new MutationObserver(check)
+  mo.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'hidden', 'open', 'disabled'] })
+  const timer = window.setInterval(check, 400) // pushState raises no event in this world; the address is compared here
+  const evs = ['scroll', 'resize', 'popstate', 'hashchange']
+  for (const e of evs) window.addEventListener(e, check, { capture: true, passive: true })
+  unwatchFn = () => { mo.disconnect(); clearInterval(timer); for (const e of evs) window.removeEventListener(e, check, true) }
+}
 let dismissed = false
 const closeMenu = (back = false) => {
   const had = !!menuCard
-  menuCard?.remove(); menuCard = undefined; menuApi = undefined
+  unwatchAnchor()
+  frame?.remove(); frame = undefined; menuCard = undefined; promptOpen = false
   if (had && back) { dismissed = true; try { menuFor?.focus() } catch { /* gone */ } }
-}
-const LOCK_IC = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>'
-function lockedView(state: string) {
-  const v = el('div', 'lock'); const ic = el('span', 'ic'); ic.innerHTML = LOCK_IC
-  const locked = state === 'locked'
-  v.append(ic, el('div', 'et', locked ? 'Pass is locked' : 'Sign in to Pass'), el('div', 'es', locked ? 'Unlock to find a login.' : 'Sign in to find a login.'),
-    el('button', 'primary', locked ? 'Unlock' : 'Sign in', () => { void send({ t: 'openPopup' } as unknown as Msg); closeMenu() }))
-  return v
 }
 let toastTimer: number | undefined
 function toast(msg: string) {
@@ -221,151 +261,78 @@ function toast(msg: string) {
   clearTimeout(toastTimer); toastTimer = window.setTimeout(() => c.remove(), 2500)
 }
 
-// ---- inline menu ----
-let neverHere = false
-const RET = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 5v7a3 3 0 0 1-3 3H5m0 0 4-4m-4 4 4 4"/></svg>'
-
-async function openMenu(input: HTMLInputElement, role: Role) {
+/** Opens the frame (iframe of inpage.html, extension origin) at the field, or top right for a prompt. What to show is the worker's to say: the frame asks it. */
+function openFrame(card: FrameCard, gesture: 'click' | 'focus' | 'none', role: Role, input?: HTMLInputElement, t0 = performance.now()) {
   closeMenu()
-  const card = el('div', 'card'); menuCard = card
-  card.append(header())
-  const body = el('div'); card.append(body)
-  ui().append(card); place(card, input)
+  if (host) { delete host.dataset.shownMs; delete host.dataset.filledMs }
+  const autoUnlock = !!input && autoUnlockFor(gesture, role, unlockSpent)
+  if (autoUnlock) unlockSpent = true
+  const f = document.createElement('iframe')
+  f.title = 'Beebeeb Pass'
+  const token = crypto.randomUUID() + crypto.randomUUID() // one use, per open; only this iframe's address (inside the closed shadow root) carries it
+  f.src = chrome.runtime.getURL('inpage.html') + '#' + token
+  for (const [k, v] of [['position', 'fixed'], ['z-index', '2147483647'], ['border', '0'], ['margin', '0'], ['padding', '0'], ['width', `${cardW(card) + 2 * PAD}px`], ['max-width', 'none'], ['height', '0'],
+    ['color-scheme', 'light dark'], ['background', 'transparent'], ['opacity', '1'], ['filter', 'none'], ['clip-path', 'none']]) f.style.setProperty(k, v, 'important')
+  frame = f; menuCard = f; promptOpen = card === 'save' || card === 'update'
+  openAtMs = Math.round(performance.timeOrigin + t0)
+  ui().append(f)
+  if (input) { place(f, input, true, cardW(card)); watchAnchor(f, input, cardW(card)) } else { openedAt = Date.now(); f.style.setProperty('right', `${16 - PAD}px`, 'important'); f.style.setProperty('top', `${16 - PAD}px`, 'important') }
+  void send({ t: 'frameOpen', open: { card, role, gesture, autoUnlock, t0: openAtMs }, token })
+}
+const openPrompt = (card: 'save' | 'update') => openFrame(card, 'none', null)
 
-  const addFoot = (never = true) => {
-    if (!never) return
-    const f = el('div', 'foot'); f.append(el('button', '', 'Never offer on this site', async () => {
-      await send({ t: 'never', on: true }); neverHere = true; closeMenu()
-      toast("Pass won't offer on this site. Change in Settings > Autofill.")
-    })); card.append(f)
+/** BB_E2E builds only: how long the card took (from the pointer event to the card painted with its rows) and the fill (from the click on a row to the value in the field), as data attributes the speed measurement reads. */
+const e2e = typeof BB_E2E === 'string' && !!BB_E2E
+function markTiming(attr: 'shownMs' | 'filledMs', startEpoch: number, paint: boolean) {
+  if (!e2e || !host) return
+  const set = () => {
+    if (!host) return
+    host.dataset[attr] = String(Math.round(Math.max(0, Date.now() - startEpoch)))
+    if (attr === 'filledMs') { host.dataset.clickedAt = String(Math.round(startEpoch)); host.dataset.filledAt = String(Date.now()) } // epoch ms: the proxy's request log is checked between the two
   }
-  const fillFrom = async (it: { vaultId: string; id: string }) => {
-    const r = await send({ t: 'fill', vaultId: it.vaultId, id: it.id })
-    closeMenu()
-    if (r.ok && r.data) { fillLogin(input, r.data.username, r.data.password); void copyCode(it) }
-    else toast(r.error === 'locked' ? 'Pass is locked' : 'Could not fill')
-  }
-
-  if (role === 'new-password') {
-    const view = el('div', 'gen'); body.append(view)
-    const make = async () => {
-      const r = await send({ t: 'generate' })
-      if (menuCard !== card) return
-      if (!r.ok || !r.password) { closeMenu(); return toast('Could not generate a password') }
-      const pw = r.password
-      view.replaceChildren(el('div', 'cap', 'Generated password'), el('div', 'pw', pw))
-      const m = el('div', 'meter'); for (let i = 0; i < 4; i++) m.append(el('i')); m.append(el('b', '', 'Strong')); view.append(m)
-      view.append(el('button', 'primary', 'Fill password', () => {
-        closeMenu()
-        for (const i of inputsIn(scopeOf(input))) if (roleOf(i) === 'new-password') setValue(i, pw)
-        toast('Password filled. Beebeeb Pass will offer to save it.')
-      }), el('button', 'link', 'Generate another', () => void make()))
-    }
-    await make()
-    addFoot(); return
-  }
-  const r = await send({ t: 'list' })
-  if (menuCard !== card) return
-  if (r.never) { neverHere = true; closeMenu(); return }
-  if ((r as { off?: boolean }).off) { closeMenu(); return }
-  if (!r.ok) { body.append(el('div', 'muted', 'Beebeeb Pass is unavailable.')); return }
-  if (r.state && r.state !== 'unlocked') {
-    body.append(lockedView(r.state))
-    addFoot(); return
-  }
-  // Only logins whose saved site matches this tab are ever offered here; picking another site's login happens in the popup.
-  const SEARCH_IC = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>'
-  const empty = (title: string, sub: string) => {
-    const e = el('div', 'empty'); const ic = el('span', 'ic'); ic.innerHTML = SEARCH_IC
-    e.append(ic, el('div', 'et', title), el('div', 'es', sub)); return e
-  }
-  const hint = el('div', 'hint')
-  const setHint = (fill: boolean) => { hint.innerHTML = `${fill ? '<span><kbd>↵</kbd>Fill</span>' : ''}<span><kbd>Esc</kbd>Close</span>` }
-  const showList = (all: MenuItem[], label: string) => {
-    body.replaceChildren()
-    if (!all.length) { body.append(empty('No logins for this site', 'Open Pass to pick another login.')); setHint(false); return }
-    const search = document.createElement('input')
-    search.type = 'search'; search.placeholder = 'Search Pass'; search.className = 'srch'; search.setAttribute('aria-label', 'Search logins')
-    const list = el('div')
-    let shown = all
-    let sel = 0
-    const mark = () => [...list.querySelectorAll('button')].forEach((b, n) => b.classList.toggle('sel', n === sel))
-    const draw = () => {
-      const q = search.value.trim().toLowerCase()
-      shown = all.filter((it) => !q || `${it.title} ${it.sub}`.toLowerCase().includes(q))
-      sel = 0
-      list.replaceChildren(...(shown.length ? shown.map((it) => {
-        const b = el('button', '', '', () => void fillFrom(it))
-        const tx = el('span', 'tx'); tx.append(el('span', 't', it.title)); if (it.sub) tx.append(el('span', 's', it.sub))
-        const ret = el('span', 'ret'); ret.innerHTML = RET
-        b.append(el('span', 'tile', (it.title.trim()[0] ?? '?').toUpperCase()), tx, ret)
-        return b
-      }) : [empty('No match', 'Nothing matches what you typed.')]))
-      mark(); setHint(shown.length > 0)
-    }
-    search.addEventListener('input', draw)
-    search.addEventListener('keydown', (e) => {
-      e.stopPropagation() // keeps the page's own key handlers from acting on these keys; the page can still observe them (it is not a secrecy boundary)
-      if (e.key === 'Escape') closeMenu(true)
-      else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (shown.length) { sel = (sel + (e.key === 'ArrowDown' ? 1 : shown.length - 1)) % shown.length; mark() } }
-      else if (e.key === 'Enter' && safeClick(e) && shown[sel]) void fillFrom(shown[sel])
-    })
-    body.append(search, el('div', 'lbl', label), list)
-    draw()
-    menuApi = { focus: () => search.focus(), fill: () => { if (shown[sel]) void fillFrom(shown[sel]) } }
-  }
-  showList(r.items ?? [], 'Logins for this site')
-  card.append(hint)
-  addFoot()
+  if (paint) requestAnimationFrame(() => requestAnimationFrame(set)) // the frame after the rows were put in
+  else set()
 }
 
-// ---- one-time codes ----
+/** What the frame says (the worker relays it; a page cannot send runtime messages). A pick only counts if the host is still opaque, old enough and uncovered. */
+function onFrameEvent(ev: FrameEvent) {
+  switch (ev.t) {
+    case 'size': if (frame) frame.style.setProperty('height', `${Math.min(ev.h, innerHeight - 8)}px`, 'important'); break
+    case 'shown': if (frame) markTiming('shownMs', openAtMs, true); break
+    case 'close': closeMenu(!!ev.back); break
+    case 'never': neverHere = true; closeMenu(); break
+    case 'toast': toast(ev.msg); break
+    case 'unlockTried': unlockSpent = true; break
+    case 'fillFailed':
+      if (e2e && host) host.dataset.fillError = String(ev.error)
+      closeMenu(); toast(ev.error === 'locked' ? 'Pass is locked' : 'Could not fill'); break
+    case 'fill': {
+      const input = menuFor
+      if (!menuCard || promptOpen || !input || !safeFrame()) return
+      closeMenu(); fillLogin(input, ev.username, ev.password); markTiming('filledMs', ev.at ?? Date.now(), false); break
+    }
+    case 'otp': {
+      const input = menuFor
+      if (!menuCard || promptOpen || !input || !safeFrame()) return
+      closeMenu(); fillOtp(input, ev.code); break
+    }
+    case 'fillPassword': {
+      const input = menuFor
+      if (!menuCard || promptOpen || !input || !safeFrame()) return
+      closeMenu()
+      for (const i of inputsIn(scopeOf(input))) if (roleOf(i) === 'new-password') setValue(i, ev.password)
+      toast('Password filled. Beebeeb Pass will offer to save it.'); break
+    }
+  }
+}
+
+let neverHere = false
 /** A code split over single-digit boxes goes one digit per box, starting at the focused one. */
 function fillOtp(origin: HTMLInputElement, code: string) {
   if (origin.maxLength !== 1) return setValue(origin, code)
   const boxes = inputsIn(scopeOf(origin)).filter((i) => i.maxLength === 1 && visible(i))
   const at = Math.max(0, boxes.indexOf(origin))
   ;[...code].forEach((d, n) => boxes[at + n] && setValue(boxes[at + n], d))
-}
-
-async function openKindMenu(input: HTMLInputElement, kind: FillKind) {
-  if (kind !== 'totp') return
-  closeMenu()
-  const card = el('div', 'card'); menuCard = card
-  card.append(header())
-  const body = el('div'); card.append(body)
-  ui().append(card); place(card, input)
-  const r = await sendKind({ t: 'listKind', kind })
-  if (menuCard !== card) return
-  if (r.never) { neverHere = true; closeMenu(); return }
-  if (r.off) { closeMenu(); return }
-  if (!r.ok) { body.append(el('div', 'muted', 'Beebeeb Pass is unavailable.')); return }
-  if (r.state && r.state !== 'unlocked') {
-    body.append(lockedView(r.state)); return
-  }
-  const [label, none] = ['One-time codes for this site', 'No one-time code saved for this site.']
-  if (!r.items?.length) { body.append(el('div', 'muted', none)); return }
-  body.append(el('div', 'lbl', label))
-  for (const it of r.items) {
-    const b = el('button', '', '', async () => {
-      const f = await sendKind({ t: 'fillKind', kind, vaultId: it.vaultId, id: it.id })
-      closeMenu()
-      if (!f.ok || !f.values) return toast(f.error === 'locked' ? 'Pass is locked' : 'Could not fill')
-      fillOtp(input, f.values.otp ?? '')
-    })
-    const tx = el('span', 'tx'); tx.append(el('span', 't', it.title)); if (it.sub) tx.append(el('span', 's', it.sub))
-    const ret = el('span', 'ret'); ret.innerHTML = RET
-    b.append(el('span', 'tile', (it.title.trim()[0] ?? '?').toUpperCase()), tx, ret)
-    body.append(b)
-  }
-}
-
-/** After a login fill: if the login has a one-time code (and codes are on), the background copies the current one and clears it after 30 s. */
-async function copyCode(it: { vaultId: string; id: string }) {
-  try {
-    await sendKind({ t: 'fillKind', kind: 'totp', vaultId: it.vaultId, id: it.id, copy: true } as KindMsg)
-    // Copied, and cleared after 30 s, by the background (alarm + stored deadline); a page timer would die on submit navigation.
-  } catch { /* no code */ }
 }
 
 // Tell the background when the user copies on this page, so it never wipes their copy after ours.
@@ -383,10 +350,13 @@ function fillLogin(origin: HTMLInputElement, username: string, password: string)
   if (!pw && !user) setValue(origin, username || password)
 }
 
-// Fill data pushed by the background after the user picked a login in the popup / vault tab and confirmed the site.
+
+// Fill data pushed by the background after the user picked a login in the popup / vault tab and confirmed the site, and what the in-page frame says.
 // Only the extension itself can reach this (a page cannot send runtime messages); the origin must still be the one confirmed.
-chrome.runtime.onMessage.addListener((m: FillPickMsg, sender, reply) => {
-  if (sender.id !== chrome.runtime.id || sender.tab || !m || m.t !== 'fillpick') return false
+chrome.runtime.onMessage.addListener((m: FillPickMsg | { t: 'frameEvent'; ev: FrameEvent }, sender, reply) => {
+  if (sender.id !== chrome.runtime.id || sender.tab || !m) return false
+  if (m.t === 'frameEvent') { onFrameEvent(m.ev); return false }
+  if (m.t !== 'fillpick') return false
   if (m.origin !== location.origin) { reply({ ok: false, error: 'The tab changed. Pick again.' }); return false }
   const all = [...document.querySelectorAll('input')].filter((i) => !!roleOf(i))
   const active = document.activeElement
@@ -398,7 +368,7 @@ chrome.runtime.onMessage.addListener((m: FillPickMsg, sender, reply) => {
   return false
 })
 
-// Only a real pointer press or key release on the field opens the menu; a scripted focus() / click() never does.
+// Only a real pointer press or key release on the field opens the card; a scripted focus() / click() never does.
 const onGesture = (e: Event) => {
   const t = e.target
   if (!opensMenu(e.type, e.isTrusted) || neverHere || !(t instanceof HTMLInputElement)) return
@@ -411,26 +381,26 @@ const onGesture = (e: Event) => {
   if (menuCard && menuFor === t) return
   menuFor = t
   const role = roleOf(t)
+  const gesture = e.type === 'pointerdown' ? 'click' : 'focus'
   const act = fillAction(role)
-  if (act) return void openKindMenu(t, act.kind)
+  if (act) return void openFrame('otp', gesture, role, t, e.timeStamp)
   if (role === 'otp' || !role) return closeMenu()
   const kind = formKind(inputsIn(scopeOf(t)).map(roleOf))
   // A bare text field is only a login field when the form has a password or the page says it is a username.
   if (role === 'username' && kind === 'none' && !/username/.test(t.autocomplete)) return closeMenu()
-  void openMenu(t, role)
+  openFrame('suggest', gesture, role, t, e.timeStamp)
 }
 let menuFor: HTMLInputElement | undefined
 document.addEventListener('pointerdown', onGesture, true)
 document.addEventListener('keyup', onGesture, true)
 document.addEventListener('mousedown', (e) => { if (menuCard && e.target !== host && e.target !== menuFor) { closeMenu(); dismissed = true } }, true)
-let offerDismiss: (() => void) | undefined
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    if (menuCard) closeMenu(e.target === host || document.activeElement === host)
-    if (offerDismiss) offerDismiss()
-  } else if (menuApi && menuFor && e.target === menuFor && e.isTrusted && e.key === 'ArrowDown') {
-    // Only ArrowDown moves into the menu; Enter in the page field submits the page's own form.
-    e.preventDefault(); e.stopPropagation(); menuApi.focus()
+    if (promptOpen) { void send({ t: 'dismiss' }); closeMenu() } // a prompt: the same as "Not now"
+    else if (menuCard) closeMenu(document.activeElement === host)
+  } else if (menuCard && !promptOpen && menuFor && e.target === menuFor && e.isTrusted && e.key === 'ArrowDown') {
+    // Only ArrowDown moves into the card; Enter in the page field submits the page's own form.
+    e.preventDefault(); e.stopPropagation(); frame?.focus()
   }
 }, true)
 
@@ -443,7 +413,7 @@ function captureCard(inputs: HTMLInputElement[]): boolean {
   const exp = by('cc-exp')?.value ?? (by('cc-exp-month') && by('cc-exp-year') ? `${by('cc-exp-month')!.value}/${by('cc-exp-year')!.value}` : '')
   lastSubmit = Date.now()
   void sendKind({ t: 'submittedCard', number: num.value, name: by('cc-name')?.value ?? '', exp, csc: by('cc-csc')?.value ?? '' }).then((r) => {
-    if (r.offer) showCardOffer(r.offer.title)
+    if (r.offer) openPrompt('save')
     else setTimeout(() => void checkPending(), 1500)
   })
   return true
@@ -453,11 +423,20 @@ function capture(scope: ParentNode) {
   const inputs = inputsIn(scope)
   if (captureCard(inputs)) return
   const pwEl = pickNewPassword(inputs.filter((i) => i.value && (roleOf(i) === 'new-password' || roleOf(i) === 'password')))
-  if (!pwEl) return
-  const user = inputs.filter((i) => i.value && roleOf(i) === 'username' && (i.compareDocumentPosition(pwEl) & Node.DOCUMENT_POSITION_FOLLOWING)).pop()
+  const filled = (list: HTMLInputElement[]) => list.filter((i) => i.value.trim() && roleOf(i) === 'username')
+  if (!pwEl) {
+    // Step 1 of a two-step page: no password yet; hand the broker the user name for the password step.
+    const u = filled(inputs).pop()
+    if (u) { lastSubmit = Date.now(); void send({ t: 'submitted', username: u.value.trim(), password: '' }) }
+    return
+  }
+  // The user name: the nearest field before the password, else one after it (email asked below the password), else the
+  // page's own email field when the form is only part of the page.
+  const before = filled(inputs).filter((i) => i.compareDocumentPosition(pwEl) & Node.DOCUMENT_POSITION_FOLLOWING).pop()
+  const user = before ?? filled(inputs)[0] ?? (scope === document ? undefined : filled(inputsIn(document))[0])
   lastSubmit = Date.now()
-  void send({ t: 'submitted', username: user?.value ?? '', password: pwEl.value }).then((r) => {
-    if (r.offer) showOffer(r.offer)
+  void send({ t: 'submitted', username: user?.value.trim() ?? '', password: pwEl.value }).then((r) => {
+    if (r.offer) openPrompt(r.offer.kind === 'new' ? 'save' : 'update')
     // Page navigated away? The next page asks for the pending offer on load. SPA: ask again shortly.
     else setTimeout(() => void checkPending(), 1500)
   })
@@ -471,62 +450,16 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.isTrusted && e.target instanceof HTMLInputElement && e.target.type === 'password') capture(scopeOf(e.target))
 }, true)
 
-function showOffer(o: NonNullable<Reply['offer']>) {
-  closeMenu()
-  const card = el('div', 'card'); card.style.right = '16px'; card.style.top = '16px'
-  card.append(header())
-  const who = o.username ? ` for ${o.username}` : ''
-  if (o.kind === 'addurl') {
-    card.append(el('div', 'body', `Add ${o.host} to “${o.title}”?`))
-    const row = el('div', 'row')
-    row.append(
-      el('button', '', 'No', async () => { await send({ t: 'dismiss' }); card.remove() }),
-      el('button', 'primary', 'Add', async () => {
-        const r = await send({ t: 'save' }); card.remove()
-        toast(r.ok ? `Added ${o.host} to “${o.title}”` : r.error?.includes('changed on another') ? 'That item changed on another device. Not saved.' : 'Could not save')
-      }))
-    card.append(row); ui().append(card)
-    return
-  }
-  card.classList.add('of')
-  const user = o.username ?? ''
-  const site = o.kind === 'new' ? o.host : o.title
-  card.append(el('div', 'ttl', o.kind === 'new' ? 'Save login?' : 'Update password?'), el('div', 'cap', o.kind === 'new' ? 'New login' : 'Saved login'))
-  const it = el('div', 'it'); const tx = el('span', 'tx'); tx.append(el('span', 't', site || o.host))
-  tx.append(el('span', 's', user ? user : o.host)); const pwm = el('span', 'pwm', '••••••••'); pwm.style.marginLeft = 'auto'
-  it.append(el('span', 'tile', (((site || o.host) ?? '?')[0] ?? '?').toUpperCase()), tx, pwm); card.append(it)
-  card.append(el('div', 'body', o.kind === 'new' ? `Save this login${who} to Beebeeb Pass?` : `Update the password${user ? ` for ${user}` : ''} in “${o.title}”?`))
-  const row = el('div', 'row')
-  const done = () => { card.remove(); offerDismiss = undefined }
-  offerDismiss = () => { void send({ t: 'dismiss' }); done() }
-  row.append(
-    el('button', '', 'Not now', async () => { await send({ t: 'dismiss' }); done() }),
-    el('button', 'primary', o.kind === 'new' ? 'Save' : 'Update', async () => {
-      const r = await send({ t: 'save' }); done(); toast(r.ok ? 'Saved to Beebeeb Pass' : 'Could not save')
-    }))
-  card.append(row)
-  card.append(el('button', 'nv', 'Never for this site', async () => { await send({ t: 'never', on: true }); neverHere = true; done() }))
-  ui().append(card)
-}
-function showCardOffer(title: string) {
-  closeMenu()
-  const card = el('div', 'card'); card.style.right = '16px'; card.style.top = '16px'
-  card.append(header(), el('div', 'body', `Save “${title}” to Beebeeb Pass?`))
-  const row = el('div', 'row')
-  const gone = () => { card.remove(); offerDismiss = undefined }
-  offerDismiss = () => { void send({ t: 'dismiss' }); gone() }
-  row.append(
-    el('button', '', 'Not now', async () => { await send({ t: 'dismiss' }); gone() }),
-    el('button', 'primary', 'Save', async () => { const r = await sendKind({ t: 'saveCard' }); gone(); toast(r.ok ? 'Saved to Beebeeb Pass' : 'Could not save') }))
-  card.append(row); ui().append(card)
-}
+
 async function checkPending() {
   const c = await sendKind({ t: 'pendingCard' })
-  if (c.offer) return showCardOffer(c.offer.title)
+  if (c.offer) return openPrompt('save')
   const r = await send({ t: 'pending' })
   if (r.never) neverHere = true
-  else if (r.offer) showOffer(r.offer)
+  else if (r.offer) openPrompt(r.offer.kind === 'new' ? 'save' : 'update')
 }
 void checkPending()
+// The 2FA card (29): offered by itself, top right, when a one-time-code field is on the page.
+startOtp({ find: () => (neverHere ? undefined : inputsIn(document).find((i) => roleOf(i) === 'otp')), shown: () => !!menuCard, open: (i) => { menuFor = i; openFrame('otp', 'none', 'otp') }, close: () => closeMenu() })
 // Passkeys: the MAIN-world hook (passkeys-main.js) asks through window.postMessage; this answers over a port to the worker.
 startPasskeyBridge({ ui, el: el as never, header })

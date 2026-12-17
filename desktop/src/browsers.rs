@@ -145,6 +145,93 @@ pub fn firefox_manifest_path(home: &Path, macos: bool) -> PathBuf {
     }
 }
 
+/// Where Chrome looks for our native-messaging host manifest (macOS, Linux).
+#[cfg(any(not(windows), test))]
+pub fn chrome_manifest_path(home: &Path, macos: bool) -> PathBuf {
+    if macos {
+        home.join(
+            "Library/Application Support/Google/Chrome/NativeMessagingHosts/io.beebeeb.pass.json",
+        )
+    } else {
+        home.join(".config/google-chrome/NativeMessagingHosts/io.beebeeb.pass.json")
+    }
+}
+
+/// The person's real home. In the macOS sandbox HOME is `<home>/Library/Containers/<id>/Data`, but the
+/// home-relative-path entitlements and both browsers use `<home>`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn real_home(home: &Path) -> PathBuf {
+    let s = home.to_string_lossy();
+    match s.find("/Library/Containers/") {
+        Some(i) if i > 0 => PathBuf::from(&s[..i]),
+        _ => home.to_path_buf(),
+    }
+}
+
+/// The host manifests (Chrome-style with `allowed_origins`, Firefox-style with `allowed_extensions`) for a host at `host`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn host_manifests(host: &Path) -> Option<(String, String)> {
+    let host = host.to_str()?;
+    let base = |k: &str, v: serde_json::Value| {
+        let mut m = serde_json::json!({
+            "name": beebeeb_pass_nm::HOST_NAME,
+            "description": "Beebeeb Pass desktop link",
+            "path": host,
+            "type": "stdio",
+        });
+        m[k] = v;
+        serde_json::to_string_pretty(&m).ok()
+    };
+    let origins: Vec<String> = beebeeb_pass_nm::EXTENSION_IDS
+        .iter()
+        .map(|id| format!("chrome-extension://{id}/"))
+        .collect();
+    Some((
+        base("allowed_origins", origins.into())?,
+        base("allowed_extensions", vec![FIREFOX_ID].into())?,
+    ))
+}
+
+/// Write `text` to `path` unless it is already there. Errors are ignored by the caller: no browser, no manifest.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn write_if_changed(path: &Path, text: &str) -> std::io::Result<()> {
+    if std::fs::read_to_string(path).is_ok_and(|t| t == text) {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, text)
+}
+
+/// Point both browsers' manifests at `host` (rewrites a stale path after the app moved or updated).
+#[cfg(any(not(windows), test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn register_host(home: &Path, host: &Path) -> std::io::Result<()> {
+    let (chrome, firefox) = host_manifests(host)
+        .ok_or_else(|| std::io::Error::other("host path is not valid UTF-8"))?;
+    let c = write_if_changed(&chrome_manifest_path(home, true), &chrome);
+    let f = write_if_changed(&firefox_manifest_path(home, true), &firefox);
+    c.and(f)
+}
+
+/// macOS: on start, write the Chrome and Firefox manifests for the host bundled next to this executable.
+#[cfg(target_os = "macos")]
+fn register_bundled_host() {
+    let (Some(home), Ok(exe)) = (std::env::var_os("HOME"), std::env::current_exe()) else {
+        return;
+    };
+    let Some(host) = exe
+        .parent()
+        .map(|d| d.join(beebeeb_pass_nm::trust::HOST_EXE))
+    else {
+        return;
+    };
+    if host.is_file() {
+        let _ = register_host(&real_home(Path::new(&home)), &host);
+    }
+}
+
 /// The Firefox host sends the bare id as `origin`. Accept it only when the Firefox host manifest (text) names
 /// `host` as its host executable, lists our id, and carries no `allowed_origins`.
 pub fn firefox_origin_ok(origin: &str, manifest: &str, host: &Path) -> bool {
@@ -271,7 +358,8 @@ fn firefox_hello_allowed_unix(origin: &str, host: &Path) -> bool {
     let Some(home) = std::env::var_os("HOME") else {
         return false;
     };
-    let path = firefox_manifest_path(Path::new(&home), cfg!(target_os = "macos"));
+    // A sandboxed macOS app's $HOME is its container; the manifest is in the real home (as register_host writes it).
+    let path = firefox_manifest_path(&real_home(Path::new(&home)), cfg!(target_os = "macos"));
     std::fs::read_to_string(path).is_ok_and(|t| firefox_origin_ok(origin, &t, host))
 }
 
@@ -381,6 +469,8 @@ fn firefox_paired() -> bool {
 pub fn warm() {
     STARTED.call_once(|| {
         std::thread::spawn(|| {
+            #[cfg(target_os = "macos")]
+            register_bundled_host();
             let default = default_browser();
             let all = if default == Browser::Other {
                 vec![Browser::Chrome, Browser::Edge, Browser::Firefox]
@@ -576,6 +666,37 @@ mod tests {
         };
         assert!(firefox_hello_allowed_win(FIREFOX_ID, host, &reg, &read));
         assert_eq!(seen.into_inner(), Some(PathBuf::from(p)));
+    }
+
+    #[test]
+    fn host_manifests_are_registered_and_rewritten_on_a_move() {
+        let home = std::env::temp_dir().join(format!("bbpass-home-{}", uuid::Uuid::new_v4()));
+        let a = Path::new("/Apps/A.app/Contents/MacOS/beebeeb-pass-nm");
+        register_host(&home, a).unwrap();
+        let ff = std::fs::read_to_string(firefox_manifest_path(&home, true)).unwrap();
+        assert!(firefox_origin_ok(FIREFOX_ID, &ff, a));
+        let ch = std::fs::read_to_string(chrome_manifest_path(&home, true)).unwrap();
+        assert!(
+            ch.contains("chrome-extension://")
+                && ch.contains("A.app")
+                && !ch.contains("allowed_extensions")
+        );
+        let b = Path::new("/Apps/B.app/Contents/MacOS/beebeeb-pass-nm");
+        register_host(&home, b).unwrap();
+        let ch = std::fs::read_to_string(chrome_manifest_path(&home, true)).unwrap();
+        assert!(ch.contains("B.app") && !ch.contains("A.app"));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn sandbox_home_maps_to_the_real_home() {
+        assert_eq!(
+            real_home(Path::new(
+                "/Users/x/Library/Containers/io.beebeeb.pass/Data"
+            )),
+            PathBuf::from("/Users/x")
+        );
+        assert_eq!(real_home(Path::new("/Users/x")), PathBuf::from("/Users/x"));
     }
 
     #[test]

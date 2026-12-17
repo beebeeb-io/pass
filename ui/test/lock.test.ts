@@ -70,13 +70,13 @@ test('lock drops the session object, keeps sealed and stores the session blob', 
   expect(new TextDecoder().decode(local.d.session)).toBe('blob:dev-1')
 })
 
-test('0 = never: nothing is scheduled and a pending alarm is cancelled; >0 schedules', async () => {
+test('0 = never: the env is told 0 (no lock alarm, keep-alive stays), never cancelLock; >0 schedules', async () => {
   const { core, sched, cancels } = setup({})
   armAutoLock(core, 0)
-  expect(sched).toEqual([])
-  expect(cancels()).toBe(1)
+  expect(sched).toEqual([0])
+  expect(cancels()).toBe(0)
   armAutoLock(core, 15)
-  expect(sched).toEqual([15])
+  expect(sched).toEqual([0, 15])
 })
 
 test('signed-out in another tab: this tab drops its session and leaves the KV empty', async () => {

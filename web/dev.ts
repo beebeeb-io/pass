@@ -4,7 +4,8 @@ import { join, normalize } from 'node:path'
 const conf = await Bun.file(join(import.meta.dir, 'nginx.conf')).text()
 const headers: Record<string, string> = {}
 for (const m of conf.matchAll(/^\s*add_header\s+(\S+)\s+"([^"]*)"\s+always;/gm)) headers[m[1]!] = m[2]!
-const api = process.env.BB_API_URL ?? 'https://api.beebeeb.io/api'
+const api = process.env.BB_API_URL ?? ''
+if (!api || !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/.test(api) && !(process.env.BB_LOCAL_HOSTS ?? '').split(',').filter(Boolean).includes(new URL(api).hostname)) throw new Error(`dev server needs a local BB_API_URL (got "${api}")`)
 headers['Content-Security-Policy'] = headers['Content-Security-Policy']!.replace(/connect-src [^;]*/, `connect-src 'self' ${new URL(api).origin} ${new URL(api).origin.replace(/^http/, 'ws')}`)
 delete headers['Strict-Transport-Security'] // plain http on localhost
 const dist = join(import.meta.dir, process.env.PASS_WEB_DIST ?? 'dist')

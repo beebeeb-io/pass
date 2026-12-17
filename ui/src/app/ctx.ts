@@ -13,7 +13,7 @@ export type Panel =
   | { k: 'edit'; row?: ItemRow; type: ItemType; draft?: Item }
   | { k: 'generator' }
   | { k: 'import' }
-  | { k: 'settings'; tab?: 'general' | 'autolock' | 'autofill' | 'data' }
+  | { k: 'settings'; tab?: 'general' | 'autolock' | 'autofill' | 'data' | 'about' }
   | { k: 'list'; filter: ListFilter }
   | { k: 'history'; row: ItemRow }
   | { k: 'share'; vaultId: string; itemId?: string }
@@ -25,6 +25,7 @@ export type Panel =
   | { k: 'export' }
   | { k: 'account'; tab: 'account' | 'security' | 'devices' | 'activity' | 'delete' }
   | { k: 'approve' }
+  | { k: 'password' }
 
 export interface Ctx {
   pass: PassApi

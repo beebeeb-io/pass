@@ -4,6 +4,7 @@ import { classify, formKind } from '../../ui/src/detect.ts'
 import type { FieldInfo } from '../../ui/src/detect.ts'
 import { Pass } from '../../ui/src/pass.ts'
 import type { Env, Item, KV, SessionLike } from '../../ui/src/pass.ts'
+import { AUTOFILL_DEFAULT as AUTOFILL_DEFAULT_SETTINGS } from '../../ui/src/pass/settings.ts'
 import { createBroker, newCard, readAutofill } from '../src/broker.ts'
 import type { Host, Sender } from '../src/broker.ts'
 import { clickSafe, fillableBox, opensMenu, cardValues, classifyFill, formCategory, formatExpiry, identityValues, luhn, normAutofill, parseExpiry } from '../src/detect.ts'
@@ -48,7 +49,7 @@ test('expiry formats, luhn, autofill defaults', () => {
   expect(formatExpiry({ mm: '05', yyyy: '2027' }, 7)).toBe('05/2027')
   expect(luhn('4242 4242 4242 4242'.replace(/ /g, ''))).toBe(true)
   expect(luhn('4242424242424241')).toBe(false)
-  expect(normAutofill({ cards: true, identities: true, totp: 'x' })).toEqual({ logins: true, cards: false, identities: false, totp: true, savePrompt: true })
+  expect(normAutofill({ cards: true, identities: true, totp: 'x' })).toEqual({ logins: true, cards: false, identities: false, totp: true, savePrompt: true, fillOnClick: true, offerUpdate: true })
 })
 test('new card item', () => {
   expect(newCard('4242 4242 4242 4242', 'A', '05/27', '1').title).toBe('Card ending 4242')
@@ -102,17 +103,17 @@ test('cards and identities are refused inline; a trashed login is neither listed
 test('a setting written through Settings changes what the broker does', async () => {
   const { call, host, pass } = await setup()
   expect((await call({ t: 'list' })).items.map((i: any) => i.id)).toEqual(['shop']) // default: on
-  await pass.setSetting('autofill', { enabled: false, offerSave: false, never: [] }) // exactly what the Settings view writes
+  await pass.setSetting('autofill', { ...AUTOFILL_DEFAULT_SETTINGS, enabled: false, offerSave: false }) // exactly what the Settings view writes
   expect((await call({ t: 'listKind', kind: 'totp' })).off).toBe(true)
   expect((await call({ t: 'list' })).off).toBe(true)
   expect((await call({ t: 'fill', vaultId: 'v', id: 'shop' })).ok).toBe(false)
   expect((await call({ t: 'submitted', username: 'me', password: 'brand-new' })).offer).toBeUndefined()
   expect((await call({ t: 'submittedCard', number: '5555555555554444', name: '', exp: '', csc: '' })).offer).toBeUndefined()
   expect(await readAutofill(host.settings)).toMatchObject({ logins: false, cards: false, savePrompt: false })
-  await pass.setSetting('autofill', { enabled: true, offerSave: false, never: [] }) // fill back on, save prompt still off
+  await pass.setSetting('autofill', { ...AUTOFILL_DEFAULT_SETTINGS, offerSave: false }) // fill back on, save prompt still off
   expect((await call({ t: 'list' })).items.map((i: any) => i.id)).toEqual(['shop'])
   expect((await call({ t: 'submitted', username: 'me', password: 'brand-new' })).offer).toBeUndefined()
-  await pass.setSetting('autofill', { enabled: true, offerSave: true, never: [] })
+  await pass.setSetting('autofill', { ...AUTOFILL_DEFAULT_SETTINGS })
   expect((await call({ t: 'submitted', username: 'me', password: 'brand-new' })).offer).toBeDefined()
 })
 test('save prompts: new card once, known card never; update goes through updatePassword', async () => {
@@ -147,4 +148,30 @@ test('inline menu gates', () => {
   expect(clickSafe(600, ['1'], true, [{ filter: 'opacity(0)', clipPath: 'none' }])).toBe(false)
   expect(clickSafe(600, ['1'], true, [{ filter: 'none', clipPath: 'inset(100%)' }])).toBe(false)
   expect(clickSafe(600, ['1'], true, [{ filter: 'none', clipPath: 'none' }])).toBe(true)
+})
+
+// ---- pass-ext-feel 33: the three autofill switches ----
+const AF = AUTOFILL_DEFAULT_SETTINGS
+test('fillOnClick off: no click-to-fill card (list and fill answer off); logins still on elsewhere', async () => {
+  const { call, pass } = await setup()
+  expect((await call({ t: 'list' })).items.map((i: any) => i.id)).toEqual(['shop'])
+  await pass.setSetting('autofill', { ...AF, fillOnClick: false })
+  expect((await call({ t: 'list' })).off).toBe(true)
+  expect((await call({ t: 'fill', vaultId: 'v', id: 'shop' })).ok).toBe(false)
+  expect((await call({ t: 'listKind', kind: 'totp' })).items.map((i: any) => i.id)).toEqual(['shop'])
+})
+test('suggestOtp off: no one-time code suggestion or fill; the login list stays', async () => {
+  const { call, pass } = await setup()
+  await pass.setSetting('autofill', { ...AF, suggestOtp: false })
+  expect((await call({ t: 'listKind', kind: 'totp' })).off).toBe(true)
+  expect((await call({ t: 'fillKind', kind: 'totp', vaultId: 'v', id: 'shop' })).values).toBeUndefined()
+  expect((await call({ t: 'list' })).items.map((i: any) => i.id)).toEqual(['shop'])
+})
+test('offerUpdate off: no update prompt (submit or pending); a new login is still offered', async () => {
+  const { call, pass } = await setup()
+  expect((await call({ t: 'submitted', username: 'me', password: 'rotated' })).offer?.kind).toBe('update')
+  await pass.setSetting('autofill', { ...AF, offerUpdate: false })
+  expect((await call({ t: 'submitted', username: 'me', password: 'rotated' })).offer).toBeUndefined()
+  expect((await call({ t: 'pending' })).offer).toBeUndefined()
+  expect((await call({ t: 'submitted', username: 'other', password: 'brand-new' })).offer?.kind).toBe('new')
 })

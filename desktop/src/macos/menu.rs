@@ -146,7 +146,7 @@ mod status {
     use super::{LOCK, OPEN, QUICK, VAULT};
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, NSObject};
-    use objc2::{define_class, msg_send, sel, MainThreadOnly};
+    use objc2::{MainThreadOnly, define_class, msg_send, sel};
     use objc2_foundation::{MainThreadMarker, NSString};
     use std::cell::RefCell;
     use std::ffi::c_void;

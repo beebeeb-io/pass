@@ -113,14 +113,13 @@ test('verify card has no field: its button only says ok (the worker opens the ex
   u.find('row')[0].kids.find((n) => n.text === 'Use another way')!.on!(); expect(u.said).toEqual([{ t: 'cancel' }]); expect(await w.result).toBe(false)
 })
 
-test('no password or PIN field in any page-injected UI: the only input the content script makes is the login search box', async () => {
+test('no password or PIN field in any page-injected UI: the content script makes no input at all (the login search box lives in the extension frame, inpage/suggest.ts)', async () => {
   const src = (f: string) => Bun.file(new URL(`../src/${f}`, import.meta.url)).text()
   const made = (s: string) => [...s.matchAll(/createElement\(\s*['"`]input['"`]\s*\)|<input\b|el\(\s*['"`]input['"`]/g)].length
   const content = await src('content.ts')
   expect(made(await src('passkeys-content.ts'))).toBe(0)
   expect(made(await src('passkeys-main.ts'))).toBe(0)
-  expect(made(content)).toBe(1)
-  expect(content).toContain("search.type = 'search'")
+  expect(made(content)).toBe(0)
   expect(/\.type\s*=\s*['"`](password|tel|number|text)['"`]/.test(content)).toBe(false)
   expect(/type=["']?password/.test(content)).toBe(false)
 })

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use beebeeb_pass_uniffi::*;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const RATE_429: &str = r#"{"error":"rate_limited","message":"Too many requests. Try again in 60 seconds.","retry_after":60,"scope":"pass_write"}"#;
 

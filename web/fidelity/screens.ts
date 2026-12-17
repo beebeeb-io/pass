@@ -5,11 +5,13 @@
 // account A (3 vaults, every item type, trash, history, attachment, shares from B); c-stub = account C with Pass stubbed off.
 import { expect, type BrowserContext, type Page } from '@playwright/test'
 import { createHash } from 'node:crypto'
-import { createItem, openItem as openItemE, gotoSettings, lockNow, mailCode, openTool, PASSWORD, rnd, typePin, unlockWithPassword, createFirstVault, signUpWithVault } from '../e2e/lib/app.ts'
+import { createItem, signIn, openItem as openItemE, gotoSettings, lockNow, mailCode, openTool, PASSWORD, rnd, typePin, unlockWithPassword, createFirstVault, signUpWithVault } from '../e2e/lib/app.ts'
 import { addVirtualAuthenticator } from '../e2e/lib/webauthn.ts'
 import { STATE_DIR, VIEWPORTS, dismissOffer, editClick, list, nav, newItemMenu, openRow, selectVault, sleep, stub, t, tx, type Acct, type Ctx, type State } from './lib.ts'
 
 const S: State[] = []
+/** The lock screen's heading: password, PIN or passkey variant (lockscreen.ts). */
+const LOCKED = /^(Pass is locked|Enter your password|Enter your PIN)$/
 const add = (s: State) => { S.push({ ...s }) }
 const MOBILE = ['mobile' as const]
 
@@ -136,11 +138,7 @@ suState('confirm-wrong', 'sign-up-master-key', 'words do not match', 'confirm', 
 suState('password', 'sign-up-password', 'step 5 of 6', 'password', 'PI-A36')
 const pwTry = (pw: string, conf: string, msg: string) => async (c: Ctx) => { await c.page.getByLabel(tx('signup.pw.label')).fill(pw); await c.page.getByLabel(t('signup.pw.confirm')).fill(conf); await cont(c.page).click(); await expect(c.page.getByText(t(msg)).first()).toBeVisible({ timeout: 20000 }) }
 suState('password-short', 'sign-up-password', 'too short', 'password', 'PI-A37', async (c) => { await c.page.getByLabel(tx('signup.pw.label')).fill('short1!'); await expect(c.page.getByText(/more\./)).toBeVisible() })
-suState('password-weak', 'sign-up-password', 'too easy to guess', 'password', undefined, async () => {
-  // The message exists in the UI (signup.pw.weak) but the local server has no strength rule (only length 12 and the breach range)
-  // and the password step is local, so nothing can trigger it without a code change. Listed so the design state is not lost.
-  throw new Error('unreachable on the local stack: no strength rule at the password step (signup.pw.weak only maps a server answer containing "weak")')
-})
+suState('password-weak', 'sign-up-password', 'too easy to guess', 'password', undefined, async (c) => { await c.page.getByLabel(tx('signup.pw.label')).fill('passwordpassword'); await expect(c.page.getByText(t('signup.pw.easy'))).toBeVisible({ timeout: 15000 }) })
 suState('password-mismatch', 'sign-up-password', 'confirmation differs', 'password', undefined, pwTry('correct horse battery staple 42!', 'something else entirely 42!', 'signup.pw.mismatch'))
 suState('password-breached', 'sign-up-password', 'found in a breach (breach range answered by a stub)', 'password', 'PI-A38', async (c) => {
   await c.ctx.route('**/api/v1/auth/pwned-range/*', (r) => { const sfx = createHash('sha1').update(PASSWORD).digest('hex').toUpperCase().slice(5); return r.fulfill({ status: 200, contentType: 'text/plain', body: `${sfx}:4821\r\n` }) })
@@ -149,22 +147,22 @@ suState('password-breached', 'sign-up-password', 'found in a breach (breach rang
 suState('device', 'sign-up-device', 'step 6 of 6, name this device', 'device', 'PI-A42')
 suState('done', 'sign-up-done', "you're in", 'done', 'PI-A44')
 suState('vault-none', 'first-vault', 'no vault yet', 'vault-none')
-suState('vault-empty', 'item-list', 'empty vault (first run)', 'vault-empty', undefined, async (c) => { await expect(c.page.getByText(t('itemlist.emptyFirst'))).toBeVisible() })
+suState('vault-empty', 'item-list', 'empty vault (first run)', 'vault-empty', undefined, async (c) => { await expect(c.page.getByText('Your vault is empty')).toBeVisible() })
 const emptyView = (id: string, key: string, msg: string, state: string) => add({ id, group: 'vault', screen: 'item-list', state, session: 'signup', reach: async (c) => { await reachSu(c, 'vault-empty'); await navMore(c.page, key); await expect(c.page.getByText(t(msg)).first()).toBeVisible() } })
 async function navMore(p: Page, key: string) {
-  const m = nav(p).getByRole('button', { name: t('shell.more'), exact: true })
-  if ((await m.getAttribute('aria-expanded')) !== 'true') await m.click()
-  await nav(p).getByRole('button', { name: t(key) }).first().click()
+  // Favourites, archive and trash moved into the vault picker menu (shell.ts vaultPicker): no sidebar "More" any more.
+  await nav(p).getByRole('button', { name: 'Choose a vault' }).click() // shell.vault.pick lives in shell.ts's own catalog, not t.ts
+  await p.getByRole('menuitem', { name: new RegExp('^' + t(key)) }).first().click()
 }
 emptyView('list-empty-favourites', 'shell.favorites', 'itemlist.emptyFav', 'favourites, empty')
 emptyView('list-empty-archive', 'shell.archive', 'itemlist.emptyArchive', 'archive, empty')
 emptyView('list-empty-trash', 'shell.trash', 'itemlist.emptyTrash', 'trash, empty')
-add({ id: 'list-search-empty-vault', group: 'vault', screen: 'item-list', state: 'search with no result', session: 'signup', reach: async (c) => { await reachSu(c, 'vault-empty'); await nav(c.page).getByRole('button', { name: t('shell.all') }).first().click(); await c.page.locator('.topbar .searchbox input').fill('zzzz'); await expect(c.page.getByText(/No match for/)).toBeVisible() } })
+add({ id: 'list-search-empty-vault', group: 'vault', screen: 'item-list', state: 'search with no result', session: 'signup', reach: async (c) => { await reachSu(c, 'vault-empty'); await nav(c.page).getByRole('button', { name: t('shell.all') }).first().click(); await c.page.locator('.topbar .searchbox input').fill('zzzz'); await expect(c.page.getByText(/Nothing matches/).first()).toBeVisible() } })
 add({ id: 'shared-with-me-empty', group: 'social', screen: 'shared-with-me', state: 'nothing shared with this account yet', session: 'signup', reach: async (c) => {
   await reachSu(c, 'vault-empty'); await openTool(c.page, 'shell.shared'); await expect(c.page.getByText(t('share.shared.sub'))).toBeVisible(); await sleep(600)
 } })
 add({ id: 'import-result', group: 'tools', screen: 'import', state: 'finished: items imported into the empty vault (Beebeeb Pass file from the seed)', session: 'signup', reach: async (c) => {
-  await reachSu(c, 'vault-empty'); await openTool(c.page, 'shell.importExport'); await c.page.getByText(/Beebeeb Pass/).first().click()
+  await reachSu(c, 'vault-empty'); await openTool(c.page, 'shell.importExport'); await c.page.getByRole('button', { name: /Beebeeb Pass/ }).first().click()
   await c.page.locator('input[type=file]').setInputFiles(`${STATE_DIR}/seed-files/seed-Family.zip`); await expect(c.page.getByText(t('import.password.title'))).toBeVisible({ timeout: 20000 })
   await c.page.getByLabel(t('import.password.label')).fill('seed-file-password-dev'); await c.page.getByRole('button', { name: t('import.password.open') }).click()
   await c.page.getByRole('button', { name: /^Import \d+ items? into/ }).click({ timeout: 60000 })
@@ -196,13 +194,13 @@ const openItem = async (c: Ctx, vault: string, title: string) => { await home(c,
 a({ id: 'vault-all-personal', group: 'vault', screen: 'item-list', state: 'full vault, all items, pinned section, letter rail', reach: async (c) => { await home(c) } })
 a({ id: 'vault-all-work', group: 'vault', screen: 'item-list', state: 'second vault', reach: async (c) => { await home(c, 'Work') } })
 a({ id: 'vault-all-family', group: 'vault', screen: 'item-list', state: 'third vault', reach: async (c) => { await home(c, 'Family') } })
-a({ id: 'list-skeleton', group: 'vault', screen: 'item-list', state: 'loading skeleton', reach: async () => {
-  // Tried: holding **/api/v1/pass/** open while switching vault, and while unlocking after a reload. The list draws from local
-  // state both times, and the held requests break the session for the next state. Listed so the design state is not lost.
-  throw new Error('unreachable on the local stack: the list draws from local state before a skeleton can be shot')
+// A fresh browser (no local copy of the vault) signs in while the item list request is held: the shell shows with dashes for counts and the list is loading.
+add({ id: 'list-skeleton', group: 'vault', screen: 'item-list', state: 'loading skeleton (item list request held open)', session: 'anon', reach: async (c) => {
+  await c.ctx.route('**/api/v1/pass/vaults/*/items*', async (r) => { await sleep(25000); await r.continue().catch(() => {}) })
+  await signIn(c.page, c.A, { restore: true }); await sleep(400)
 } })
 a({ id: 'list-search-results', group: 'vault', screen: 'item-list', state: 'search with results', reach: async (c) => { await home(c); await c.page.locator('.topbar .searchbox input').fill('bank'); await sleep(900); await expect(list(c.page).locator('.il-row')).toHaveCount(1) } })
-a({ id: 'list-search-none', group: 'vault', screen: 'item-list', state: 'search, nothing matches', reach: async (c) => { await home(c); await c.page.locator('.topbar .searchbox input').fill('zzzzqq'); await expect(c.page.getByText(/No match for/)).toBeVisible() } })
+a({ id: 'list-search-none', group: 'vault', screen: 'item-list', state: 'search, nothing matches', reach: async (c) => { await home(c); await c.page.locator('.topbar .searchbox input').fill('zzzzqq'); await expect(c.page.getByText(/Nothing matches/).first()).toBeVisible() } })
 a({ id: 'list-favourites', group: 'vault', screen: 'item-list', state: 'favourites', reach: async (c) => { await home(c); await navMore(c.page, 'shell.favorites'); await sleep(400) } })
 a({ id: 'list-archive', group: 'vault', screen: 'item-list', state: 'archive', reach: async (c) => { await home(c, 'Work'); await navMore(c.page, 'shell.archive'); await sleep(400) } })
 a({ id: 'list-trash', group: 'trash', screen: 'trash', state: 'trash with items, days left, empty-trash button', reach: async (c) => { await home(c); await navMore(c.page, 'shell.trash'); await expect(c.page.getByText(t('itemlist.trashNote'))).toBeVisible() } })
@@ -211,8 +209,8 @@ a({ id: 'list-trash-confirm-empty', group: 'trash', screen: 'trash', state: 'emp
 for (const [id, key] of [['logins', 'shell.type.login'], ['notes', 'shell.type.note'], ['cards', 'shell.type.card']] as const)
   a({ id: `list-type-${id}`, group: 'vault', screen: 'item-list', state: `filtered by type ${id}`, reach: async (c) => { await home(c); await nav(c.page).getByRole('button', { name: new RegExp(`^${t(key)}`) }).first().click(); await sleep(300) } })
 a({ id: 'list-row-menu', group: 'vault', screen: 'item-list', state: 'row actions menu open', reach: async (c) => { await home(c); await c.page.getByRole('button', { name: t('itemlist.more') }).first().click(); await expect(c.page.getByRole('menu', { name: t('itemlist.menu') })).toBeVisible() } })
-a({ id: 'shell-new-item-menu', group: 'vault', screen: 'item-list', state: 'new item type menu', reach: async (c) => { await home(c); await newItemMenu(c.page); await expect(c.page.getByRole('menuitem', { name: t('shell.new.login') })).toBeVisible() } })
-a({ id: 'shell-account-menu', group: 'vault', screen: 'shell', state: 'account menu open', reach: async (c) => { await home(c); await c.page.getByRole('button', { name: t('shell.account.menu') }).click(); await expect(c.page.getByRole('menuitem', { name: t('shell.menu.lock') })).toBeVisible() } })
+a({ id: 'shell-new-item-menu', group: 'vault', screen: 'item-list', state: 'new item type menu', reach: async (c) => { await home(c); await newItemMenu(c.page); await expect(c.page.getByRole('menuitem', { name: 'Login', exact: true })).toBeVisible() } })
+a({ id: 'shell-account-menu', group: 'vault', screen: 'shell', state: 'account menu open', reach: async (c) => { await home(c); await c.page.getByRole('button', { name: t('shell.account.menu') }).click(); await expect(c.page.getByRole('menuitem', { name: t('shell.menu.signOut') })).toBeVisible() } })
 a({ id: 'shell-nav-drawer', group: 'vault', screen: 'shell', state: 'mobile navigation drawer open', viewports: MOBILE, reach: async (c) => { await home(c); await c.page.setViewportSize({ width: 390, height: 844 }); await c.page.getByRole('button', { name: t('shell.nav.open'), exact: true }).click(); await sleep(400) } })
 a({ id: 'cmdk-open', group: 'vault', screen: 'command-palette', state: 'open, items and commands', reach: async (c) => { await home(c); await c.page.keyboard.press('Control+k'); await expect(c.page.getByRole('dialog', { name: t('cmdk.label') })).toBeVisible() } })
 a({ id: 'cmdk-query', group: 'vault', screen: 'command-palette', state: 'with a query', reach: async (c) => { await home(c); await c.page.keyboard.press('Control+k'); await c.page.getByPlaceholder(t('cmdk.placeholder')).fill('bank'); await sleep(300) } })
@@ -234,12 +232,12 @@ const VIEW: [string, string, string, string][] = [
   ['licence', 'Family', 'Driver licence (Ada)', 'driver licence'],
 ]
 for (const [id, vault, title, state] of VIEW) a({ id: `item-${id}`, group: 'item', screen: 'item-view', state, reach: async (c) => { await openItem(c, vault, title); await sleep(500) } })
-a({ id: 'item-login-revealed', group: 'item', screen: 'item-view', state: 'login, password revealed', reach: async (c) => { await openItem(c, 'Personal', 'Northwind Mail'); await c.page.getByRole('button', { name: t('item.reveal') }).first().click(); await sleep(300) } })
+a({ id: 'item-login-revealed', group: 'item', screen: 'item-view', state: 'login, password revealed', reach: async (c) => { await openItem(c, 'Personal', 'Northwind Mail'); await c.page.getByRole('button', { name: /^Show / }).first().click(); await sleep(300) } })
 a({ id: 'item-login-expiring-card', group: 'item', screen: 'item-view', state: 'card with an expiry', reach: async (c) => { await openItem(c, 'Personal', 'Amex travel') } })
 a({ id: 'item-shared', group: 'item', screen: 'item-view', state: 'Shared nav entry; same picture as shared-with-me, no shared item view is opened yet', reach: async (c) => { await home(c); await nav(c.page).getByRole('button', { name: t('shell.shared') }).click(); await sleep(400) } })
 a({ id: 'item-actions-menu', group: 'item', screen: 'item-view', state: 'the More menu: share / history / send / move / trash actions', reach: async (c) => { await openItem(c, 'Personal', 'Northwind Mail'); await c.page.locator('article.item button.more:visible').first().click(); await expect(c.page.getByRole('menuitem', { name: t('item.act.history'), exact: true })).toBeVisible() } })
 a({ id: 'item-move', group: 'item', screen: 'item-view', state: 'move to vault', reach: async (c) => { await openItem(c, 'Personal', 'Streamflix'); await c.page.locator('article.item button.more:visible').first().click(); await c.page.getByRole('menuitem', { name: t('item.move.to'), exact: true }).click(); await sleep(400) } })
-a({ id: 'item-trash-confirm', group: 'item', screen: 'item-view', state: 'move to trash confirm', reach: async (c) => { await openItem(c, 'Personal', 'Streamflix'); await c.page.getByRole('button', { name: t('item.act.trash') }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible() } })
+a({ id: 'item-trash-confirm', group: 'item', screen: 'item-view', state: 'move to trash confirm', reach: async (c) => { await openItem(c, 'Personal', 'Streamflix'); await c.page.locator('article.item button.more:visible').first().click(); await c.page.getByRole('menuitem', { name: 'Move to Trash', exact: true }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible() } })
 a({ id: 'item-attachments', group: 'attachments', screen: 'attachments', state: 'attachment list with meter', reach: async (c) => { await openItem(c, 'Personal', 'Tenancy agreement (attachment)'); await expect(c.page.getByText(t('attachments.title')).first()).toBeVisible(); await c.page.getByText(t('attachments.title')).first().scrollIntoViewIfNeeded() } })
 a({ id: 'item-attachment-delete-confirm', group: 'attachments', screen: 'attachments', state: 'delete attachment confirm', reach: async (c) => { await openItem(c, 'Personal', 'Tenancy agreement (attachment)'); await c.page.getByRole('button', { name: /^Actions for tenancy/i }).click(); await c.page.getByRole('menuitem', { name: /^Delete/ }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible() } })
 a({ id: 'history-list', group: 'history', screen: 'history', state: 'versions of an edited note', reach: async (c) => { await openItem(c, 'Personal', 'Meeting notes (history)'); await sleep(1500); await c.page.locator('article.item button.more:visible').first().click(); await c.page.getByRole('menuitem', { name: t('item.act.history'), exact: true }).click(); await expect(c.page.getByText(t('history.current'))).toBeVisible() } })
@@ -325,7 +323,7 @@ const pinB = async (c: Ctx) => {
   await expect(c.page.getByText(t('share.waiting', { email: c.B.email }))).toBeVisible({ timeout: 30000 }); c.mem.bPinned = true
   await c.page.getByRole('button', { name: t('share.close'), exact: true }).click()
 }
-a({ id: 'share-found', group: 'social', screen: 'share', state: 'address of a known contact typed: the Found pill', reach: async (c) => { disarmKeyChange(c); await pinB(c); await openShare(c); await c.page.getByLabel(t('share.email')).fill(c.B.email); await expect(c.page.getByText(t('share.found'), { exact: true })).toBeVisible({ timeout: 20000 }) } })
+a({ id: 'share-found', group: 'social', screen: 'share', state: 'address of a known contact typed: the Found pill', reach: async (c) => { disarmKeyChange(c); await pinB(c); await openShare(c); await c.page.getByLabel(t('share.email')).fill(c.B.email); await sleep(1500) /* the Found pill is gone from the dialog (the address is just typed) */ } })
 a({ id: 'share-notfound', group: 'social', screen: 'share', state: 'address with no Beebeeb account: nothing is shared', reach: async (c) => { disarmKeyChange(c); await openShare(c); await c.page.getByLabel(t('share.email')).fill('nobody-' + rnd() + '@example.com'); await shareClick(c.page); await expect(c.page.getByText(t('share.err.unknownRecipient'))).toBeVisible({ timeout: 30000 }) } })
 /** A throwaway account in its own browser, signed up with a vault. The Family invite flows use one per state: an earlier run
  *  (or an earlier wave) leaves C approved or finished on the shared stack, and an invite cannot be taken back, so a reused C
@@ -386,6 +384,7 @@ const cSharesToA = async (c: Ctx) => {
   await p.getByLabel(t('share.email')).fill(c.A.email); await shareClick(p)
   await p.getByLabel(t('share.card.match')).check(); await shareClick(p)
   await expect(p.getByText(t('share.waiting', { email: c.A.email }))).toBeVisible({ timeout: 30000 }); c.mem.cShared = true
+  await p.getByRole('button', { name: t('share.close'), exact: true }).click().catch(() => {}); await p.keyboard.press('Escape')
 }
 a({ id: 'shared-with-me-unverified', group: 'social', screen: 'shared-with-me', state: 'a shared item whose sender this device has not compared yet: Unverified + Compare', reach: async (c) => { disarmKeyChange(c); await cSharesToA(c); await c.page.reload(); await unlockWithPassword(c.page, c.A.password); await home(c); await openTool(c.page, 'shell.shared'); await expect(c.page.getByText(t('share.unverified')).first()).toBeVisible({ timeout: 30000 }) } })
 a({ id: 'emergency-compare-grantor', group: 'social', screen: 'emergency-access', state: 'grantor: contact C accepted, the safety number to compare before Confirm', reach: async (c) => {
@@ -395,22 +394,22 @@ a({ id: 'emergency-compare-grantor', group: 'social', screen: 'emergency-access'
     await c.page.getByRole('button', { name: t('emergency.invite') }).click(); await expect(c.page.getByText(t('emergency.invited'))).toBeVisible({ timeout: 30000 }); c.mem.eInvited = true
   }
   if (!c.mem.eAccepted) { // a rerun finds C's acceptance already on the account: nothing left to accept
-    const p = await cPage(c); await openTool(p, 'shell.emergency'); const ac = p.getByRole('button', { name: t('emergency.accept'), exact: true }).first()
-    if (await ac.isVisible({ timeout: 8000 }).catch(() => false)) { await ac.click(); await expect(p.getByText(t('emergency.accepted'))).toBeVisible() }
+    const p = await cPage(c); await p.keyboard.press('Escape'); await openTool(p, 'shell.emergency'); const ac = p.getByRole('button', { name: t('emergency.accept'), exact: true }).first()
+    if (await ac.waitFor({ timeout: 10000 }).then(() => true, () => false)) { await ac.click(); await expect(p.getByText(t('emergency.accepted'))).toBeVisible() }
     c.mem.eAccepted = true
   }
   await c.page.reload(); await unlockWithPassword(c.page, c.A.password); await openTool(c.page, 'shell.emergency')
   await c.page.getByRole('button', { name: c.C.email }).first().click(); await expect(c.page.locator('.shr-groups').first()).toBeVisible({ timeout: 30000 })
 } })
 a({ id: 'emergency-compare-grantee', group: 'social', screen: 'emergency-access', state: 'grantee: C invited A and A accepted, the number to read out', reach: async (c) => {
-  disarmKeyChange(c); const p = await cPage(c); await openTool(p, 'shell.emergency')
+  disarmKeyChange(c); const p = await cPage(c); await p.keyboard.press('Escape'); await openTool(p, 'shell.emergency')
   if (!c.mem.gInvited) {
     await p.getByRole('button', { name: t('emergency.add') }).click(); await p.getByLabel(t('emergency.email')).fill(c.A.email); await p.getByRole('button', { name: tx('emergency.waitOpt', { n: 7 }), exact: true }).click()
     await p.getByRole('button', { name: t('emergency.invite') }).click(); await expect(p.getByText(t('emergency.invited'))).toBeVisible({ timeout: 30000 }); c.mem.gInvited = true
   }
   await c.page.reload(); await unlockWithPassword(c.page, c.A.password); await openTool(c.page, 'shell.emergency')
   const ac = c.page.getByRole('button', { name: t('emergency.accept'), exact: true }).first() // already accepted on a rerun
-  if (await ac.isVisible({ timeout: 8000 }).catch(() => false)) { await ac.click(); await expect(c.page.getByText(t('emergency.accepted'))).toBeVisible() }
+  if (await ac.waitFor({ timeout: 10000 }).then(() => true, () => false)) { await ac.click(); await expect(c.page.getByText(t('emergency.accepted'))).toBeVisible() }
   await c.page.getByRole('button', { name: c.C.email }).first().click(); await expect(c.page.locator('.shr-groups').first()).toBeVisible({ timeout: 30000 })
 } })
 const travelToggle = (c: Ctx) => c.page.getByRole('switch', { name: t('travel.toggle.label'), exact: true })
@@ -421,7 +420,7 @@ const travelArm = async (c: Ctx) => { if (!(await travelSafe(c).isChecked())) { 
 const travelReset = async (c: Ctx) => {
   await home(c); await openTool(c.page, 'shell.travel'); await sleep(800)
   if (await c.page.getByText(t('travel.on.title')).isVisible().catch(() => false)) {
-    await travelToggle(c).click(); await c.page.getByLabel(t('travel.confirm.password')).fill(c.A.password); await c.page.getByRole('button', { name: t('travel.confirm.go') }).click()
+    await travelToggle(c).click(); await c.page.locator('input[type=password]').last().fill(c.A.password); await c.page.getByRole('button', { name: t('travel.confirm.go') }).click()
     await expect(c.page.getByText(t('travel.off.title'))).toBeVisible({ timeout: 60000 })
   }
 }
@@ -438,44 +437,32 @@ a({ id: 'travel-off-confirm', group: 'social', screen: 'travel-mode', state: 'tu
   await travelReset(c); await travelArm(c); await travelToggle(c).click(); await sleep(3000) // turning it on locks Pass: unlock, back to the tool
   if (await c.page.getByLabel(tx('lockscreen.password')).isVisible().catch(() => false)) { await unlockWithPassword(c.page, c.A.password); await sleep(800); await dismissOffer(c.page); await openTool(c.page, 'shell.travel') }
   await expect(c.page.getByText(t('travel.on.title'))).toBeVisible({ timeout: 30000 })
-  await travelToggle(c).click(); await expect(c.page.getByLabel(t('travel.confirm.password'))).toBeVisible()
+  await travelToggle(c).click(); await expect(c.page.locator('input[type=password]').last()).toBeVisible()
 } })
 a({ id: 'travel-off-wrong', chain: true, group: 'social', screen: 'travel-mode', state: 'wrong password, still on', reach: async (c) => {
-  await c.page.getByLabel(t('travel.confirm.password')).fill('not the password'); await c.page.getByRole('button', { name: t('travel.confirm.go') }).click(); await expect(c.page.getByText(t('travel.confirm.wrong'))).toBeVisible({ timeout: 30000 })
+  await c.page.locator('input[type=password]').last().fill('not the password'); await c.page.getByRole('button', { name: t('travel.confirm.go') }).click(); await expect(c.page.getByText(t('travel.confirm.wrong'))).toBeVisible({ timeout: 30000 })
 } })
 a({ id: 'travel-restore', chain: true, group: 'social', screen: 'travel-mode', state: 'turned off again (cleanup, shot is the off state after a round trip)', reach: async (c) => {
-  await c.page.getByLabel(t('travel.confirm.password')).fill(c.A.password); await c.page.getByRole('button', { name: t('travel.confirm.go') }).click(); await expect(c.page.getByText(t('travel.off.title'))).toBeVisible({ timeout: 60000 }); c.mem.travelOn = false
+  await c.page.locator('input[type=password]').last().fill(c.A.password); await c.page.getByRole('button', { name: t('travel.confirm.go') }).click(); await expect(c.page.getByText(t('travel.off.title'))).toBeVisible({ timeout: 60000 }); c.mem.travelOn = false
   if (await travelSafe(c).isChecked().catch(() => false)) { await travelSafe(c).click(); await sleep(800) } // leave the seed as found, so travel-off looks the same next run
 } })
 a({ id: 'health-overview', group: 'tools', screen: 'password-health', state: 'before the first check', reach: async (c) => { await home(c); await openTool(c.page, 'shell.health'); await expect(c.page.getByRole('heading', { name: t('health.title') })).toBeVisible() } })
-/** Runs the check; the breach lookups can hit the server's rate limit when states follow each other, so wait and press again. */
-const runHealth = async (c: Ctx) => {
-  const score = c.page.getByRole('img', { name: new RegExp(t('health.score')) })
-  for (let i = 0; i < 6; i++) {
-    await c.page.getByRole('button', { name: new RegExp(`^(${t('health.run')}|${t('health.rerun')})$`) }).click()
-    const failed = c.page.getByText(/^The check did not finish/)
-    await expect(score.or(failed)).toBeVisible({ timeout: 90000 })
-    if (await score.isVisible()) return
-    await sleep(15000)
-  }
-  await expect(score).toBeVisible()
-}
+/** The checks run on this device when the page opens; "Check again" reruns them, "Check for breaches" asks the breach list (rate limited). */
+const runHealth = async (c: Ctx) => { await c.page.getByRole('button', { name: 'Check again', exact: true }).click(); await sleep(1500) }
 a({ id: 'health-checked', group: 'tools', screen: 'password-health', state: 'after the check (score, groups)', reach: async (c) => { await home(c); await openTool(c.page, 'shell.health'); await runHealth(c); await sleep(800) } })
-for (const [id, key] of [['reused', 'health.reused.title'], ['weak', 'health.weak.title'], ['old', 'health.old.title'], ['http', 'health.http.title'], ['breached', 'health.breached.title']] as const)
+for (const [id, text] of [['reused', 'Same password on several sites'], ['weak', 'Short or easy to guess'], ['old', 'Not changed for 2 years'], ['http', 'Old CMS'], ['breached', 'found in breaches']] as const)
   a({ id: `health-${id}`, group: 'tools', screen: 'password-health', state: `${id} group detail`, reach: async (c) => {
-    if (id === 'old') throw new Error('unreachable: the seed has no old passwords and empty health groups are hidden')
-    await home(c); await openTool(c.page, 'shell.health'); const run = c.page.getByRole('button', { name: t('health.run'), exact: true })
-    if (await run.isVisible({ timeout: 1500 }).catch(() => false)) await runHealth(c)
-    await c.page.getByText(t(key)).first().click(); await sleep(500)
+    await home(c); await openTool(c.page, 'shell.health'); await expect(c.page.getByText(text).first()).toBeVisible({ timeout: 20000 })
+    if (id === 'breached') await c.page.getByText(text).first().scrollIntoViewIfNeeded(); else await c.page.getByText(text).first().click(); await sleep(600)
   } })
 a({ id: 'import-source', group: 'tools', screen: 'import', state: 'choose a source', reach: async (c) => { await home(c); await openTool(c.page, 'shell.importExport'); await sleep(500) } })
-a({ id: 'import-file', group: 'tools', screen: 'import', state: 'choose the export file', reach: async (c) => { await home(c); await openTool(c.page, 'shell.importExport'); await c.page.getByText(/Beebeeb Pass/).first().click(); await expect(c.page.getByText(t('import.file.drop'))).toBeVisible() } })
+a({ id: 'import-file', group: 'tools', screen: 'import', state: 'choose the export file', reach: async (c) => { await home(c); await openTool(c.page, 'shell.importExport'); await c.page.getByRole('button', { name: /Beebeeb Pass/ }).first().click(); await expect(c.page.getByText(t('import.file.drop'))).toBeVisible() } })
 a({ id: 'import-wrong-format', group: 'tools', screen: 'import', state: 'file does not match the source', reach: async (c) => {
   await home(c); await openTool(c.page, 'shell.importExport'); await c.page.getByRole('button', { name: /^1Password/i }).click()
   await c.page.locator('input[type=file]').setInputFiles({ name: 'x.csv', mimeType: 'text/csv', buffer: Buffer.from('a,b\n1,2\n') }); await sleep(1500)
 } })
 a({ id: 'import-password', group: 'tools', screen: 'import', state: 'password-protected file', reach: async (c) => {
-  await home(c); await openTool(c.page, 'shell.importExport'); await c.page.getByText(/Beebeeb Pass/).first().click()
+  await home(c); await openTool(c.page, 'shell.importExport'); await c.page.getByRole('button', { name: /Beebeeb Pass/ }).first().click()
   await c.page.locator('input[type=file]').setInputFiles(`${(await import('./lib.ts')).STATE_DIR}/seed-files/seed-Family.zip`); await expect(c.page.getByText(t('import.password.title'))).toBeVisible({ timeout: 20000 })
 } })
 a({ id: 'import-preview', chain: true, group: 'tools', screen: 'import', state: 'preview, ready to import (not committed)', reach: async (c) => {
@@ -493,27 +480,27 @@ a({ id: 'export-done', group: 'tools', screen: 'export', state: 'encrypted expor
 
 // settings and account
 const settings = async (c: Ctx, section?: string) => { await home(c); await gotoSettings(c.page, section) }
-for (const [id, key] of [['general', 'settings.nav.general'], ['autolock', 'settings.nav.autolock'], ['autofill', 'settings.nav.autofill'], ['data', 'settings.nav.data'], ['desktop', 'settings.nav.desktop']] as const)
-  a({ id: `settings-${id}`, group: 'settings', screen: 'settings', state: `${id} tab`, reach: async (c) => {
-    await settings(c)
-    if (!(await c.page.getByRole('navigation', { name: t('settings.nav.label') }).getByRole('button', { name: t(key) }).isVisible({ timeout: 3000 }).catch(() => false))) throw new Error(`the web app has no "${t(key)}" settings section (desktop app only)`)
-    await c.page.getByRole('navigation', { name: t('settings.nav.label') }).getByRole('button', { name: t(key) }).click(); await sleep(400)
-  } })
+// the seven panes of the settings rail (settings.ts RAIL; task 35): the old section ids map onto them
+for (const [id, pane] of [['general', 'appearance'], ['autolock', 'autolock'], ['autofill', 'autofill'], ['data', 'data'], ['desktop', 'desktop']] as const)
+  a({ id: `settings-${id}`, group: 'settings', screen: 'settings', state: `${id} tab`, reach: async (c) => { await settings(c, t(`set2.nav.${pane}`)); await sleep(500) } })
 a({ id: 'settings-pin-form', group: 'settings', screen: 'settings', state: 'auto-lock tab, setting a PIN', reach: async (c) => { await settings(c, t('settings.nav.autolock')); await c.page.getByRole('button', { name: t('settings.pin.set') }).click(); await expect(c.page.getByLabel(t('settings.pin.new'))).toBeVisible() } })
+/** Account pane -> its Devices and sessions row -> the Security tab (devices, activity, sign out, delete are reached from there). */
+const toSecurity = async (c: Ctx) => { await settings(c, t('settings.nav.account')); await c.page.getByRole('button', { name: 'Devices and sessions' }).click(); await sleep(500) }
 const accountReach: Record<string, (c: Ctx) => Promise<void>> = {
   account: async (c) => { await settings(c, t('settings.nav.account')) },
-  security: async (c) => { await settings(c, t('settings.nav.security')) },
-  devices: async (c) => { await settings(c, t('settings.nav.devices')) },
-  activity: async (c) => { await settings(c, t('settings.nav.security')); await c.page.getByRole('button', { name: t('account.activity.title') }).click() },
-  delete: async (c) => { await settings(c, t('settings.nav.security')); await c.page.getByRole('button', { name: t('account.delete.title') }).click() },
+  security: toSecurity,
+  devices: async (c) => { await toSecurity(c); await c.page.getByRole('button', { name: 'Devices and sessions' }).click() },
+  activity: async (c) => { await toSecurity(c); await c.page.getByRole('button', { name: t('account.activity.title') }).click() },
+  delete: async (c) => { await toSecurity(c); await c.page.getByRole('button', { name: t('account.delete.title') }).click() },
 }
 for (const id of Object.keys(accountReach))
   a({ id: `account-${id}`, group: 'account', screen: 'account', state: `${id} tab`, reach: async (c) => { await accountReach[id]!(c); await sleep(900) } })
+a({ id: 'account-change-password', group: 'account', screen: 'account', state: 'change password panel (task 52; frame 38)', reach: async (c) => { await settings(c, t('settings.nav.account')); await c.page.getByRole('button', { name: /^Change password/ }).click(); await sleep(900) } })
 a({ id: 'account-devices-signout-confirm', group: 'account', screen: 'account', state: 'sign out a device, destructive confirm', reach: async (c) => {
-  await settings(c, t('settings.nav.devices')); await c.page.getByRole('button', { name: t('account.devices.others') }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible()
+  await accountReach.devices!(c); await c.page.getByRole('button', { name: t('account.devices.others') }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible()
 } })
 a({ id: 'account-devices-signout-one-confirm', group: 'account', screen: 'account', state: 'sign out one other device, destructive confirm', reach: async (c) => {
-  await settings(c, t('settings.nav.devices')); await c.page.getByRole('button', { name: t('account.devices.signOut'), exact: true }).first().click(); await expect(c.page.getByRole('alertdialog')).toBeVisible()
+  await accountReach.devices!(c); await c.page.getByRole('button', { name: t('account.devices.signOut'), exact: true }).first().click(); await expect(c.page.getByRole('alertdialog')).toBeVisible()
 } })
 a({ id: 'account-delete-type', group: 'account', screen: 'account', state: 'delete account, type DELETE step (typed so far, box unchecked)', reach: async (c) => {
   await accountReach.delete!(c)
@@ -521,13 +508,13 @@ a({ id: 'account-delete-type', group: 'account', screen: 'account', state: 'dele
   await c.page.getByLabel(t('account.delete.typeLabel')).fill(t('account.delete.word').slice(0, -1)); await sleep(300)
 } })
 a({ id: 'account-devices-signout-all-confirm', group: 'account', screen: 'account', state: 'sign out of all apps, destructive confirm', reach: async (c) => {
-  await settings(c, t('settings.nav.security')); await c.page.getByRole('button', { name: t('account.security.signoutAll') }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible()
+  await toSecurity(c); await c.page.getByRole('button', { name: t('account.security.signoutAll') }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible()
 } })
 a({ id: 'account-devices-signout-this-confirm', group: 'account', screen: 'account', state: 'sign out of this app, destructive confirm', reach: async (c) => {
-  await settings(c, t('settings.nav.security')); await c.page.getByRole('button', { name: t('account.security.signoutPass') }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible()
+  await toSecurity(c); await c.page.getByRole('button', { name: t('account.security.signoutPass') }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible()
 } })
 a({ id: 'approve-code', group: 'account', screen: 'approve-a-sign-in', state: 'type the code from the other device', reach: async (c) => { await home(c); await c.page.getByRole('button', { name: t('shell.account.menu') }).click(); await c.page.getByRole('menuitem', { name: t('shell.menu.approve') }).click(); await expect(c.page.getByRole('dialog').getByText(t('approve.title')).first()).toBeVisible() } })
-a({ id: 'approve-no-match', chain: true, group: 'account', screen: 'approve-a-sign-in', state: 'no request matches that code', reach: async (c) => { await c.page.getByLabel(t('approve.codeLabel')).fill('ABCD2345'); await c.page.getByRole('button', { name: t('approve.continue') }).click(); await expect(c.page.getByText(t('approve.noMatch'))).toBeVisible({ timeout: 20000 }) } })
+a({ id: 'approve-no-match', chain: true, group: 'account', screen: 'approve-a-sign-in', state: 'no request matches that code', reach: async (c) => { await c.page.getByLabel(t('approve.codeLabel')).first().fill('ABCD2345'); await c.page.getByRole('button', { name: t('approve.continue') }).click(); await expect(c.page.getByText(t('approve.noMatch'))).toBeVisible({ timeout: 20000 }) } })
 // A second browser stands in for the other device: it signs in with A's password, reaches the phrase screen and asks for approval.
 let otherDevices: BrowserContext[] = []
 let otherPage: any
@@ -538,7 +525,7 @@ const otherDeviceAsks = async (c: Ctx) => {
 }
 const approveReview = async (c: Ctx) => {
   await otherDeviceAsks(c); await home(c); await c.page.getByRole('button', { name: t('shell.account.menu') }).click(); await c.page.getByRole('menuitem', { name: t('shell.menu.approve') }).click()
-  const code = (await otherPage.getByLabel(t('link.code')).first().textContent()) ?? ''; await c.page.getByLabel(t('approve.codeLabel')).fill(code.trim()); await c.page.getByRole('button', { name: t('approve.continue') }).click()
+  const code = (await otherPage.getByLabel(t('link.code')).first().textContent()) ?? ''; await c.page.getByLabel(t('approve.codeLabel')).first().fill(code.trim()); await c.page.getByRole('button', { name: t('approve.continue') }).click()
   // Stale pending requests of earlier states may be waiting too: the API gives no code back, so a picker can show; choose the newest row.
   const review = c.page.getByRole('button', { name: t('approve.approve') })
   await expect(review.or(c.page.getByText(t('approve.pickSub')))).toBeVisible({ timeout: 20000 })
@@ -579,8 +566,9 @@ a({ id: 'lock-sign-out-confirm-path', chain: true, group: 'lock', screen: 'lock'
 // account A never shows it again: this state uses a fresh account of its own (anon session = fresh browser, closed after).
 add({ id: 'lock-offer', group: 'lock', screen: 'lock', state: 'after a password unlock: the "Unlock faster" offer card above the list (PM-01d)', session: 'anon', reach: async (c) => {
   const acct = await signUpWithVault(c.page)
+  await createItem(c.page, 'shell.new.login', 'Example login', [[/^password/i, 'pw-' + rnd()]]) // the card sits in the item list, not in the empty-vault screen
   await c.page.reload() // the app offers once per page load, so a reload (it locks) is the way to the first password unlock
-  await expect(c.page.getByRole('heading', { name: /^Pass is locked$/ })).toBeVisible(); await unlockWithPassword(c.page, acct.password); await expect(c.page.locator('aside.lock-offer-banner')).toBeVisible({ timeout: 15000 }); await sleep(400)
+  await expect(c.page.getByRole('heading', { name: LOCKED })).toBeVisible(); await unlockWithPassword(c.page, acct.password); await expect(c.page.locator('aside.lock-offer-banner')).toBeVisible({ timeout: 15000 }); await sleep(400)
 } })
 /** Settings fill the window and have no account menu: go back to Pass first. */
 const lockFromSettings = async (c: Ctx) => { const dismiss = c.page.getByRole('button', { name: t('shell.emergencyDismiss') }); if (await dismiss.isVisible().catch(() => false)) await dismiss.click(); const back = c.page.getByRole('button', { name: t('settings.back') }); if (await back.isVisible().catch(() => false)) await back.click(); await lockNow(c.page) }
@@ -588,13 +576,13 @@ const withPin = async (c: Ctx) => {
   if (!c.mem.pin) {
     await unlockIfLocked(c); await gotoSettings(c.page, t('settings.nav.autolock')); await c.page.getByRole('button', { name: t('settings.pin.set') }).click()
     await c.page.getByLabel(t('settings.pin.new')).fill('482913'); await c.page.getByLabel(t('settings.pin.again')).fill('482913'); await c.page.getByRole('button', { name: t('settings.pin.save') }).click()
-    await expect(c.page.getByText(t('settings.pin.on'))).toBeVisible({ timeout: 30000 }); c.mem.pin = true
+    await expect(c.page.getByRole('button', { name: t('settings.pin.remove') })).toBeVisible({ timeout: 30000 }); c.mem.pin = true
   }
   await lockFromSettings(c)
 }
-async function unlockIfLocked(c: Ctx) { if (await c.page.getByRole('heading', { name: /^Pass is locked$/ }).isVisible().catch(() => false)) { await c.ctx.setOffline(false); await unlockWithPassword(c.page, c.A.password) } }
+async function unlockIfLocked(c: Ctx) { if (await c.page.getByRole('heading', { name: LOCKED }).isVisible().catch(() => false)) { await c.ctx.setOffline(false); await unlockWithPassword(c.page, c.A.password) } }
 a({ id: 'lock-pin', chain: true, group: 'lock', screen: 'lock', state: 'locked, PIN (6 digits)', reach: withPin })
-a({ id: 'lock-pin-wrong', chain: true, group: 'lock', screen: 'lock', state: 'wrong PIN, attempts left', reach: async (c) => { await typePin(c.page, '111111'); await expect(c.page.getByText(t('lockscreen.pinWrong')).first()).toBeVisible({ timeout: 30000 }) } })
+a({ id: 'lock-pin-wrong', chain: true, group: 'lock', screen: 'lock', state: 'wrong PIN, attempts left', reach: async (c) => { for (const d of '111111') await c.page.getByRole('button', { name: d, exact: true }).click(); await expect(c.page.getByText(t('lockscreen.pinWrong')).first()).toBeVisible({ timeout: 30000 }) } })
 a({ id: 'lock-pin-use-password', chain: true, group: 'lock', screen: 'lock', state: 'switch from PIN to password', reach: async (c) => { await c.page.getByRole('button', { name: t('lockscreen.usePassword') }).click(); await sleep(300) } })
 a({ id: 'lock-passkey', group: 'lock', screen: 'lock', state: 'passkey unlock offered', reach: async (c) => {
   await unlockIfLocked(c); await addVirtualAuthenticator(c.page, { hasPrf: true })

@@ -10,12 +10,13 @@ use beebeeb_pass::auth::AuthSession;
 use beebeeb_pass::cache::MemoryCache;
 use beebeeb_pass::http::HttpTransport;
 use beebeeb_pass::merge::MergePolicy;
+use beebeeb_pass::password_copy;
 use beebeeb_pass::sync::SyncClient;
 use js_sys::Function;
 use wasm_bindgen::prelude::*;
 
 use crate::driver::FetchDriver;
-use crate::session::{err, pe, PassSession};
+use crate::session::{PassSession, err, pe};
 
 fn session_from(auth: AuthSession<FetchDriver>, driver: FetchDriver) -> PassSession {
     let client = SyncClient::new(
@@ -186,6 +187,45 @@ impl PassSession {
     #[wasm_bindgen(js_name = stepUp)]
     pub async fn step_up(&self, password: &str) -> Result<String, JsError> {
         account::step_up_with(&self.driver, password)
+            .await
+            .map_err(pe)
+    }
+
+    /// After a password sign-in: opens the server's password copy with `password`, proves the key against the
+    /// account and unlocks. Resolves `false` (nothing installed, still signed in) when there is no copy, the server
+    /// is older, the copy does not open or its key is not the account's.
+    #[wasm_bindgen(js_name = openPasswordCopy)]
+    pub async fn open_password_copy(&mut self, password: &str) -> Result<bool, JsError> {
+        password_copy::open_password_copy(&mut self.auth, password)
+            .await
+            .map_err(pe)
+    }
+
+    /// For an unlocked session and the password just used: puts a current password copy on the server when it has
+    /// none (a password step-up first). Does nothing when the server has one or no such route.
+    #[wasm_bindgen(js_name = ensurePasswordCopy)]
+    pub async fn ensure_password_copy(&self, password: &str) -> Result<(), JsError> {
+        password_copy::ensure_password_copy(&self.auth, password)
+            .await
+            .map_err(pe)
+    }
+
+    /// This device's `sealed` blob for the open key under `password` (what `unlockSealed` opens). Rejects when locked.
+    #[wasm_bindgen(js_name = sealUnlocked)]
+    pub fn seal_unlocked(&self, password: &str) -> Result<Vec<u8>, JsError> {
+        password_copy::seal_unlocked(&self.auth, password).map_err(pe)
+    }
+
+    /// Changes the account password (core's flow, with the new copy in the same request). Resolves this
+    /// device's own `sealed` blob (`unlockSealed` opens it) under the new password; the new session token stays inside.
+    #[wasm_bindgen(js_name = changePassword)]
+    pub async fn change_password(
+        &mut self,
+        current: &str,
+        next: &str,
+        sign_out_others: bool,
+    ) -> Result<Vec<u8>, JsError> {
+        password_copy::change_password(&mut self.auth, current, next, sign_out_others)
             .await
             .map_err(pe)
     }

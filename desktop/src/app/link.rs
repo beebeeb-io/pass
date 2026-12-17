@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use beebeeb_pass::link::PendingLink;
 
 use super::*;
-use crate::flow::link::{Ended, Fail2, Proof, Qr};
+use crate::flow::link::{Asking, Ended, Fail2, Proof, Qr, Verdict};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -44,13 +44,33 @@ pub enum ApprPhase {
     Done {
         device: String,
     },
+    /// The pairing code is being proved and looked up.
+    Finding,
+    /// Who is asking, and the six digits both screens must show, before the person decides.
+    Compare {
+        device: String,
+        short_code: String,
+    },
     Ended(Ended),
+}
+
+/// The camera scan of the approve entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanPhase {
+    Idle,
+    /// The camera is on, looking for the new device's QR.
+    Looking,
+    /// Why it stopped without a code (words for the person).
+    Failed(&'static str),
 }
 
 #[derive(Debug)]
 pub struct Shared2 {
     pub new: NewPhase,
     pub appr: ApprPhase,
+    pub scan: ScanPhase,
+    /// The text of the QR the camera read; it replaces the typed short code.
+    pub scanned: Option<String>,
 }
 
 pub struct LinkState {
@@ -58,8 +78,14 @@ pub struct LinkState {
     pub shared: Arc<Mutex<Shared2>>,
     /// Set to stop the running job (the person left the screen).
     pub cancel: Arc<AtomicBool>,
+    /// Set to stop the camera only.
+    pub scan_cancel: Arc<AtomicBool>,
     /// The code typed on the approving device.
     pub code: TextEdit,
+    /// The pairing code shown by the extension or browser that asks to sign in.
+    pub pairing: TextEdit,
+    /// What the person pressed on the compare screen; the claim job takes it.
+    pub verdict: Arc<Mutex<Option<Verdict>>>,
     /// The password, when the platform unlock is not there to prove it is the person.
     pub password: TextEdit,
     pub problem: Option<&'static str>,
@@ -72,12 +98,25 @@ impl LinkState {
             shared: Arc::new(Mutex::new(Shared2 {
                 new: NewPhase::Starting,
                 appr: ApprPhase::List(None),
+                scan: ScanPhase::Idle,
+                scanned: None,
             })),
             cancel: Arc::new(AtomicBool::new(false)),
+            scan_cancel: Arc::new(AtomicBool::new(false)),
             code: TextEdit::default(),
+            pairing: TextEdit::default(),
+            verdict: Arc::new(Mutex::new(None)),
             password: TextEdit::default().secure(),
             problem: None,
         }
+    }
+
+    pub fn scan_state(&self) -> (ScanPhase, bool) {
+        let g = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (g.scan, g.scanned.is_some())
     }
 
     pub fn snapshot(&self) -> (NewPhase, ApprPhase) {
@@ -136,10 +175,18 @@ impl State {
     fn link_reset(&mut self, mode: Mode) {
         self.link.cancel.store(true, Ordering::Relaxed);
         self.link.cancel = Arc::new(AtomicBool::new(false));
+        self.link.scan_cancel.store(true, Ordering::Relaxed);
+        self.link.scan_cancel = Arc::new(AtomicBool::new(false));
         self.link.mode = mode;
         self.link.code.clear();
+        self.link.pairing.clear();
         self.link.password.clear();
         self.link.problem = None;
+        *self
+            .link
+            .verdict
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         let mut g = self
             .link
             .shared
@@ -147,6 +194,73 @@ impl State {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         g.new = NewPhase::Starting;
         g.appr = ApprPhase::List(None);
+        g.scan = ScanPhase::Idle;
+        g.scanned = None;
+    }
+
+    /// "Scan with camera": the camera runs on a worker until it reads a Beebeeb sign-in QR, the person stops it, or the
+    /// screen is left. A refused or missing camera leaves the typed codes as the way in.
+    pub fn link_scan(&mut self) {
+        if self.link.scan_state().0 == ScanPhase::Looking {
+            return;
+        }
+        let rep = self.link_report();
+        rep.set(|g| {
+            g.scan = ScanPhase::Looking;
+            g.scanned = None;
+        });
+        self.link.problem = None;
+        self.link.scan_cancel.store(false, Ordering::Relaxed);
+        let stop = self.link.scan_cancel.clone();
+        let rep2 = rep.clone();
+        let started = rune::task::spawn("pass-link-scan", move || {
+            use crate::camera::Scan;
+            let r = loop {
+                match crate::camera::scan(&stop) {
+                    // Something else's QR: keep looking until the person stops.
+                    Scan::Found(t) if !flow::link::is_scanned(&t) => continue,
+                    other => break other,
+                }
+            };
+            rep2.set(|g| match r {
+                Scan::Found(t) => {
+                    g.scanned = Some(t.trim().to_string());
+                    g.scan = ScanPhase::Idle;
+                }
+                Scan::Cancelled => g.scan = ScanPhase::Idle,
+                Scan::Denied => {
+                    g.scan = ScanPhase::Failed(
+                        "Camera access is off for Beebeeb Pass. Turn it on in System Settings, Privacy & Security, Camera, or type the codes.",
+                    )
+                }
+                Scan::NoCamera => {
+                    g.scan = ScanPhase::Failed("No camera found. Type the codes instead.")
+                }
+                Scan::Unsupported => {
+                    g.scan = ScanPhase::Failed(
+                        "Scanning isn't available on this computer yet. Type the codes instead.",
+                    )
+                }
+            });
+        });
+        if started.is_err() {
+            rep.set(|g| {
+                g.scan =
+                    ScanPhase::Failed("Beebeeb couldn't start the camera. Type the codes instead.")
+            });
+        }
+    }
+
+    pub fn link_scan_stop(&mut self) {
+        self.link.scan_cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Forget a scanned code (scan again, or type the short code).
+    pub fn link_scan_clear(&mut self) {
+        self.link_report().set(|g| {
+            g.scanned = None;
+            g.scan = ScanPhase::Idle;
+        });
     }
 
     /// New device: after the password sign-in, ask another device to approve (instead of the master key).
@@ -306,6 +420,107 @@ impl State {
         }
     }
 
+    /// Sign in a new device: the pairing code and the code from its screen (the extension or a new browser).
+    /// Hello (or the password) proves it is the person, the request is found and the person sees who asks.
+    pub fn link_claim(&mut self) {
+        // The code is read: the camera must not keep running behind the claim.
+        self.link.scan_cancel.store(true, Ordering::Relaxed);
+        let scanned = self
+            .link
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .scanned
+            .clone();
+        let pairing = scanned.unwrap_or_else(|| self.link.pairing.text.trim().to_string());
+        let code = self.link.code.text.trim().to_string();
+        if pairing.is_empty() || code.is_empty() {
+            self.link.problem = Some("Scan the code or type both codes shown on the new device.");
+            return;
+        }
+        let Some(bag) = self.keybag.clone() else {
+            return;
+        };
+        let use_hello = self.hello_ok && bag.has_hello();
+        let proof = if use_hello {
+            Proof::Hello
+        } else {
+            let pw = Zeroizing::new(self.link.password.text.clone());
+            if pw.is_empty() {
+                self.link.problem = Some("Enter your password to continue.");
+                return;
+            }
+            Proof::Password(pw)
+        };
+        self.link.password.clear();
+        self.link.problem = None;
+        *self
+            .link
+            .verdict
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.link_set(ApprPhase::Finding);
+        let (session, api, rep, cancel, verdict) = (
+            self.session.clone(),
+            self.api.clone(),
+            self.link_report(),
+            self.link.cancel.clone(),
+            self.link.verdict.clone(),
+        );
+        let started = rune::task::spawn("pass-link-claim", move || {
+            let Some(net) = flow::link::job_net(&session, &api) else {
+                return rep.set(|g| g.appr = ApprPhase::Ended(Ended::Failed(Fail2::SessionEnded)));
+            };
+            let (r1, r2) = (rep.clone(), rep.clone());
+            let result = flow::link::claim_and_approve(
+                &net,
+                &bag,
+                &proof,
+                &pairing,
+                &code,
+                &cancel,
+                move |Asking { device, short_code }| {
+                    r1.set(|g| g.appr = ApprPhase::Compare { device, short_code })
+                },
+                move || {
+                    let v = verdict
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    if v == Some(Verdict::Approve) {
+                        r2.set(|g| {
+                            if let ApprPhase::Compare { device, .. } = &g.appr {
+                                g.appr = ApprPhase::Working {
+                                    device: device.clone(),
+                                };
+                            }
+                        });
+                    }
+                    v
+                },
+            );
+            rep.set(|g| {
+                g.appr = match result {
+                    Ok(device) => ApprPhase::Done { device },
+                    Err(e) => ApprPhase::Ended(e),
+                }
+            });
+        });
+        if started.is_err() {
+            self.link.problem = Some("Beebeeb couldn't start that. Try again.");
+            self.link_set(ApprPhase::List(None));
+        }
+    }
+
+    /// The compare screen's answer: the job on the worker takes it.
+    pub fn link_decide(&mut self, v: Verdict) {
+        *self
+            .link
+            .verdict
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(v);
+    }
+
     /// Deny a request (PM-A16): the server drops it and the new device sees "denied".
     pub fn link_deny(&mut self) {
         let ApprPhase::Review { link_id, .. } = self.link.snapshot().1 else {
@@ -337,6 +552,7 @@ impl State {
     /// Leave the screen: any running job stops; back to the vault, or to the master key step of a first sign-in.
     pub fn close_link(&mut self) {
         self.link.cancel.store(true, Ordering::Relaxed);
+        self.link.scan_cancel.store(true, Ordering::Relaxed);
         self.link.problem = None;
         self.screen = if self.open.is_some() {
             Screen::Vault
@@ -384,6 +600,12 @@ impl State {
                 g.appr = ApprPhase::Review {
                     link_id: "a".into(),
                     device: dev,
+                }
+            }
+            "link-compare" => {
+                g.appr = ApprPhase::Compare {
+                    device: dev,
+                    short_code: "482 913".into(),
                 }
             }
             "link-working" => g.appr = ApprPhase::Working { device: dev },

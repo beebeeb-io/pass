@@ -17,6 +17,7 @@ WORKDIR /src/web
 RUN bun install --frozen-lockfile
 ARG BB_API_URL=https://api.beebeeb.io/api
 ENV BB_API_URL=$BB_API_URL
+ENV BB_RELEASE=1
 RUN bun run build
 
 FROM nginxinc/nginx-unprivileged:1.27-alpine

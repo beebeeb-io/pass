@@ -20,14 +20,14 @@
 //! credential alone becomes a Password item. Credential types this importer does not know are
 //! listed in [Preview::skipped] with their type, never dropped silently. Timestamps in CXF are unix seconds.
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use beebeeb_core::webauthn_cred::CredentialKey;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, Passkey, Section};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-use crate::{add_field, add_url, Builder, Import, ImportError};
+use crate::{Builder, Import, ImportError, add_field, add_url};
 
 fn bad(m: impl Into<String>) -> ImportError {
     ImportError::Format("cxf", m.into())

@@ -2,7 +2,7 @@ import type { PassApi } from '../pass.ts'
 import { errMessage } from '../pass.ts'
 import { t } from '../i18n.ts'
 import type { AppOptions } from './ctx.ts'
-import { h, icon, lockup } from './dom.ts'
+import { h, icon } from './dom.ts'
 import { callout, field } from './ui.ts'
 import { offerAfterSignIn } from './lockscreen.ts'
 import { linkScreen } from './link.ts'
@@ -51,21 +51,18 @@ export function parsePhrase(text: string): string[] {
 // Held only while the sign-in flow moves between screens (password -> 2FA -> phrase), never rendered or stored.
 let carry: string | undefined
 let welcomed = false
-/** Set by 'Sign in with another device': the server only starts a link for a signed-in (locked) session, so the
- *  password sign-in runs first and the link screen follows it. */
-let toLink = false
 
 /** Sign-in, unlock, phrase and 2FA screens, plus welcome, passkey, lost phrase and the links to sign-up, forgot password
  *  and device link. `done` runs after a successful step (the app re-renders). */
 export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, kind: AuthKind, email: string, done: () => Promise<void>): void {
   let em = email
-  const finish = async () => { carry = undefined; toLink = false; await done() }
+  const finish = async () => { carry = undefined; await done() }
   const finishUnlocked = async () => { await finish(); await offerAfterSignIn(pass) }
-  const leave = (fn: () => void) => { carry = undefined; toLink = false; fn() }
+  const leave = (fn: () => void) => { carry = undefined; fn() }
   const external = (fn: typeof signupScreen) => leave(() => fn(root, pass, opts, done))
   const input = (attrs: Record<string, unknown>) => h('input', attrs)
-  const frame = (kids: (Node | string)[], backOpt?: { label: string; onClick: () => void }) =>
-    root.replaceChildren(authShell(kids as Node[], { back: backOpt }))
+  const frame = (kids: (Node | string)[], backOpt?: { label: string; onClick: () => void }, privacy = false) =>
+    root.replaceChildren(authShell(kids as Node[], { back: backOpt, privacy }))
   const pwField = (label: string, autocomplete = 'current-password') => {
     const pw = input({ type: 'password', autocomplete, 'aria-invalid': false })
     const eye = h('button', { class: 'ib', type: 'button', 'aria-label': t('auth.field.show') }, icon('eye', 16))
@@ -85,7 +82,7 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
   async function after(): Promise<void> {
     let st = await pass.state()
     // A sealed key and the typed password: unlock here, never show the lock screen right after a successful sign-in.
-    if (st === 'locked' && carry !== undefined && !toLink && !(await pass.needsPhrase())) {
+    if (st === 'locked' && carry !== undefined && !(await pass.needsPhrase())) {
       try {
         if ((await pass.unlock(carry)) === 'second_factor') return show('2fa')
         st = await pass.state()
@@ -93,7 +90,6 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
     }
     if (st === 'unlocked') return finishUnlocked()
     if (st === 'not-enabled') return finish() // the app shows its own screen, no phrase first
-    if (toLink) { toLink = false; return external(linkScreen) }
     if (await pass.needsPhrase()) return show('phrase')
     if (carry === undefined) return show('passkey-pw')
     return finish()
@@ -174,23 +170,16 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
     }
     const needEmail = () => { if (emailIn.value.trim()) return false; emailF.setError(t('auth.err.email')); emailIn.focus(); return true }
     const needPw = (key = 'auth.err.password') => { if (pw.value) return false; pwF.setError(t(key)); if (!emailF.el.querySelector('[aria-invalid]')) pw.focus(); return true }
-    const dev = h('button', { class: 'lg wide', type: 'button', onclick: () => viaDevice() }, icon('smartphone', 16), t('auth.signin.device'))
+    // A first-class way in: the QR is the whole sign-in (no email, no password), the approver's device signs this one in and unlocks it.
+    const dev = h('button', { class: 'wide auth-device', type: 'button', onclick: () => { clear(); leave(() => linkScreen(root, pass, opts, done, true)) } }, icon('smartphone', 16), t('auth.signin.device'))
     const form = h('form', { class: 'auth-form auth-signin', novalidate: true },
       emailF.el, pwF.el, info, gone,
-      h('div', { class: 'auth-row2' },
-        h('button', { class: 'link', type: 'button', onclick: () => external(recoverScreen) }, t('auth.signin.forgot')),
-        ...(unlocking || !PASSKEY_SIGNIN ? [] : [h('button', { class: 'link', type: 'button', onclick: () => void passkey() }, icon('passkey', 14), t('auth.signin.passkey'))])),
       h('div', { class: 'auth-actions' }, go,
-        ...(unlocking ? [] : [h('div', { class: 'auth-or' }, t('auth.signin.or')), dev])))
-    function viaDevice() {
-      clear()
-      // The server starts a link only for a signed-in session, so the password sign-in runs first.
-      const bad = needEmail()
-      if (!bad && needPw('auth.err.password.first')) return
-      if (bad) return
-      toLink = true
-      form.requestSubmit()
-    }
+        h('div', { class: 'auth-links' },
+          h('button', { class: 'link', type: 'button', onclick: () => external(recoverScreen) }, t('auth.signin.forgot')),
+          ...(unlocking ? [] : [h('span', { 'aria-hidden': 'true' }, '·'), h('button', { class: 'link', type: 'button', onclick: () => external(signupScreen) }, t('auth.signin.create'))]),
+          ...(unlocking || !PASSKEY_SIGNIN ? [] : [h('button', { class: 'link', type: 'button', onclick: () => void passkey() }, icon('passkey', 14), t('auth.signin.passkey'))])),
+        ...(unlocking ? [] : [dev])))
     async function passkey() {
       clear()
       em = emailIn.value.trim()
@@ -214,7 +203,7 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
       clear()
       timer = undefined
       const noEmail = !unlocking && needEmail()
-      if (noEmail || needPw()) { toLink = false; return }
+      if (noEmail || needPw()) return
       em = emailIn.value.trim()
       go.setAttribute('disabled', '')
       go.replaceChildren(h('span', { class: 'auth-spin', 'aria-hidden': 'true' }), t('auth.signin.working'))
@@ -225,17 +214,15 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
         if (out === 'second_factor') return show('2fa')
         await after()
       } catch (e) {
-        toLink = false
         showErr(e)
       }
     })
-    frame([lockup({ size: 22 }), h('h1', {}, t(unlocking ? 'auth.unlock.title' : 'auth.signin.title')),
+    frame([h('h1', {}, t(unlocking ? 'auth.unlock.title' : 'auth.signin.title')),
       h('p', { class: 'sub' }, t(unlocking ? 'auth.unlock.sub' : 'auth.signin.sub')),
       off,
       form,
-      unlocking
-        ? h('button', { class: 'link', type: 'button', onclick: async () => { carry = undefined; await pass.signOut(); await done() } }, t('auth.unlock.other'))
-        : h('p', { class: 'auth-foot' }, t('auth.signin.new'), ' ', h('button', { class: 'link', type: 'button', onclick: () => external(signupScreen) }, t('auth.signin.create')))])
+      ...(unlocking ? [h('button', { class: 'link', type: 'button', onclick: async () => { carry = undefined; await pass.signOut(); await done() } }, t('auth.unlock.other'))] : [])],
+      undefined, true)
     ;(unlocking ? pw : em ? pw : emailIn).focus()
   }
 

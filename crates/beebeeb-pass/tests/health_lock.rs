@@ -4,10 +4,10 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use beebeeb_pass::TransportError;
 use beebeeb_pass::health;
 use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType};
-use beebeeb_pass::TransportError;
 use uuid::Uuid;
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {

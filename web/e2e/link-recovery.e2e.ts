@@ -15,7 +15,8 @@ async function startLink(page: Page, a: { email: string; password: string }): Pr
   await page.getByRole('button', { name: t('auth.welcome.signin') }).click()
   await page.getByLabel(t('auth.field.email')).fill(a.email)
   await page.getByLabel(tx('auth.field.password')).fill(a.password)
-  await page.getByRole('button', { name: t('auth.signin.device') }).click()
+  await page.getByRole('button', { name: t('auth.signin.submit'), exact: true }).click()
+  await page.getByRole('button', { name: t('auth.phrase.approve') }).click()
   const code = (await page.getByLabel(t('link.code')).or(page.locator('[aria-label="' + t('link.code') + '"]')).first().innerText()).replace(/[^A-Z0-9]/gi, '')
   expect(code).toHaveLength(8)
   return code

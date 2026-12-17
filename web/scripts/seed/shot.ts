@@ -1,4 +1,5 @@
 // Screenshot of account A's vault on the local stack: bun run scripts/seed/shot.ts <seed.json> <out.png> [vault]
+import '../../fidelity/guard.ts'
 import { chromium } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { signIn } from '../../e2e/lib/app.ts'

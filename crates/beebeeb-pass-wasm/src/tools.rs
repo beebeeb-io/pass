@@ -26,13 +26,21 @@ pub fn totp_state(secret_or_uri: &str, unix_secs: f64) -> Result<JsValue, JsErro
     }))
 }
 
-fn options(length: u32, lower: bool, upper: bool, digits: bool, symbols: bool) -> GeneratorOptions {
+fn options(
+    length: u32,
+    lower: bool,
+    upper: bool,
+    digits: bool,
+    symbols: bool,
+    avoid_ambiguous: bool,
+) -> GeneratorOptions {
     GeneratorOptions {
         length: length as usize,
         lowercase: lower,
         uppercase: upper,
         digits,
         symbols,
+        avoid_ambiguous,
     }
 }
 
@@ -44,8 +52,9 @@ pub fn generate_password(
     upper: bool,
     digits: bool,
     symbols: bool,
+    avoid_ambiguous: bool,
 ) -> Result<String, JsError> {
-    options(length, lower, upper, digits, symbols)
+    options(length, lower, upper, digits, symbols, avoid_ambiguous)
         .generate()
         .map_err(err)
 }
@@ -58,8 +67,9 @@ pub fn password_entropy(
     upper: bool,
     digits: bool,
     symbols: bool,
+    avoid_ambiguous: bool,
 ) -> Result<f64, JsError> {
-    options(length, lower, upper, digits, symbols)
+    options(length, lower, upper, digits, symbols, avoid_ambiguous)
         .entropy_bits()
         .map_err(err)
 }

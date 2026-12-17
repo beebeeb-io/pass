@@ -58,9 +58,17 @@ export async function selectVault(p: Page, name: string) {
   await nav(p).getByRole('button', { name: new RegExp(`^${name}`) }).first().click()
 }
 export async function openRow(p: Page, title: string) { await list(p).getByText(title).first().click() }
+/** The + menu offers six types by their type word (ui.ts typeMenu); every other type is picked in the editor's More menu (editor.ts). */
+const MENU_WORD: Record<string, string> = { login: 'Login', note: 'Note', card: 'Card', identity: 'Identity', passkey: 'Passkey', ssh: 'Server' }
+const MORE_WORD: Record<string, string> = { password: 'Password', wifi: 'Wi-Fi', api_credential: 'API credential', passport: 'Passport', driver_licence: 'Driver licence', document: 'Document', custom: 'Custom' }
 export async function newItemMenu(p: Page, type?: string) {
   await p.getByRole('button', { name: t('shell.newItem') }).first().click()
-  if (type) await p.getByRole('menuitem', { name: t(`shell.new.${type}`) }).click()
+  if (!type) return
+  await p.getByRole('menuitem', { name: MENU_WORD[type] ?? MENU_WORD.login!, exact: true }).click()
+  if (!MENU_WORD[type]) {
+    await p.getByRole('group', { name: t('editor.type.menu') }).getByRole('button', { name: t('editor.type.more') }).click()
+    await p.getByRole('menuitem', { name: MORE_WORD[type]!, exact: true }).click()
+  }
 }
 export const editClick = (p: Page) => p.getByRole('button', { name: t('item.edit'), exact: true }).click()
 
@@ -81,7 +89,7 @@ export async function dismissOffer(p: Page) {
 
 /** A fresh browser context for a session (anon, signup, a, c-stub), freeze CSS injected, signed in where the session says so. */
 export async function openSession(browser: Browser, seed: Seed, session: Session, outDir: string): Promise<Live> {
-  const ctx = await browser.newContext({ baseURL: seed.web, viewport: VIEWPORTS.desktop })
+  const ctx = await browser.newContext({ baseURL: seed.web, viewport: VIEWPORTS.desktop, deviceScaleFactor: Number(process.env.FID_SCALE ?? 1) })
   await ctx.addInitScript(`document.addEventListener('DOMContentLoaded',()=>{const s=document.createElement('style');s.textContent=${JSON.stringify(FREEZE_CSS)};document.head.append(s)})`)
   const page = await ctx.newPage()
   const [A, C] = [seed.accounts.find((x) => x.id === 'A')!, seed.accounts.find((x) => x.id === 'C')!]
@@ -94,9 +102,9 @@ export async function openSession(browser: Browser, seed: Seed, session: Session
       await r.fulfill({ response: res, json: { ...j, products: ['drive'] } })
     })
     await page.goto('/')
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click().catch(() => {})
-    await page.getByLabel('Email').fill(C.email); await page.getByLabel(/^Password$/).fill(C.password)
-    await page.getByRole('button', { name: /^Sign in$/ }).click()
+    await page.getByRole('button', { name: t('auth.welcome.signin') }).click().catch(() => {})
+    await page.getByLabel(t('auth.field.email')).fill(C.email); await page.getByLabel(tx('auth.field.password')).fill(C.password)
+    await page.getByRole('button', { name: tx('auth.signin.submit') }).click()
     await page.getByRole('button', { name: /^Check again$/ }).waitFor({ timeout: 90000 }).catch(async () => {
       // a browser without keys may ask for the phrase first; not-enabled is meant to come before it
       for (let i = 0; i < 12; i++) await page.getByLabel(`Word ${i + 1}`, { exact: true }).fill(C.phrase[i]!).catch(() => {})

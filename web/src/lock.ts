@@ -4,6 +4,8 @@
 // because background tabs throttle timers; a passed deadline locks at once.
 import { IMMEDIATE_LOCK_MIN } from '../../ui/src/pass/types.ts'
 
+const MAX_DELAY_MS = 2_000_000_000
+
 export function autoLock({ onLock }: { onLock: () => void }) {
   let timer: ReturnType<typeof setTimeout> | undefined
   let minutes = 0
@@ -21,10 +23,17 @@ export function autoLock({ onLock }: { onLock: () => void }) {
     cancel()
     onLock()
   }
+  // setTimeout's delay is a signed 32-bit int (about 24.8 days): a longer one fires at once. 30 days is the default, so a timer
+  // runs in slices of at most MAX_DELAY_MS and locks only when the deadline is reached.
+  const tick = () => {
+    const left = deadline - Date.now()
+    if (left <= 0) fire()
+    else timer = setTimeout(tick, Math.min(left, MAX_DELAY_MS))
+  }
   const arm = () => {
     clear()
     deadline = Date.now() + minutes * 60_000
-    timer = setTimeout(fire, minutes * 60_000)
+    timer = setTimeout(tick, Math.min(minutes * 60_000, MAX_DELAY_MS))
   }
   const schedule = (min: number) => {
     cancel()

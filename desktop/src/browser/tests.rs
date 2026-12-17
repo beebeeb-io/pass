@@ -4,17 +4,17 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use beebeeb_core::kdf::MasterKey;
 use beebeeb_pass::pair::{
-    account_tag, new_nonce, AppState, Channel, ExtHandshake, Inner, PairRecord, Reason, Side, Wire,
+    AppState, Channel, ExtHandshake, Inner, PairRecord, Reason, Side, Wire, account_tag, new_nonce,
 };
+use beebeeb_pass_nm::EXTENSION_IDS;
 use beebeeb_pass_nm::frame;
 use beebeeb_pass_nm::ipc::{Ipc, Platform, Stream};
-use beebeeb_pass_nm::EXTENSION_IDS;
 
 use super::*;
 
@@ -52,6 +52,30 @@ fn secrets_fn() -> Secrets {
     })
 }
 
+/// One process-wide in-memory store (pair ids are unique), so a second service over the same folder
+/// finds what the first sealed, as the Keychain would.
+struct Mem(Mutex<std::collections::HashMap<String, Vec<u8>>>);
+
+impl SecretStore for Mem {
+    fn put(&self, id: &str, s: &[u8]) -> io::Result<()> {
+        self.0.lock().unwrap().insert(id.into(), s.to_vec());
+        Ok(())
+    }
+    fn get(&self, id: &str) -> io::Result<Option<Vec<u8>>> {
+        Ok(self.0.lock().unwrap().get(id).cloned())
+    }
+    fn delete(&self, id: &str) -> io::Result<()> {
+        self.0.lock().unwrap().remove(id);
+        Ok(())
+    }
+}
+
+static MEM: std::sync::OnceLock<Arc<Mem>> = std::sync::OnceLock::new();
+
+pub(super) fn mem_store() -> Arc<dyn SecretStore> {
+    MEM.get_or_init(|| Arc::new(Mem(Mutex::default()))).clone()
+}
+
 struct Fx {
     _g: MutexGuard<'static, ()>,
     dir: PathBuf,
@@ -76,12 +100,13 @@ fn fx(tag: &str, expect: PathBuf, dir: Option<PathBuf>) -> Fx {
     }
     let (tx, events) = channel();
     let tx = Mutex::new(tx);
-    let svc = Browsers::start(
+    let svc = Browsers::start_with(
         d.clone(),
         Box::new(move |e| {
             let _ = tx.lock().unwrap().send(e);
         }),
         secrets_fn(),
+        mem_store(),
     );
     svc.set_account(Some(EMAIL.into()));
     Fx {
@@ -353,9 +378,8 @@ fn record_is_sealed_and_survives_a_reload() {
         .to_string();
     let file = fx1.file();
     assert!(file.contains(&rec.pair_id.to_string()));
-    if cfg!(windows) {
-        assert!(!file.contains(&key_b64), "key in the clear");
-    }
+    assert!(!file.contains(&key_b64), "key in the clear");
+    assert!(!file.contains(&hex(key_b64.as_bytes())), "key in the file");
     let dir = fx1.dir.clone();
     drop(ext);
     drop(fx1);
@@ -373,6 +397,61 @@ fn record_is_sealed_and_survives_a_reload() {
         Some(Inner::State(AppState::Open))
     ));
     assert!(matches!(inner(&ext, &mut ch), Some(Inner::Unlock(_))));
+}
+
+/// The real Keychain: put, get, replace, delete, and a missing item reads as None.
+#[cfg(target_os = "macos")]
+#[test]
+fn keychain_store_round_trips() {
+    let id = format!("test-{}", Uuid::new_v4());
+    assert_eq!(Keychain.get(&id).unwrap(), None);
+    Keychain.put(&id, b"one").unwrap();
+    Keychain.put(&id, b"two").unwrap();
+    assert_eq!(Keychain.get(&id).unwrap().as_deref(), Some(&b"two"[..]));
+    Keychain.delete(&id).unwrap();
+    assert_eq!(Keychain.get(&id).unwrap(), None);
+    Keychain.delete(&id).unwrap();
+}
+
+#[test]
+fn clear_records_move_into_the_store_once() {
+    let dir = tmp("migrate");
+    let rec = PairRecord {
+        pair_id: Uuid::new_v4(),
+        account: [1; 32],
+        key: Zeroizing::new([9; 32]),
+        created_ms: 5,
+    };
+    let plain = serde_json::to_vec(&rec).unwrap();
+    let key_b64 = serde_json::to_value(&rec).unwrap()["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let path = dir.join(PAIRS_FILE);
+    let old = vec![FileRec {
+        pair_id: rec.pair_id.to_string(),
+        browser: "Firefox".into(),
+        created_ms: 5,
+        sealed: hex(&plain),
+    }];
+    std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+    let store = Mem(Mutex::default());
+    let got = load_records(&path, &store);
+    if cfg!(windows) {
+        return;
+    }
+    assert_eq!(got.len(), 1);
+    assert!(store.get(&rec.pair_id.to_string()).unwrap().is_some());
+    let file = std::fs::read_to_string(&path).unwrap();
+    assert!(!file.contains(&key_b64) && !file.contains(&hex(&plain)));
+    // A second load reads from the store.
+    assert_eq!(load_records(&path, &store).len(), 1);
+    // No usable store: nothing loads and the file is left alone.
+    let dir2 = tmp("migrate2");
+    let p2 = dir2.join(PAIRS_FILE);
+    std::fs::write(&p2, serde_json::to_vec(&old).unwrap()).unwrap();
+    assert!(load_records(&p2, &NoStore).is_empty());
+    assert!(std::fs::read_to_string(&p2).unwrap().contains(&hex(&plain)));
 }
 
 #[test]

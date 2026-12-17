@@ -154,10 +154,10 @@ mod tests {
     #[test]
     fn unregister_plan_removes_keys_and_manifests_only() {
         let plan = unregister_only_plan(r"C:\App");
-        assert!(plan.iter().all(|a| matches!(
-            a,
-            Action::RemoveRegKey { .. } | Action::RemoveFile { .. }
-        )));
+        assert!(
+            plan.iter()
+                .all(|a| matches!(a, Action::RemoveRegKey { .. } | Action::RemoveFile { .. }))
+        );
         assert_eq!(plan.len(), 5);
         assert!(unregister_dir(Some(r"C:\App")).unwrap().ends_with("App"));
     }

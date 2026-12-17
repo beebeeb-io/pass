@@ -2,8 +2,8 @@
 
 use beebeeb_pass::health as core;
 
-use crate::session::{json, uuid, PassSession};
-use crate::{block_on, now_ms, PassFfiError};
+use crate::session::{PassSession, json, uuid};
+use crate::{PassFfiError, block_on, now_ms};
 
 type R<T> = Result<T, PassFfiError>;
 

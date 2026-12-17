@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use beebeeb_pass::TransportError;
 use beebeeb_pass::api::*;
 use beebeeb_pass::auth::AuthSession;
 use beebeeb_pass::cache::{CachedItem, MemoryCache, PassCache};
@@ -11,7 +12,6 @@ use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType};
 use beebeeb_pass::sync::SyncClient;
-use beebeeb_pass::TransportError;
 use sha1::{Digest, Sha1};
 use uuid::Uuid;
 

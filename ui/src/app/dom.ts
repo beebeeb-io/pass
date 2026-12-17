@@ -5,6 +5,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<s
   for (const [k, v] of Object.entries(props)) {
     if (k.startsWith('on')) e.addEventListener(k.slice(2), v)
     else if (k === 'class') e.className = v
+    else if (k === 'style') e.style.cssText = String(v) // CSSOM: the extension CSP drops a style attribute
     else if (v === false || v == null) continue
     else e.setAttribute(k, v === true ? '' : String(v))
   }
@@ -20,6 +21,8 @@ const r = (x: number, y: number, w: number, hh: number, rx: number): Shape => ['
 
 const BASE: Record<string, Shape[]> = {
   copy: [r(9, 9, 11, 11, 2.5), p('M5 15V6.5A2.5 2.5 0 0 1 7.5 4H15')],
+  bolt: [p('M13 3 5.5 13.5H11L10 21l7.5-10.5H12Z')],
+  sparkle: [p('M12 3c.7 4.7 2.3 6.3 7 7-4.7.7-6.3 2.3-7 7-.7-4.7-2.3-6.3-7-7 4.7-.7 6.3-2.3 7-7Z')],
   eye: [p('M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z'), c(12, 12, 3)],
   'eye-off': [p('M3 3l18 18'), p('M10.6 5.7A10 10 0 0 1 12 5.5c6.4 0 10 6.5 10 6.5a17 17 0 0 1-3.2 3.9M6.4 7.4A16.5 16.5 0 0 0 2 12s3.6 6.5 10 6.5a9.6 9.6 0 0 0 4-.9'), p('M9.9 9.9a3 3 0 0 0 4.2 4.2')],
   search: [c(11, 11, 6.5), p('m16 16 4.5 4.5')],

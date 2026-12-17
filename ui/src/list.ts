@@ -1,18 +1,15 @@
 // Pure list helpers for the screens (no DOM, no chrome.*).
 import { hostOf, urlMatches } from './detect.ts'
+import { fullHost, matchTier, rankBy, usernameOf } from './pass/search.ts'
 import type { Item, ItemRow, ItemType, UsedMap } from './pass.ts'
 
+/** One collator for every title sort: `localeCompare` with options builds a new one per call, which is slow on 1000+ rows. */
+const collator = new Intl.Collator(undefined, { sensitivity: 'base' })
+const titleOrder = (a: string, b: string) => collator.compare(a, b)
+
 export function filterItems(rows: ItemRow[], type: ItemType | 'all', q: string): ItemRow[] {
-  const n = q.trim().toLowerCase()
-  return rows
-    .filter((r) => type === 'all' || r.item.type === type)
-    .filter((r) =>
-      !n ||
-      [r.item.title, ...r.item.urls, ...r.item.fields.map((f) => f.name),
-        ...r.item.fields.filter((f) => f.kind !== 'hidden' && f.name.toLowerCase().includes('user')).map((f) => f.value),
-      ].some((s) => s.toLowerCase().includes(n)),
-    )
-    .sort((a, b) => a.item.title.localeCompare(b.item.title, undefined, { sensitivity: 'base' }))
+  // Title, host (with port) and username first, URL path/query next, notes and other fields last; titles A-Z inside a tier.
+  return rankBy(rows.filter((r) => type === 'all' || r.item.type === type), (r) => r.item, q, (a, b) => titleOrder(a.item.title, b.item.title))
 }
 
 export function groupByLetter(rows: ItemRow[]): [string, ItemRow[]][] {
@@ -20,7 +17,8 @@ export function groupByLetter(rows: ItemRow[]): [string, ItemRow[]][] {
   for (const r of rows) {
     const c = r.item.title.trim()[0]?.toUpperCase() ?? '#'
     const k = /[A-Z]/.test(c) ? c : '#'
-    m.set(k, [...(m.get(k) ?? []), r])
+    const g = m.get(k)
+    if (g) g.push(r); else m.set(k, [r])
   }
   return [...m.entries()]
 }
@@ -44,8 +42,8 @@ export function subtitle(item: Item): string {
     const parts = [named(item, 'Name'), named(item, 'Email'), named(item, 'Company')].filter(Boolean).slice(0, 2)
     return parts.length ? parts.join(' · ') : (named(item, 'Address', 'Phone') ?? 'Identity')
   }
-  const u = item.fields.find((f) => /user|email/i.test(f.name) && f.kind !== 'hidden' && f.value)
-  return u?.value || item.urls[0] || TYPE_LABEL[item.type] || item.type
+  // Username or email; the host (not the full URL) only when there is none.
+  return usernameOf(item) || item.urls.map(fullHost).find(Boolean) || TYPE_LABEL[item.type] || item.type
 }
 
 /** Logins whose saved website matches the page (same rule the inline menu uses). */
@@ -54,9 +52,11 @@ export function siteRows(rows: ItemRow[], pageUrl: string): ItemRow[] {
 }
 /** Newest use of an item over all its keys (ms), 0 when never. */
 export const newestUse = (keys: Record<string, number> | undefined): number => Math.max(0, ...Object.values(keys ?? {}))
-/** Most recently used first (synced uses: item id → key → ms); items never used or gone are dropped. */
+/** Most recent of used, created or changed (ms), 0 when none is set. */
+export const recentAt = (r: ItemRow, used: UsedMap): number => Math.max(newestUse(used[r.id]), r.item.created || 0, r.item.updated || 0)
+/** Newest first by the last of used, created or changed (synced uses: item id → key → ms); rows with no time are dropped. */
 export function recentRows(rows: ItemRow[], used: UsedMap, max = 3): ItemRow[] {
-  return rows.map((r) => ({ r, at: newestUse(used[r.id]) })).filter((x) => x.at > 0).sort((a, b) => b.at - a.at).slice(0, max).map((x) => x.r)
+  return rows.map((r) => ({ r, at: recentAt(r, used) })).filter((x) => x.at > 0).sort((a, b) => b.at - a.at).slice(0, max).map((x) => x.r)
 }
 /** The key a use is stored under (as iOS SiteMatch builds it: lowercase host, no www.): the page host for a fill, else the
  *  item's first URL host, else `app`. */
@@ -102,12 +102,17 @@ const norm = (s: string) => s.trim().toLowerCase()
 const usernames = (item: Item): string[] =>
   item.fields.filter((f) => f.kind !== 'hidden' && /user|email/i.test(f.name) && f.value).map((f) => f.value)
 
-/** Query over title, username, urls, field names and tags (never hidden values). */
+/** Query over title, username, urls, notes, field names, visible field values and tags (never hidden values): the same set the ranking (pass/search.ts) scores. */
+const queryHay = new WeakMap<Item, string[]>()
 export function matchesQuery(item: Item, q: string): boolean {
   const n = norm(q)
   if (!n) return true
-  return [item.title, ...usernames(item), ...item.urls, ...item.fields.map((f) => f.name), ...(item.tags ?? [])]
-    .some((s) => s.toLowerCase().includes(n))
+  let h = queryHay.get(item)
+  if (!h) {
+    h = [item.title, ...usernames(item), ...item.urls, ...item.fields.map((f) => f.name), ...item.fields.filter((f) => f.kind !== 'hidden').map((f) => f.value), item.notes ?? '', ...(item.tags ?? [])].map((s) => s.toLowerCase())
+    queryHay.set(item, h)
+  }
+  return h.some((s) => s.includes(n))
 }
 
 /** Which "view" a row is in: trash wins over archive; both stay out of the normal lists. */
@@ -125,13 +130,18 @@ export function matchesFilter(r: ItemRow, f: ListFilter, vaultOf?: (r: ItemRow) 
   return matchesQuery(it, f.q ?? '')
 }
 
-const byTitle = (a: ItemRow, b: ItemRow) => a.item.title.localeCompare(b.item.title, undefined, { sensitivity: 'base' })
+const byTitle = (a: ItemRow, b: ItemRow) => titleOrder(a.item.title, b.item.title)
 /** Pinned first (inside the trash and archive views too), then by title. */
 export const sortRows = (rows: ItemRow[]): ItemRow[] =>
   [...rows].sort((a, b) => Number(!!b.item.pinned) - Number(!!a.item.pinned) || byTitle(a, b))
 
-export const applyFilter = (rows: ItemRow[], f: ListFilter, vaultOf?: (r: ItemRow) => string | undefined): ItemRow[] =>
-  sortRows(rows.filter((r) => matchesFilter(r, f, vaultOf)))
+export const applyFilter = (rows: ItemRow[], f: ListFilter, vaultOf?: (r: ItemRow) => string | undefined): ItemRow[] => {
+  const s = sortRows(rows.filter((r) => matchesFilter(r, f, vaultOf)))
+  if (!f.q?.trim()) return s
+  // Ranked (title/host/username, then URL path, then the rest), same order as popup and in-page.
+  const tier = (r: ItemRow) => Math.max(0, matchTier(r.item, f.q!))
+  return s.map((r) => ({ r, t: tier(r) })).sort((a, b) => a.t - b.t).map((x) => x.r)
+}
 
 /** Pinned rows on their own, the rest by letter (a pinned row is not repeated under its letter). */
 export function listSections(rows: ItemRow[]): { pinned: ItemRow[]; letters: [string, ItemRow[]][] } {

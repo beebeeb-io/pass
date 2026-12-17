@@ -9,7 +9,7 @@ test('vars and locale', () => {
   setLocale('zz'); expect(locale()).toBe('en')
 })
 test('every Panel kind routes to a module', () => {
-  const kinds = ['item', 'edit', 'generator', 'import', 'settings', 'list', 'history', 'share', 'shared', 'send', 'emergency', 'travel', 'health', 'export', 'account', 'approve']
+  const kinds = ['item', 'edit', 'generator', 'import', 'settings', 'list', 'history', 'share', 'shared', 'send', 'emergency', 'travel', 'health', 'export', 'account', 'approve', 'password']
   for (const k of kinds) expect(typeof (PANELS as Record<string, unknown>)[k]).toBe('function')
   expect(Object.keys(PANELS).sort()).toEqual([...kinds].sort())
 })

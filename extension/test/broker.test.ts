@@ -67,7 +67,7 @@ test('isPopup: popup.html and vault.html (with or without a tab) pass; a web pag
 
 test('a content script cannot use popup ops, pick ops, or ask for everything', async () => {
   const { host, sent } = setup({ tab: 7, url: 'https://shop.example/login' })
-  const b = createBroker(await unlockedPass(), host)
+  const b = createBroker(await unlockedPass(), host, undefined, { healthQuietMs: 0 })
   const web = page('https://shop.example/login')
   for (const op of ['items', 'vaults', 'fillPick', 'pickTarget', 'allLogins', 'findLogin', 'matches', 'totp'])
     expect(await call(b, { t: 'popup', op, args: ['v', 'bank', 'shop.example'] }, web)).toBe('REFUSED')
@@ -85,7 +85,7 @@ test('a content script cannot use popup ops, pick ops, or ask for everything', a
 
 test('cross-site fill from a content script is refused; same-site works', async () => {
   const { host } = setup()
-  const b = createBroker(await unlockedPass(), host)
+  const b = createBroker(await unlockedPass(), host, undefined, { healthQuietMs: 0 })
   const bad = await call(b, { t: 'fill', vaultId: 'v', id: 'bank' }, page('https://shop.example/login'))
   expect(bad.ok).toBe(false)
   expect(bad.data).toBeUndefined()
@@ -100,7 +100,7 @@ test('cross-site fill from a content script is refused; same-site works', async 
 
 test('popup pick: confirmed host is checked, fill data goes to that tab only', async () => {
   const { host, sent } = setup({ tab: 7, url: 'https://shop.example/login' })
-  const b = createBroker(await unlockedPass(), host)
+  const b = createBroker(await unlockedPass(), host, undefined, { healthQuietMs: 0 })
   expect((await call(b, { t: 'popup', op: 'pickTarget', args: [] }, popup)).value).toEqual({ host: 'shop.example', url: 'https://shop.example/login' })
   const stale = await call(b, { t: 'popup', op: 'fillPick', args: ['v', 'bank', 'other.example'] }, popup)
   expect(stale.ok).toBe(false)
@@ -113,7 +113,7 @@ test('popup pick: confirmed host is checked, fill data goes to that tab only', a
 
 test('vault tab falls back to the last web tab the content script talked from', async () => {
   const { host, sent } = setup(undefined)
-  const b = createBroker(await unlockedPass(), host)
+  const b = createBroker(await unlockedPass(), host, undefined, { healthQuietMs: 0 })
   const vaultTab: Sender = { id: EXT, url: BASE + 'vault.html', tab: { id: 3 } }
   expect((await call(b, { t: 'popup', op: 'pickTarget', args: [] }, vaultTab)).value).toBeNull()
   await call(b, { t: 'list' }, page('https://shop.example/login', 9))
@@ -131,7 +131,7 @@ test('popup passkey finish ops decode the base64 PRF bytes before they reach Pas
   const { host } = setup()
   const seen: any[] = []
   const fake = { lock: async () => {}, signOut: async () => {}, state: async () => 'locked', passkeyEnrollFinish: async (...a: any[]) => void seen.push(['enroll', ...a]), passkeyUnlockFinish: async (...a: any[]) => void seen.push(['unlock', ...a]) } as unknown as Pass
-  const b = createBroker(fake, host)
+  const b = createBroker(fake, host, undefined, { healthQuietMs: 0 })
   const prf = new Uint8Array(32).map((_, i) => i + 1)
   const b64 = btoa(String.fromCharCode(...prf))
   expect((await call(b, { t: 'popup', op: 'passkeyEnrollFinish', args: ['cred', b64] }, popup)).ok).toBe(true)
@@ -149,7 +149,7 @@ test('vault tab passkey enrol: a 32-byte PRF crosses messaging and seals through
   const local = kv()
   const pass = await unlockedPass({ passkeyEnrollOptions: () => real.passkeyEnrollOptions(), passkeySeal: (prf: Uint8Array, id: string) => { sealed.push(prf); return real.passkeySeal(prf, id) } }, local)
   const { host } = setup()
-  const b = createBroker(pass, host)
+  const b = createBroker(pass, host, undefined, { healthQuietMs: 0 })
   // chrome.runtime.sendMessage carries JSON only: a Uint8Array would arrive as a plain object
   ;(globalThis as any).chrome = { runtime: { sendMessage: (m: unknown) => call(b, JSON.parse(JSON.stringify(m)), { id: EXT, url: BASE + 'vault.html', tab: { id: 3 } }) } }
   const prf = new Uint8Array(32).map((_, i) => 200 + i)
@@ -177,7 +177,7 @@ const cardMsg = { t: 'submittedCard', number: '4242 4242 4242 4242', name: 'A B'
 async function withPending() {
   const { host } = setup()
   const pass = await unlockedPass()
-  const b = createBroker(pass, host)
+  const b = createBroker(pass, host, undefined, { healthQuietMs: 0 })
   const shop = page('https://shop.example/login', 7), other = page('https://new.example/pay', 8)
   expect((await call(b, { t: 'submitted', username: 'new', password: 'typed-secret' }, shop)).offer.kind).toBe('new')
   expect((await call(b, cardMsg, other)).offer.kind).toBe('newcard')
@@ -211,7 +211,7 @@ test('a lock that bypassed pass.lock: the next page message drops that tab\'s pe
   ;(pass as any).state = async () => 'locked' // the desktop app locked the session underneath the wrapper
   expect(await call(b, { t: 'pending' }, shop)).toEqual({ ok: true })
   expect(await host.store.get(keys)).toEqual({ 'pendingcard:8': expect.anything() })
-  createBroker(pass, host) // service worker restart: locked, same session storage
+  createBroker(pass, host, undefined, { healthQuietMs: 0 }) // service worker restart: locked, same session storage
   await new Promise((r) => setTimeout(r, 10))
   expect(await host.store.get([...keys, 'pendingTabs'])).toEqual({})
 })
@@ -222,7 +222,7 @@ test('pf-311: overlapping popup calls run one at a time, and the health report i
   const pass = await unlockedPass({ healthReport: () => guard((reports++, {})) })
   ;(pass as any).vaults = () => guard([])
   const { host } = setup()
-  const b = createBroker(pass, host)
+  const b = createBroker(pass, host, undefined, { healthQuietMs: 0 })
   const send = (op: string, args: unknown[] = []) => call(b, { t: 'popup', op, args }, popup)
   const rs = await Promise.all(Array.from({ length: 20 }, (_, i) => send(i % 2 ? 'vaults' : 'healthReport', i % 2 ? [] : [['v']])))
   expect(rs.every((r) => r.ok)).toBe(true)
@@ -238,7 +238,7 @@ test('pf-311: a lock that bypasses the broker (auto-lock) clears the health cach
   let reports = 0
   const pass = await unlockedPass({ healthReport: async () => (reports++, {}) })
   const { host } = setup()
-  const b = createBroker(pass, host)
+  const b = createBroker(pass, host, undefined, { healthQuietMs: 0 })
   const ask = () => call(b, { t: 'popup', op: 'healthReport', args: [['v']] }, popup)
   expect((await ask()).ok).toBe(true)
   expect((await ask()).ok).toBe(true)
@@ -256,7 +256,7 @@ test('leave locks only when unlocked and set to Immediately; lock and leave bypa
   let release!: () => void
   const fake = { lock: async () => { locks++ }, signOut: async () => {}, state: async () => st, autoLockMinutes: async () => mins,
     vaults: () => new Promise((r) => { release = () => r([]) }) } as unknown as Pass
-  const b = createBroker(fake, host)
+  const b = createBroker(fake, host, undefined, { healthQuietMs: 0 })
   await call(b, { t: 'popup', op: 'leave', args: [] }, popup); expect(locks).toBe(0)
   mins = 0.05; st = 'locked'
   await call(b, { t: 'popup', op: 'leave', args: [] }, popup); expect(locks).toBe(0)
@@ -270,7 +270,7 @@ test('leave locks only when unlocked and set to Immediately; lock and leave bypa
 test('a worker error carries attemptsLeft to the popup', async () => {
   const { host } = setup()
   const fake = { lock: async () => {}, signOut: async () => {}, state: async () => 'locked', unlockWithPin: async () => { throw Object.assign(new Error('pin_wrong'), { attemptsLeft: 2 }) } } as unknown as Pass
-  const b = createBroker(fake, host)
+  const b = createBroker(fake, host, undefined, { healthQuietMs: 0 })
   expect(await call(b, { t: 'popup', op: 'unlockWithPin', args: ['1'] }, popup)).toEqual({ ok: false, error: 'pin_wrong', attemptsLeft: 2 })
 })
 
@@ -281,7 +281,7 @@ test('generate -> submit(username) gives one save offer and one item; a second s
   const pass = await unlockedPass({ saveItem: async (_v: string, _id: string, _r: number, item: any) => { saved.push(item); return 1 } })
   let n = 0
   pass.generate = async () => `Gen-${++n}-x7Qp2mZk9Lw`
-  const b = createBroker(pass, host)
+  const b = createBroker(pass, host, undefined, { healthQuietMs: 0 })
   const site = page('https://new.example/signup', 9)
   const pw = (await call(b, { t: 'generate' }, site)).password
   expect(pw.length).toBeGreaterThan(8)
@@ -323,7 +323,7 @@ test('overlapping broker calls are serialised: the usage record of a fill ends b
   pass.state = async () => { if (inRecord) overlap = true; return state() }
   const { host } = setup()
   await host.settings.set({ autofill: { logins: true } }).catch(() => {})
-  const b = createBroker(pass, host)
+  const b = createBroker(pass, host, undefined, { healthQuietMs: 0 })
   const web = page('https://bank.example/login')
   inRecord = false; overlap = false
   const fill = call(b, { t: 'fill', vaultId: 'v', id: 'bank' }, web)
@@ -338,7 +338,7 @@ test('fill replies while recordUse is pending (stalled network does not hang the
   pass.recordUse = () => new Promise(() => {}) // never settles
   const { host } = setup()
   await host.settings.set({ autofill: { logins: true } }).catch(() => {})
-  const b = createBroker(pass, host)
+  const b = createBroker(pass, host, undefined, { healthQuietMs: 0 })
   const f = await Promise.race([call(b, { t: 'fill', vaultId: 'v', id: 'bank' }, page('https://bank.example/login')), new Promise((r) => setTimeout(() => r('HUNG'), 2000))]) as any
   expect(f.ok).toBe(true)
   expect(f.data.password).toBe('bank-secret')
@@ -348,7 +348,7 @@ test('generated:TABID is cleared on tab close and when the desktop app locks us'
   const pass = await unlockedPass()
   const { host } = setup()
   pass.generate = async () => 'Gen-x7Qp2mZk9Lw'
-  const b = createBroker(pass, host)
+  const b = createBroker(pass, host, undefined, { healthQuietMs: 0 })
   await call(b, { t: 'generate' }, page('https://bank.example/login', 11))
   expect((await host.store.get(['generated:11']))['generated:11']).toBeDefined()
   await b.tabClosed(11)
@@ -358,4 +358,63 @@ test('generated:TABID is cleared on tab close and when the desktop app locks us'
   expect((await host.store.get(['generated:12']))['generated:12']).toBeDefined()
   await pass.lock()
   expect(await host.store.get(['generated:12'])).toEqual({})
+})
+
+// Speed: the worker answers match / find from the lists it holds; only the first answer, an own write or an old list without the socket pulls.
+test('matches answers from the held lists: no round trip while the socket is up, a pull after our own write, the site check stays', async () => {
+  let listed = 0, pulled = 0
+  const rows = [{ id: 'a', revision: 1, deleted: false, item: login('Shop', 'https://shop.example', 'pw1') }, { id: 'b', revision: 1, deleted: false, item: login('Bank', 'https://bank.example', 'pw2') }]
+  const sess = { isUnlocked: () => true, isSignedIn: () => true, signOut() {}, free() {}, lock() {},
+    listVaults: async () => { listed++; return [{ id: 'v', role: 'owner', revision: 1, name: 'P', icon: '' }] },
+    pullItems: async () => { pulled++; return { revision: 1, items: rows } }, saveItem: async () => 2 } as unknown as SessionLike
+  const socks: any[] = []
+  const env: Env & { live: any } = { local: kv(), fetch: (async () => new Response('{}')) as any, makeSession: async () => sess, scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {},
+    live: { token: () => 't', apiBase: 'http://x/api', wasm: async () => ({ parseLiveEvent: () => null, liveBackoffMs: () => 5, liveUrl: (b: string) => b + '/ws' }),
+      webSocket: (url: string) => { const s: any = { url, onopen: null, onmessage: null, onclose: null, onerror: null, close() {} }; socks.push(s); return s } } }
+  const pass = new Pass(env)
+  ;(pass as any).core.session = sess
+  expect((await pass.matches('https://shop.example/login')).map((m) => m.row.id)).toEqual(['a']) // the first answer lists and pulls
+  expect([listed, pulled]).toEqual([1, 1])
+  await Bun.sleep(5); socks[0].onopen(); await Bun.sleep(5) // the socket is up
+  await pass.matches('https://shop.example/') // the (re)connect marked the lists changed: this answer is from the cache, the pull follows it
+  await Bun.sleep(20)
+  const base = [listed, pulled]
+  expect((await pass.matches('https://shop.example/x')).map((m) => m.row.id)).toEqual(['a'])
+  expect((await pass.matches('https://evil.example/')).length).toBe(0) // another site gets nothing from the held lists
+  expect((await pass.findLogin('v', 'b'))?.row.item.title).toBe('Bank')
+  expect([listed, pulled]).toEqual(base)
+  await pass.saveItem('v', 'a', login('Shop', 'https://shop.example', 'pw3'), 1) // our own write: the next answer pulls first
+  await pass.matches('https://shop.example/')
+  expect(pulled).toBe(base[1]! + 1)
+})
+
+test('the health report waits for user requests and starts only after a quiet moment', async () => {
+  const order: string[] = []
+  const pass = { state: async () => 'unlocked', lock: async () => {}, signOut: async () => {}, onLock: () => {}, healthReport: async () => { order.push('health') }, vaults: async () => { order.push('vaults'); return [] } } as unknown as Pass
+  const store = kv()
+  const b = createBroker(pass, { extId: EXT, pageUrl: (p) => BASE + p, store, settings: kv(), activeWebTab: async () => undefined, sendToTab: async () => undefined }, undefined, { healthQuietMs: 120 })
+  const popup: Sender = { id: EXT, url: BASE + 'popup.html' }
+  const ask = (op: string, args: unknown[] = []) => new Promise<any>((res) => b.onMessage({ t: 'popup', op, args } as any, popup, res))
+  const h = ask('healthReport', [['v']])
+  await Bun.sleep(30)
+  await ask('vaults') // a user request while the report waits goes first
+  expect(order).toEqual(['vaults'])
+  await h
+  expect(order).toEqual(['vaults', 'health'])
+})
+
+test('a state poll does not postpone the health report; a user request still does', async () => {
+  let reports = 0
+  const pass = await unlockedPass({ healthReport: async () => (reports++, {}) })
+  const { host } = setup()
+  const b = createBroker(pass, host, undefined, { healthQuietMs: 200 })
+  const ops = ['state', 'online', 'lastSynced']
+  let n = 0
+  const poll = setInterval(() => void call(b, { t: 'popup', op: ops[n++ % 3]!, args: [] }, popup), 30)
+  const t0 = Date.now()
+  const r = await call(b, { t: 'popup', op: 'healthReport', args: [['v']] }, popup)
+  clearInterval(poll)
+  expect(r.ok).toBe(true)
+  expect(reports).toBe(1)
+  expect(Date.now() - t0).toBeLessThan(1500)
 })

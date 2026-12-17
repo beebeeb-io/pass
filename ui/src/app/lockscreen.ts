@@ -5,8 +5,9 @@ import { errMessage } from '../pass.ts'
 import type { LockInfo } from '../pass.ts'
 import type { AppOptions } from './ctx.ts'
 import { authScreen } from './auth.ts'
-import { h, icon, lockup } from './dom.ts'
-import { callout, dialog } from './ui.ts'
+import { h, icon } from './dom.ts'
+import { logoMark } from '../logo.ts'
+import { callout, dialog, field } from './ui.ts'
 import { OFFER_SNOOZE, OFFER_SNOOZE_MS } from '../pass/settings.ts'
 import type { SettingKey } from '../pass/types.ts'
 import { t } from '../i18n.ts'
@@ -41,21 +42,29 @@ const say = (e: unknown): string => {
   return errMessage(raw) || raw
 }
 
-/** "Unlock with Beebeeb Pass desktop": only when paired and the app answers; the op is missing on the web, so nothing shows there. */
-async function desktopButton(pass: PassApi, finish: () => Promise<void>): Promise<Node[]> {
-  if (!pass.desktopStatus || !pass.unlockWithDesktop) return []
+/** Touch ID through Beebeeb Pass desktop (frames 09/60): only when paired and the app answers; the op is missing on the web,
+ *  so nothing shows there. The request goes out by itself when the screen opens (`start`); the ring asks again. */
+async function desktopTouch(pass: PassApi, finish: () => Promise<void>): Promise<{ nodes: Node[]; start(): void } | undefined> {
+  if (!pass.desktopStatus || !pass.unlockWithDesktop) return undefined
   const st = await pass.desktopStatus().catch(() => undefined)
-  if (!st?.host || !st.paired || (st.app !== 'open' && st.app !== 'locked')) return []
-  const msg = h('p', { class: 'sub', role: 'status' })
-  const btn = h('button', { class: 'alt', type: 'button' }, icon('lock', 16), t('lockscreen.desktop'))
-  btn.addEventListener('click', async () => {
-    btn.setAttribute('disabled', ''); msg.textContent = t('lockscreen.desktopWait')
+  if (!st?.host || !st.paired || (st.app !== 'open' && st.app !== 'locked')) return undefined
+  const msg = h('p', { class: 'lock-touch-msg', role: 'status' }, t('lockscreen.touch'))
+  const ring = h('button', { class: 'lock-touch', type: 'button', 'aria-label': t('lockscreen.touchRetry') },
+    h('span', { class: 'lock-touch-core' }, icon('fingerprint', 40)))
+  let busy = false
+  const ask = async () => {
+    if (busy) return
+    busy = true; ring.classList.add('on'); msg.classList.remove('bad'); msg.textContent = t('lockscreen.touch')
     try { await pass.unlockWithDesktop!(); await finish() } catch (e) {
-      btn.removeAttribute('disabled')
-      { const m = (e as Error)?.message; msg.textContent = m === 'app_closed' ? t('lockscreen.desktopClosed') : m === 'own_session_unopened' ? t('lockscreen.desktopSignIn') : t('lockscreen.desktopFailed') }
-    }
-  })
-  return [btn, msg]
+      ring.classList.remove('on')
+      const m = (e as Error)?.message
+      if (/refus|cancel|denied|declin/i.test(m ?? '')) { msg.classList.remove('bad'); msg.textContent = t('lockscreen.touchCancelled'); return } // the person's own choice: neutral, like the popup
+      msg.classList.add('bad')
+      msg.textContent = m === 'app_closed' ? t('lockscreen.desktopClosed') : m === 'own_session_unopened' ? t('lockscreen.desktopSignIn') : t('lockscreen.desktopFailed')
+    } finally { busy = false }
+  }
+  ring.addEventListener('click', () => void ask())
+  return { nodes: [ring, msg], start: () => void ask() }
 }
 
 /** Six one-digit boxes: type to advance, Backspace to step back, paste a whole PIN. */
@@ -100,24 +109,62 @@ export function pinBoxes(onFull: (pin: string) => void) {
   }
 }
 
+/** Frame 10: six dots, a 3x4 keypad (keys 100x62). A hidden field takes the real keyboard; same surface as pinBoxes. */
+export function pinPad(onFull: (pin: string) => void) {
+  let val = ''
+  const typed = h('input', { class: 'pin-typed', type: 'password', inputmode: 'numeric', maxlength: '6', autocomplete: 'off', 'aria-label': t('lockscreen.pinLabel') })
+  const dots = Array.from({ length: 6 }, () => h('span', { class: 'pin-dot' }))
+  const paint = () => dots.forEach((d, i) => d.classList.toggle('on', i < val.length))
+  let off = false
+  const set = (v: string) => {
+    val = v.replace(/\D/g, '').slice(0, 6); typed.value = val; paint()
+    dots.forEach((d) => d.parentElement?.removeAttribute('aria-invalid'))
+    if (val.length === 6) onFull(val)
+  }
+  typed.addEventListener('input', () => set(typed.value))
+  const key = (label: string | Node, aria: string, on: () => void, cls = '') => {
+    const b = h('button', { class: 'pin-key ' + cls, type: 'button', 'aria-label': aria }, label)
+    b.addEventListener('click', () => { if (!off) { on(); typed.focus() } })
+    return b
+  }
+  const keys: Node[] = []
+  for (const d of ['1', '2', '3', '4', '5', '6', '7', '8', '9']) keys.push(key(d, d, () => set(val + d)))
+  keys.push(h('span', { class: 'pin-gap' }), key('0', '0', () => set(val + '0')), key(icon('x', 18), t('lockscreen.pinDelete'), () => set(val.slice(0, -1)), 'del'))
+  const dotRow = h('div', { class: 'pin-dots', role: 'group', 'aria-label': t('lockscreen.pinLabel') }, ...dots)
+  const el = h('div', { class: 'pin-pad' }, typed, dotRow, h('div', { class: 'pin-keys' }, ...keys))
+  return {
+    el,
+    clear() { set(''); typed.focus() },
+    bad() { dotRow.setAttribute('aria-invalid', 'true') },
+    focus() { typed.focus() },
+    disable(on: boolean) { off = on; typed.disabled = on },
+  }
+}
+
 const note = (kind: 'bad' | 'info', title: string, body: string, _live = true) => callout({ tone: kind, icon: 'info', title, body })
 
 let extHost = false
-/** Password field with a lock icon and the "Password" placeholder (PM-02). */
+/** The Touch ID request goes out by itself once per time the lock screen opens, never again on a redraw. */
+let autoTouch = true
+/** Account password field (frame 11): lock icon, label inside the box, an eye to read what was typed. */
 const pwField = (input: HTMLInputElement): HTMLElement => {
-  input.setAttribute('placeholder', t('lockscreen.password'))
-  return h('div', { class: 'lock-field' }, h('span', { class: 'lock-field-ic', 'aria-hidden': 'true' }, icon('lock', 14)), input)
+  const eye = h('button', { class: 'act', type: 'button', 'aria-label': t('auth.field.show') }, icon('eye', 16))
+  eye.addEventListener('click', () => {
+    const show = input.type === 'password'
+    input.type = show ? 'text' : 'password'
+    eye.setAttribute('aria-label', t(show ? 'auth.field.hide' : 'auth.field.show'))
+    eye.replaceChildren(icon(show ? 'eye-off' : 'eye', 16))
+  })
+  return field({ label: t('lockscreen.accountPassword'), icon: 'lock', input, actions: [eye] }).el
 }
 
 function shell(root: HTMLElement, title: string, sub: string, reason: string | undefined, ...body: Node[]) {
   document.querySelectorAll('.toast').forEach((el) => el.remove()) // a Settings toast must not outlive the unlock (V6-08)
-  root.replaceChildren(h('div', { class: 'lock-screen' }, h('div', { class: 'auth lock-group' }, lockup({ size: 44 }),
+  root.replaceChildren(h('div', { class: 'lock-screen' }, h('div', { class: 'auth lock-group' }, logoMark(52),
     h('h1', {}, title), h('p', { class: 'sub' }, sub), ...(reason ? [h('p', { class: 'sub lock-reason' }, reason)] : []),
     h('div', { class: 'lock-card' }, ...body))))
 }
 const reasonText = (r?: 'travel' | 'reload') => r === 'travel' ? t('lockscreen.reasonTravel') : r === 'reload' && !extHost ? t('lockscreen.reasonReload') : undefined
-/** Label above the password field (PM-02). */
-const pwLabel = () => h('label', { class: 'lock-label', for: 'lock-pw' }, t('lockscreen.password'))
 
 /** L1-02: after a sign-in, phrase restore or recovery ended unlocked, show the same once-per-page "Unlock faster" offer a
  *  password unlock shows (no PIN, no passkey, session not ended). Call after the app has rendered. */
@@ -134,11 +181,12 @@ export async function offerAfterSignIn(pass: PassApi): Promise<void> {
 
 export function lockScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Done): void {
   dismissOffer()
+  autoTouch = true
   extHost = opts.host === 'extension' // a reload does not lock in the extension, so the web sentence is hidden there
   void draw(root, pass, opts, done, {})
 }
 
-interface Flash { kind?: 'passkey' | 'wrong' | 'pin-gone'; pinLeft?: number; usePassword?: boolean }
+interface Flash { kind?: 'passkey' | 'wrong' | 'pin-gone'; pinLeft?: number; usePassword?: boolean; noTouch?: boolean }
 
 async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Done, flash: Flash): Promise<void> {
   const info = await pass.lockInfo().catch((): LockInfo => ({ pin: false, passkey: false, passkeyAvailable: false, attempts: 0, waitUntilMs: 0, sessionEnded: false }))
@@ -161,7 +209,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
     const err = h('div', { class: 'error', hidden: true, role: 'alert' })
     const go = h('button', { class: 'primary', type: 'submit' }, t('lockscreen.signIn'))
     const form = h('form', { class: 'lock-card', autocomplete: 'on' }, h('input', { type: 'hidden', name: 'username', autocomplete: 'username', value: email }),
-      pwLabel(), pwField(pw), err, go)
+      pwField(pw), err, go)
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
       go.setAttribute('disabled', '')
@@ -177,7 +225,8 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
     return
   }
 
-  const desktop = await desktopButton(pass, () => finish(false))
+  const touch = flash.noTouch ? undefined : await desktopTouch(pass, () => finish(false))
+  const email = await pass.email().catch(() => '')
   const passkeyBtn = () => h('button', { class: 'alt', type: 'button', onclick: tryPasskey }, icon('key', 16), t('lockscreen.passkey'))
   async function tryPasskey() {
     try { await pass.unlockWithPasskey(); await finish(false) } catch (e) {
@@ -187,9 +236,22 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
     }
   }
 
+  // ---- Touch ID through the desktop app, offered by itself on open (frames 09/60); PIN and password stay one click away ----
+  if (touch && !flash.usePassword) {
+    const toPin = () => void draw(root, pass, opts, done, { noTouch: true })
+    const toPassword = () => void draw(root, pass, opts, done, { noTouch: true, usePassword: true })
+    shell(root, t('lockscreen.title'), email || t('lockscreen.sub'), reasonText(info.lockReason), ...touch.nodes,
+      ...(info.pin ? [h('button', { class: 'alt lg', type: 'button', onclick: toPin }, t('lockscreen.usePinBtn'))] : []),
+      h('div', { class: 'lock-links' }, h('span', {}, ...(info.pin ? [t('lockscreen.orPassword') + ' '] : []),
+        h('button', { class: 'link', type: 'button', onclick: toPassword }, info.pin ? t('lockscreen.yourPassword') : t('lockscreen.usePassword'))), signOut))
+    if (autoTouch) { autoTouch = false; touch.start() }
+    return
+  }
+  autoTouch = false
+
   // ---- PIN (PM-02 default when a PIN is set) ----
   if (info.pin && !flash.usePassword) {
-    const box = pinBoxes(async (pin) => {
+    const box = pinPad(async (pin) => {
       box.disable(true)
       try { await pass.unlockWithPin(pin); await finish(false) } catch (e) {
         if (isPinGone(e)) return draw(root, pass, opts, done, { kind: 'pin-gone' })
@@ -203,7 +265,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
     })
     const msg = h('div', {})
     if (flash.kind === 'passkey') msg.append(note('bad', t('lockscreen.passkeyFailed'), t('lockscreen.passkeyFailedBody')))
-    shell(root, t('lockscreen.title'), t('lockscreen.sub'), reasonText(info.lockReason), msg, ...desktop, box.el, h('p', { class: 'sub' }, t('lockscreen.pinHint')),
+    shell(root, t('lockscreen.pinTitle'), t('lockscreen.pinHint'), reasonText(info.lockReason), msg, box.el,
       ...(info.passkey && info.passkeyAvailable && passkeysSupported() ? [passkeyBtn()] : []),
       h('div', { class: 'lock-links' },
         h('button', { class: 'link', type: 'button', onclick: () => void draw(root, pass, opts, done, { usePassword: true }) }, t('lockscreen.usePassword')), signOut))
@@ -215,7 +277,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
   const pw = h('input', { id: 'lock-pw', type: 'password', autocomplete: 'current-password', 'aria-label': t('lockscreen.password') })
   const go = h('button', { class: 'primary', type: 'submit' }, t('lockscreen.unlock'))
   const msg = h('div', {})
-  const form = h('form', { class: 'lock-card' }, pwLabel(), pwField(pw), go)
+  const form = h('form', { class: 'lock-card' }, pwField(pw), go)
   let timer: ReturnType<typeof setInterval> | undefined
   const wait = () => {
     const s = Math.ceil((info.waitUntilMs - Date.now()) / 1000)
@@ -247,7 +309,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
       else pw.focus()
     }
   })
-  shell(root, t('lockscreen.title'), t('lockscreen.sub'), reasonText(info.lockReason), msg, ...desktop, form, ...(info.passkey && info.passkeyAvailable && passkeysSupported() ? [passkeyBtn()] : []),
+  shell(root, t('lockscreen.passwordTitle'), t('lockscreen.sub'), reasonText(info.lockReason), msg, form, ...(info.passkey && info.passkeyAvailable && passkeysSupported() ? [passkeyBtn()] : []),
     h('div', { class: 'lock-links' },
       ...(info.pin ? [h('button', { class: 'link', type: 'button', onclick: () => void draw(root, pass, opts, done, {}) }, t('lockscreen.usePin'))] : []), signOut))
   if (wait()) timer = setInterval(wait, 1000)

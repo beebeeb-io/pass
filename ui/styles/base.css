@@ -13,9 +13,9 @@
   --paper-3: light-dark(oklch(0.94 0.008 82), oklch(0.24 0.014 74));
   --line: light-dark(oklch(0.90 0.008 82), oklch(0.30 0.012 72));
   --line-2: light-dark(oklch(0.85 0.01 80), oklch(0.36 0.014 74));
-  --ink: light-dark(oklch(0.18 0.01 70), oklch(0.92 0.006 85));
-  --ink-2: light-dark(oklch(0.38 0.01 72), oklch(0.78 0.008 82));
-  --ink-3: light-dark(oklch(0.52 0.01 78), oklch(0.62 0.008 80));
+  --ink: light-dark(oklch(0.18 0.01 70), oklch(0.965 0.004 85));
+  --ink-2: light-dark(oklch(0.38 0.01 72), oklch(0.76 0.006 80));
+  --ink-3: light-dark(oklch(0.52 0.01 78), oklch(0.58 0.006 78));
   --ink-4: light-dark(oklch(0.48 0.008 78), oklch(0.68 0.008 80));
   --amber: oklch(0.82 0.17 84);
   --amber-deep: light-dark(oklch(0.52 0.14 72), oklch(0.76 0.15 72));
@@ -32,9 +32,38 @@
   --card: light-dark(color-mix(in oklch, var(--paper) 35%, white), var(--paper-2));
   --field-bg: light-dark(color-mix(in oklch, var(--paper-2) 70%, var(--paper-3)), var(--paper-3));
   --ground: light-dark(var(--paper-2), var(--paper));
-  --scrim: light-dark(rgb(0 0 0 / 0.28), rgb(0 0 0 / 0.55));
+  --scrim: light-dark(oklch(0.18 0.01 70 / 0.2), oklch(0 0 0 / 0.3));
   --mono: 'JetBrains Mono', ui-monospace, monospace;
   --focus: var(--amber-deep); /* alias kept for screen CSS (auth.css etc.) */
+
+  /* Look A "Quiet luxury" (design/pass-ext-2026-12/README.md). Values that are not colours (gradients, shadows) are composed
+     from colour parts, because light-dark() only takes colours. Dark = the README table, light = its Notes (frames 62-66). */
+  --lift-top: light-dark(#fff, oklch(0.228 0.008 70)); --lift-bot: light-dark(oklch(0.975 0.004 85), oklch(0.2 0.007 70));
+  --surface-lift: linear-gradient(180deg, var(--lift-top), var(--lift-bot));
+  --hairline: light-dark(oklch(0.18 0.01 70 / 0.08), oklch(1 0 0 / 0.06));
+  --hl: light-dark(#fff, oklch(1 0 0 / 0.07));
+  --inner-hl: inset 0 1px 0 var(--hl);
+  --edge: light-dark(oklch(0.18 0.01 70 / 0.07), oklch(1 0 0 / 0.05));
+  --drop-1: light-dark(oklch(0.18 0.01 70 / 0.06), oklch(0 0 0 / 0.35)); --drop-2: light-dark(oklch(0.18 0.01 70 / 0.18), oklch(0 0 0 / 0.6));
+  --elev-card: var(--inner-hl), 0 0 0 1px var(--edge), 0 1px 2px var(--drop-1), 0 14px 28px -14px var(--drop-2);
+  /* Amber is a flat fill (Guus 12-14): --jewel, hover and press; the glow only sits under large buttons. */
+  --jewel: oklch(0.84 0.165 86); --jewel-hover: oklch(0.78 0.165 84); --jewel-press: oklch(0.72 0.16 82);
+  --on-jewel: oklch(0.2 0.02 70);
+  --jewel-glow: inset 0 1px 0 oklch(1 0 0 / 0.45), 0 1px 2px oklch(0 0 0 / 0.4), 0 8px 18px -8px oklch(0.8 0.17 84 / 0.55);
+  --jewel-flat-edge: inset 0 1px 0 oklch(1 0 0 / 0.3);
+  --well: light-dark(oklch(0.965 0.005 85), oklch(0.145 0.006 70)); --well-hover: light-dark(oklch(0.945 0.006 85), oklch(0.17 0.006 70));
+  --well-sh: inset 0 1px 2px light-dark(oklch(0.18 0.01 70 / 0.1), oklch(0 0 0 / 0.55)), 0 0 0 1px light-dark(oklch(0.18 0.01 70 / 0.08), oklch(1 0 0 / 0.07));
+  --glass: light-dark(oklch(0.995 0.003 85 / 0.9), oklch(0.235 0.008 70 / 0.82)); --glass-blur: 20px;
+  --glass-sh: inset 0 1px 0 var(--hl), 0 0 0 1px light-dark(oklch(0.18 0.01 70 / 0.08), oklch(1 0 0 / 0.07)), 0 24px 48px -12px light-dark(oklch(0.18 0.01 70 / 0.25), oklch(0 0 0 / 0.7));
+  --bg-popup: light-dark(oklch(0.985 0.004 85), oklch(0.165 0.006 70)); --bg-side: light-dark(oklch(0.968 0.006 85), oklch(0.145 0.006 70));
+  --cp-bg: light-dark(oklch(0.18 0.01 70 / 0.05), oklch(1 0 0 / 0.05)); --cp-sh: inset 0 1px 0 light-dark(#fff, oklch(1 0 0 / 0.05));
+  --pw-digit: light-dark(oklch(0.48 0.15 245), oklch(0.8 0.09 240)); --pw-symbol: light-dark(oklch(0.55 0.18 25), oklch(0.78 0.11 12));
+  --ok: light-dark(oklch(0.5 0.14 155), oklch(0.76 0.15 155)); --warn: light-dark(oklch(0.58 0.21 25), oklch(0.66 0.2 25));
+  --ring-track: light-dark(oklch(0.18 0.01 70 / 0.1), oklch(1 0 0 / 0.1)); --ring-fill: light-dark(oklch(0.66 0.15 78), oklch(0.84 0.16 86));
+  --fav-ring: 0 0 0 1px light-dark(oklch(0.18 0.01 70 / 0.1), oklch(1 0 0 / 0.1)), 0 2px 6px light-dark(oklch(0.18 0.01 70 / 0.15), oklch(0 0 0 / 0.4));
+  --trk-body: -0.011em; --trk-title: -0.03em;
+  --r-s: 8px; --r-m: 12px; --r-l: 20px; --r-pop: 22px;
+  --space: 4px; /* base; rhythm is 8px */
   /* Vault colours (icon/colour picker): >= 4.5:1 on paper, card and paper-3 in each theme. */
   --vault-1: light-dark(oklch(0.50 0.17 255), oklch(0.74 0.14 255)); --vault-2: light-dark(oklch(0.48 0.15 200), oklch(0.74 0.12 200));
   --vault-3: light-dark(oklch(0.50 0.14 150), oklch(0.74 0.15 150)); --vault-4: light-dark(oklch(0.50 0.13 125), oklch(0.74 0.14 125));
@@ -265,3 +294,45 @@ input[role=switch].switch:disabled { opacity: .5; }
 .avatar.hue-c { background: light-dark(oklch(0.88 0.05 20), oklch(0.72 0.07 20)); }
 .avatar.hue-d { background: light-dark(oklch(0.88 0.05 300), oklch(0.72 0.07 300)); }
 .avatar.hue-e { background: light-dark(oklch(0.89 0.04 85), oklch(0.74 0.06 85)); }
+
+/* ---- Look A components (task 20): field cards, type icon, favicon tile, + menu, countdown ring, readable password. ---- */
+.pw { font: 500 16.5px/1.35 var(--mono); letter-spacing: 0.03em; word-break: break-all; }
+.pw-d { color: var(--pw-digit); } .pw-s { color: var(--pw-symbol); }
+.cf, .ef { position: relative; display: flex; align-items: center; gap: 12px; min-height: 62px; padding: 8px 12px 8px 14px; border-radius: var(--r-m);
+  background: var(--well); box-shadow: var(--well-sh); color: var(--ink); letter-spacing: var(--trk-body); }
+.cf { cursor: pointer; }
+.cf:hover, .ef:hover { background: var(--well-hover); }
+.cf > .ic, .ef > .ic { color: var(--ink-3); }
+.cf .col, .ef .col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.cf .lb, .ef .lb { font-size: 11.5px; line-height: 14px; font-weight: 500; color: var(--ink-3); margin: 0 0 1px; display: block; }
+.cf .vl { font-size: 15.5px; line-height: 21px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cf .vl.mono { font: 500 16.5px/21px var(--mono); letter-spacing: 0.03em; }
+.cf .vl.dots { font-size: 17px; letter-spacing: 3px; line-height: 21px; }
+.cf .vl:has(.pw) { white-space: normal; overflow: visible; word-break: break-all; }
+.cf button.cf-btn, .ef button.cf-btn { width: 32px; height: 32px; min-height: 0; padding: 0; border: 0; border-radius: var(--r-s); flex: none;
+  background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--ink-2); }
+.cf button.cf-btn:hover, .ef button.cf-btn:hover { color: var(--ink); background: var(--sel); }
+.cf button.cf-btn:focus-visible, .ef button.cf-btn:focus-visible { outline: 2px solid var(--amber-deep); outline-offset: 1px; }
+.cf-chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px 0 8px; border-radius: 999px; flex: none;
+  background: var(--jewel); color: var(--on-jewel); font-size: 12px; font-weight: 700; letter-spacing: 0; }
+.cf-chip .ic { stroke-width: 2.4; }
+.cf.copied { background: light-dark(oklch(0.97 0.04 92), oklch(0.18 0.012 80));
+  box-shadow: inset 0 1px 2px oklch(0 0 0 / 0.5), 0 0 0 1.5px var(--amber), 0 0 0 6px oklch(0.82 0.17 84 / 0.16), 0 0 28px oklch(0.82 0.17 84 / 0.22); }
+.ef .col input, .ef .col textarea { width: 100%; min-width: 0; height: auto; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none;
+  font-size: 15.5px; line-height: 21px; font-weight: 500; color: var(--ink); }
+.ef .col input:focus, .ef .col textarea:focus { border: 0; background: transparent; box-shadow: none; outline: none; }
+.ef .col textarea { resize: none; min-height: 84px; }
+.ef:focus-within { box-shadow: var(--well-sh), 0 0 0 1.5px var(--amber); }
+.type-ic { display: inline-flex; color: var(--ink-3); }
+.fav { display: inline-grid; place-items: center; flex: none; overflow: hidden; background: var(--cp-bg); color: var(--ink-3); box-shadow: var(--fav-ring); }
+.fav img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.fav.has-icon { background: none; }
+.menu.type-menu { width: 256px; padding: 6px; border: 0; border-radius: var(--r-l); background: var(--glass); box-shadow: var(--glass-sh);
+  backdrop-filter: blur(var(--glass-blur)); -webkit-backdrop-filter: blur(var(--glass-blur)); }
+.menu.type-menu .menu-item { height: 44px; padding: 0 8px; gap: 12px; border: 0; border-radius: var(--r-m); background: none; font-size: 14.5px; font-weight: 500; width: 100%; justify-content: flex-start; }
+.menu.type-menu .menu-item:hover, .menu.type-menu .menu-item:focus-visible { background: var(--sel); outline: none; }
+.menu.type-menu .mi-tile { width: 28px; height: 28px; border-radius: var(--r-s); display: grid; place-items: center; background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--ink-2); flex: none; }
+.menu.type-menu .menu-sep { height: 1px; margin: 6px 8px; background: var(--hairline); }
+svg.cd-ring { flex: none; } svg.cd-ring circle { fill: none; stroke-width: 2.5; }
+svg.cd-ring .tr { stroke: var(--ring-track); } svg.cd-ring .pr { stroke: var(--ring-fill); stroke-linecap: round; }
+svg.cd-ring text { font: 500 11.5px var(--mono); fill: var(--ink-2); }

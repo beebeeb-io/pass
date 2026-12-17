@@ -1,5 +1,7 @@
 import { expect, type Browser, type BrowserContext, type Page, type Request } from '@playwright/test'
 import { t, tx } from './t.ts'
+import { TYPE_LABEL } from '../../../ui/src/list.ts'
+import type { ItemType } from '../../../ui/src/pass/types.ts'
 
 export const MAILPIT = process.env.E2E_MAILPIT_URL ?? 'http://localhost:8025'
 export const PASSWORD = 'correct horse battery staple 42!'
@@ -65,8 +67,13 @@ export async function signUpWithVault(page: Page, name = 'Personal'): Promise<Ac
 export async function createFirstVault(page: Page, name = 'Personal') {
   await page.getByLabel(t('vaults.none.name')).fill(name)
   await page.getByRole('button', { name: t('vaults.none.create') }).click()
-  await expect(page.getByRole('region', { name: t('itemlist.title') })).toBeVisible()
+  await expect(itemsOrEmpty(page)).toBeVisible()
 }
+
+/** The item list, or the whole-page "Your vault is empty" state that replaces it while the vault has no items (shell frame 41;
+ * the string is shell.state.empty.title in shell.ts's own catalog, which e2e/lib/t.ts does not load). */
+const itemsOrEmpty = (page: Page) =>
+  page.getByRole('region', { name: t('itemlist.title') }).or(page.getByRole('heading', { name: 'Your vault is empty' })).first()
 
 /** From the welcome screen, click Sign in; if the form is already open, do nothing. Waits for either (isVisible does not wait). */
 export async function openSignIn(page: Page) {
@@ -88,7 +95,7 @@ export async function signIn(page: Page, a: Pick<Account, 'email' | 'password'> 
     for (let i = 0; i < 12; i++) await page.getByLabel(t('auth.phrase.word', { n: i + 1 }), { exact: true }).fill(a.phrase[i]!)
     await page.getByRole('button', { name: t('auth.phrase.submit') }).click()
   }
-  await expect(page.getByRole('region', { name: t('itemlist.title') })).toBeVisible({ timeout: 60_000 })
+  await expect(itemsOrEmpty(page)).toBeVisible({ timeout: 60_000 })
 }
 
 /** A second browser context with its own storage. */
@@ -97,7 +104,9 @@ export async function newUser(browser: Browser): Promise<{ ctx: BrowserContext; 
   return { ctx, page: await ctx.newPage() }
 }
 
-export const lockScreen = (p: Page) => p.getByRole('heading', { name: /^Pass is locked$/ })
+/** The lock screen's heading: "Pass is locked" (Touch ID / passkey), "Enter your password" or "Enter your PIN" (task 39 lock views). */
+export const lockScreen = (p: Page) =>
+  p.getByRole('heading', { name: new RegExp(`^(${['lockscreen.title', 'lockscreen.passwordTitle', 'lockscreen.pinTitle'].map((k) => t(k)).join('|')})$`) })
 export const inShell = (p: Page) => p.getByRole('navigation', { name: t('shell.nav.label') })
 
 /** Settings fill the window (no shell, no account menu): leave them first. */
@@ -106,15 +115,15 @@ async function leaveSettings(page: Page) {
   if (await back.isVisible().catch(() => false)) await back.click()
 }
 
+/** The sidebar footer's lock button (shell.ts accountFooter; the account menu no longer has Lock). */
 export async function lockNow(page: Page) {
   await leaveSettings(page)
-  await page.getByRole('button', { name: t('shell.account.menu') }).click()
-  await page.getByRole('menuitem', { name: t('shell.menu.lock') }).click()
+  await page.locator('.acct').getByRole('button', { name: 'Lock now', exact: true }).click() // shell.lock, in shell.ts's own catalog (not loaded by t.ts)
   await expect(lockScreen(page)).toBeVisible()
 }
 
 export async function unlockWithPassword(page: Page, password: string) {
-  await page.getByLabel(tx('lockscreen.password')).fill(password)
+  await page.getByLabel(tx('lockscreen.password')).or(page.getByLabel(tx('lockscreen.accountPassword'))).first().fill(password)
   await page.getByRole('button', { name: tx('lockscreen.unlock') }).click()
   await expect(inShell(page)).toBeVisible({ timeout: 60_000 })
 }
@@ -123,10 +132,22 @@ export async function typePin(page: Page, pin: string) {
   for (let i = 0; i < pin.length; i++) await page.getByLabel(t('lockscreen.pinDigit', { n: i + 1 })).fill(pin[i]!)
 }
 
+/** The old section names (settings.nav.*) map onto the seven panes of the settings rail (set2.nav.*, task 35). */
+const RAIL_OF: Record<string, string> = { autolock: 'autolock', security: 'account', account: 'account', devices: 'account', general: 'appearance', autofill: 'autofill', data: 'data', desktop: 'desktop' }
+const railLabel = (section: string) => {
+  const old = Object.keys(RAIL_OF).find((k) => t(`settings.nav.${k}`) === section)
+  return old ? t(`set2.nav.${RAIL_OF[old]}`) : section
+}
+
+/** Settings open from the account menu in the sidebar footer (shell.ts accountFooter). `section`: a rail label, or an old settings.nav.* label. */
 export async function gotoSettings(page: Page, section?: string) {
   const nav = page.getByRole('navigation', { name: t('settings.nav.label') })
-  if (!(await nav.isVisible().catch(() => false))) await page.getByRole('button', { name: t('shell.settings') }).click() // already in Settings: just switch the section
-  if (section) await page.getByRole('navigation', { name: t('settings.nav.label') }).getByRole('button', { name: section }).click()
+  if (!(await nav.isVisible().catch(() => false))) { // already in Settings: just switch the section
+    await page.getByRole('button', { name: t('shell.account.menu') }).click()
+    await page.getByRole('menuitem', { name: t('shell.settings') }).click()
+    await nav.waitFor()
+  }
+  if (section) await nav.getByRole('button', { name: railLabel(section) }).click()
 }
 
 export async function openTool(page: Page, key: string) {
@@ -137,11 +158,23 @@ export async function openTool(page: Page, key: string) {
 /** The editor's submit button: Save, or Done for a note (editor.ts). */
 export const saveButton = (page: Page) => page.getByRole('button', { name: new RegExp(`^(${t('editor.save')}|${t('editor.done')})$`) })
 
+/** The + menu (ui.ts typeMenu) offers these six types by their type word; every other type is picked in the editor's More menu. */
+const MENU_WORD: Partial<Record<ItemType, string>> = { login: 'Login', note: 'Note', card: 'Card', identity: 'Identity', passkey: 'Passkey', ssh: 'Server' }
+
 export async function createItem(page: Page, newKey: string, title: string, fields: [RegExp, string][] = []) {
+  const type = newKey.replace(/^shell\.new\./, '') as ItemType
   await page.getByRole('button', { name: t('shell.newItem') }).first().click()
-  await page.getByRole('menuitem', { name: t(newKey) }).click()
-  await page.getByLabel(t('editor.title')).fill(title)
-  for (const [label, value] of fields) await page.getByLabel(label).first().fill(value)
+  await page.getByRole('menuitem', { name: MENU_WORD[type] ?? MENU_WORD.login!, exact: true }).click()
+  if (!MENU_WORD[type]) {
+    await page.getByRole('group', { name: t('editor.type.menu') }).getByRole('button', { name: t('editor.type.more') }).click()
+    await page.getByRole('menuitem', { name: TYPE_LABEL[type], exact: true }).click()
+  }
+  // The editor can redraw once after it opens (vault switch, type menu) and drop what was typed: fill until the title holds.
+  const titleIn = page.getByLabel(t('editor.title'))
+  await titleIn.waitFor()
+  await page.waitForTimeout(300)
+  const fill = async () => { await titleIn.fill(title); for (const [label, value] of fields) await page.getByLabel(label).first().fill(value) }
+  for (let i = 0; i < 4; i++) { await fill(); await page.waitForTimeout(200); if ((await titleIn.inputValue().catch(() => '')) === title) break }
   await saveButton(page).click()
   await expect(page.getByText(title).first()).toBeVisible()
 }

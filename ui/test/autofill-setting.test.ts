@@ -13,14 +13,22 @@ function core() {
 
 test('normAutofill: junk is the default; fields are kept', () => {
   expect(normAutofill(undefined)).toEqual(AUTOFILL_DEFAULT)
-  expect(normAutofill({ enabled: false, offerSave: 'x', never: ['B.com', 3, 'a.com'] })).toEqual({ enabled: false, offerSave: true, never: ['a.com', 'b.com'] })
+  expect(normAutofill({ enabled: false, offerSave: 'x', never: ['B.com', 3, 'a.com'] })).toEqual({ ...AUTOFILL_DEFAULT, enabled: false, never: ['a.com', 'b.com'] })
+})
+test('older stored autofill (three fields) gains the new ones on, and each new switch round-trips', async () => {
+  const { c, kv } = core()
+  kv.autofill = { enabled: false, offerSave: true, never: [] }
+  expect(await getSetting(c, 'autofill')).toEqual({ ...AUTOFILL_DEFAULT, enabled: false })
+  await setSetting(c, 'autofill', { ...AUTOFILL_DEFAULT, fillOnClick: false, suggestOtp: false, offerUpdate: false })
+  expect(await getSetting(c, 'autofill')).toMatchObject({ fillOnClick: false, suggestOtp: false, offerUpdate: false })
 })
 test('autofill sets and reads back under KV key `autofill`; never-offer mirrors into it', async () => {
   const { c, kv } = core()
   expect(await getSetting(c, 'autofill')).toEqual(AUTOFILL_DEFAULT)
-  await setSetting(c, 'autofill', { enabled: false, offerSave: false, never: ['x.com'] })
-  expect(kv.autofill).toEqual({ enabled: false, offerSave: false, never: ['x.com'] })
-  expect(await getSetting(new PassCore(c.env), 'autofill')).toEqual({ enabled: false, offerSave: false, never: ['x.com'] })
+  const want = { ...AUTOFILL_DEFAULT, enabled: false, offerSave: false, never: ['x.com'] }
+  await setSetting(c, 'autofill', want)
+  expect(kv.autofill).toEqual(want)
+  expect(await getSetting(new PassCore(c.env), 'autofill')).toEqual(want)
   await setNeverOffer(c, 'y.com', true)
   expect((await getSetting(c, 'autofill')).never).toEqual(['y.com'])
   expect(allowed('autofill')).toBe(true)
