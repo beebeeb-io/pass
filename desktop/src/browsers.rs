@@ -169,15 +169,18 @@ pub fn firefox_origin_ok(origin: &str, manifest: &str, host: &Path) -> bool {
 }
 
 /// Where the Windows installer registers the Firefox host: the key's default value is the manifest path.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const FIREFOX_REG_KEY: &str = r"HKCU\Software\Mozilla\NativeMessagingHosts\io.beebeeb.pass";
 
 /// Lookup of the Firefox manifest path in the registry (a trait so tests need no Windows).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub trait ManifestRegistry {
     fn manifest_path(&self) -> Option<PathBuf>;
 }
 
 /// Turns the UTF-16 data of a REG_SZ value (as RegGetValueW returns it, with or without the trailing NUL)
 /// into a path. Empty or invalid UTF-16 gives None.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn reg_sz_to_path(data: &[u16]) -> Option<PathBuf> {
     let end = data.iter().position(|&c| c == 0).unwrap_or(data.len());
     let s = String::from_utf16(&data[..end]).ok()?;
@@ -187,6 +190,7 @@ pub fn reg_sz_to_path(data: &[u16]) -> Option<PathBuf> {
 /// Windows decision. With a manifest in the registry it must pass [`firefox_origin_ok`]; read errors fail.
 /// Without a registry entry the bare id is accepted, because the Authenticode `check_host` that follows
 /// still has to pass.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn firefox_hello_allowed_win(
     origin: &str,
     host: &Path,
@@ -338,10 +342,10 @@ fn read_default_browser() -> Browser {
                 "LSHandlers",
             ])
             .output();
-        if let Ok(out) = out {
-            if let Some(b) = https_bundle_in(&String::from_utf8_lossy(&out.stdout)) {
-                return from_bundle_id(&b);
-            }
+        if let Ok(out) = out
+            && let Some(b) = https_bundle_in(&String::from_utf8_lossy(&out.stdout))
+        {
+            return from_bundle_id(&b);
         }
     }
     #[cfg(target_os = "linux")]
