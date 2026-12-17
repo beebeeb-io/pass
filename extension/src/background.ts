@@ -49,7 +49,7 @@ const pass = gate(livePass, () => resumed, async () => {
   await resume.wipe()
   await Promise.race([livePass.resumeRemove().catch(() => undefined), new Promise((ok) => setTimeout(ok, 2000))])
 })
-livePass.onLock(() => void resume.wipe())
+livePass.onLock(() => { void resume.wipe(); void chrome.storage.session?.remove?.('popup:list')?.catch?.(() => undefined) }) // the popup's cached list names every item: gone with every lock and sign-out
 livePass.onTouch(() => void resume.touch())
 // Wraps pass.lock/pass.signOut so a user lock, the auto-lock alarm and a sign-out tell the paired desktop app.
 const desktop = createDesktopPair(pass, env, () => {

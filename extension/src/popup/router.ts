@@ -1,7 +1,7 @@
 import { viewOf } from '../../../ui/src/list.ts'
 import type { PopupView } from '../popup-state.ts'
 import { init, pass, app, st, show, lockup, errorView, isAuthDead, settle, mark, lockBtn } from './common.ts'
-import { vaultScreen, readListCache, clearListCache, installHome } from './home.ts'
+import { vaultScreen, readListCache, clearListCache, dropListCache, installHome } from './home.ts'
 import { unlockScreen } from './lock.ts'
 import { signInScreen, notEnabledScreen, sessionEndedScreen } from './auth.ts'
 import { screen as itemScreenFor } from './item.ts'
@@ -30,7 +30,10 @@ export async function render() {
   st.onEsc = undefined
   // Asked at once, in parallel with the storage read: the cache paints without waiting for the worker (see Early).
   const askState = settle(pass.state())
-  const cache = await readListCache()
+  const cacheP = readListCache()
+  // The cache names every item: it is painted only once the worker has said the vault is unlocked.
+  const first = await askState
+  const cache = first.ok && first.v === 'unlocked' ? await cacheP : undefined
   if (cache) { await vaultScreen({ cache, state: askState, email: settle(pass.email()) }); return }
   const sr = await askState
   if (!sr.ok) throw sr.e
@@ -66,7 +69,7 @@ export function boot() {
   })
   // Lock now: Ctrl+Shift+L, as the menu says.
   document.addEventListener?.('keydown', (e) => {
-    if (e.ctrlKey && e.shiftKey && e.key?.toLowerCase() === 'l') { e.preventDefault(); void pass.lock().then(() => render()) }
+    if (e.ctrlKey && e.shiftKey && e.key?.toLowerCase() === 'l') { e.preventDefault(); void dropListCache().then(() => pass.lock()).then(() => dropListCache()).then(() => render()) }
   })
 
   render().catch(async (e) => { if (await notEnabledInstead().catch(() => false)) return; if (isAuthDead(e)) return sessionEndedScreen(); show(lockup(), errorView(String(e))) })

@@ -72,14 +72,26 @@ const setup = (account = 'ada@example.com') => {
   sessionStore['popup:list'] = cacheOf(account)
 }
 
-test('the cached list is on screen while the worker has not answered at all', async () => {
+// pass-ext-feel 86: the cache names every item, so it is never painted before the worker has said "unlocked".
+test('the worker has not answered: no cached title is painted (and none at any frame)', async () => {
   setup()
-  state = new Promise<string>(() => undefined) // a worker busy for 500 ms: here, forever
+  state = new Promise<string>(() => undefined)
   // @ts-ignore query string gives a fresh module instance
   await import('../src/popup.ts?cold1')
   await tick()
-  expect(app.content).toContain('Cached Bank Login')
-  expect(sessionStore['popup:list']).toBeDefined()
+  expect(app.content).not.toContain('Cached Bank Login')
+})
+
+test('locked: no frame ever holds a cached title', async () => {
+  setup()
+  state = 'locked'
+  const seen: string[] = []
+  const iv = setInterval(() => seen.push(app.content), 0)
+  // @ts-ignore
+  await import('../src/popup.ts?cold4')
+  await tick()
+  clearInterval(iv)
+  expect(seen.some((s) => s.includes('Cached Bank Login'))).toBe(false)
 })
 
 test('the worker says locked: the cached titles are dropped and the unlock screen shows', async () => {

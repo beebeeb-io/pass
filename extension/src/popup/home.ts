@@ -38,7 +38,7 @@ export const readListCache = async (): Promise<ListCache | undefined> => {
 }
 export const clearListCache = () => { try { void sessionStore()?.remove(LIST_CACHE)?.catch?.(() => undefined) } catch { /* no session storage */ } }
 /** Same, but resolves once it is gone (the next readListCache must not see it). */
-const dropListCache = async () => { try { await sessionStore()?.remove(LIST_CACHE) } catch { /* no session storage */ } }
+export const dropListCache = async () => { try { await sessionStore()?.remove(LIST_CACHE) } catch { /* no session storage */ } }
 const pickVault = (vaults: Vault[], savedId: string | undefined) => vaults.find((v) => v.id === savedId) ?? vaults.find(canWrite) ?? vaults[0]
 const withRecent = (k: Kind[]): Kind[] => (k.includes('recent') ? k : [...LIST_KINDS_HEAD, ...k.filter((x) => x !== 'all')])
 
@@ -205,7 +205,7 @@ export async function vaultScreen(early?: Early) {
   const vaultBtn = h('button', { class: 'vault-btn', type: 'button', 'aria-haspopup': 'menu', onclick: () => {
     vaultSwitcher(vaultBtn, { vaults, current: allMode ? ALL_VAULTS : vault!.id, counts: rows && !allMode ? { [vault!.id]: rows.length } : {}, onPick: (id) => void pickAndGo(id) })
   } }, vn, icon('chev', 14))
-  const lockNow = () => h('button', { class: 'ib sq', type: 'button', title: 'Lock', 'aria-label': 'Lock', onclick: async () => { await pass.lock(); await render() } }, icon('lock', 18))
+  const lockNow = () => h('button', { class: 'ib sq', type: 'button', title: 'Lock', 'aria-label': 'Lock', onclick: async () => { await dropListCache(); await pass.lock(); await dropListCache(); await render() } }, icon('lock', 18))
   const plus = h('button', { class: 'plus-btn', type: 'button', title: 'New', 'aria-label': 'New item', 'aria-haspopup': 'menu', onclick: () => typeMenu(plus, newItem) }, icon('plus', 20))
   const top = () => h('div', { class: 'bar' }, hb, vaultBtn, h('span', { class: 'bar-r' }, lockNow(), ...(vault && canWrite(vault) ? [plus] : [])))
   function showList() {
