@@ -5,7 +5,9 @@ appId: ${MAESTRO_APP_ID}
 - eraseText: 40
 - inputText: ${PASSWORD}
 - pressKey: Enter
-# iOS offers to save the password after a sign-in; dismiss it so the next screen is reachable.
-- extendedWaitUntil: { visible: "Not Now", timeout: 30000 }
-- tapOn: Not Now
+# iOS offers to save the password after a sign-in. That dialog belongs to another process, so maestro's app
+# hierarchy does not list its text on iOS 26 ("Not Now" is never "visible"). Wait for the app's own phrase screen,
+# then dismiss the dialog by point (Not Now ~32% x, 63% y; Save is at 68%) so the next screen is reachable.
+- extendedWaitUntil: { visible: { id: phrase }, timeout: 30000 }
+- tapOn: { point: "32%,63%" }
 - extendedWaitUntil: { visible: { id: phrase }, timeout: 10000 }
