@@ -103,7 +103,7 @@ targets:
         Debug:
           CODE_SIGN_ENTITLEMENTS: BeebeebPass/BeebeebPass$(BB_ENT_SUFFIX)-Debug.entitlements
         Release:
-          EXCLUDED_SOURCE_FILE_NAMES: "CredentialProviderViewController.swift Passkeys.swift"
+          EXCLUDED_SOURCE_FILE_NAMES: "CredentialProviderViewController.swift Passkeys.swift SaveItemView.swift"
   AutoFill:
     type: app-extension
     platform: iOS
@@ -122,6 +122,7 @@ targets:
       - path: BeebeebPass/Components.swift
       - path: BeebeebPass/Assets.xcassets   # PassLogo, for the passkey sheet's title tile (PI-09i)
       - path: BeebeebPass/GeneratorView.swift
+      - path: BeebeebPass/ItemEditorForm.swift   # the app's item form, for the save request's sheet (106)
       - path: ../target/apple/swift/beebeeb_pass_uniffi.swift
         group: Generated
     dependencies:
