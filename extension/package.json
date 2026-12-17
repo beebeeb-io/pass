@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "speed": "node scripts/speed/measure.mjs",
     "package:store": "STORE=chrome bash scripts/package-store.sh",
-    "package:edge": "STORE=edge bash scripts/package-store.sh"
+    "package:edge": "STORE=edge bash scripts/package-store.sh",
+    "package:firefox": "bash scripts/package-firefox.sh"
   },
   "devDependencies": {
     "@fontsource/inter": "^5.3.0",
