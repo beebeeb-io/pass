@@ -5,7 +5,9 @@
 
 use std::sync::atomic::AtomicBool;
 
+// Only the macOS path builds these; elsewhere `scan` answers `Unsupported`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum Scan {
     /// The text of the first QR seen.
     Found(String),
@@ -20,6 +22,7 @@ pub enum Scan {
     Unsupported,
 }
 
+#[cfg(any(target_os = "macos", test))]
 /// Reads a QR from a grey image of `w` x `h` pixels, `stride` bytes per row (luma only).
 pub fn decode_luma(luma: &[u8], w: usize, h: usize, stride: usize) -> Option<String> {
     if w == 0 || h == 0 || luma.len() < stride * (h - 1) + w {
