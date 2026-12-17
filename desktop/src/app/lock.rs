@@ -434,6 +434,10 @@ impl State {
         self.link
             .cancel
             .store(true, std::sync::atomic::Ordering::Relaxed);
+        // Auto-lock during a scan: the camera goes off with the lock.
+        self.link
+            .scan_cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         self.link.code.clear();
         self.link.password.clear();
         self.link.problem = None;
@@ -620,7 +624,7 @@ mod tests {
 
     #[test]
     fn a_running_job_holds_off_the_auto_lock() {
-        use crate::net::{Net, fake::Server};
+        use crate::net::{fake::Server, Net};
         let dir = std::env::temp_dir().join(format!("bbpass-lock-{}", uuid::Uuid::new_v4()));
         let mut s = State::with(
             dir,
@@ -662,8 +666,37 @@ mod tests {
     }
 
     #[test]
+    fn the_camera_stops_on_back_claim_and_lock() {
+        use crate::net::{fake::Server, Net};
+        use std::sync::atomic::Ordering::Relaxed;
+        let dir = std::env::temp_dir().join(format!("bbpass-cam-{}", uuid::Uuid::new_v4()));
+        let mut s = State::with(
+            dir,
+            Net::new(Server::default()),
+            "http://t/api".into(),
+            false,
+        );
+        let arm = |s: &mut State| s.link.scan_cancel.store(false, Relaxed);
+        arm(&mut s);
+        s.close_link();
+        assert!(
+            s.link.scan_cancel.load(Relaxed),
+            "Back/Done stops the camera"
+        );
+        arm(&mut s);
+        s.link_claim();
+        assert!(s.link.scan_cancel.load(Relaxed), "a claim stops the camera");
+        arm(&mut s);
+        s.wipe_sensitive();
+        assert!(
+            s.link.scan_cancel.load(Relaxed),
+            "auto-lock stops the camera"
+        );
+    }
+
+    #[test]
     fn lock_empties_what_other_screens_hold() {
-        use crate::net::{Net, fake::Server};
+        use crate::net::{fake::Server, Net};
         let dir = std::env::temp_dir().join(format!("bbpass-lock-{}", uuid::Uuid::new_v4()));
         let mut s = State::with(
             dir,
