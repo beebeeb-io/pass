@@ -469,6 +469,66 @@ struct AFKeep: Sendable {
     var passwordsForApp: String? = nil
 }
 
+/// pass-ios-launch 108: the bar above the keyboard offers ONE one-time code, and iOS 26.5 takes the identity stored first for the
+/// website: it ignores `rank` there (it honours it for passwords), and saving an identity that exists updates it in place. So
+/// `RankBoost`'s raise never moved the code, and the bar kept offering another account's. This stores a website's codes again in
+/// the order they must have: removed, then saved, the filled login's first and the others by rank. The system's own list call
+/// answers nothing inside the extension, so the codes come from the open sheet's logins. Public fields only, no secret.
+nonisolated enum CodeOrder {
+    /// The code identities of every login on `host`'s website, with their normal ranks (`PasskeyIdentities.buildOneTimeCodes`).
+    static func codes(_ logins: [AFItem], usages: [LoginUsage], host: String) -> [RankBoost.Entry] {
+        logins.filter(\.hasCode).flatMap { i -> [RankBoost.Entry] in
+            var at: [String: Int] = [:]
+            for u in i.urls {
+                guard let h = Site.host(of: u), RankBoost.related(h, host) else { continue }
+                let used = usages.first { $0.vaultId == i.vaultId }?.lastUsed(itemId: i.id, host: h)
+                at[h] = max(at[h] ?? 0, LoginRank.quickTypeRank(savedURL: u, lastUsedHere: used))
+            }
+            return at.map { RankBoost.Entry(host: $0.key, record: "\(i.vaultId)/\(i.id)", label: i.label, code: true, base: $0.value) }
+        }
+    }
+
+    /// Highest first: `first` (the filled login's record), then by rank; equal ranks stay as they are.
+    static func ordered(_ codes: [RankBoost.Entry], first: String?) -> [RankBoost.Entry] {
+        func rank(_ e: RankBoost.Entry) -> Int { e.record == first ? RankBoost.boosted(e.base) : e.base }
+        return codes.enumerated().sorted { a, b in
+            let (x, y) = (rank(a.element), rank(b.element))
+            return x == y ? a.offset < b.offset : x > y
+        }.map(\.element)
+    }
+
+    static func store(_ codes: [RankBoost.Entry], first: String?) async {
+        let store = ASCredentialIdentityStore.shared
+        guard await store.state().isEnabled else { return }
+        for group in Dictionary(grouping: codes, by: \.host).values where group.count > 1 {
+            let ids: [any ASCredentialIdentity] = ordered(group, first: first).map { e in
+                let c = ASOneTimeCodeCredentialIdentity(serviceIdentifier: ASCredentialServiceIdentifier(identifier: e.host, type: .domain),
+                                                        label: e.label, recordIdentifier: e.record)
+                c.rank = e.record == first ? RankBoost.boosted(e.base) : e.base
+                return c
+            }
+            guard (try? await store.removeCredentialIdentities(ids)) != nil else { continue }
+            // A removed code must come back: one more try when the save fails.
+            if (try? await store.saveCredentialIdentities(ids)) == nil { try? await store.saveCredentialIdentities(ids) }
+        }
+    }
+
+    /// For the fill: waits (at most `timeout`) so the order is stored before the fill is handed over.
+    static func storeAndWait(_ codes: [RankBoost.Entry], first: String, timeout: TimeInterval) {
+        let sem = DispatchSemaphore(value: 0)
+        Task.detached { await store(codes, first: first); sem.signal() }
+        _ = sem.wait(timeout: .now() + timeout)
+    }
+
+    /// 3 minutes after the fill: back to the normal order. Nothing is written when the raise is no longer recorded (sign-out cleared
+    /// the store, a lock lowered it) or a newer fill raised again.
+    static func expire(_ codes: [RankBoost.Entry]) async {
+        guard let raised = RankBoost.load(), Date().timeIntervalSince1970 - raised.at >= LastFill.ttl else { return }
+        await RankBoost.lower()
+        await store(codes, first: nil)
+    }
+}
+
 /// What a save request carries (iOS 26.2). The password is never logged.
 struct AFSaveRequest {
     let user: String
@@ -864,6 +924,7 @@ final class AutoFillModel: ObservableObject {
         let (usage, vault) = (u, r.vaultId)
         // 105: the code the QuickType bar offers next is the filled login's (a one-tap fill ends here as well as a list pick).
         let boost: (item: AFItem, host: String)? = (mode == .passwords && !host.isEmpty) ? (r, host) : nil
+        let codes = boost == nil ? [] : CodeOrder.codes(all, usages: usages.filter { $0.vaultId != vault } + [usage], host: host)
         let gate = FillGate()
         let fire: @Sendable () -> Void = {
             Task { @MainActor in if gate.fire() { deliver() } }
@@ -872,13 +933,14 @@ final class AutoFillModel: ObservableObject {
             if let boost {
                 let it = boost.item
                 RankBoost.raiseAndWait(record: "\(it.vaultId)/\(it.id)", label: it.label, code: it.hasCode, urls: it.urls, host: boost.host, timeout: 0.7)
-                DispatchQueue.global().asyncAfter(deadline: .now() + LastFill.ttl + 1) { Task.detached { await RankBoost.lowerIfExpired() } }
+                if it.hasCode { CodeOrder.storeAndWait(codes, first: "\(it.vaultId)/\(it.id)", timeout: 0.7) }
+                DispatchQueue.global().asyncAfter(deadline: .now() + LastFill.ttl + 1) { Task.detached { await CodeOrder.expire(codes) } }
             }
             usage.save(session: s, vaultId: vault)
             s.lock()
             fire()
         }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 1, execute: fire)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1.5, execute: fire)   // 1 s plus the code order's write (108)
     }
 
     // MARK: text insertion (iOS 18): pick an item, then one of its fields
