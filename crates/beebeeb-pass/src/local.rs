@@ -134,8 +134,7 @@ impl LocalRootFile {
         let Some(bytes) = b.read(ROOT_FILE).await? else {
             return Ok(None);
         };
-        let f: Self =
-            serde_json::from_slice(&bytes).map_err(|e| crate::error::json_err(&e))?;
+        let f: Self = serde_json::from_slice(&bytes).map_err(|e| crate::error::json_err(&e))?;
         if f.v != FILE_V {
             return Err(PassError::Format(format!(
                 "unsupported local root version {}",

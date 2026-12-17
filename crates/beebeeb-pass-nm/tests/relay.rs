@@ -5,9 +5,9 @@
 use std::io::Read;
 use std::process::{Command, Stdio};
 
+use beebeeb_pass_nm::EXTENSION_IDS;
 use beebeeb_pass_nm::frame;
 use beebeeb_pass_nm::ipc::{Ipc, Listener, Platform};
-use beebeeb_pass_nm::EXTENSION_IDS;
 
 const HOST: &str = env!("CARGO_BIN_EXE_beebeeb-pass-nm");
 

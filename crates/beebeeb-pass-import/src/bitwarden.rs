@@ -88,7 +88,10 @@ fn decrypt_protected(root: &Value, password: Option<&str>) -> Result<Vec<u8>, Im
         crate::limits::check_pbkdf2("bitwarden json", iterations)?;
     } else if kdf_type == 1 {
         let mem = root.get("kdfMemory").and_then(Value::as_u64).unwrap_or(0);
-        let par = root.get("kdfParallelism").and_then(Value::as_u64).unwrap_or(0);
+        let par = root
+            .get("kdfParallelism")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         crate::limits::check_argon2(
             "bitwarden json",
             mem.saturating_mul(1 << 20),

@@ -11,10 +11,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use beebeeb_pass::TransportError;
 use beebeeb_pass::health;
 use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType};
-use beebeeb_pass::TransportError;
 use sha1::{Digest, Sha1};
 use uuid::Uuid;
 

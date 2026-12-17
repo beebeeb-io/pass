@@ -9,16 +9,16 @@
 //!   server has none, behind a password step-up (which proves the password is the account's current one).
 //! * [`change_password`]: core's `change_password_wrapped`; returns this device's own `sealed` blob.
 use beebeeb_core::account_flows::{
-    parse_password_wrap_put, parse_password_wrap_response, password_wrap_get_request,
-    password_wrap_put_request, AccountFlow, AccountFlowError, AccountOutcome, ApiRequest,
-    ApiResponse, PasswordWrapPutError, Step,
+    AccountFlow, AccountFlowError, AccountOutcome, ApiRequest, ApiResponse, PasswordWrapPutError,
+    Step, parse_password_wrap_put, parse_password_wrap_response, password_wrap_get_request,
+    password_wrap_put_request,
 };
-use beebeeb_core::onboarding::breach::BreachResponse;
 use beebeeb_core::onboarding::BreachCheck;
+use beebeeb_core::onboarding::breach::BreachResponse;
 use beebeeb_core::password_wrap::{open_master_key, wrap_master_key};
 
 use crate::account::{load_policy, step_up_with};
-use crate::auth::{prove_account_key, AuthSession, KEY_BINDING_MISSING};
+use crate::auth::{AuthSession, KEY_BINDING_MISSING, prove_account_key};
 use crate::error::{PassError, TransportError};
 use crate::http::HttpDriver;
 

@@ -8,7 +8,7 @@ use beebeeb_pass::password_copy;
 
 use crate::driver::{HttpFetch, NativeDriver};
 use crate::session::PassSession;
-use crate::{block_on, PassFfiError};
+use crate::{PassFfiError, block_on};
 
 type R<T> = Result<T, PassFfiError>;
 

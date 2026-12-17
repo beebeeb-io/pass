@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 
 use beebeeb_core::kdf::MasterKey;
 use beebeeb_pass::auth::AuthSession;
-use beebeeb_pass::link::{self as crate_link, LinkStatus, PendingLink, LINK_WAITING};
+use beebeeb_pass::link::{self as crate_link, LINK_WAITING, LinkStatus, PendingLink};
 use beebeeb_pass::persist::open_master;
 
-use crate::net::{block_on, Net};
+use crate::net::{Net, block_on};
 
 use super::*;
 
@@ -455,7 +455,7 @@ mod tests {
 
     use beebeeb_core::kdf::MasterKey;
     use beebeeb_pass::error::TransportError;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     use crate::net::Backend;
 

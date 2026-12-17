@@ -14,10 +14,10 @@
 use beebeeb_core::auth_flow::sign_in::{PendingSecondFactor, SignIn, SignInStep};
 use beebeeb_core::auth_flow::{AuthFlowError, HttpRequest, HttpResponse, Method};
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_core::product_keys::{derive_product_key, Product, ProductKey};
+use beebeeb_core::product_keys::{Product, ProductKey, derive_product_key};
 use core_flows::flows::{LockFlow, LockLevel, LockState as CoreLockState, StartFacts};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use zeroize::Zeroizing;
 
 use crate::error::PassError;

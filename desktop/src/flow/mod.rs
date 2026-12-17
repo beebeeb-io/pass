@@ -130,8 +130,12 @@ impl Fail {
             Fail::NeedsCode => "Enter the code from your authenticator app.",
             Fail::RateLimited => "Too many attempts. Wait a minute, then try again.",
             Fail::AccountDeleted => "This Beebeeb account was deleted.",
-            Fail::BadPhrase => "That is not a valid master key. Check the 12 words and their order.",
-            Fail::WrongKey => "These words don't match your master key. Check them against what you saved.",
+            Fail::BadPhrase => {
+                "That is not a valid master key. Check the 12 words and their order."
+            }
+            Fail::WrongKey => {
+                "These words don't match your master key. Check them against what you saved."
+            }
             Fail::NoNetwork => "Beebeeb can't be reached. Check your connection.",
             Fail::NotSaved => "You're offline. That change wasn't saved.",
             Fail::Hello(HelloError::Cancelled) => interned(format!(

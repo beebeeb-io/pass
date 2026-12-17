@@ -18,8 +18,8 @@ mod keepass_csv;
 mod keepass_xml;
 mod keeper_csv;
 mod keeper_json;
-mod limits;
 mod lastpass;
+mod limits;
 mod nordpass;
 mod onepassword;
 mod plan;
@@ -35,7 +35,9 @@ use beebeeb_pass::model::{Field, FieldKind, Item};
 pub use bitwarden::import_bitwarden_json;
 pub use chrome::import_chrome_csv;
 pub use onepassword::{import_1password_csv, import_1pux, import_1pux_data};
-pub use plan::{Action, Existing, Matcher, Plan, cleanup_candidates, fingerprint, is_imported, plan, source_id};
+pub use plan::{
+    Action, Existing, Matcher, Plan, cleanup_candidates, fingerprint, is_imported, plan, source_id,
+};
 
 /// `extra` key: the source app's own id for the item (`cxf:<exporter>:<id>`), for matching a re-import.
 pub const SOURCE_ID: &str = "import_source_id";

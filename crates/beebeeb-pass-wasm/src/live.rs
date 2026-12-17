@@ -5,7 +5,7 @@ use beebeeb_pass::live::{self, LiveKind};
 use beebeeb_pass::sync::RemoteItem;
 use wasm_bindgen::prelude::*;
 
-use crate::session::{pe, to_js, uuid, PassSession};
+use crate::session::{PassSession, pe, to_js, uuid};
 
 /// `{vaultId, kind: "vault"|"usage", revision?, version?}`, or `null` for anything that is not a Pass frame.
 #[wasm_bindgen(js_name = parseLiveEvent)]

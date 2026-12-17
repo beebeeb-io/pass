@@ -396,24 +396,26 @@ pub fn health_report_for_items_parallel<D: HttpDriver + Clone + Send>(
         for _ in 0..in_flight.max(1).min(todo.len()) {
             let d = driver.clone();
             let (next, failed, got, todo, locked) = (&next, &failed, &got, &todo, &locked);
-            s.spawn(move || loop {
-                if failed.load(Ordering::SeqCst) || locked() {
-                    break;
-                }
-                let Some(prefix) = todo.get(next.fetch_add(1, Ordering::SeqCst)) else {
-                    break;
-                };
-                match block_on(fetch_range(&d, prefix)) {
-                    Ok(r) => {
-                        cache_range(prefix, &r);
-                        got.lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .push((prefix, r));
+            s.spawn(move || {
+                loop {
+                    if failed.load(Ordering::SeqCst) || locked() {
+                        break;
                     }
-                    Err(e) => {
-                        COOLDOWN_UNTIL
-                            .store(now_ms.saturating_add(cooldown_ms(&e)), Ordering::Relaxed);
-                        failed.store(true, Ordering::SeqCst);
+                    let Some(prefix) = todo.get(next.fetch_add(1, Ordering::SeqCst)) else {
+                        break;
+                    };
+                    match block_on(fetch_range(&d, prefix)) {
+                        Ok(r) => {
+                            cache_range(prefix, &r);
+                            got.lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push((prefix, r));
+                        }
+                        Err(e) => {
+                            COOLDOWN_UNTIL
+                                .store(now_ms.saturating_add(cooldown_ms(&e)), Ordering::Relaxed);
+                            failed.store(true, Ordering::SeqCst);
+                        }
                     }
                 }
             });

@@ -5,7 +5,7 @@
 use std::sync::Mutex;
 
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_core::screen_lock::{next_try, wait_after_ms, AttemptState, TryDecision};
+use beebeeb_core::screen_lock::{AttemptState, TryDecision, next_try, wait_after_ms};
 use core_flows::flows::LockState as CoreLockState;
 use serde::{Deserialize, Serialize};
 

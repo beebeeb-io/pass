@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use beebeeb_pass_uniffi::*;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 #[derive(Default)]
 struct Mem(Mutex<BTreeMap<String, Vec<u8>>>);
@@ -215,10 +215,7 @@ fn reimport_with_changes_updates_in_place_and_add_everything_still_adds() {
     let plan = s
         .import_plan(vid.clone(), "cxf".into(), changed.clone(), None)
         .unwrap();
-    assert_eq!(
-        (plan.updated, plan.added, plan.unchanged),
-        (925, 0, 49)
-    );
+    assert_eq!((plan.updated, plan.added, plan.unchanged), (925, 0, 49));
     let out = s
         .import_commit_mode(vid.clone(), "cxf".into(), changed.clone(), None, true)
         .unwrap();
@@ -233,9 +230,11 @@ fn reimport_with_changes_updates_in_place_and_add_everything_still_adds() {
         ids,
         "same item ids"
     );
-    assert!(after
-        .iter()
-        .any(|i| i["item"]["fields"].to_string().contains("rotated")));
+    assert!(
+        after
+            .iter()
+            .any(|i| i["item"]["fields"].to_string().contains("rotated"))
+    );
 
     // "Add everything as new" on the same file doubles the vault.
     let out = s
@@ -305,9 +304,10 @@ fn clean_up_all_trashes_everything_and_a_reimport_after_it_brings_items_back() {
     let data = document(fixture());
     s.import_commit(vid.clone(), "cxf".into(), data.clone(), None)
         .unwrap();
-    assert!(s
-        .import_cleanup_run(vid.clone(), "nonsense".into())
-        .is_err());
+    assert!(
+        s.import_cleanup_run(vid.clone(), "nonsense".into())
+            .is_err()
+    );
     let out = s.import_cleanup_run(vid.clone(), "all".into()).unwrap();
     assert_eq!(out.trashed, 974);
     assert_eq!(live(&s, &vid).len(), 0);

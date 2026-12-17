@@ -4,17 +4,17 @@
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use beebeeb_core::kdf::MasterKey;
 use beebeeb_pass::pair::{
-    account_tag, new_nonce, AppState, Channel, ExtHandshake, Inner, PairRecord, Reason, Side, Wire,
+    AppState, Channel, ExtHandshake, Inner, PairRecord, Reason, Side, Wire, account_tag, new_nonce,
 };
+use beebeeb_pass_nm::EXTENSION_IDS;
 use beebeeb_pass_nm::frame;
 use beebeeb_pass_nm::ipc::{Ipc, Platform, Stream};
-use beebeeb_pass_nm::EXTENSION_IDS;
 
 use super::*;
 
