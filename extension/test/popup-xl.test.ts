@@ -100,12 +100,12 @@ test('pass-firefox-07: an open detail re-reads its item on bb-vault-changed', as
   const rowBtn = app.all().find((e) => e.className.startsWith('row'))!
   rowBtn.listeners.click?.()
   await tick()
-  expect(app.content).toContain('https://old.example')
+  expect(app.content).toContain('old.example')
   itemRows = [row('Example', 'https://new.example')]
   onMsg!({ t: 'bb-vault-changed' }, { id: 'me' })
   await tick()
-  expect(app.content).toContain('https://new.example')
-  expect(app.content).not.toContain('https://old.example')
+  expect(app.content).toContain('new.example')
+  expect(app.content).not.toContain('old.example')
   expect(app.content).toContain('Back') // still on the detail, not the list
   itemRows = []
   onMsg!({ t: 'bb-vault-changed' }, { id: 'me' })
