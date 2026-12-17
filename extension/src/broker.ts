@@ -6,6 +6,7 @@ import type { Item, KV, LoginMatch, Pass } from '../../ui/src/pass.ts'
 import { createQueue, setBackgroundRunner } from '../../ui/src/pass/items.ts'
 import { onVaultChanged } from '../../ui/src/pass/live.ts'
 import { normAutofill as normSettingsAutofill } from '../../ui/src/pass/settings.ts'
+import { rankBy } from '../../ui/src/pass/search.ts'
 import { fillableUrl, hostOf, isNeverOffer, urlMatches } from '../../ui/src/detect.ts'
 import { usageKey } from '../../ui/src/list.ts'
 import { DESKTOP_OPS, PICK_OPS, POPUP_OPS } from './messages.ts'
@@ -160,8 +161,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     const q = String(fm.q ?? '').trim().toLowerCase().slice(0, 100)
     const here = new Set((await liveMatches(pass, url)).map((x) => `${x.vaultId}/${x.row.id}`))
     const hostsOf = (it: Item) => it.urls.map((u) => { try { return hostOf(u) } catch { return '' } }).filter(Boolean)
-    const items = (await pass.allLogins()).filter((x) => live(x.row.item))
-      .filter((x) => !q || `${x.row.item.title} ${loginCreds(x.row.item).username} ${hostsOf(x.row.item).join(' ')}`.toLowerCase().includes(q))
+    const items = rankBy((await pass.allLogins()).filter((x) => live(x.row.item)), (x) => x.row.item, q)
       .slice(0, 30)
       .map((x) => ({ vaultId: x.vaultId, id: x.row.id, title: x.row.item.title, sub: loginCreds(x.row.item).username, hosts: hostsOf(x.row.item)[0] ?? '', other: !here.has(`${x.vaultId}/${x.row.id}`) }))
     return { ok: true, state: 'unlocked', items }

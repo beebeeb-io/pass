@@ -164,7 +164,9 @@ export async function vaultScreen(early?: Early) {
       if (rec.length) pre.push(...grp('Recent', rec, { tags: true }))
     }
     // All: logins by letter, then Cards / Identities / Notes as their own sections. A single kind: by letter.
-    const sections: [string, ItemRow[]][] = ty === 'all'
+    // A query shows one ranked list (title/host/username first), not letter groups.
+    const sections: [string, ItemRow[]][] = query.trim() ? (shown.length ? [['Best matches', shown]] : [])
+      : ty === 'all'
       ? (Object.keys(GROUP_LABEL) as ItemType[]).flatMap((k) => {
           const rs = shown.filter((r) => r.item.type === k)
           return !rs.length ? [] : k === 'login' ? groupByLetter(rs) : [[GROUP_LABEL[k], rs] as [string, ItemRow[]]]

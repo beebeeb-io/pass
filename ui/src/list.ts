@@ -1,30 +1,15 @@
 // Pure list helpers for the screens (no DOM, no chrome.*).
 import { hostOf, urlMatches } from './detect.ts'
+import { fullHost, matchTier, rankBy, usernameOf } from './pass/search.ts'
 import type { Item, ItemRow, ItemType, UsedMap } from './pass.ts'
 
 /** One collator for every title sort: `localeCompare` with options builds a new one per call, which is slow on 1000+ rows. */
 const collator = new Intl.Collator(undefined, { sensitivity: 'base' })
 const titleOrder = (a: string, b: string) => collator.compare(a, b)
 
-/** Lower-cased search text of an item, built once per item object (the lists re-filter on every key). */
-const popupHay = new WeakMap<Item, string[]>()
-const hayOf = (item: Item): string[] => {
-  let h = popupHay.get(item)
-  if (!h) {
-    h = [item.title, ...item.urls, ...item.fields.map((f) => f.name),
-      ...item.fields.filter((f) => f.kind !== 'hidden' && f.name.toLowerCase().includes('user')).map((f) => f.value),
-    ].map((s) => s.toLowerCase())
-    popupHay.set(item, h)
-  }
-  return h
-}
-
 export function filterItems(rows: ItemRow[], type: ItemType | 'all', q: string): ItemRow[] {
-  const n = q.trim().toLowerCase()
-  return rows
-    .filter((r) => type === 'all' || r.item.type === type)
-    .filter((r) => !n || hayOf(r.item).some((s) => s.includes(n)))
-    .sort((a, b) => titleOrder(a.item.title, b.item.title))
+  // Title, host (with port) and username first, URL path/query next, notes and other fields last; titles A-Z inside a tier.
+  return rankBy(rows.filter((r) => type === 'all' || r.item.type === type), (r) => r.item, q, (a, b) => titleOrder(a.item.title, b.item.title))
 }
 
 export function groupByLetter(rows: ItemRow[]): [string, ItemRow[]][] {
@@ -57,8 +42,8 @@ export function subtitle(item: Item): string {
     const parts = [named(item, 'Name'), named(item, 'Email'), named(item, 'Company')].filter(Boolean).slice(0, 2)
     return parts.length ? parts.join(' · ') : (named(item, 'Address', 'Phone') ?? 'Identity')
   }
-  const u = item.fields.find((f) => /user|email/i.test(f.name) && f.kind !== 'hidden' && f.value)
-  return u?.value || item.urls[0] || TYPE_LABEL[item.type] || item.type
+  // Username or email; the host (not the full URL) only when there is none.
+  return usernameOf(item) || item.urls.map(fullHost).find(Boolean) || TYPE_LABEL[item.type] || item.type
 }
 
 /** Logins whose saved website matches the page (same rule the inline menu uses). */
@@ -150,8 +135,13 @@ const byTitle = (a: ItemRow, b: ItemRow) => titleOrder(a.item.title, b.item.titl
 export const sortRows = (rows: ItemRow[]): ItemRow[] =>
   [...rows].sort((a, b) => Number(!!b.item.pinned) - Number(!!a.item.pinned) || byTitle(a, b))
 
-export const applyFilter = (rows: ItemRow[], f: ListFilter, vaultOf?: (r: ItemRow) => string | undefined): ItemRow[] =>
-  sortRows(rows.filter((r) => matchesFilter(r, f, vaultOf)))
+export const applyFilter = (rows: ItemRow[], f: ListFilter, vaultOf?: (r: ItemRow) => string | undefined): ItemRow[] => {
+  const s = sortRows(rows.filter((r) => matchesFilter(r, f, vaultOf)))
+  if (!f.q?.trim()) return s
+  // Ranked (title/host/username, then URL path, then the rest), same order as popup and in-page.
+  const tier = (r: ItemRow) => Math.max(0, matchTier(r.item, f.q!))
+  return s.map((r) => ({ r, t: tier(r) })).sort((a, b) => a.t - b.t).map((x) => x.r)
+}
 
 /** Pinned rows on their own, the rest by letter (a pinned row is not repeated under its letter). */
 export function listSections(rows: ItemRow[]): { pinned: ItemRow[]; letters: [string, ItemRow[]][] } {
