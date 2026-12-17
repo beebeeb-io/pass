@@ -44,13 +44,16 @@ const TAB = 'https://shop.example/login'
 const content: Sender = { id: EXT, url: TAB, frameId: 0, tab: { id: 7, url: TAB } }
 // A frame's sender has no tab URL to rely on (it needs the tabs permission); the worker knows the page from the content script's opening.
 const frame = (tab = 7): Sender => ({ id: EXT, url: BASE + 'inpage.html', frameId: 3, tab: { id: tab } })
+const TOK = 'k'.repeat(32)
+/** What content.ts and the frame do at an open: the record with its token, then the frame showing the token. */
+const openFrame = async (b: ReturnType<typeof createBroker>, open: any = OPEN, f: Sender = frame()) => { await call(b, { t: 'frameOpen', open, token: TOK }, content); return call(b, { t: 'frameInit', token: TOK }, f) }
 const OPEN = { card: 'suggest', role: 'password', gesture: 'click', autoUnlock: false }
 
 const OPEN_ = OPEN
 test('searchAll, fillOther and framePin are the frame\'s alone', async () => {
   const { host } = setup()
   const b = createBroker(await unlockedPass(), host, undefined, { healthQuietMs: 0 })
-  await call(b, { t: 'frameOpen', open: OPEN_ }, content)
+  await openFrame(b, OPEN_)
   for (const m of [{ t: 'searchAll', q: 'b' }, { t: 'fillOther', vaultId: 'v', id: 'bank' }, { t: 'framePin', pin: '123456' }]) {
     expect(await call(b, m, content)).toBe('REFUSED')
     expect(await call(b, m, { id: EXT, url: 'https://evil.example/', frameId: 2, tab: { id: 7, url: TAB } })).toBe('REFUSED')
@@ -60,7 +63,7 @@ test('searchAll, fillOther and framePin are the frame\'s alone', async () => {
 test('search covers the whole vault and marks logins saved for another site', async () => {
   const { host } = setup()
   const b = createBroker(await unlockedPass(), host, undefined, { healthQuietMs: 0 })
-  await call(b, { t: 'frameOpen', open: OPEN_ }, content)
+  await openFrame(b, OPEN_)
   const all = await call(b, { t: 'searchAll', q: '' }, frame())
   expect(all.items.map((i: any) => [i.title, i.other, i.hosts])).toEqual([['Bank', true, 'bank.example'], ['Shop', false, 'shop.example']])
   expect((await call(b, { t: 'searchAll', q: 'ban' }, frame())).items.map((i: any) => i.title)).toEqual(['Bank'])
@@ -71,7 +74,7 @@ test('fill of another site\'s login: plain fill leaves the site alone, remember 
   saved.length = 0
   const { host, sent } = setup()
   const b = createBroker(await unlockedPass(), host, undefined, { healthQuietMs: 0 })
-  await call(b, { t: 'frameOpen', open: OPEN_ }, content)
+  await openFrame(b, OPEN_)
   expect((await call(b, { t: 'fill', vaultId: 'v', id: 'bank' }, frame())).ok).toBe(false) // a plain fill still refuses another site
   const r = await call(b, { t: 'fillOther', vaultId: 'v', id: 'bank', at: 5 }, frame())
   expect(r.ok).toBe(true); expect(JSON.stringify(r)).not.toContain('bank-secret')
@@ -87,7 +90,7 @@ test('the frame gets the password and the vaults of a pending save, the content 
   saved.length = 0
   const { host } = setup()
   const b = createBroker(await unlockedPass(), host, undefined, { healthQuietMs: 0 })
-  await call(b, { t: 'frameOpen', open: OPEN_ }, content)
+  await openFrame(b, OPEN_)
   await call(b, { t: 'submitted', username: 'me', password: 'fresh-pw' }, content)
   expect(JSON.stringify(await call(b, { t: 'pending' }, frame()))).not.toContain('fresh-pw')
   const r = await call(b, { t: 'pending', full: true }, frame())

@@ -141,15 +141,17 @@ button.all{border-top:1px solid oklch(.90 .008 82);font-size:12px;color:oklch(.4
 // @font-face does not apply inside a shadow root, so the bundled fonts are declared once on the page itself.
 // They are extension files (web_accessible_resources); a page CSP that blocks them just falls back to system fonts.
 // (Only the passkey prompts and the short toasts still draw here: they hold no vault data.)
+let fontsLoaded = false
 function pageFonts() {
-  if (document.getElementById('bb-pass-fonts')) return
-  const u = (f: string) => chrome.runtime.getURL(`fonts/${f}.woff2`)
-  const st = document.createElement('style')
-  st.id = 'bb-pass-fonts'
-  st.textContent = [[400, 'inter'], [500, 'inter'], [600, 'inter']].map(([w, n]) =>
-    `@font-face{font-family:'BB Inter';font-weight:${w};font-display:swap;src:url(${u(`${n}-latin-${w}-normal`)}) format('woff2')}`).join('') +
-    `@font-face{font-family:'BB Mono';font-weight:400;font-display:swap;src:url(${u('jetbrains-mono-latin-400-normal')}) format('woff2')}`
-  try { (document.head ?? document.documentElement).append(st) } catch { /* no fonts, system fallback */ }
+  if (fontsLoaded) return
+  // Loaded from bytes with the FontFace API: no extension address is written into the page (a style rule would hand the page the base URL of inpage.html).
+  fontsLoaded = true
+  const faces: [string, string, string][] = [['BB Inter', '400', 'inter-latin-400-normal'], ['BB Inter', '500', 'inter-latin-500-normal'], ['BB Inter', '600', 'inter-latin-600-normal'], ['BB Mono', '400', 'jetbrains-mono-latin-400-normal']]
+  for (const [family, weight, file] of faces) {
+    void fetch(chrome.runtime.getURL(`fonts/${file}.woff2`)).then((r) => r.arrayBuffer()).then(async (buf) => {
+      const ff = new FontFace(family, buf, { weight }); await ff.load(); document.fonts.add(ff)
+    }).catch(() => { /* a page CSP can block it: system fonts */ })
+  }
 }
 declare const BB_E2E: string | undefined
 let host: HTMLElement | undefined
@@ -267,14 +269,15 @@ function openFrame(card: FrameCard, gesture: 'click' | 'focus' | 'none', role: R
   if (autoUnlock) unlockSpent = true
   const f = document.createElement('iframe')
   f.title = 'Beebeeb Pass'
-  f.src = chrome.runtime.getURL('inpage.html')
+  const token = crypto.randomUUID() + crypto.randomUUID() // one use, per open; only this iframe's address (inside the closed shadow root) carries it
+  f.src = chrome.runtime.getURL('inpage.html') + '#' + token
   for (const [k, v] of [['position', 'fixed'], ['z-index', '2147483647'], ['border', '0'], ['margin', '0'], ['padding', '0'], ['width', `${cardW(card) + 2 * PAD}px`], ['max-width', 'none'], ['height', '0'],
     ['color-scheme', 'light dark'], ['background', 'transparent'], ['opacity', '1'], ['filter', 'none'], ['clip-path', 'none']]) f.style.setProperty(k, v, 'important')
   frame = f; menuCard = f; promptOpen = card === 'save' || card === 'update'
   openAtMs = Math.round(performance.timeOrigin + t0)
   ui().append(f)
   if (input) { place(f, input, true, cardW(card)); watchAnchor(f, input, cardW(card)) } else { openedAt = Date.now(); f.style.setProperty('right', `${16 - PAD}px`, 'important'); f.style.setProperty('top', `${16 - PAD}px`, 'important') }
-  void send({ t: 'frameOpen', open: { card, role, gesture, autoUnlock, t0: openAtMs } })
+  void send({ t: 'frameOpen', open: { card, role, gesture, autoUnlock, t0: openAtMs }, token })
 }
 const openPrompt = (card: 'save' | 'update') => openFrame(card, 'none', null)
 

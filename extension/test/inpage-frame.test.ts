@@ -44,6 +44,9 @@ const TAB = 'https://shop.example/login'
 const content: Sender = { id: EXT, url: TAB, frameId: 0, tab: { id: 7, url: TAB } }
 // A frame's sender has no tab URL to rely on (it needs the tabs permission); the worker knows the page from the content script's opening.
 const frame = (tab = 7): Sender => ({ id: EXT, url: BASE + 'inpage.html', frameId: 3, tab: { id: tab } })
+const TOK = 'k'.repeat(32)
+/** What content.ts and the frame do at an open: the record with its token, then the frame showing the token. */
+const openFrame = async (b: ReturnType<typeof createBroker>, open: any = OPEN, f: Sender = frame()) => { await call(b, { t: 'frameOpen', open, token: TOK }, content); return call(b, { t: 'frameInit', token: TOK }, f) }
 const OPEN = { card: 'suggest', role: 'password', gesture: 'click', autoUnlock: false }
 
 test('isInpageFrame: only inpage.html of this extension in a sub-frame of a tab', () => {
@@ -62,7 +65,7 @@ test('the frame lists logins for the site of its tab, never one the page names',
   const { host } = setup()
   const b = createBroker(await unlockedPass(), host, undefined, { healthQuietMs: 0 })
   expect((await call(b, { t: 'list' }, frame())).ok).toBe(false) // nothing opened it
-  await call(b, { t: 'frameOpen', open: OPEN }, content)
+  await openFrame(b, OPEN)
   const r = await call(b, { t: 'list', site: 'https://bank.example', url: 'https://bank.example/' }, frame())
   expect(r.items.map((i: any) => i.title)).toEqual(['Shop'])
   // a sub-frame of the page itself (a page iframe) is refused
@@ -73,7 +76,7 @@ test('the frame lists logins for the site of its tab, never one the page names',
 test('a pick in the frame: the login goes to the tab\'s content script, the frame\'s reply holds no secret', async () => {
   const { host, sent } = setup()
   const b = createBroker(await unlockedPass(), host, undefined, { healthQuietMs: 0 })
-  await call(b, { t: 'frameOpen', open: OPEN }, content)
+  await openFrame(b, OPEN)
   const r = await call(b, { t: 'fill', vaultId: 'v', id: 'shop', at: 123 }, frame())
   expect(r.ok).toBe(true)
   expect(JSON.stringify(r)).not.toContain('shop-secret')
@@ -86,23 +89,23 @@ test('frame opening: only the content script writes it, only the frame reads it,
   const { host } = setup()
   const b = createBroker(await unlockedPass(), host, undefined, { healthQuietMs: 0 })
   const open = OPEN
-  expect(await call(b, { t: 'frameOpen', open }, frame())).toBe('REFUSED')
-  expect(await call(b, { t: 'frameInit' }, content)).toBe('REFUSED')
-  expect((await call(b, { t: 'frameInit' }, frame())).ok).toBe(false)
-  expect((await call(b, { t: 'frameOpen', open }, content)).ok).toBe(true)
-  expect(await call(b, { t: 'frameInit' }, frame())).toEqual({ ok: true, open })
-  expect((await call(b, { t: 'frameInit' }, frame(8))).ok).toBe(false)
+  expect(await call(b, { t: 'frameOpen', open, token: TOK }, frame())).toBe('REFUSED')
+  expect(await call(b, { t: 'frameInit', token: TOK }, content)).toBe('REFUSED')
+  expect((await call(b, { t: 'frameInit', token: TOK }, frame())).ok).toBe(false)
+  expect((await call(b, { t: 'frameOpen', open, token: TOK }, content)).ok).toBe(true)
+  expect(await call(b, { t: 'frameInit', token: TOK }, frame(8))).toEqual({ ok: false, error: 'unavailable' })
+  expect(await call(b, { t: 'frameInit', token: TOK }, frame())).toEqual({ ok: true, open })
 })
 
 test('frame events are relayed to the tab; the frame cannot submit page input', async () => {
   const { host, sent } = setup()
   const b = createBroker(await unlockedPass(), host, undefined, { healthQuietMs: 0 })
-  await call(b, { t: 'frameOpen', open: OPEN }, content)
+  await openFrame(b, OPEN)
+  expect((await call(b, { t: 'frameUnlock' }, frame())).error).toBe('not_paired')
   await call(b, { t: 'frameEvent', ev: { t: 'close', back: true } }, frame())
   expect(sent).toEqual([{ tab: 7, msg: { t: 'frameEvent', ev: { t: 'close', back: true } } }])
   expect(await call(b, { t: 'frameEvent', ev: { t: 'close' } }, content)).toBe('REFUSED')
   expect(await call(b, { t: 'submitted', username: 'a', password: 'b' }, frame())).toBe('REFUSED')
-  expect((await call(b, { t: 'frameUnlock' }, frame())).error).toBe('not_paired')
 })
 
 test('autoUnlock: only a real click or focus in a login field, and only before it was tried on this page', () => {
@@ -133,4 +136,30 @@ test('page DOM holds no card: content.ts makes no input and no vault list, and t
   expect(html).not.toMatch(/<script(?![^>]*\bsrc=)/)
   expect(html).not.toContain('style=')
   for (const f of ['frame', 'suggest', 'locked', 'prompt', 'otp-card', 'kit']) expect(readFileSync(new URL(`../src/inpage/${f}.ts`, import.meta.url), 'utf8')).not.toContain('innerHTML')
+})
+
+// board/evidence/pass-ext-feel/review/extension.md #1: a frame the page embedded itself (it can read the extension base URL) must get nothing.
+test('a page-made inpage.html iframe is not bound: no init, no search, no fill, no unlock', async () => {
+  const { host, sent } = setup()
+  const b = createBroker(await unlockedPass(), host, undefined, { healthQuietMs: 0 })
+  await call(b, { t: 'frameOpen', open: { ...OPEN, autoUnlock: true }, token: TOK }, content)
+  const evil: Sender = { ...frame(), frameId: 9, documentId: 'evil-doc' }
+  expect((await call(b, { t: 'frameInit' }, evil)).ok).toBe(false) // no token
+  expect((await call(b, { t: 'frameInit', token: 'x'.repeat(32) }, evil)).ok).toBe(false) // wrong token
+  for (const m of [{ t: 'searchAll', q: 'b' }, { t: 'fillOther', vaultId: 'v', id: 'bank' }, { t: 'fill', vaultId: 'v', id: 'shop' }, { t: 'frameUnlock' }, { t: 'frameEvent', ev: { t: 'size', h: 1 } }])
+    expect((await call(b, m, evil)).ok).toBe(false)
+  expect(sent).toEqual([])
+  // the real frame still binds, once; autoUnlock is handed out once only
+  const real: Sender = { ...frame(), frameId: 3, documentId: 'real-doc' }
+  expect((await call(b, { t: 'frameInit', token: TOK }, real)).open.autoUnlock).toBe(true)
+  expect((await call(b, { t: 'frameInit', token: TOK }, evil)).ok).toBe(false) // one use
+  expect((await call(b, { t: 'frameInit', token: TOK }, real)).ok).toBe(false)
+  expect((await call(b, { t: 'searchAll', q: 'b' }, real)).ok).toBe(true)
+  expect((await call(b, { t: 'searchAll', q: 'b' }, evil)).ok).toBe(false)
+  expect((await call(b, { t: 'searchAll', q: 'b' }, { ...real, documentId: 'other-doc' })).ok).toBe(false)
+  // the tab left the page the card was opened for
+  expect((await call(b, { t: 'searchAll', q: 'b' }, { ...real, tab: { id: 7, url: 'https://evil.example/' } })).ok).toBe(false)
+  // close drops the record
+  await call(b, { t: 'frameEvent', ev: { t: 'close' } }, real)
+  expect((await call(b, { t: 'searchAll', q: 'b' }, real)).ok).toBe(false)
 })
