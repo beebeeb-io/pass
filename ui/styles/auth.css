@@ -93,3 +93,5 @@
 .auth-foot button.link { text-decoration: underline; }
 .authshell-actions button { font-weight: 500; }
 .authshell-sub { margin-top: 8px; }
+
+.pw-username { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

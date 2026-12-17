@@ -177,7 +177,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
     })
     const pwf = txt({ label: t('signup.pw.label'), icon: 'lock', input: pw, actions: [eye] })
     draw(back(() => stepEmail(t('signup.pw.restart')), t('signup.name.phrase')), ...head('password', t('signup.pw.title'), t('signup.pw.sub')),
-      form(run, pwf.el, meter, weakMsg, out.el, h('p', { class: 'su-note' }, t('signup.pw.note')), go))
+      form(run, h('input', { type: 'text', name: 'username', autocomplete: 'username', value: email, readonly: true, tabindex: '-1', 'aria-hidden': 'true', class: 'pw-username' }), pwf.el, meter, weakMsg, out.el, h('p', { class: 'su-note' }, t('signup.pw.note')), go))
     pw.focus()
   }
 
