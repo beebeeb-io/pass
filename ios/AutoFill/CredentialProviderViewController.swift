@@ -205,7 +205,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         let page = Self.page([savePasswordRequest.serviceIdentifier]) ?? SitePage(host: "", path: "")
         let title = savePasswordRequest.title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let req = AFSaveRequest(user: savePasswordRequest.credential.user, password: savePasswordRequest.credential.password,
-                                title: title?.isEmpty == false ? title : nil)
+                                title: title?.isEmpty == false ? title : nil,
+                                interactive: savePasswordRequest.event != .generatedPasswordFilled)
         presentList(page: page, recordIdentifier: nil, save: req, saved: { [weak self] in
             self?.extensionContext.completeSavePasswordRequest(completionHandler: nil)
         }, app: Self.app([savePasswordRequest.serviceIdentifier]))
@@ -474,6 +475,8 @@ struct AFSaveRequest {
     let password: String
     /// The request's own title, nil when it has none (the new login is then named after the registrable domain).
     let title: String?
+    /// False for iOS's `.generatedPasswordFilled` event: it must not ask the person anything (Apple's doc), so it saves at once.
+    var interactive = true
 }
 
 @MainActor
@@ -502,7 +505,7 @@ final class AutoFillModel: ObservableObject {
     /// request: the sheet asks before it overwrites a saved password (PI-S09).
     var mode: Mode = .passwords { didSet { stale = true } }
 
-    enum SaveStep: Equatable { case pick, confirm, done }
+    enum SaveStep: Equatable { case pick, confirm, done, form }
     /// The save request being handled (`.save` mode only).
     var saveRequest: AFSaveRequest?
     /// Ends the save request as saved (new login written, password updated and Done tapped, or nothing to change).
@@ -515,6 +518,9 @@ final class AutoFillModel: ObservableObject {
     @Published var saving = false
     /// The error state is a failed save, not a failed unlock.
     @Published var saveFailed = false
+    /// `.form` step (106): the new login's whole item form, prefilled from the request.
+    @Published var saveForm: AFEditorHost?
+    @Published var saveDraft: Draft?
     /// The error belongs to one item (nothing to fill, gone), not to the vault: the sheet's title says so.
     @Published var itemError = false
     /// Hands the picked login's current code back (code mode only).
@@ -1091,7 +1097,8 @@ final class AutoFillModel: ObservableObject {
         // An app with no website: its candidates are the logins linked to the App ID; the generated-password ledger is for websites only.
         if let app, page.host.isEmpty {
             switch Self.saveChoice(matches: Self.appSaveMatches(all, app: app), user: req.user, password: req.password) {
-            case .new, .fillUser: saveNew(req)
+            case .new: startNew(req)
+            case .fillUser: saveNew(req)
             case .done: endSave()
             case .confirm(let t): saveTarget = t; saveStep = .confirm
             case .pick(let list): saveCandidates = list; saveTarget = list.first; saveStep = .pick
@@ -1104,7 +1111,7 @@ final class AutoFillModel: ObservableObject {
                 ?? AFItem(id: g.id, title: "", user: "", password: req.password, urls: [], vaultId: g.vault, hasCode: false)
         }
         switch Self.saveChoice(matches: scored.map { $0.item }, user: req.user, password: req.password, remembered: remembered) {
-        case .new: saveNew(req)
+        case .new: startNew(req)
         case .done: endSave()
         case .fillUser(let t): fillUser(t, req: req)
         case .confirm(let t): saveTarget = t; saveStep = .confirm
@@ -1177,6 +1184,33 @@ final class AutoFillModel: ObservableObject {
                 await PasskeyIdentities.sync(session: s)
                 endSave()
             case .failure(let e): failSave(e)
+            }
+        }
+    }
+
+    /// 106: a new login opens the whole item form, prefilled, in the vault last saved to; Save there writes it. A request that
+    /// must not ask (generated password filled) is written at once.
+    private func startNew(_ req: AFSaveRequest) {
+        guard req.interactive else { saveNew(req); return }
+        guard let s = openSession else { return }
+        phase = .loading
+        let pg = page, app = pg.host.isEmpty ? app : nil
+        Task {
+            let listed: Result<[VaultInfo], Error> = await Task.detached(priority: .userInitiated) {
+                Result { LastSaveVault.writable(try Decode.vaults(try s.listVaults())) }
+            }.value
+            switch listed {
+            case .failure(let e): failSave(e)
+            case .success(let vaults):
+                guard !vaults.isEmpty else {
+                    failSave(PassFfiError.Failed(message: String(localized: "No vault of your own to save the login in.")))
+                    return
+                }
+                let vault = LastSaveVault.pick(vaults, remembered: LastSaveVault.recall())
+                saveForm = AFEditorHost(session: s, vaults: vaults, selected: vault, onSaved: { [weak self] in self?.endSave() })
+                saveDraft = AFSaveDraft.draft(req: req, page: pg, app: app, vaultId: vault, now: Int64(Date().timeIntervalSince1970 * 1000))
+                saveStep = .form
+                phase = .ready
             }
         }
     }
@@ -1343,7 +1377,7 @@ final class AutoFillModel: ObservableObject {
         openSession?.lock(); openSession = nil
         if !all.isEmpty { all = [] }
         if !usages.isEmpty { usages = [] }
-        saveCandidates = []; saveTarget = nil
+        saveCandidates = []; saveTarget = nil; saveForm = nil; saveDraft = nil
         fillTotp = nil; addSitePrompt = nil
         textItem = nil; textOptions = []
     }
@@ -1849,7 +1883,8 @@ struct AutoFillSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     // PI-S09b has no Cancel: the password is saved, Done ends the request.
-                    if !(m.mode == .save && m.phase == .ready && m.saveStep == .done) {
+                    // The item form (106) has its own Cancel and Save.
+                    if !(m.mode == .save && m.phase == .ready && (m.saveStep == .done || m.saveStep == .form)) {
                         ToolbarItem(placement: .cancellationAction) {
                             // PI-S08: Cancel is ink, not the amber tint (amber on the bar fails contrast).
                             Button("Cancel") { m.close() }.tint(t.text).accessibilityIdentifier("af-cancel")
@@ -2276,6 +2311,7 @@ struct AFSaveBody: View {
         case .pick: pick
         case .confirm: confirm
         case .done: done
+        case .form: if let h = m.saveForm, let d = m.saveDraft { AFSaveFormView(host: h, draft: d) }
         }
     }
 
