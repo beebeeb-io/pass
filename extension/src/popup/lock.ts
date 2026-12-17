@@ -80,7 +80,7 @@ export async function unlockScreen(want: boolean | View = false, note?: string):
   const email = await pass.email().catch(() => '')
   const go = (v: View, n?: string) => void unlockScreen(v, n)
   if (view === 'touch' && st) return touchView(info, email, go)
-  if (view === 'pin' && info.pin) return pinView(info, !!st, go)
+  if (view === 'pin' && info.pin) return pinView(info, !!st, go, email)
   return passwordView(info, email, !!st, go, note)
 }
 
@@ -113,7 +113,7 @@ function touchView(info: LockInfo, email: string, go: (v: View, n?: string) => v
   void desktopState().then((now) => { if (wantsAutoAsk(now, info, asked)) void ask() })
 }
 
-function pinView(info: LockInfo, withTouch: boolean, go: (v: View, n?: string) => void) {
+function pinView(info: LockInfo, withTouch: boolean, go: (v: View, n?: string) => void, email = '') {
   let pin = ''
   let busy = false
   const sub = h('p', { class: 'lk-sub', role: 'status' }, asked ? nowPlatform() + ' did not work. Try your 6-digit PIN.' : 'Enter your 6-digit PIN.')
@@ -140,7 +140,7 @@ function pinView(info: LockInfo, withTouch: boolean, go: (v: View, n?: string) =
     : h('span', {})
   const keys = h('div', { class: 'lk-keys' }, ...'123456789'.split('').map((d) => key(d, () => press(d))), fp, key('0', () => press('0')), del)
   const root = h('div', { class: 'lk lk-pin', tabindex: '-1' }, lockBar(),
-    h('h1', { style: 'margin-top: 32px' }, 'Enter your PIN'), sub, dots, keys,
+    h('h1', { style: 'margin-top: 32px' }, 'Enter your PIN'), ...(email ? [h('p', { class: 'lk-sub lk-email' }, email)] : []), sub, dots, keys,
     ...(info.passkey ? [h('div', { style: 'margin: 14px 12px 0' }, openPass())] : []),
     h('div', { class: 'lk-foot' }, link('Use your password', () => go('password'))))
   root.addEventListener('keydown', (ev) => {

@@ -91,10 +91,15 @@ export function attachSnapshot(core: PassCore, s: SessionLike | undefined = core
  *  and core.s() runs it before every call (a sidebar count fetch racing a vault open made the open fail). A borrow clash answers with the last known
  *  state (primed at attach, locked if never answered); any other error still throws. */
 export function guardUnlocked(s: SessionLike): void {
-  const orig = s.isUnlocked.bind(s)
-  let last = false // fail-safe: a clash before any real answer stays locked
+  guardBool(s, 'isUnlocked')
+  guardBool(s, 'isSignedIn') // the popup's state() asks it on every open, beside the previous open's wasm calls (88: one open in ~40 failed with a borrow clash)
+}
+function guardBool(s: SessionLike, name: 'isUnlocked' | 'isSignedIn'): void {
+  if (typeof s[name] !== 'function') return
+  const orig = s[name].bind(s)
+  let last = false // fail-safe: a clash before any real answer stays locked / signed out
   try { last = orig() } catch { /* busy at attach time: stays false until a call answers */ }
-  s.isUnlocked = () => {
+  s[name] = () => {
     try { return (last = orig()) } catch (e) {
       if (/recursive use of an object|unsafe aliasing/i.test(e instanceof Error ? e.message : String(e))) return last
       throw e

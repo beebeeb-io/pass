@@ -28,3 +28,16 @@ test('a clash before any answered call stays locked', () => {
   guardUnlocked(s)
   expect(s.isUnlocked()).toBe(false)
 })
+
+test('isSignedIn answers with the last state while an async call holds the wasm borrow (the popup state() read)', () => {
+  let busy = false, signed = true
+  const s = { isUnlocked: () => true, isSignedIn: () => { if (busy) clash(); return signed } } as unknown as SessionLike
+  guardUnlocked(s)
+  expect(s.isSignedIn()).toBe(true)
+  busy = true
+  expect(s.isSignedIn()).toBe(true)
+  busy = false; signed = false
+  expect(s.isSignedIn()).toBe(false)
+  busy = true
+  expect(s.isSignedIn()).toBe(false)
+})

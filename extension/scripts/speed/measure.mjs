@@ -97,11 +97,11 @@ async function signIn(d, ext) {
   const email = await d.wait(until.elementLocated(By.css('input[type=email]')), 20000)
   await email.sendKeys(seed.email)
   await d.findElement(By.css('input[type=password]')).sendKeys(seed.password)
-  await d.findElement(By.css('button.primary')).click()
+  await d.findElement(By.css('button.lk-go, button.primary')).click()
   const next = await d.wait(until.elementLocated(By.css('textarea, button.row, .error:not([hidden])')), 60000)
   if ((await next.getTagName()) === 'textarea') {
     await next.sendKeys(seed.phrase)
-    await d.findElement(By.css('button.primary')).click()
+    await d.findElement(By.css('button.lk-go, button.primary')).click()
   }
   try { await d.wait(until.elementLocated(By.css('button.row')), 120000) } catch (e) {
     throw new Error(`sign-in did not reach the list; the page says: ${(await d.findElement(By.css('body')).getText()).slice(0, 900)}`)
@@ -163,7 +163,7 @@ async function readyOf(d, url, attr) {
       }
       await sleep(25)
     }
-    console.log(`    ${url.split('/').pop()}: no ${attr} within 20 s; the page says: ${((await d.executeScript('return document.body ? document.body.innerText : ""')) || '').slice(0, 300).replace(/\s+/g, ' ')}`)
+    console.log(`    ${url.split('/').pop()}: no ${attr} within 20 s; the page says: ${((await d.executeScript('return document.body ? document.body.innerText : ""')) || '').slice(0, 300).replace(/\s+/g, ' ')} | error detail: ${await d.executeScript('const e = document.querySelector(".detail-err"); return e ? e.textContent : ""')}`)
     return undefined // the build sets no such attribute
   } finally { await d.close(); await d.switchTo().window(t[0]) }
 }
@@ -218,7 +218,7 @@ try {
     await openTab(d, `${ext}/vault.html`)
     const go = await d.wait(until.elementLocated(By.xpath("//*[self::button or self::a][contains(., 'Open my vault')]")), 10000).catch(() => undefined)
     if (go) await go.click()
-    await sleep(3000)
+    await sleep(9000) // the first list of 1243 items takes about 4 s; the intro stays until it has loaded
     const h0 = await d.getAllWindowHandles(); await d.close(); await d.switchTo().window(h0.find((h) => h !== h0[h0.length - 1]) ?? h0[0])
   }
   if (also.includes('vault')) for (let i = 0; i < runs; i++) { const v = await readyOf(d, `${ext}/vault.html`, 'listReadyMs'); if (v !== undefined) res.vault.push(v); await sleep(gapMs) }
