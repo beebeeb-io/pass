@@ -9,11 +9,12 @@ const area = () => {
 function rig(minutes = 30 * 24 * 60) {
   let t = 1_000_000
   const mem = area(), disk = area()
-  const st = { state: 'unlocked', minutes, resumeOut: 'ok' as 'ok' | 'gone' | 'retry', disk: true as boolean, rearmed: [] as number[], resumed: [] as unknown[], n: 0 }
+  const st = { state: 'unlocked', minutes, resumeOut: 'ok' as 'ok' | 'gone' | 'retry', disk: true as boolean, removed: 0, rearmed: [] as number[], resumed: [] as unknown[], n: 0 }
   const pass = {
     state: async () => st.state,
     autoLockMinutes: async () => st.minutes,
     exportResume: async () => ({ r: 'R' + ++st.n, mem: 'M' + st.n, disk: st.disk ? 'D' + st.n : undefined, local: st.disk ? 'L' + st.n : undefined }),
+    resumeRemove: async () => void st.removed++,
     resumeFrom: async (rec: unknown) => { st.resumed.push(rec); if (st.resumeOut === 'ok') st.state = 'unlocked'; return st.resumeOut },
   }
   const r = createResume({ pass, mem, disk, now: () => t, rearm: (m) => void st.rearmed.push(m) })
@@ -44,6 +45,22 @@ test('an active session exports again after a quarter of the chosen time so the 
   x.adv(2 * 60_000); await x.r.touch()
   expect(x.mem.d[MEM_KEY]).toEqual({ r: 'R2', blob: 'M2', until: x.now() + 60 * 60_000 })
   expect(x.disk.d[DISK_KEY]).toEqual({ r: 'L2', blob: 'D2', until: x.now() + 60 * 60_000 })
+})
+
+test('a shorter setting re-exports at once with the new time, past the throttle (81)', async () => {
+  const x = rig(); await x.r.touch()
+  expect((x.disk.d[DISK_KEY] as any).blob).toBe('D1')
+  x.adv(2000); x.st.minutes = 15; await x.r.settingChanged()
+  expect(x.disk.d[DISK_KEY]).toEqual({ r: 'L2', blob: 'D2', until: x.now() + 15 * 60_000 })
+  expect(x.mem.d[MEM_KEY]).toEqual({ r: 'R2', blob: 'M2', until: x.now() + 15 * 60_000 })
+})
+
+test('Browser closes drops the disk record and asks the server to forget the share at once (81)', async () => {
+  const x = rig(); await x.r.touch()
+  x.adv(2000); x.st.minutes = 525600; x.st.disk = false; await x.r.settingChanged()
+  expect(x.disk.d[DISK_KEY]).toBeUndefined()
+  expect(x.st.removed).toBe(1)
+  expect(x.mem.d[MEM_KEY]).toBeDefined() // the memory record still carries a suspended worker
 })
 
 test('a server without a share keeps the memory record only', async () => {
