@@ -54,12 +54,21 @@ enum PasskeyIdentities {
     /// (the user name, else the title) and the record `"<vaultId>/<itemId>"`, ranked like the passwords. The TOTP secret
     /// is only tested for presence here: it never reaches an identity. The code is made after the unlock, at the pick.
     static func buildOneTimeCodes(_ items: [VaultItem], usage: [String: LoginUsage], last: LastFill? = nil) -> [ASOneTimeCodeCredentialIdentity] {
-        sites(items.filter { $0.item.totp?.isEmpty == false }, usage: usage, last: last).map { e in
+        // iOS offers the code stored first for a website and ignores `rank` (108): the login just filled goes first, the rest in item order.
+        let codes = sites(items.filter { $0.item.totp?.isEmpty == false }, usage: usage, last: last)
+        return CodeOrder.filledFirst(codes) { $0.rank & RankBoost.bit != 0 }.map { e in
             let id = ASOneTimeCodeCredentialIdentity(serviceIdentifier: ASCredentialServiceIdentifier(identifier: e.host, type: .domain),
                                                      label: e.row.item.identityLabel,
                                                      recordIdentifier: "\(e.row.vaultId)/\(e.row.id)")
             id.rank = e.rank
             return id
+        }
+    }
+
+    /// The code identities of `host`'s website in item order, for `RankBoost`'s record: lock and the 3 minutes store them again.
+    private static func codeEntries(_ items: [VaultItem], usage: [String: LoginUsage], host: String) -> [RankBoost.Entry] {
+        sites(items.filter { $0.item.totp?.isEmpty == false }, usage: usage).filter { RankBoost.related($0.host, host) }.map {
+            RankBoost.Entry(host: $0.host, record: "\($0.row.vaultId)/\($0.row.id)", label: $0.row.item.identityLabel, code: true, base: $0.rank)
         }
     }
 
@@ -115,19 +124,27 @@ enum PasskeyIdentities {
         let g = currentGeneration()
         guard await enabled() else { return }
         guard let items = try? await read() else { return }
-        let ids: [any ASCredentialIdentity] = await Task.detached(priority: .utility) {
+        let (ids, codes): ([any ASCredentialIdentity], [RankBoost.Entry]?) = await Task.detached(priority: .utility) {
             var usage: [String: LoginUsage] = [:]
             for v in Set(items.map(\.vaultId)) { usage[v] = LoginUsage.load(session: s, vaultId: v) }
-            return all(items, usage: usage)
+            let last = LastFill.current(host: "")
+            return (all(items, usage: usage, last: last), last.map { codeEntries(items, usage: usage, host: $0.host) })
         }.value
         await enqueue(ids, ifGeneration: g).value
-        if LastFill.current(host: "") == nil { RankBoost.forget() }   // the full set above carries no raise any more
+        if let codes {   // the raise is still in the set above; the app ends it too, as iOS may have stopped the extension by then
+            RankBoost.keep(codes: codes)
+            Task.detached { try? await Task.sleep(for: .seconds(LastFill.ttl + 1)); await RankBoost.lowerIfExpired() }
+        }
+        else if LastFill.current(host: "") == nil { RankBoost.forget() }   // the full set above carries no raise any more
     }
 
     /// Voids every sync that started before now. Synchronous, so `lock()` can call it before anything else.
     static func invalidate() {
-        gate.lock(); generation += 1; gate.unlock()
-        Task.detached { await RankBoost.lower() }   // lock: the last-fill raise ends with it (the identities stay)
+        gate.lock(); generation += 1
+        let prev = tail
+        // Lock: the last-fill raise ends with it (the identities stay). In the write queue, so a sign-out's clear lands behind it.
+        tail = Task.detached { await prev?.value; await RankBoost.lower() }
+        gate.unlock()
     }
 
     /// Sign-out, hand-off, remove-vault and AutoFill switched off: nothing of the vault stays in the system store (every
@@ -283,7 +300,8 @@ nonisolated enum RankBoost {
     static let bit = 1 << 30
 
     struct Entry: Codable, Equatable { var host: String; var record: String; var label: String; var code: Bool; var base: Int }
-    struct Stored: Codable, Equatable { var entries: [Entry]; var at: TimeInterval }
+    /// `codes`: every code identity of the site in item order, so `lower` can store that order again (108).
+    struct Stored: Codable, Equatable { var entries: [Entry]; var at: TimeInterval; var codes: [Entry]? }
 
     static func boosted(_ rank: Int) -> Int { rank | bit }
 
@@ -339,22 +357,30 @@ nonisolated enum RankBoost {
     nonisolated(unsafe) static var isEnabled: () async -> Bool = { await ASCredentialIdentityStore.shared.state().isEnabled }
 
     /// A password fill of the login `record` on `host`: raise its identities, lower the ones raised before (another login of the site).
-    static func raise(record: String, label: String, code: Bool, urls: [String], host: String, now: Date = .now, in d: UserDefaults? = defaults()) async {
+    static func raise(record: String, label: String, code: Bool, urls: [String], host: String, codes: [Entry]? = nil, now: Date = .now, in d: UserDefaults? = defaults()) async {
         guard !host.isEmpty else { return }
         let new = entries(record: record, label: label, code: code, urls: urls, host: host, now: now)
         guard !new.isEmpty else { return }
         let old = (load(in: d)?.entries ?? []).filter { o in !new.contains { $0.host == o.host && $0.record == o.record } }
-        store(Stored(entries: new, at: now.timeIntervalSince1970), in: d)
+        store(Stored(entries: new, at: now.timeIntervalSince1970, codes: codes), in: d)
         guard await isEnabled() else { return }
         try? await saver(identities(old, raised: false) + identities(new, raised: true))
     }
 
-    /// Puts the raised ranks back and forgets the record.
+    /// The app wrote the full set during a raise: its item order is the newest one.
+    static func keep(codes: [Entry], in d: UserDefaults? = defaults()) {
+        guard var s = load(in: d) else { return }
+        s.codes = codes
+        store(s, in: d)
+    }
+
+    /// Puts the raised ranks and the codes' item order back, and forgets the record.
     static func lower(in d: UserDefaults? = defaults()) async {
         guard let s = load(in: d) else { return }
         store(nil, in: d)
         guard await isEnabled() else { return }
         try? await saver(identities(s.entries, raised: false))
+        if let codes = s.codes { await CodeOrder.store(codes, first: nil) }
     }
 
     /// Lowers once the raise is 3 minutes old (the extension and the app call it when they start; the extension also
@@ -365,9 +391,34 @@ nonisolated enum RankBoost {
     }
 
     /// For the extension's fill: waits (at most `timeout`) so the identities are written before the fill is handed over.
-    static func raiseAndWait(record: String, label: String, code: Bool, urls: [String], host: String, timeout: TimeInterval) {
+    static func raiseAndWait(record: String, label: String, code: Bool, urls: [String], host: String, codes: [Entry], timeout: TimeInterval) {
         let sem = DispatchSemaphore(value: 0)
-        Task.detached { await raise(record: record, label: label, code: code, urls: urls, host: host); sem.signal() }
+        Task.detached { await raise(record: record, label: label, code: code, urls: urls, host: host, codes: codes); sem.signal() }
         _ = sem.wait(timeout: .now() + timeout)
+    }
+}
+
+/// pass-ios-launch 108: the bar above the keyboard offers ONE one-time code, and iOS 26.5 takes the identity stored first for the
+/// website: it ignores `rank` there (it honours it for passwords), and saving an identity that exists updates it in place. So
+/// `RankBoost`'s raise never moved the code, and the bar kept offering another account's. The one order rule, for the app's full
+/// write and the extension's fill: the filled login's code first (3 minutes), the others in item order. Public fields only, no secret.
+nonisolated enum CodeOrder {
+    static func filledFirst<T>(_ codes: [T], isFilled: (T) -> Bool) -> [T] { codes.filter(isFilled) + codes.filter { !isFilled($0) } }
+
+    /// Stores a website's codes again in the order they must have: removed, then saved. `first` is the filled login's record.
+    static func store(_ codes: [RankBoost.Entry], first: String?) async {
+        let store = ASCredentialIdentityStore.shared
+        guard await store.state().isEnabled else { return }
+        for group in Dictionary(grouping: codes, by: \.host).values where group.count > 1 {
+            let ids: [any ASCredentialIdentity] = filledFirst(group) { $0.record == first }.map { e in
+                let c = ASOneTimeCodeCredentialIdentity(serviceIdentifier: ASCredentialServiceIdentifier(identifier: e.host, type: .domain),
+                                                        label: e.label, recordIdentifier: e.record)
+                c.rank = e.record == first ? RankBoost.boosted(e.base) : e.base
+                return c
+            }
+            guard (try? await store.removeCredentialIdentities(ids)) != nil else { continue }
+            // A removed code must come back: one more try when the save fails.
+            if (try? await store.saveCredentialIdentities(ids)) == nil { try? await store.saveCredentialIdentities(ids) }
+        }
     }
 }
