@@ -7,6 +7,7 @@ import { ensureCopy } from './password.ts'
 import { autoLockMinutes } from './settings.ts'
 import { enrollPasskeyFlow, unlockPasskeyFlow } from './passkey-flow.ts'
 import type { LockInfo, SessionLike } from './types.ts'
+import { BROWSER_CLOSE_MIN } from './types.ts'
 
 /** The server deleted the PIN on the 3rd wrong try (410). `pin` + `session` are already wiped: sign in in full. */
 export class PinGone extends Error { constructor() { super('pin_gone') } }
@@ -109,7 +110,8 @@ export async function exportResume(core: PassCore): Promise<ResumeExport | undef
   const minutes = Math.max(1, Math.ceil(await autoLockMinutes(core)))
   const mem = await s.exportResume(r, dev, false, minutes)
   let disk: Uint8Array | undefined
-  try { disk = await s.exportResume(r, dev, true, minutes) } catch { /* no server share: memory-only record */ }
+  // Browser closes keeps no disk record, so no share is parked for one either.
+  try { if (minutes < BROWSER_CLOSE_MIN) disk = await s.exportResume(r, dev, true, minutes) } catch { /* no server share: memory-only record */ }
   // The disk record keeps `local` (one-way from r) with its blob, never r: the blob opens only with local AND the server's share.
   const local = disk && s.resumeLocalPart ? s.resumeLocalPart(r) : undefined
   return { r: b64(r), mem: b64(mem), disk: disk && local ? b64(disk) : undefined, local: local && b64(local) }

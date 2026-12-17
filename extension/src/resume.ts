@@ -4,7 +4,7 @@
 //  - disk record    chrome.storage.local    { r: local part (not r), blob (needs the server's share), until }   a copied profile alone cannot open it:
 //    the share is released by the server only while the device row stands (sign-out elsewhere, device removed: it is gone)
 // Wiped on every lock, sign-out, install/update and once until passes. Never logged.
-import { IMMEDIATE_LOCK_MIN } from '../../ui/src/pass/types.ts'
+import { BROWSER_CLOSE_MIN, IMMEDIATE_LOCK_MIN } from '../../ui/src/pass/types.ts'
 
 export const MEM_KEY = 'resume:mem'
 export const DISK_KEY = 'resume:disk'
@@ -16,6 +16,8 @@ export interface ResumePass {
   state(): Promise<string>
   autoLockMinutes(): Promise<number>
   exportResume(): Promise<{ r: string; mem: string; disk?: string; local?: string } | undefined>
+  /** Best effort: the server forgets the device's share now (an old 30-day one must not outlive a shorter setting). */
+  resumeRemove(): Promise<void>
   resumeFrom(rec: { r: string; blob: string }): Promise<'ok' | 'gone' | 'retry'>
 }
 export interface ResumeOps {
@@ -31,6 +33,7 @@ export function createResume(o: ResumeOps) {
   const now = o.now ?? Date.now
   let lastWrite = 0
   let lastExport = 0 // when the server last got a deadline for the share (81)
+  let lastMin: number | undefined // the stay-unlocked time the server deadline was set for
   let busy = false
   let epoch = 0 // bumped by wipe: a write that started before a lock must not put a record back
 
@@ -49,6 +52,7 @@ export function createResume(o: ResumeOps) {
     epoch++
     lastWrite = 0
     lastExport = 0
+    lastMin = undefined
     await Promise.all([o.mem.remove(MEM_KEY).catch(() => undefined), o.disk.remove(DISK_KEY).catch(() => undefined)])
   }
 
@@ -74,12 +78,15 @@ export function createResume(o: ResumeOps) {
     try {
       if ((await o.pass.state()) !== 'unlocked') return
       const min = await o.pass.autoLockMinutes()
-      if (min <= IMMEDIATE_LOCK_MIN) { await wipe(); return }
+      const changed = min !== lastMin // a new setting (or the first touch of this worker): act at once, not a quarter of the time later
+      if (min <= IMMEDIATE_LOCK_MIN) { await wipe(); await o.pass.resumeRemove().catch(() => undefined); return }
+      // Browser closes keeps nothing on disk: the old share (written under a longer time) goes now, so a copied profile opens nothing.
+      if (min === BROWSER_CLOSE_MIN && changed) { await o.disk.remove(DISK_KEY).catch(() => undefined); await o.pass.resumeRemove().catch(() => undefined) }
       const until = now() + min * 60_000
       const have = await load()
       // The server keeps the share only for the chosen time from its last export (81), so an active session exports again (new
       // secret and share, a fresh server deadline) once a quarter of the time has passed; in between only the local until moves.
-      const stale = now() - lastExport >= min * 15_000
+      const stale = changed || now() - lastExport >= min * 15_000
       if (have && have.from === 'mem' && lastWrite > 0 && !stale) {
         // refresh the deadline in place (both records)
         const bump = async (area: Area, key: string) => {
@@ -96,9 +103,16 @@ export function createResume(o: ResumeOps) {
         else await o.disk.remove(DISK_KEY)
       }
       lastWrite = now()
-      if (lastExport === 0 || stale) lastExport = lastWrite
+      if (lastExport === 0 || stale) { lastExport = lastWrite; lastMin = min }
     } catch { /* best effort: no record just means a lock after a restart */ } finally { busy = false }
   }
 
-  return { start, touch, wipe, load }
+  /** The stay-unlocked setting was just changed: write the records for the new time now, past the 10 s throttle (81). */
+  async function settingChanged(): Promise<void> {
+    for (let i = 0; busy && i < 100; i++) await new Promise((ok) => setTimeout(ok, 50))
+    lastWrite = 0
+    await touch()
+  }
+
+  return { start, touch, wipe, load, settingChanged }
 }

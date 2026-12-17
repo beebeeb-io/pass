@@ -51,6 +51,13 @@ const pass = gate(livePass, () => resumed, async () => {
 })
 livePass.onLock(() => { void resume.wipe(); void chrome.storage.session?.remove?.('popup:list')?.catch?.(() => undefined) }) // the popup's cached list names every item: gone with every lock and sign-out
 livePass.onTouch(() => void resume.touch())
+// A new stay-unlocked time (settings, or the wizard's step 4 through setSetting) reaches the on-disk record and the server share at once (81).
+{
+  const setMin = livePass.setAutoLockMinutes.bind(livePass)
+  livePass.setAutoLockMinutes = async (m: number) => { const r = await setMin(m); await resume.settingChanged().catch(() => undefined); return r }
+  const setSetting = livePass.setSetting.bind(livePass) as (k: string, v: unknown) => Promise<unknown>
+  ;(livePass as unknown as { setSetting: typeof setSetting }).setSetting = async (k, v) => { const r = await setSetting(k, v); if (k === 'autoLockMin') await resume.settingChanged().catch(() => undefined); return r }
+}
 // Wraps pass.lock/pass.signOut so a user lock, the auto-lock alarm and a sign-out tell the paired desktop app.
 const desktop = createDesktopPair(pass, env, () => {
   const p = chrome.runtime.connectNative('io.beebeeb.pass')
