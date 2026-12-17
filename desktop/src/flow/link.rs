@@ -7,6 +7,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use beebeeb_core::kdf::MasterKey;
 use beebeeb_pass::auth::AuthSession;
 use beebeeb_pass::link::{self as crate_link, LINK_WAITING, LinkStatus, PendingLink};
 use beebeeb_pass::persist::open_master;
@@ -59,6 +60,13 @@ pub fn qr_rows(path: &str, size: u32) -> Option<Vec<Vec<(u32, u32)>>> {
     Some(rows)
 }
 
+/// The text behind a new device's QR starts like this; anything else the camera reads is not ours.
+pub const SCAN_PREFIX: &str = "beebeeb-link:";
+
+pub fn is_scanned(text: &str) -> bool {
+    text.trim().starts_with(SCAN_PREFIX)
+}
+
 /// How a link ended, for either side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {
@@ -75,6 +83,8 @@ pub enum Fail2 {
     SessionEnded,
     WrongPassword,
     Hello,
+    /// No sign-in waits for the code that was typed (wrong, spent or expired).
+    NoSuchCode,
     Other,
 }
 
@@ -88,6 +98,7 @@ impl Fail2 {
                 "{} couldn't confirm it's you. Use your password instead.",
                 crate::platform::unlock_name()
             )),
+            Fail2::NoSuchCode => "No sign-in is waiting for that code. Check it on the new device.",
             Fail2::Other => "That didn't work. Start again.",
         }
     }
@@ -136,16 +147,8 @@ pub enum Proof {
     Hello,
 }
 
-/// Approver: after the proof, the approval runs until the new device answered, the link ended or time ran out.
-/// `cancel` is set when the person leaves the screen.
-pub fn approve(
-    net: &Net,
-    bag: &Keybag,
-    proof: &Proof,
-    link_id: &str,
-    code: &str,
-    cancel: &AtomicBool,
-) -> Result<(), Ended> {
+/// The master key the keybag gives back for a proof (the approval seals it for the new device).
+fn open_proof(bag: &Keybag, proof: &Proof) -> Result<MasterKey, Ended> {
     let opened = match proof {
         Proof::Password(pw) => bag.open_password(pw),
         Proof::Hello => match hello::secret(false) {
@@ -158,6 +161,125 @@ pub fn approve(
         KeyError::Failed if matches!(proof, Proof::Hello) => Ended::Failed(Fail2::Hello),
         KeyError::Failed => Ended::Failed(Fail2::Other),
     })?;
+    Ok(master)
+}
+
+/// What the person decides on the compare screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Approve,
+    Deny,
+}
+
+/// What the approver sees before deciding: who asks, and the six digits both screens must show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asking {
+    pub device: String,
+    pub short_code: String,
+}
+
+/// A lookup by pairing code that found nothing is the relay's plain 404; say so instead of "didn't work".
+pub fn lookup_end(e: &PassError) -> Ended {
+    match e {
+        PassError::Transport(TransportError::Http {
+            status: 404 | 429, ..
+        }) => Ended::Failed(Fail2::NoSuchCode),
+        PassError::Format(m) if m.contains("bad pairing code") => Ended::Failed(Fail2::NoSuchCode),
+        _ => approve_end(e),
+    }
+}
+
+/// Approver of a sign-in that shows a pairing code (the extension, a new browser): proves it is the person,
+/// finds the link by its pairing code, answers it with the typed `code`, hands `asking` (device name and the
+/// six digits) to `review`, then waits for `verdict`. All on this one worker thread (the crate keeps the
+/// handshake thread-local). Ok: the device name that is now signed in.
+#[allow(clippy::too_many_arguments)]
+pub fn claim_and_approve(
+    net: &Net,
+    bag: &Keybag,
+    proof: &Proof,
+    pairing_code: &str,
+    code: &str,
+    cancel: &AtomicBool,
+    review: impl Fn(Asking),
+    verdict: impl Fn() -> Option<Verdict>,
+) -> Result<String, Ended> {
+    let master = open_proof(bag, proof)?;
+    block_on(crate_link::prove_key(net, &master)).map_err(|e| approve_end(&e))?;
+    // A scanned QR (the camera) names the link by its session; typed, it is the pairing code.
+    let info = if is_scanned(pairing_code) {
+        block_on(crate_link::link_lookup_by_session(net, pairing_code.trim()))
+    } else {
+        block_on(crate_link::link_lookup_by_code(net, pairing_code))
+    }
+    .map_err(|e| lookup_end(&e))?;
+    let id = info.link_id;
+    let started = Instant::now();
+    let asking = loop {
+        if cancel.load(Ordering::Relaxed) {
+            deny(net, &id);
+            return Err(Ended::Denied);
+        }
+        match block_on(crate_link::link_anon_review(net, &id, code.trim())) {
+            Ok(Some(r)) => {
+                break Asking {
+                    device: r.device_name,
+                    short_code: r.short_code,
+                };
+            }
+            Ok(None) => {
+                if started.elapsed() > WAIT_AT_MOST {
+                    deny(net, &id);
+                    return Err(Ended::Expired);
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            Err(e) => return Err(approve_end(&e)),
+        }
+    };
+    let device = asking.device.clone();
+    review(asking);
+    loop {
+        if cancel.load(Ordering::Relaxed) || started.elapsed() > WAIT_AT_MOST {
+            deny(net, &id);
+            return Err(Ended::Denied);
+        }
+        match verdict() {
+            Some(Verdict::Deny) => {
+                deny(net, &id);
+                return Err(Ended::Denied);
+            }
+            Some(Verdict::Approve) => break,
+            None => std::thread::sleep(Duration::from_millis(150)),
+        }
+    }
+    loop {
+        match block_on(crate_link::link_approve_typed_with_master(
+            net,
+            &master,
+            &id,
+            code.trim(),
+        )) {
+            Ok(()) => return Ok(device),
+            Err(PassError::Auth(c)) if c == LINK_WAITING => {
+                std::thread::sleep(Duration::from_millis(300))
+            }
+            Err(e) => return Err(approve_end(&e)),
+        }
+    }
+}
+
+/// Approver: after the proof, the approval runs until the new device answered, the link ended or time ran out.
+/// `cancel` is set when the person leaves the screen.
+pub fn approve(
+    net: &Net,
+    bag: &Keybag,
+    proof: &Proof,
+    link_id: &str,
+    code: &str,
+    cancel: &AtomicBool,
+) -> Result<(), Ended> {
+    let master = open_proof(bag, proof)?;
     block_on(crate_link::prove_key(net, &master)).map_err(|e| approve_end(&e))?;
     let started = Instant::now();
     loop {
@@ -291,6 +413,23 @@ mod tests {
         // 21 + 8 quiet modules is the smallest QR version.
         let rows = qr_rows("M4 4h7v1h-7zM13 4h1v1h-1z", 29).unwrap();
         assert_eq!(rows[4], vec![(4, 7), (2, 1)]);
+    }
+
+    #[test]
+    fn a_pairing_code_nobody_waits_for_says_so() {
+        let http = |status| {
+            PassError::Transport(TransportError::Http {
+                status,
+                body: String::new(),
+            })
+        };
+        assert_eq!(lookup_end(&http(404)), Ended::Failed(Fail2::NoSuchCode));
+        assert_eq!(lookup_end(&http(429)), Ended::Failed(Fail2::NoSuchCode));
+        assert_eq!(lookup_end(&http(401)), Ended::Failed(Fail2::SessionEnded));
+        assert_eq!(
+            lookup_end(&PassError::Format("link: bad pairing code".into())),
+            Ended::Failed(Fail2::NoSuchCode)
+        );
     }
 
     #[test]

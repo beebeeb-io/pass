@@ -28,6 +28,29 @@ describe('autoLock', () => {
     expect(n).toBe(1)
     a.dispose()
   })
+  test('the 30 day default does not fire at once (setTimeout caps at 2^31-1 ms) and locks at the deadline', () => {
+    let n = 0
+    const pending: { f: () => void; ms: number }[] = []
+    const real = globalThis.setTimeout
+    globalThis.setTimeout = ((f: () => void, ms?: number) => { pending.push({ f, ms: ms ?? 0 }); return pending.length as unknown as ReturnType<typeof setTimeout> }) as typeof setTimeout
+    const DAY = 24 * 60 * MIN
+    try {
+      const a = autoLock({ onLock: () => n++ })
+      a.schedule(43200)
+      expect(pending.length).toBe(1)
+      expect(pending[0]!.ms).toBeLessThanOrEqual(2 ** 31 - 1) // a longer delay fires at once
+      setSystemTime(new Date(Date.now() + 24 * DAY)) // the first slice ends: not the deadline yet, so it re-arms
+      pending[0]!.f()
+      expect(n).toBe(0)
+      expect(pending.length).toBe(2)
+      expect(pending[1]!.ms).toBeLessThanOrEqual(2 ** 31 - 1)
+      expect(pending[1]!.ms).toBe(6 * DAY) // what is left of the 30 days
+      setSystemTime(new Date(Date.now() + 6 * DAY))
+      pending[1]!.f()
+      expect(n).toBe(1)
+      a.dispose()
+    } finally { globalThis.setTimeout = real }
+  })
   test('activity pushes the deadline', () => {
     let n = 0
     const a = autoLock({ onLock: () => n++ })

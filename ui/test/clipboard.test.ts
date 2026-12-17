@@ -24,6 +24,25 @@ function rig(secs = 90) {
   return { c, s, advance, pass }
 }
 
+test('a non-secret copy is never cleared and stops the pending clear of an earlier secret', async () => {
+  const { c, s, advance, pass } = rig(30)
+  await c.copy(pass, 'hunter2', 'password')
+  await advance(10)
+  await c.copy(pass, 'guus@beebeeb.io', 'username', false)
+  expect(s.toasts.at(-1)).toBe('Copied username')
+  await advance(100); expect(s.clip).toBe('guus@beebeeb.io')
+  await c.clearNow(); expect(s.clip).toBe('guus@beebeeb.io')
+})
+
+test('the default is 30 s and a copy is a secret unless said otherwise', async () => {
+  const { DEFAULT_CLIP_SECS } = await import('../src/app/clipboard.ts')
+  const { DEFAULT_CLIP_SECS: pass } = await import('../src/pass/settings.ts')
+  expect(DEFAULT_CLIP_SECS).toBe(30); expect(pass).toBe(30)
+  const r = rig(30)
+  await r.c.copy(r.pass, 'x', 'y')
+  await r.advance(30); expect(r.s.clip).toBe('')
+})
+
 test('clears after N seconds, toast says so, session touched', async () => {
   const { c, s, advance, pass } = rig(30)
   await c.copy(pass, 'hunter2', 'password')

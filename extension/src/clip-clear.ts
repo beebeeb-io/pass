@@ -30,7 +30,9 @@ export function createClipClear(d: ClipDeps) {
     await d.clip.writeText('').catch(() => undefined)
   }
   return {
-    async schedule(text: string): Promise<void> {
+    /** Arm the 30 s clear for a secret. A non-secret (username, email, website) is never cleared, and it replaces the clipboard, so a pending clear of an earlier secret is dropped. */
+    async schedule(text: string, secret = true): Promise<void> {
+      if (!secret) { await d.store.remove(KEY); d.alarms.clear(CLIP_ALARM); return }
       const at = now() + CLIP_MS
       await d.store.set({ [KEY]: { at, h: await hash(text), w: now() } satisfies Rec })
       d.alarms.create(CLIP_ALARM, { when: at })

@@ -5,7 +5,8 @@
 # unset + profile embedded = the valid keychain identity whose cert is inside the profile (picked by SHA-1, never
 # by name); unset + no profile = ad-hoc, for local checks only. MACOS_PASS_PROVISION_PROFILE=<file> embeds a profile and adds the
 # Keychain group entitlements. SKIP_BUILD=1 reuses target/release. PASS_BINARY=<file> bundles that already built
-# binary (e.g. a lipo universal one) instead of target/release/beebeeb-pass, and builds nothing. No notarize, no upload.
+# binary (e.g. a lipo universal one) instead of target/release/beebeeb-pass, and builds nothing; PASS_HOST_BINARY=<file>
+# does the same for the native-messaging host beebeeb-pass-nm (default target/release/beebeeb-pass-nm). No notarize, no upload.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
@@ -22,15 +23,20 @@ VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 
 if [[ -n "${PASS_BINARY:-}" ]]; then
   BIN="$PASS_BINARY"
+  HOST="${PASS_HOST_BINARY:-}"
+  [[ -n "$HOST" ]] || { echo "PASS_BINARY needs PASS_HOST_BINARY (the beebeeb-pass-nm host)" >&2; exit 1; }
 else
-  [[ "${SKIP_BUILD:-}" == 1 ]] || cargo build -p beebeeb-pass-desktop --release --locked
+  [[ "${SKIP_BUILD:-}" == 1 ]] || cargo build -p beebeeb-pass-desktop -p beebeeb-pass-nm --release --locked
   BIN="$ROOT/target/release/beebeeb-pass"
+  HOST="${PASS_HOST_BINARY:-$ROOT/target/release/beebeeb-pass-nm}"
 fi
 [[ -f "$BIN" ]] || { echo "binary missing: $BIN" >&2; exit 1; }
+[[ -f "$HOST" ]] || { echo "host binary missing: $HOST" >&2; exit 1; }
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/beebeeb-pass"
+cp "$HOST" "$APP/Contents/MacOS/beebeeb-pass-nm"
 cp "$MAC/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 sed "s/@VERSION@/$VERSION/g" "$MAC/Info.plist" > "$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
@@ -61,6 +67,8 @@ opts=()
 if [[ "$IDENTITY" == "-" ]]; then opts=(--timestamp=none)
 elif [[ -n "$PROFILE" && "$IDENTITY" != Developer\ ID* ]]; then opts=(--options runtime --timestamp=none)  # Development cert: no timestamp service
 else opts=(--options runtime --timestamp); fi
+# Inside out: the host first (same identity and options, app group only, no sandbox), then the app.
+codesign --force --sign "$IDENTITY" "${opts[@]}" --identifier io.beebeeb.pass.nm --entitlements "$MAC/entitlements-host.plist" "$APP/Contents/MacOS/beebeeb-pass-nm"
 codesign --force --sign "$IDENTITY" "${opts[@]}" --entitlements "$ENT" "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"
 echo "Built and signed ($([[ "$IDENTITY" == "-" ]] && echo ad-hoc || echo "$IDENTITY")): $APP"

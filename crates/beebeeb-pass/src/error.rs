@@ -61,7 +61,10 @@ mod tests {
     #[test]
     fn json_err_never_echoes_the_input() {
         let e = serde_json::from_str::<Vec<u32>>(r#"["hunter2-secret"]"#).unwrap_err();
-        assert!(e.to_string().contains("hunter2"), "serde does quote the value");
+        assert!(
+            e.to_string().contains("hunter2"),
+            "serde does quote the value"
+        );
         let PassError::Format(m) = json_err(&e) else {
             panic!()
         };

@@ -9,7 +9,7 @@ export const KEEPALIVE_ALARM = 'bb-pass-keepalive'
 /** Same keys as web/src/store.ts: only these may reach chrome.storage.local, so a bare token or key
  *  cannot be stored by mistake. `pin`, `passkey`, `sealed` and `snapshot` hold sealed records; `desktop_pair` holds the raw
  *  pairing key (see security-model). */
-export const SETTINGS = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer', 'autofill', 'extLinkedShown'] as const
+export const SETTINGS = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer', 'autofill', 'extLinkedShown', 'siteIcons', 'lockOnSleep', 'askMasterKey'] as const
 const KEYS = new Set<string>(['email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke', 'desktop_pair', 'peers', 'ended', 'offer_snooze', 'send_items', 'inviteEmails', 'emergencyEmails', ...SETTINGS])
 export function allowed(k: string): boolean {
   return KEYS.has(k)
@@ -60,7 +60,7 @@ export function signOutClears(kv: KV, clear: () => void): KV {
 let lastToken: string | undefined // the token the session's driver last sent; read by the live socket (service worker), never stored
 async function wasmSession(driver: FetchDriver): Promise<SessionLike> {
   const mod = await wasmTools()
-  return mod.PassSession.signedOut(((m: string, p: string, b?: string, t?: string) => { if (t) lastToken = t; return driver(m, p, b, t) }) as FetchDriver) as unknown as SessionLike
+  return mod.PassSession.signedOut(((m: string, p: string, b?: string, t?: string, c?: unknown, h?: Record<string, string>) => { if (t) lastToken = t; return driver(m, p, b, t, c, h) }) as FetchDriver) as unknown as SessionLike
 }
 
 let wasmReady: Promise<typeof import('../../crates/beebeeb-pass-wasm/pkg/beebeeb_pass_wasm.js')> | undefined
@@ -95,8 +95,11 @@ export function chromeEnv(): Env & LiveEnv {
     },
     tools: chromeTools,
     scheduleLock: (m) => {
-      void chrome.alarms.create(LOCK_ALARM, { delayInMinutes: Math.max(m, 0.5) })
-      void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 }) // only while unlocked: cancelLock clears it
+      if (m > 0) void chrome.alarms.create(LOCK_ALARM, { delayInMinutes: Math.max(m, 0.5) })
+      else void chrome.alarms.clear(LOCK_ALARM) // 0 = never: no lock alarm, but the keep-alive stays
+      // Only while unlocked (cancelLock clears it). Firefox suspends an idle worker after 30 s, so it ticks faster there.
+      const ff = typeof location !== 'undefined' && location.protocol === 'moz-extension:'
+      void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: ff ? 0.25 : 0.5 })
     },
     cancelLock: () => {
       void chrome.alarms.clear(LOCK_ALARM)
@@ -106,12 +109,12 @@ export function chromeEnv(): Env & LiveEnv {
     sealMasterKey: async (phrase, password) => (await wasmTools()).PassSession.sealMasterKey(phrase, password),
     totpState: async (s, t) => (await wasmTools()).totpState(s, t) as TotpState,
     importPreview: async (f, d) => (await wasmTools()).importPreview(f, d) as ImportPreview,
-    entropy: async (o) => (await wasmTools()).passwordEntropy(o.length, o.lower, o.upper, o.digits, o.symbols),
+    entropy: async (o) => (await wasmTools()).passwordEntropy(o.length, o.lower, o.upper, o.digits, o.symbols, o.avoidAmbiguous),
     desktopPair: {
       create: async (email) => (await wasmTools()).DesktopPair.new(email) as unknown as DesktopPairLike,
       fromRecord: async (rec, email) => (await wasmTools()).DesktopPair.fromRecord(rec, email) as unknown as DesktopPairLike,
     },
-    generate: async (o) => (await wasmTools()).generatePassword(o.length, o.lower, o.upper, o.digits, o.symbols),
+    generate: async (o) => (await wasmTools()).generatePassword(o.length, o.lower, o.upper, o.digits, o.symbols, o.avoidAmbiguous),
   }
 }
 

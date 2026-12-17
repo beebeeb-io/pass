@@ -18,6 +18,7 @@ import { approvePanel, linkScreen } from './link.ts'
 import { lockScreen } from './lockscreen.ts'
 import { notEnabledScreen } from './notenabled.ts'
 import { onboard } from './onboard.ts'
+import { passwordPanel } from './password.ts'
 import { sendPanel } from './send.ts'
 import { settingsPanel } from './settings.ts'
 import { sharePanel, sharedPanel } from './share.ts'
@@ -47,6 +48,7 @@ export const PANELS: { [K in Panel['k']]: (ctx: Ctx, p: PanelOf<K>) => HTMLEleme
   export: (ctx, p) => exportPanel(ctx, p),
   account: (ctx, p) => accountPanel(ctx, p),
   approve: (ctx, p) => approvePanel(ctx, p),
+  password: (ctx) => passwordPanel(ctx),
 }
 
 export function mountApp(root: HTMLElement, pass: PassApi, opts: AppOptions): { render(): Promise<void> } {

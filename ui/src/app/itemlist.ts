@@ -2,13 +2,24 @@
 import { applyFilter, daysLeft, expiryState, expiryEnd, listSections, purgeable, railLetters, subtitle, usageKey, TRASH_DAYS, CHIP_TYPES, TYPE_PLURAL } from '../list.ts'
 import type { Item, ItemRow, ItemType, Vault } from '../pass.ts'
 import { onVaultChanged } from '../pass.ts'
+import { matchTier } from '../pass/search.ts'
 import { t } from '../i18n.ts'
 import { safeHref } from './item.ts'
 import { copyText } from './clipboard.ts'
 import type { Ctx, ListFilter, Panel } from './ctx.ts'
-import { h, ICONS, icon, tile, toast } from './dom.ts'
-import { callout, confirmDialog, emptyState, menu as popMenu } from './ui.ts'
+import { h, ICONS, icon, toast } from './dom.ts'
+import { iconDomain, iconFor } from './icons.ts'
+import { listMetrics, windowedList } from './vlist.ts'
+import { callout, confirmDialog, emptyState, favTile, menu as popMenu } from './ui.ts'
 import type { MenuItem } from './ui.ts'
+
+declare const BB_E2E: string | undefined
+const T0 = typeof performance !== 'undefined' ? performance.now() : 0
+/** Speed measurement contract: ms from script start to the first rows of the list on the page. E2E builds only. */
+function markListReady() {
+  if (typeof BB_E2E !== 'string' || !BB_E2E || !document.body?.dataset || document.body.dataset.listReadyMs) return
+  document.body.dataset.listReadyMs = String(Math.round(performance.now() - T0))
+}
 
 const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? '\u2318' : 'Ctrl+'
 const shift = /Mac|iPhone|iPad/.test(navigator.platform) ? '\u21e7' : 'Shift+'
@@ -18,6 +29,22 @@ const purged = new WeakMap<Ctx, Set<string>>() // trash purge: once per vault pe
 const usernameOf = (i: Item) => i.fields.find((f) => f.kind !== 'hidden' && /user|email/i.test(f.name) && f.value)?.value
 const passwordOf = (i: Item) => (i.fields.find((f) => f.kind === 'hidden' && /pass/i.test(f.name) && f.value) ?? i.fields.find((f) => f.kind === 'hidden' && f.value))?.value
 const fmtExpiry = (e: string) => { const end = expiryEnd(e); return end ? new Date(end - 1).toISOString().slice(0, e.length > 7 ? 10 : 7) : e }
+
+/** A row of the windowed list: a section header, or an item. Heights come from the tokens (listMetrics). */
+type Entry = { k: 'h'; label: string; id?: string; letter?: string } | { k: 'r'; row: ItemRow; first: boolean; last: boolean }
+/** The page's list (frame 35): 62 px rows, 30 px letter headers, 4 px after a group. Under 720 px the tokens decide (the mobile web list). */
+export const PAGE_METRICS = { head: 30, row: 62, gap: 4 }
+export const metricsNow = () => (typeof matchMedia === 'function' && matchMedia('(max-width: 719px)').matches ? listMetrics() : PAGE_METRICS)
+const chevron = () => { const c = icon('chevron-right', 16); c.classList.add('chev'); return c }
+const siteIcon = (i: Item) => { const d = iconDomain(i.urls?.[0]); return d ? iconFor(d) : undefined }
+const entryHeightOf = (m: { head: number; row: number; gap: number }) => (e: Entry) => (e.k === 'h' ? m.head : e.last ? m.row + m.gap : m.row)
+
+const searchCollator = new Intl.Collator(undefined, { sensitivity: 'base' })
+/** Search order of the popup: best tier first, title A-Z inside a tier. */
+export function rankedForSearch(rows: ItemRow[], q: string): ItemRow[] {
+  return rows.map((r) => ({ r, t: Math.max(0, matchTier(r.item, q)) }))
+    .sort((a, b) => a.t - b.t || searchCollator.compare(a.r.item.title, b.r.item.title)).map((x) => x.r)
+}
 
 export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   let f: ListFilter = { ...(panel?.k === 'list' ? panel.filter : ctx.filter ?? {}) }
@@ -110,7 +137,7 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     menu = popMenu(anchor ?? at, groups(r), t('itemlist.menu'))
   }
 
-  function rowEl(r: ItemRow): HTMLElement {
+  function rowEl(r: ItemRow, first = true, last = true): HTMLElement {
     const i = r.item
     const ex = expiryState(i)
     const who = shared.get(r.id)
@@ -118,15 +145,14 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
       onclick: (e: Event) => { e.stopPropagation(); openMenu(r, { x: 0, y: 0 }, e.currentTarget as HTMLElement) } }, icon('more', 16))
     const main = h('button', { class: 'row il-row' + (r.id === ctx.sel ? ' sel' : ''), type: 'button', 'data-id': r.id, 'aria-haspopup': 'menu',
       onclick: () => ctx.select(r.id) },
-      tile(i),
+      favTile(i, 42, siteIcon(i)),
       h('span', { class: 'txt' },
         h('span', { class: 't' }, i.title || t('itemlist.title')),
         h('span', { class: 's' + (i.type === 'ssh' && !f.trash && usernameOf(i) ? ' mono' : '') }, f.trash ? t(daysLeft(i) === 1 ? 'itemlist.dayLeft' : 'itemlist.daysLeft', { n: daysLeft(i) }) : subtitle(i))),
       ...(ex ? [h('span', { class: 'il-exp ' + ex, title: t(ex === 'expired' ? 'itemlist.expiredTip' : 'itemlist.expiringTip', { d: fmtExpiry(i.expires!) }) },
         t(ex === 'expired' ? 'itemlist.expired' : 'itemlist.expiring'))] : []),
       ...(who ? [h('span', { class: 'il-av', title: t('itemlist.sharedBy', { who }), 'aria-label': t('itemlist.sharedBy', { who }) }, who.trim()[0]?.toUpperCase() ?? '?')] : []),
-      icon('chevron-right', 16))
-    main.querySelector('.ic:last-child')?.classList.add('chev')
+      chevron())
     main.addEventListener('contextmenu', (e) => { e.preventDefault(); openMenu(r, { x: e.clientX, y: e.clientY }) })
     main.addEventListener('keydown', (e) => {
       const ke = e as KeyboardEvent
@@ -136,7 +162,7 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
         all[all.indexOf(main) + (ke.key === 'ArrowDown' ? 1 : -1)]?.focus(); ke.preventDefault()
       }
     })
-    return h('div', { class: 'il-item' }, main, more)
+    return h('div', { class: 'il-item' + (first ? ' first' : '') + (last ? ' last' : '') }, main, more)
   }
 
   const skeleton = () => h('div', { class: 'group il-skel', role: 'status', 'aria-label': t('itemlist.loading') },
@@ -163,14 +189,24 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
         : f.trash ? empty('trash', t('itemlist.emptyTrash')) : f.archived ? empty('archive', t('itemlist.emptyArchive')) : f.favorites ? empty('star', t('itemlist.emptyFav'))
         : empty('key', t('itemlist.emptyFirst'), t('itemlist.emptyFirstHint'), first())]
     } else {
-      const s = listSections(shown)
-      list = [
-        ...(s.pinned.length ? [h('div', { class: 'letter', id: 'il-L-pin' }, t('itemlist.pinned')), h('div', { class: 'group' }, ...s.pinned.map(rowEl))] : []),
-        ...s.letters.flatMap(([l, rs]) => [h('div', { class: 'letter', 'data-letter': l }, l), h('div', { class: 'group' }, ...rs.map(rowEl))]),
-      ]
+      // Searching: one ranked list (title/host/username, then path, then the rest; A-Z inside a tier), no pinned block, no letter groups: same order as the popup.
+      const searching = !!f.q?.trim()
+      const s = searching ? { pinned: [] as ItemRow[], letters: [] as [string, ItemRow[]][] } : listSections(shown)
+      const entries: Entry[] = []
+      const section = (head: Entry, rs: ItemRow[]) => { entries.push(head); rs.forEach((r, i) => entries.push({ k: 'r', row: r, first: i === 0, last: i === rs.length - 1 })) }
+      if (s.pinned.length) section({ k: 'h', label: t('itemlist.pinned'), id: 'il-L-pin' }, s.pinned)
+      for (const [l, rs] of s.letters) section({ k: 'h', label: l, letter: l }, rs)
+      if (searching) rankedForSearch(shown, f.q!).forEach((r, i, a) => entries.push({ k: 'r', row: r, first: i === 0, last: i === a.length - 1 }))
+      // Only the rows near the viewport are in the page, however long the list is.
+      const wl = windowedList<Entry>({ rows: entries, height: entryHeightOf(metricsNow()),
+        render: (e) => e.k === 'h'
+          ? h('div', { class: 'letter', ...(e.id ? { id: e.id } : {}), ...(e.letter ? { 'data-letter': e.letter } : {}) }, e.label)
+          : rowEl(e.row, e.first, e.last) })
+      list = [wl.el]
+      queueMicrotask(markListReady)
       const rail = railLetters(s.letters)
       if (rail.length > 1 && !f.trash) list.push(h('nav', { class: 'il-rail', 'aria-label': t('itemlist.index') }, ...rail.map((l) =>
-        h('button', { type: 'button', tabindex: '-1', onclick: () => body.querySelector(`[data-letter="${l}"]`)?.scrollIntoView({ block: 'start' }) }, l))))
+        h('button', { type: 'button', tabindex: '-1', onclick: () => wl.scrollTo(entries.findIndex((e) => e.k === 'h' && e.letter === l)) }, l))))
     }
     body.replaceChildren(...list)
     const trashed = rows.filter((r) => r.item.trashed)

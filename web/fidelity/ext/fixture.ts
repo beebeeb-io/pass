@@ -6,7 +6,11 @@ const CSS = `body{font:15px system-ui,sans-serif;margin:0;background:#f4f3ef;col
 h1{font-size:20px;margin:0 0 4px}p{color:#6b675d;margin:0 0 18px}label{display:block;font-size:13px;margin:12px 0 4px}input{box-sizing:border-box;width:100%;padding:9px 10px;border:1px solid #cfcabd;border-radius:8px;font:inherit}
 button{margin-top:18px;width:100%;padding:10px;border:0;border-radius:8px;background:#2b2a26;color:#fff;font:inherit;cursor:pointer}`
 
-export function fixturePage(kind: 'login' | 'signup', host: string): string {
+export function fixturePage(kind: 'login' | 'signup' | 'otp', host: string): string {
+  if (kind === 'otp') return `<!doctype html><meta charset="utf-8"><title>Two-step check - ${host}</title><style>${CSS}</style>
+<main><h1>Two-step check</h1><p>Enter the 6-digit code from your authenticator app.</p>
+<form onsubmit="event.preventDefault()"><label for="otp">Code</label><input id="otp" name="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
+<button type="submit">Verify</button></form></main>`
   const signup = kind === 'signup'
   return `<!doctype html><meta charset="utf-8"><title>${signup ? 'Create account' : 'Sign in'} - ${host}</title><style>${CSS}</style>
 <main><h1>${signup ? 'Create your account' : 'Welcome back'}</h1><p>${host}</p>

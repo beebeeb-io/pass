@@ -7,6 +7,8 @@ export const HOST_NAME = 'io.beebeeb.pass'
 export const RETRY_ALARM = 'bb-pass-desktop-retry'
 export const RETRY_MINUTES = 0.5
 export const UNLOCK_TIMEOUT_MS = 60_000
+/** How long the no-pairing probe waits for the host to say `app_closed` before it takes the app to be running. */
+export const PROBE_MS = 700
 const KEY = 'desktop_pair'
 /** What wasm `fromRecord` rejects with for a record that can never be used. */
 const BAD_RECORD = /\b(other_account|bad_record)\b/
@@ -197,6 +199,29 @@ export function createDesktopPair(pass: DesktopHost, env: Env, connect: () => Po
     post(pair.begin())
   }
 
+  /** Is the app running? Opens the host port, sends nothing (so no pairing starts, nothing prompts) and waits briefly:
+   * the host answers `app_closed` or drops the port when no app listens; silence means the app took the hello. */
+  let probing: Promise<DesktopStatus['app']> | undefined
+  function probe(): Promise<DesktopStatus['app']> {
+    return probing ??= new Promise<DesktopStatus['app']>((resolve) => {
+      let p: Port | undefined
+      let done = false
+      const end = (a: DesktopStatus['app'], err?: string) => {
+        if (done) return
+        done = true; clearTimeout(timer); probing = undefined
+        if (err && /not found|forbidden|not allowed/i.test(err)) host = false
+        try { p?.disconnect() } catch { /* already gone */ }
+        resolve(a)
+      }
+      const timer = setTimeout(() => end('locked'), PROBE_MS)
+      try {
+        p = connect()
+        p.onMessage.addListener((m) => { if ((m as { t?: string } | null)?.t === 'app_closed') end('closed') })
+        p.onDisconnect.addListener((e) => end('closed', e))
+      } catch { end('closed') }
+    })
+  }
+
   const need = <T>(): [Promise<T>, Waiter<T>] => {
     let w!: Waiter<T>
     return [new Promise<T>((resolve, reject) => { w = { resolve, reject } }), w]
@@ -221,7 +246,12 @@ export function createDesktopPair(pass: DesktopHost, env: Env, connect: () => Po
     onAlarm(name) { if (name === RETRY_ALARM) void connectSession() },
     quietLock: () => rawLock(),
     async desktopStatus() {
-      return { host, app: port ? app : 'closed', paired: await hasRecord(), browser }
+      const paired = await hasRecord()
+      if (port) return { host, app, paired, browser }
+      // No session port (never paired, or the retry is pending): ask the host whether the app runs, so Pair can enable.
+      if (pairing || !env.desktopPair) return { host, app: 'closed', paired, browser }
+      const a = await probe()
+      return { host, app: a, paired, browser }
     },
     async desktopPairStart() {
       const email = await pass.email()

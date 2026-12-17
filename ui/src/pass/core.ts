@@ -17,14 +17,18 @@ export class PassCore {
   private lockSubs: (() => void)[] = []
   constructor(public env: Env) {}
   onLock(cb: () => void): void { this.lockSubs.push(cb) }
+  /** Called on every touch (user activity or any session call): the extension worker refreshes its resume record from it. */
+  private touchSubs: (() => void)[] = []
+  onTouch(cb: () => void): void { this.touchSubs.push(cb) }
 
-  driver: FetchDriver = async (method, path, body, token) => {
+  driver: FetchDriver = async (method, path, body, token, _contentType, extra) => {
     const r = await this.env.fetch(API_URL + path, {
       method,
       headers: {
         'content-type': 'application/json',
         ...(this.env.clientName ? { 'x-beebeeb-client': this.env.clientName } : {}),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(extra ?? {}),
       },
       body,
       credentials: 'omit', // the pass origin never sends or receives the api cookie
@@ -65,6 +69,7 @@ export class PassCore {
   /** Call on user activity: pushes the auto-lock out. */
   touch() {
     this.env.scheduleLock(this.autoLock)
+    for (const cb of this.touchSubs) try { cb() } catch { /* a subscriber never breaks a call */ }
   }
 
   async loadAutoLock() {
@@ -123,5 +128,6 @@ export function plainError(raw: string, unlock = false): string {
     return unlock ? 'That password is not right. Nothing was unlocked.' : 'That email and password do not match an account. Nothing was unlocked.'
   if (/invalid recovery \w+|wrong[_ ]phrase/i.test(text)) return 'That is not a valid master key. Check the 12 words and their order.'
   if (/pin_wrong/i.test(text)) return 'Wrong PIN'
+  if (/email and password are required/i.test(text)) return 'Enter your email and your password.'
   return text.replace(/_/g, ' ')
 }

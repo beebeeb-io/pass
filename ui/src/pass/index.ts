@@ -22,6 +22,7 @@ import * as emergency from './emergency.ts'
 import * as travel from './travel.ts'
 import * as tools from './tools.ts'
 import * as desktop from './desktop.ts'
+import * as pwcopy from './password.ts'
 import type { DesktopPairLike, FillData, GenOptions, LoginMatch, PassApi, SaveDecision, SettingKey, Settings } from './types.ts'
 
 export * from './types.ts'
@@ -45,6 +46,13 @@ export class Pass implements PassApi {
 
   /** The lock event: `cb` runs every time the session is dropped, whatever caused it. Host-side only (no proxy op). */
   onLock = (cb: () => void): void => this.core.onLock(cb)
+
+  /** Every touch (host-side only, no proxy op): the extension worker refreshes its session-resume record from it. */
+  onTouch = (cb: () => void): void => this.core.onTouch(cb)
+  /** Session resume (host-side only): seal the unlocked session / unlock from a stored record. */
+  exportResume = () => lockA.exportResume(this.core)
+  resumeFrom = (rec: { r: string; blob: string }) => lockA.resumeSession(this.core, rec)
+  resumeRemove = () => lockA.resumeRemoveShare(this.core)
 
   /** Call on user activity: pushes the auto-lock out. */
   touch() { this.core.touch() }
@@ -113,6 +121,11 @@ export class Pass implements PassApi {
   linkApprove(...a: Parameters<PassApi['linkApprove']>): ReturnType<PassApi['linkApprove']> { return link.linkApprove(this.core, ...a) }
   linkDeny(...a: Parameters<PassApi['linkDeny']>): ReturnType<PassApi['linkDeny']> { return link.linkDeny(this.core, ...a) }
   linkCancel(linkId: string): void { link.linkCancel(this.core, linkId) }
+  linkStartAnon(...a: Parameters<PassApi['linkStartAnon']>): ReturnType<PassApi['linkStartAnon']> { return link.linkStartAnon(this.core, ...a) }
+  linkShortCode(...a: Parameters<PassApi['linkShortCode']>): ReturnType<PassApi['linkShortCode']> { return link.linkShortCode(this.core, ...a) }
+  linkFinishDevice(...a: Parameters<PassApi['linkFinishDevice']>): ReturnType<PassApi['linkFinishDevice']> { return link.linkFinishDevice(this.core, ...a) }
+  linkClaim(...a: Parameters<PassApi['linkClaim']>): ReturnType<PassApi['linkClaim']> { return link.linkClaim(this.core, ...a) }
+  linkAnonReview(...a: Parameters<PassApi['linkAnonReview']>): ReturnType<PassApi['linkAnonReview']> { return link.linkAnonReview(this.core, ...a) }
   signUpStart(...a: Parameters<PassApi['signUpStart']>): ReturnType<PassApi['signUpStart']> { return signup.signUpStart(this.core, ...a) }
   signUpVerifyEmail(...a: Parameters<PassApi['signUpVerifyEmail']>): ReturnType<PassApi['signUpVerifyEmail']> { return signup.signUpVerifyEmail(this.core, ...a) }
   signUpAcceptTerms(...a: Parameters<PassApi['signUpAcceptTerms']>): ReturnType<PassApi['signUpAcceptTerms']> { return signup.signUpAcceptTerms(this.core, ...a) }
@@ -123,6 +136,8 @@ export class Pass implements PassApi {
   signUpFinish(...a: Parameters<PassApi['signUpFinish']>): ReturnType<PassApi['signUpFinish']> { return signup.signUpFinish(this.core, ...a) }
   recoverStart(...a: Parameters<PassApi['recoverStart']>): ReturnType<PassApi['recoverStart']> { return signup.recoverStart(this.core, ...a) }
   recoverFinish(...a: Parameters<PassApi['recoverFinish']>): ReturnType<PassApi['recoverFinish']> { return signup.recoverFinish(this.core, ...a) }
+  changePassword = (current: string, next: string, signOutOthers: boolean) => pwcopy.changePassword(this.core, current, next, signOutOthers)
+  deviceError(): string | undefined { return this.core.deviceError }
   stepUp(...a: Parameters<PassApi['stepUp']>): ReturnType<PassApi['stepUp']> { return devices.stepUp(this.core, ...a) }
   deleteAccount(...a: Parameters<PassApi['deleteAccount']>): ReturnType<PassApi['deleteAccount']> { return devices.deleteAccount(this.core, ...a) }
   sessions(...a: Parameters<PassApi['sessions']>): ReturnType<PassApi['sessions']> { return devices.sessions(this.core, ...a) }

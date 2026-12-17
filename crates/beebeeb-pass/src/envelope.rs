@@ -209,14 +209,12 @@ pub fn decrypt_item_keyed(
                 &item_aad_v2(vault_id, item_id),
             )
             .map_err(|_| PassError::Decrypt)?;
-            let item =
-                serde_json::from_slice(&json).map_err(|e| crate::error::json_err(&e))?;
+            let item = serde_json::from_slice(&json).map_err(|e| crate::error::json_err(&e))?;
             Ok((item, Some(ik)))
         }
         _ => {
             let json = open(key.as_bytes(), envelope, &item_aad(vault_id, item_id))?;
-            let item =
-                serde_json::from_slice(&json).map_err(|e| crate::error::json_err(&e))?;
+            let item = serde_json::from_slice(&json).map_err(|e| crate::error::json_err(&e))?;
             Ok((item, None))
         }
     }

@@ -4,7 +4,7 @@
 # Usage: scripts/package-store.sh <previous-store-version>   (e.g. 0.0.0 for the first upload)
 #   STORE=chrome (default) -> beebeeb-pass-<ver>.zip      STORE=edge -> beebeeb-pass-edge-<ver>.zip
 # (bun run package:store <prev> / bun run package:edge <prev>)
-# Refuses a version that is not higher than <previous>. BB_API_URL / BB_E2E are cleared: production API only.
+# Refuses a version that is not higher than <previous>. BB_RELEASE=1 and the production URL are set here (and only here); BB_E2E is cleared.
 set -euo pipefail
 prev="${1:?usage: package-store.sh <previous-store-version>}"
 store="${STORE:-chrome}"
@@ -16,7 +16,7 @@ if [ "$(printf '%s\n%s\n' "$prev" "$ver" | sort -V | tail -1)" != "$ver" ] || [ 
 fi
 [ -f ../crates/beebeeb-pass-wasm/pkg/beebeeb_pass_wasm_bg.wasm ] || \
   (cd .. && wasm-pack build crates/beebeeb-pass-wasm --target web --release)
-env -u BB_API_URL -u BB_E2E bun run build
+env -u BB_E2E BB_RELEASE=1 BB_API_URL=https://api.beebeeb.io/api bun run build
 bun -e '
 const fs = require("fs")
 const m = JSON.parse(fs.readFileSync("dist/manifest.json", "utf8"))

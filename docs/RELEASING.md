@@ -7,7 +7,8 @@ on the Mac or a build VM, never on the CI host. Desktop releases are tagged `des
 2. [Windows](#windows)
 3. [Chrome Web Store](#chrome-web-store)
 4. [Edge Add-ons](#edge-add-ons)
-5. [Public download location](#public-download-location)
+5. [Firefox (AMO)](#firefox-amo)
+6. [Public download location](#public-download-location)
 
 ## macOS
 
@@ -103,6 +104,29 @@ text is in `store/edge/`. Once the store gives the extension ID:
 2. Build web with the same two variables.
 3. Add `chrome-extension://<edge id>` to `EXTENSION_ORIGINS` in `/opt/beebeeb/.env` on node1 and node2. This is a
    production env change: Guus's go first, then follow `docs/DEPLOYMENT.md`.
+
+## Firefox (AMO)
+
+Add-on id `pass@beebeeb.io` (set in the Firefox manifest by `extension/build.ts`; minimum Firefox 128). Guus does the
+login and the clicks at https://addons.mozilla.org/developers/; everything else is prepared.
+
+1. Version: bump `version` in `extension/manifest.json` (and `extension/package.json`). AMO refuses a repeated version.
+   Commit first: the source zip is made from `HEAD`.
+2. From `extension/`: `bun run package:firefox`. It builds the wasm, runs the production Firefox build (`BB_RELEASE=1`,
+   production API only) and writes two files to `extension/store-dist/`: `beebeeb-pass-firefox-<ver>.zip` and
+   `beebeeb-pass-firefox-<ver>-source.zip` (sources plus `BUILD.md`). Needs Bun, Rust with `wasm32-unknown-unknown` and `wasm-pack`.
+3. Lint: `npx web-ext lint --source-dir extension/dist-firefox` must show 0 errors.
+4. Listed or unlisted: choose **On this site (listed)** for the public store page; **On your own** (unlisted) gives a signed
+   file to host yourself and skips the public page. Listed is the plan; the channel can be switched per version.
+5. Upload the add-on zip, answer "Do you use minified, concatenated or obfuscated code?" with yes (bundled) and upload the
+   source zip. Reviewers rebuild with `BUILD.md` and compare the sha256 to the add-on zip.
+6. Data collection: the manifest says `data_collection_permissions: { required: ["none"] }`, so answer that the add-on
+   collects no data via the extension itself. (The user's encrypted vault goes only to their own Beebeeb account.)
+7. Listing text, permission reasons, reviewer notes and screenshots: `board/evidence/pass-ext-feel/90/amo-listing.md`.
+   Put the review account credentials in the "Notes to reviewer" field of the upload form, never in a file in the repo.
+8. Review: automatic checks at once; a human review can take from a few hours to a few days (about a week at worst, longer
+   with source code to rebuild). The add-on can be used by testers from the unlisted channel meanwhile.
+9. After approval: tell the web and desktop builds the Firefox store URL if they link to it.
 
 ## Public download location
 

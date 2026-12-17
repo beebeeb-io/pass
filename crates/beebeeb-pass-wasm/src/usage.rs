@@ -2,7 +2,7 @@
 
 use wasm_bindgen::prelude::*;
 
-use crate::session::{pe, to_js, uuid, PassSession};
+use crate::session::{PassSession, pe, to_js, uuid};
 
 #[wasm_bindgen]
 impl PassSession {

@@ -3,18 +3,20 @@
 import { IMMEDIATE_LOCK_MIN } from '../../ui/src/pass/types.ts'
 import { DEFAULT_GEN, Locked, decideSave, loginCreds } from '../../ui/src/pass.ts'
 import type { Item, KV, LoginMatch, Pass } from '../../ui/src/pass.ts'
-import { createQueue } from '../../ui/src/pass/items.ts'
+import { createQueue, setBackgroundRunner } from '../../ui/src/pass/items.ts'
+import { onVaultChanged } from '../../ui/src/pass/live.ts'
 import { normAutofill as normSettingsAutofill } from '../../ui/src/pass/settings.ts'
+import { rankBy } from '../../ui/src/pass/search.ts'
 import { fillableUrl, hostOf, isNeverOffer, urlMatches } from '../../ui/src/detect.ts'
 import { usageKey } from '../../ui/src/list.ts'
 import { DESKTOP_OPS, PICK_OPS, POPUP_OPS } from './messages.ts'
 import { INLINE_KINDS, KIND_MSGS, cardValues, digitsOf, hasTotp, live, luhn } from './detect.ts'
 import type { Autofill, CardOffer, FillKind, KindItem, KindMsg, KindReply } from './detect.ts'
 import type { DesktopOps } from './desktop-pair.ts'
-import type { Msg, Offer, PickTarget, PopupMsg, PopupReply, Reply } from './messages.ts'
+import type { FrameEvent, FrameOpen, Msg, Offer, PickTarget, PopupMsg, PopupReply, Reply } from './messages.ts'
 
 /** The parts of chrome.runtime.MessageSender the rules look at. */
-export interface Sender { id?: string; url?: string; frameId?: number; tab?: { id?: number; url?: string } }
+export interface Sender { id?: string; url?: string; frameId?: number; documentId?: string; tab?: { id?: number; url?: string } }
 export interface Host {
   extId: string
   /** Absolute URL of a file in the extension. */
@@ -31,6 +33,11 @@ export interface Host {
   copyText?(text: string): Promise<boolean>
 }
 export const PENDING_TTL_MS = 120_000
+/** The health report (a sync, a hash and a breach lookup of every password: minutes on a big vault, in one wasm call nothing can get in front of)
+ *  starts only after the broker has had no user request for this long; a card or a fill during the wait goes first. */
+export const HEALTH_QUIET_MS = 10_000
+/** Read-only polls the vault tab's watchers make on a timer (shell watch/status, lock screen banner): never count as user activity. */
+const PASSIVE_OPS = new Set<string>(['state', 'online', 'lastSynced', 'emergencyList', 'touch', 'lockInfo'])
 
 /** `addTo`: the login was filled from another site via "Search all items"; saving means adding this site to it. */
 interface Pending { at: number; url: string; username: string; password: string; addTo?: { vaultId: string; id: string } }
@@ -41,6 +48,9 @@ const ckey = (tab: number) => `pendingcard:${tab}`
 // The password the inline generator made for this tab, per origin. Session storage only (cleared on lock), never a hash on disk.
 interface Generated { at: number; origin: string; password: string }
 const gkey = (tab: number) => `generated:${tab}`
+// The user name a step-1 page (no password yet) sent, kept for the password step of the same tab and origin.
+interface UserHint { at: number; origin: string; username: string }
+const ukey = (tab: number) => `userhint:${tab}`
 
 // A pending entry is a plaintext password or card (with CVC) waiting for the save prompt: it must not outlive the
 // unlocked session. chrome.storage.session cannot list keys through `KV`, so the tabs that hold one are indexed here.
@@ -58,18 +68,27 @@ function setPending(store: KV, tab: number, key: string, value: unknown): Promis
 export function clearPending(store: KV): Promise<void> {
   const run = indexQ.then(async () => {
     const tabs = ((await store.get([PTABS]))[PTABS] as number[] | undefined) ?? []
-    await store.remove([...tabs.flatMap((t) => [pkey(t), ckey(t), gkey(t)]), PTABS])
+    await store.remove([...tabs.flatMap((t) => [pkey(t), ckey(t), gkey(t), ukey(t)]), PTABS])
   })
   indexQ = run.catch(() => {})
   return run
 }
 
-/** Never trust a URL from the page: use the tab URL the browser reports, top frame only. */
+/** The in-page frame (inpage.html) sits in a sub-frame of the tab; its own sender.url is the extension's, never the page's. */
+export function isInpageFrame(host: Host, s: Sender): boolean {
+  if (s.id !== host.extId || !s.tab || s.frameId === 0 || !s.url) return false
+  // With use_dynamic_url the frame's address carries a per-session id, not the one pageUrl() gives: the scheme and the path decide (sender.id is already ours).
+  try { const u = new URL(s.url); return (u.protocol === 'chrome-extension:' || u.protocol === 'moz-extension:') && u.pathname === '/inpage.html' } catch { return false }
+}
+/** Never trust a URL from the page: use the tab URL the browser reports. The sender is the tab's top frame (content script) or the extension's own in-page frame. */
 function senderUrl(host: Host, s: Sender): string | undefined {
-  if (s.id !== host.extId || !s.tab || s.frameId !== 0) return undefined
-  const u = s.tab.url ?? s.url
+  if (s.id !== host.extId || !s.tab || !(s.frameId === 0 || isInpageFrame(host, s))) return undefined
+  const u = s.tab.url // not s.url: for the frame that is the extension's own address
   return u && fillableUrl(u) ? u : undefined
 }
+/** Asks only the frame may make: the PIN typed there, the search over every login, a login saved for another site. */
+const FRAME_ASKS = ['framePin', 'searchAll', 'fillOther']
+const okey = (tab: number) => `frame:${tab}`
 
 
 const AUTOFILL_KEY = 'autofill'
@@ -77,7 +96,7 @@ const AUTOFILL_KEY = 'autofill'
  *  `enabled` gates every kind of fill; `offerSave` gates the save prompts. Missing or malformed → everything on. */
 export async function readAutofill(settings: KV): Promise<Autofill> {
   const a = normSettingsAutofill((await settings.get([AUTOFILL_KEY]))[AUTOFILL_KEY])
-  return { logins: a.enabled, cards: false, identities: false, totp: a.enabled, savePrompt: a.offerSave }
+  return { logins: a.enabled, cards: false, identities: false, totp: a.enabled && a.suggestOtp !== false, savePrompt: a.offerSave, fillOnClick: a.fillOnClick !== false, offerUpdate: a.offerUpdate !== false }
 }
 /** Logins for this page that may be offered: trashed and archived items never are. */
 async function liveMatches(pass: Pass, url: string, otp = false): Promise<LoginMatch[]> {
@@ -97,11 +116,23 @@ async function firstVault(pass: Pass): Promise<string> {
   return v.id
 }
 
+/** A new login into the vault the user picked in the card (the first vault when none). */
+async function saveNewLogin(pass: Pass, url: string, username: string, password: string, vaultId?: string): Promise<void> {
+  if (!vaultId) return pass.saveLogin(url, username, password)
+  if (!(await pass.vaults()).some((v) => v.id === vaultId && (v.role === 'owner' || v.role === 'editor'))) throw new Error('that vault cannot take a login')
+  const now = Date.now()
+  await pass.createItem(vaultId, {
+    type: 'login', title: hostOf(url).replace(/^www\./, ''), urls: [new URL(url).origin], notes: '', created: now, updated: now,
+    fields: [{ id: 'username', name: 'Username', kind: 'text', value: username }, { id: 'password', name: 'Password', kind: 'hidden', value: password }],
+  } as Item)
+}
+
 const addOffer = (p: Pending, title: string): Offer => ({ kind: 'addurl', username: p.username, title, host: hostOf(p.url) })
 
 /** Work that runs after the reply is sent, outside the fill's critical path. */
 type Defer = (f: () => Promise<unknown>) => void
 const RECORD_TIMEOUT_MS = 10_000
+const RECORD_QUIET_MS = 1_500
 
 async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, tab: number, defer: Defer = (f) => void f().catch(() => {})): Promise<Reply> {
   const af = await readAutofill(settings)
@@ -116,17 +147,50 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     if (tab >= 0 && (await pass.state()) === 'unlocked') await setPending(store, tab, gkey(tab), { at: Date.now(), origin: new URL(url).origin, password } satisfies Generated)
     return { ok: true, password }
   }
-  if (m.t === 'list') {
-    if (!af.logins) return { ok: true, off: true } as Reply
+  // Frame-only asks (the broker refuses them from anywhere else): the PIN typed in the frame, the search over the whole vault, a pick of a login saved for another site.
+  const fm = m as unknown as { t: string; pin?: string; q?: string; vaultId?: string; id?: string; at?: number; remember?: boolean; asNew?: boolean; full?: boolean }
+  if (fm.t === 'framePin') {
+    try { await pass.unlockWithPin(String(fm.pin ?? '')); return { ok: true } } catch (err) {
+      const left = (err as { attemptsLeft?: unknown }).attemptsLeft
+      return { ok: false, error: (err as Error).message, ...(typeof left === 'number' ? { attemptsLeft: left } : {}) } as Reply
+    }
+  }
+  if (fm.t === 'searchAll') {
+    if (!af.logins || !af.fillOnClick) return { ok: true, items: [] }
     if ((await pass.state()) !== 'unlocked') return { ok: true, state: await pass.state() }
+    const q = String(fm.q ?? '').trim().toLowerCase().slice(0, 100)
+    const here = new Set((await liveMatches(pass, url)).map((x) => `${x.vaultId}/${x.row.id}`))
+    const hostsOf = (it: Item) => it.urls.map((u) => { try { return hostOf(u) } catch { return '' } }).filter(Boolean)
+    const items = rankBy((await pass.allLogins()).filter((x) => live(x.row.item)), (x) => x.row.item, q)
+      .slice(0, 30)
+      .map((x) => ({ vaultId: x.vaultId, id: x.row.id, title: x.row.item.title, sub: loginCreds(x.row.item).username, hosts: hostsOf(x.row.item)[0] ?? '', other: !here.has(`${x.vaultId}/${x.row.id}`) }))
+    return { ok: true, state: 'unlocked', items }
+  }
+  if (fm.t === 'fillOther') {
+    // A login saved for another site, picked after the frame asked the user. With `remember` this site is added to it; without, the next save offers to.
+    if (!af.logins || !af.fillOnClick) return { ok: false, error: 'off' }
+    const hit = typeof fm.vaultId === 'string' && typeof fm.id === 'string' ? await pass.findLogin(fm.vaultId, fm.id) : undefined
+    if (!hit || !live(hit.row.item)) throw new Error('that login no longer exists')
+    let remembered = false
+    if (!(await liveMatches(pass, url)).some((x) => x.vaultId === hit.vaultId && x.row.id === hit.row.id)) {
+      if (fm.remember) { try { await pass.addSiteTo(url, hit.vaultId, hit.row.id); remembered = true } catch { /* the fill still happens */ } }
+      else await store.set({ [fkey(tab)]: { at: Date.now(), url: new URL(url).origin, vaultId: hit.vaultId, id: hit.row.id } satisfies FilledFrom })
+    }
+    defer(() => pass.recordUse(hit.vaultId, hit.row.id, usageKey(hit.row.item, url), Date.now()))
+    return { ok: true, data: loginCreds(hit.row.item), ...(fm.remember ? { remembered } : {}) } as Reply
+  }
+  if (m.t === 'list') {
+    if (!af.logins || !af.fillOnClick) return { ok: true, off: true } as Reply
+    const st = await pass.state()
+    if (st !== 'unlocked') return { ok: true, state: st, host: hostOf(url), pin: await pass.lockInfo().then((i) => !!i.pin, () => false) } as Reply
     const items = (await liveMatches(pass, url)).map((x) => ({
       vaultId: x.vaultId, id: x.row.id, title: x.row.item.title,
       sub: x.row.item.fields.find((f) => f.kind !== 'hidden' && /user|e-?mail/i.test(f.name))?.value ?? '',
     }))
-    return { ok: true, state: 'unlocked', items }
+    return { ok: true, state: 'unlocked', items, host: hostOf(url) } as Reply
   }
   if (m.t === 'fill') {
-    if (!af.logins) return { ok: false, error: 'off' }
+    if (!af.logins || !af.fillOnClick) return { ok: false, error: 'off' }
     // Re-check the site match here: a compromised page cannot ask for another site's login.
     const hit = (await liveMatches(pass, url)).find((x) => x.vaultId === m.vaultId && x.row.id === m.id)
     if (!hit) throw new Error('no matching login for this site')
@@ -136,9 +200,14 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
   }
   if ((m.t === 'submitted' || m.t === 'pending') && !af.savePrompt) return { ok: true }
   if (m.t === 'submitted') {
-    if ((await pass.state()) !== 'unlocked' || !m.password) return { ok: true }
+    if ((await pass.state()) !== 'unlocked') return { ok: true }
     const origin = new URL(url).origin
-    const got = await store.get([fkey(tab), pkey(tab), gkey(tab)])
+    // A step-1 page (user name, no password yet): keep the name for the password step.
+    if (!m.password) {
+      if (m.username && tab >= 0) await setPending(store, tab, ukey(tab), { at: Date.now(), origin, username: m.username } satisfies UserHint)
+      return { ok: true }
+    }
+    const got = await store.get([fkey(tab), pkey(tab), gkey(tab), ukey(tab)])
     const from = got[fkey(tab)] as FilledFrom | undefined
     // A generated password ends as ONE login: a repeat submit of it (the click and the form submit, or a step that lost the
     // user name) replaces the pending entry, and keeps the user name the earlier submit had.
@@ -146,6 +215,10 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     if (gen && gen.origin === origin && gen.password === m.password && Date.now() - gen.at < PENDING_TTL_MS) {
       const prev = got[pkey(tab)] as Pending | undefined
       if (!m.username && prev && prev.url === origin && prev.password === m.password && !prev.addTo) m.username = prev.username
+    }
+    if (!m.username) {
+      const hint = got[ukey(tab)] as UserHint | undefined
+      if (hint && hint.origin === origin && Date.now() - hint.at < PENDING_TTL_MS) m.username = hint.username
     }
     if (from && Date.now() - from.at < PENDING_TTL_MS && from.url === new URL(url).origin) {
       const hit = await pass.findLogin(from.vaultId, from.id)
@@ -160,6 +233,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     if (d.kind === 'none') return { ok: true }
     const p: Pending = { at: Date.now(), url: new URL(url).origin, username: m.username, password: m.password }
     await setPending(store, tab, pkey(tab), p)
+    if (d.kind === 'update' && !af.offerUpdate) return { ok: true }
     return { ok: true, offer: d.kind === 'new' ? { kind: 'new', username: m.username, host: hostOf(url) } : { kind: 'update', title: d.title, username: m.username, host: hostOf(url) } }
   }
   if (m.t === 'pending') {
@@ -169,12 +243,21 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
       const hit = await pass.findLogin(p.addTo.vaultId, p.addTo.id)
       return hit && !hit.row.item.urls.some((u) => urlMatches(u, url)) ? { ok: true, offer: addOffer(p, hit.row.item.title) } : { ok: true }
     }
-    const d = decideSave(await liveMatches(pass, url), p.username, p.password)
+    const all = await liveMatches(pass, url)
+    const d = decideSave(all, p.username, p.password)
     if (d.kind === 'none') return { ok: true }
-    return { ok: true, offer: d.kind === 'new' ? { kind: 'new', username: p.username, host: hostOf(url) } : { kind: 'update', title: d.title, username: p.username, host: hostOf(url) } }
+    if (d.kind === 'update' && !af.offerUpdate) return { ok: true }
+    const offer: Offer = d.kind === 'new' ? { kind: 'new', username: p.username, host: hostOf(url) } : { kind: 'update', title: d.title, username: p.username, host: hostOf(url) }
+    // The frame (an extension page) draws the password readable, before and after, and the vault picker; the content script never asks for it.
+    if (fm.full) {
+      const before = d.kind === 'update' ? all.find((x) => x.vaultId === d.vaultId && x.row.id === d.itemId) : undefined
+      const vaults = (await pass.vaults()).filter((v) => v.role === 'owner' || v.role === 'editor').map((v) => ({ id: v.id, name: v.name }))
+      Object.assign(offer, { password: p.password, vaults, ...(before ? { before: loginCreds(before.row.item).password } : {}) })
+    }
+    return { ok: true, offer }
   }
   if (m.t === 'dismiss') {
-    await store.remove([pkey(tab), fkey(tab), ckey(tab), gkey(tab)])
+    await store.remove([pkey(tab), fkey(tab), ckey(tab), gkey(tab), ukey(tab)])
     return { ok: true }
   }
   if (m.t === 'save') {
@@ -188,9 +271,9 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     const d = decideSave(await liveMatches(pass, url), p.username, p.password)
     // saveLogin writes a plain login (a v1 shape reads as v2 with defaults); updatePassword spreads the stored item, so
     // tags, sections, passkeys and attachments stay. Neither goes through the popup's prepareItem, which drops them.
-    if (d.kind === 'new') await pass.saveLogin(url, p.username, p.password)
+    if (d.kind === 'new' || fm.asNew) await saveNewLogin(pass, url, p.username, p.password, fm.vaultId)
     else if (d.kind === 'update') await pass.updatePassword(url, d.vaultId, d.itemId, p.password)
-    await store.remove([pkey(tab), gkey(tab)])
+    await store.remove([pkey(tab), gkey(tab), ukey(tab)])
     return { ok: true }
   }
   return { ok: false, error: 'unknown message' }
@@ -202,12 +285,17 @@ interface PendingCard { at: number; origin: string; number: string; name: string
 const KIND_SETTING: Record<FillKind, keyof Autofill> = { card: 'cards', identity: 'identities', totp: 'totp' }
 
 /** One-time codes of logins for this site only; cards and identities are never listed inline. */
-async function listKind(pass: Pass, _kind: FillKind, url: string): Promise<KindItem[]> {
-  return (await liveMatches(pass, url, true)).filter((x) => hasTotp(x.row.item)).map((x) => ({
-    vaultId: x.vaultId, id: x.row.id, title: x.row.item.title, sub: loginCreds(x.row.item).username }))
+async function listKind(pass: Pass, _kind: FillKind, url: string, withCode: boolean): Promise<Array<KindItem & { code?: string; period?: number }>> {
+  const rows = (await liveMatches(pass, url, true)).filter((x) => hasTotp(x.row.item))
+  // The live code goes to the extension's own frame only (it draws it); the page's content script gets the list without it, as fillKind does.
+  return Promise.all(rows.map(async (x) => {
+    const base = { vaultId: x.vaultId, id: x.row.id, title: x.row.item.title, sub: loginCreds(x.row.item).username }
+    if (!withCode) return base
+    try { const s = await pass.totp(x.row.item.totp!); return { ...base, code: s.code, period: s.period } } catch { return base }
+  }))
 }
 
-async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: string, tab: number, copyText?: Host['copyText']): Promise<KindReply> {
+async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: string, tab: number, copyText?: Host['copyText'], fromFrame = false): Promise<KindReply> {
   const af = await readAutofill(settings)
   if (isNeverOffer(await pass.neverOfferList(), url)) return { ok: true, never: true }
   const state = await pass.state()
@@ -215,7 +303,7 @@ async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: 
     if (!INLINE_KINDS.includes(m.kind)) return { ok: false, error: 'not offered inline' }
     if (!af[KIND_SETTING[m.kind]]) return { ok: true, off: true }
     if (state !== 'unlocked') return m.t === 'fillKind' ? { ok: false, error: 'locked' } : { ok: true, state }
-    if (m.t === 'listKind') return { ok: true, state: 'unlocked', items: await listKind(pass, m.kind, url) }
+    if (m.t === 'listKind') return { ok: true, state: 'unlocked', items: await listKind(pass, m.kind, url, fromFrame) }
     if (typeof m.vaultId !== 'string' || typeof m.id !== 'string') return { ok: false, error: 'bad request' }
     const hit = (await liveMatches(pass, url, true)).find((x) => x.vaultId === m.vaultId && x.row.id === m.id)
     if (!hit?.row.item.totp) throw new Error('no matching login for this site')
@@ -339,7 +427,7 @@ async function handlePopup(pass: Pass, host: Host, m: PopupMsg, desktop?: Deskto
 }
 
 /** The one onMessage handler. Returns true when it will answer asynchronously (chrome's contract). */
-export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps) {
+export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts: { healthQuietMs?: number } = {}) {
   // Lock and sign-out (popup, vault tab, auto-lock alarm: all go through pass.lock / pass.signOut) drop the pending
   // plaintext. A new worker starts locked, so what an earlier one left in session storage goes too.
   for (const op of ['lock', 'signOut'] as const) {
@@ -349,7 +437,8 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps) {
   const hc: { c?: HealthCache } = {}
   // Runs deferred work after a reply, one at a time in the wasm queue; a stalled call is abandoned after RECORD_TIMEOUT_MS.
   const deferTo = (todo: Array<() => Promise<unknown>>) => (f: () => Promise<unknown>) => void todo.push(f)
-  const flush = (todo: Array<() => Promise<unknown>>) => {
+  const flush = (todo: Array<() => Promise<unknown>>, whenQuietMs = 0) => {
+    if (whenQuietMs && todo.length) return void idle(whenQuietMs).then(() => flush(todo))
     for (const f of todo) void serial(() => new Promise<void>((res) => {
       const t = setTimeout(res, RECORD_TIMEOUT_MS)
       f().catch(() => {}).finally(() => { clearTimeout(t); res() })
@@ -358,6 +447,22 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps) {
   // wasm-bindgen sessions throw "recursive use of an object" when two calls overlap. Each message runs alone, in arrival order;
   // an error does not stall the queue. (The Pass core queues its own mutating calls inside this one: never nested the other way.)
   const serial = workerQueue(pass)
+  // A health report holds the one queue for as long as its sync and hashing take, so it never goes in front of a user's request: it waits
+  // until nothing user-driven (a card, a fill, a popup call) has run for a moment, and starts over when one comes in while it waits.
+  const quietMs = opts.healthQuietMs ?? HEALTH_QUIET_MS
+  let busy = 0, lastUser = 0
+  const user = <T>(p: Promise<T>): Promise<T> => { busy++; lastUser = Date.now(); return p.finally(() => { busy--; lastUser = Date.now() }) }
+  const idle = async (ms: number) => { while (busy > 0 || Date.now() - lastUser < ms) await new Promise((r) => setTimeout(r, Math.max(20, Math.min(100, ms)))) }
+  const quiet = async () => { const arrived = Date.now(); while (busy > 0 || Date.now() - Math.max(lastUser, arrived) < quietMs) await new Promise((r) => setTimeout(r, Math.max(20, Math.min(100, quietMs)))) }
+  // Background pulls (a refresh of the held lists) wait for a moment without a user request, then take one queue slot per step.
+  setBackgroundRunner(async (f) => { await idle(quietMs && RECORD_QUIET_MS); return serial(f) })
+  // A live "vault changed": pull that vault (after that moment, one queue slot, coalesced), so the held lists are current when the next card opens.
+  const changed = new Set<string>()
+  onVaultChanged((id) => {
+    if (changed.has(id)) return
+    changed.add(id)
+    void idle(quietMs && RECORD_QUIET_MS).then(() => serial(async () => { changed.delete(id); await pass.items(id) })).catch(() => {})
+  })
   pass.onLock?.(() => { hc.c = undefined; void clearPending(host.store).catch(() => {}) }) // any lock: user, auto-lock alarm, desktop app, sign-out
   void pass.state().then((s) => (s === 'unlocked' ? undefined : clearPending(host.store))).catch(() => {})
   return {
@@ -369,32 +474,104 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps) {
         const op = (m as PopupMsg).op
         const direct = (DESKTOP_OPS as readonly string[]).includes(op) || op === 'lock' || op === 'signOut' || op === 'leave'
         const todo: Array<() => Promise<unknown>> = []
-        const run = direct ? handlePopup(pass, host, m as PopupMsg, desktop, hc, deferTo(todo)) : serial(() => handlePopup(pass, host, m as PopupMsg, desktop, hc, deferTo(todo)))
+        // The shell's and lock screen's watchers poll read-only ops every 1-1.5 s: those are not user requests and must not keep postponing the health report.
+        const go = () => serial(() => handlePopup(pass, host, m as PopupMsg, desktop, hc, deferTo(todo)))
+        // After a write, the worker's held lists are pulled again right behind the reply (the next message queues after it).
+        if (CHANGES_ITEMS.test(op) && !direct) todo.push(async () => { for (const v of await pass.vaults()) await pass.items(v.id) })
+        const run = direct ? handlePopup(pass, host, m as PopupMsg, desktop, hc, deferTo(todo)) : op === 'healthReport' ? quiet().then(go) : PASSIVE_OPS.has(op) ? go() : user(go())
         run.then((r) => { send(r); flush(todo) }, (e) => {
           const left = (e as { attemptsLeft?: unknown }).attemptsLeft
           send({ ok: false, error: (e as Error).message, ...(typeof left === 'number' ? { attemptsLeft: left } : {}) } satisfies PopupReply)
         })
         return true
       }
-      const url = senderUrl(host, sender)
-      if (!url || !m || typeof m.t !== 'string') return false
+      if (!m || typeof m.t !== 'string') return false
+      const fromFrame = isInpageFrame(host, sender)
+      const pageUrl = fromFrame ? undefined : senderUrl(host, sender)
+      if (!fromFrame && !pageUrl) return false
       const tab = sender.tab!.id!
+      // The frame's own traffic (task 28). The content script opens it (and so tells the worker which page the tab is on: the browser's
+      // sender.url of the content script; a frame has no tab URL of its own to give); the frame reads its opening, answers events and asks for an unlock.
+      if (m.t === 'frameOpen') {
+        if (fromFrame) return false
+        // The token is the one the content script put in the iframe's address fragment (inside its closed shadow root): the first frame to show it is the frame of this record.
+        const token = (m as { token?: unknown }).token
+        if (typeof token !== 'string' || token.length < 16) return false
+        void host.store.set({ [okey(tab)]: { open: (m as { open: FrameOpen }).open, url: pageUrl, token } }).then(() => send({ ok: true }))
+        return true
+      }
+      const frameOnly = m.t === 'frameInit' || m.t === 'frameEvent' || m.t === 'frameUnlock' || FRAME_ASKS.includes(m.t as string)
+      if (frameOnly !== fromFrame && (frameOnly || fromFrame && ((m.t as string) === 'submitted' || (m.t as string) === 'submittedCard'))) return false // the page's typing reaches the worker from the content script only
+      type Rec = { open: FrameOpen; url: string; token?: string; bound?: { frameId?: number; documentId?: string } }
+      const go = (url: string, rec?: Rec): boolean => {
+      if (m.t === 'frameEvent') {
+        // Relayed as it is to this tab's top frame: only the extension can send it there, and the page can read none of it.
+        void host.sendToTab(tab, { t: 'frameEvent', ev: (m as { ev: FrameEvent }).ev })
+        if ((m as { ev: FrameEvent }).ev?.t === 'close') void host.store.remove([okey(tab)]) // the record lives as long as the card
+        send({ ok: true }); return true
+      }
+      if (m.t === 'frameUnlock') {
+        if (!desktop) { send({ ok: false, error: 'not_paired' }); return true }
+        desktop.unlockWithDesktop().then(() => send({ ok: true }), (e) => {
+          const msg = String((e as Error)?.message ?? e)
+          send({ ok: false, error: /not_paired/.test(msg) ? 'not_paired' : /refus|cancel|denied|declin/i.test(msg) ? 'cancelled' : 'failed' })
+        })
+        return true
+      }
       void host.store.set({ [skey(tab)]: url, [LAST]: tab })
       if (m.t === 'save' || m.t === 'submitted' || (m.t as string).toLowerCase().includes('card')) hc.c = undefined
       const todo: Array<() => Promise<unknown>> = []
-      const run = serial(async () => {
+      const run = user(serial(async () => {
         // Backstop for a lock that did not come through pass.lock (the desktop app locking us): nothing pending survives it.
-        if ((await pass.state()) !== 'unlocked') await host.store.remove([pkey(tab), ckey(tab), gkey(tab)])
-        return (KIND_MSGS as readonly string[]).includes(m.t) ? handleKind(pass, host.store, host.settings, m as unknown as KindMsg, url, tab, host.copyText) : handle(pass, host.store, host.settings, m as Msg, url, tab, deferTo(todo))
-      })
-      run.then((r) => { send(r); flush(todo) }, (e) =>
+        if ((await pass.state()) !== 'unlocked') await host.store.remove([pkey(tab), ckey(tab), gkey(tab), ukey(tab)])
+        return (KIND_MSGS as readonly string[]).includes(m.t) ? handleKind(pass, host.store, host.settings, m as unknown as KindMsg, url, tab, host.copyText, fromFrame) : handle(pass, host.store, host.settings, m as Msg, url, tab, deferTo(todo))
+      }))
+      // A fill's bookkeeping (the use count: requests of its own, and it holds the one queue meanwhile) waits for a quiet moment.
+      // A pick in the frame goes straight to the page's field: the login (or code) is sent to the content script and never to the frame.
+      const toPage = (r: Reply | KindReply): Reply | KindReply => {
+        if (!fromFrame) return r
+        const x = r as Reply & KindReply
+        if ((m.t === 'fill' || (m.t as string) === 'fillOther') && x.ok && x.data) {
+          void host.sendToTab(tab, { t: 'frameEvent', ev: { t: 'fill', username: x.data.username, password: x.data.password, at: (m as { at?: number }).at } satisfies FrameEvent })
+          const { data: _d, ...rest } = x
+          return rest
+        }
+        if ((m.t as string) === 'fillKind' && x.values) {
+          if (!(m as { copy?: boolean }).copy && x.values.otp) void host.sendToTab(tab, { t: 'frameEvent', ev: { t: 'otp', code: x.values.otp } satisfies FrameEvent })
+          const { values: _v, ...rest } = x
+          return rest
+        }
+        return r
+      }
+      run.then((r) => { send(toPage(r)); flush(todo, quietMs && RECORD_QUIET_MS) }, (e) =>
         send({ ok: false, error: e instanceof Locked ? 'locked' : (e as Error).message } satisfies Reply))
+      return true
+      }
+      if (!fromFrame) return go(pageUrl!)
+      // The frame: the site is the one the content script reported for this tab when it opened the frame, never anything in the message.
+      void host.store.get([okey(tab)]).then(async (g) => {
+        const rec = g[okey(tab)] as Rec | undefined
+        const no = () => send({ ok: false, error: 'unavailable' })
+        if (!rec || !fillableUrl(rec.url)) return no()
+        // The tab must still be on the page the record was made for (a navigation leaves a stale record behind).
+        const now = sender.tab?.url
+        if (now) { try { if (new URL(now).origin !== new URL(rec.url).origin) return no() } catch { return no() } }
+        if (m.t === 'frameInit') {
+          // One use: the frame that shows this open's token is bound to it; autoUnlock is handed out once and cleared, so a reload cannot ask Touch ID again.
+          if (rec.bound || !rec.token || (m as { token?: unknown }).token !== rec.token) return no()
+          await host.store.set({ [okey(tab)]: { ...rec, bound: { frameId: sender.frameId, documentId: sender.documentId }, open: { ...rec.open, autoUnlock: false } } })
+          return send({ ok: true, open: rec.open })
+        }
+        // Everything else from a sub-frame of the tab: only from the frame that was bound by the token.
+        if (!rec.bound || rec.bound.frameId !== sender.frameId || rec.bound.documentId !== sender.documentId) return no()
+        go(rec.url, rec)
+      })
       return true
     },
     /** A tab came to the front: it becomes the vault tab's fill target when we have seen its page. */
     async activated(tab: number) {
       if ((await host.store.get([skey(tab)]))[skey(tab)]) await host.store.set({ [LAST]: tab })
     },
-    async tabClosed(tab: number) { await host.store.remove([pkey(tab), fkey(tab), skey(tab), ckey(tab), gkey(tab)]) },
+    async tabClosed(tab: number) { await host.store.remove([pkey(tab), fkey(tab), skey(tab), ckey(tab), gkey(tab), ukey(tab), okey(tab)]) },
   }
 }

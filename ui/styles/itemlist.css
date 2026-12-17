@@ -4,7 +4,14 @@
 .il:has(.il-body > .empty-state) { display: flex; flex-direction: column; }
 .il-body:has(> .empty-state) { flex: 1; min-height: 60vh; justify-content: center; }
 .il-item { display: flex; align-items: center; position: relative; }
-.il-item + .il-item::before { content: ''; position: absolute; top: 0; left: 54px; right: 0; height: 1px; background: var(--hair); pointer-events: none; }
+.il-item:not(.first)::before { content: ''; position: absolute; top: 0; left: 54px; right: 0; height: 1px; background: var(--hair); pointer-events: none; }
+/* Windowed list (vlist.ts): rows sit in absolutely placed slots, so each row carries its card's look. */
+.vl { flex: none; }
+.il-item { background: var(--card); box-shadow: inset .5px 0 0 var(--hair), inset -.5px 0 0 var(--hair); box-sizing: border-box; }
+.il-item.first { border-radius: var(--card-r) var(--card-r) 0 0; box-shadow: inset .5px 0 0 var(--hair), inset -.5px 0 0 var(--hair), inset 0 .5px 0 var(--hair); }
+.il-item.last { border-radius: 0 0 var(--card-r) var(--card-r); box-shadow: inset .5px 0 0 var(--hair), inset -.5px 0 0 var(--hair), inset 0 -.5px 0 var(--hair); }
+.il-item.first.last { border-radius: var(--card-r); box-shadow: inset 0 0 0 .5px var(--hair); }
+.il-item { overflow: hidden; }
 .il-item .il-row.sel { background: var(--sel); }
 @media (hover: hover) { .il-item:hover .il-row { background: var(--sel); } }
 .il-item .il-row { flex: 1; min-width: 0; border-top: 0 !important; }
@@ -53,3 +60,21 @@ button.edit.danger { color: color-mix(in oklch, var(--red) 65%, var(--ink)); }
 }
 .il-chips { flex-wrap: nowrap; gap: 4px; overflow: hidden; }
 .il-chips .chip { height: 26px; padding: 0 8px; font-weight: 500; }
+
+/* ---- Look A list (frame 35): flat rows on the column, 62 px, favicon tiles, mono letter heads. ---- */
+@media (min-width: 720px) {
+  .il-chips { padding: 0 6px; gap: 8px; flex-wrap: nowrap; overflow: hidden; }
+  .il-chips .chip { height: 30px; padding: 0 14px; font-size: 13px; font-weight: 500; }
+  .il-body { padding-right: 0; gap: 0; }
+  .il .letter { box-sizing: border-box; height: 30px; padding: 14px 14px 0; font-family: var(--mono, ui-monospace, monospace); font-size: 11px; letter-spacing: 0.08em; color: var(--ink-3); }
+  .il-item, .il-item.first, .il-item.last, .il-item.first.last { height: 62px; background: none; box-shadow: none; border-radius: 12px; }
+  .il-item::before { display: none; }
+  .il-item .il-row { height: 62px; min-height: 62px; padding: 0 14px; gap: 14px; border-radius: 12px; }
+  .il-row .t { font-size: 15px; font-weight: 600; }
+  .il-row .s { font-size: 13px; }
+  .il-row .chev { display: none; }
+  .il-rail { margin-right: -10px; }
+}
+.fav { background: var(--cp-bg); }
+@media (min-width: 720px) { .il-item .il-row { padding: 0 9px; gap: 11px; } }
+.il-row .s:not(.mono) { font-family: inherit; }

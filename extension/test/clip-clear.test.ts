@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test'
 import { CLIP_ALARM, CLIP_MS, createClipClear, createOffscreenOps } from '../src/clip-clear.ts'
-import { write as offscreenWrite } from '../src/offscreen.ts'
+// offscreen.ts registers a chrome.runtime listener when loaded; a stub lets this file also run on its own.
+;(globalThis as { chrome?: unknown }).chrome ??= { runtime: { onMessage: { addListener() {} } } }
+const { write: offscreenWrite } = await import('../src/offscreen.ts')
 
 function setup(clipText: string | Error, canRead = true) {
   const mem: Record<string, unknown> = {}
@@ -21,6 +23,15 @@ test('schedule stores the deadline and a hash, never the text, and arms the alar
   await s.c.schedule('123456')
   expect(s.alarms[CLIP_ALARM]).toBe(1000 + CLIP_MS)
   expect(JSON.stringify(s.mem)).not.toContain('123456')
+})
+test('a non-secret copy arms nothing and drops the pending clear of an earlier secret', async () => {
+  const s = setup('guus@beebeeb.io')
+  await s.c.schedule('hunter2')
+  await s.c.schedule('guus@beebeeb.io', false)
+  expect(s.alarms[CLIP_ALARM]).toBeUndefined(); expect(s.mem.clip_clear).toBeUndefined()
+  s.at(1000 + CLIP_MS); await s.c.run()
+  expect(s.written).toEqual([])
+  await s.c.schedule('482913', false); expect(s.mem.clip_clear).toBeUndefined()
 })
 test('the alarm past the deadline clears the clipboard when it is still ours', async () => {
   const s = setup('123456')

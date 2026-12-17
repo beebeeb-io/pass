@@ -4,10 +4,11 @@ use std::sync::{Arc, Mutex};
 
 use beebeeb_pass::account::{self, SignUp};
 use beebeeb_pass::auth::AuthSession;
+use beebeeb_pass::password_copy;
 
 use crate::driver::{HttpFetch, NativeDriver};
 use crate::session::PassSession;
-use crate::{block_on, PassFfiError};
+use crate::{PassFfiError, block_on};
 
 type R<T> = Result<T, PassFfiError>;
 
@@ -166,6 +167,49 @@ impl PassSession {
     pub fn step_up(&self, password: String) -> R<String> {
         let d = self.ga()?.driver.clone();
         Ok(block_on(account::step_up_with(&d, &password))?)
+    }
+
+    /// After a password sign-in: opens the server's password copy with `password`, proves the key against the
+    /// account and unlocks. `false` (nothing installed, still signed in): no copy, an older server, a copy that
+    /// does not open or a key that is not the account's.
+    pub fn open_password_copy(&self, password: String) -> R<bool> {
+        let mut g = self.ga()?;
+        Ok(block_on(password_copy::open_password_copy(
+            &mut g.auth,
+            &password,
+        ))?)
+    }
+
+    /// For an unlocked session and the password just used: puts a current password copy on the server when it
+    /// has none (a password step-up first). Nothing when the server has one or no such route.
+    pub fn ensure_password_copy(&self, password: String) -> R<()> {
+        let g = self.ga()?;
+        Ok(block_on(password_copy::ensure_password_copy(
+            &g.auth, &password,
+        ))?)
+    }
+
+    /// This device's `sealed` blob for the open key under `password`. Errors when locked.
+    pub fn seal_unlocked(&self, password: String) -> R<Vec<u8>> {
+        let g = self.ga()?;
+        Ok(password_copy::seal_unlocked(&g.auth, &password)?)
+    }
+
+    /// Changes the account password (core's flow, with the new copy in the same request). Returns this device's
+    /// own `sealed` blob under the new password; the new session token stays inside.
+    pub fn change_password(
+        &self,
+        current: String,
+        next: String,
+        sign_out_others: bool,
+    ) -> R<Vec<u8>> {
+        let mut g = self.ga()?;
+        Ok(block_on(password_copy::change_password(
+            &mut g.auth,
+            &current,
+            &next,
+            sign_out_others,
+        ))?)
     }
 
     /// Requests account deletion with the token `step_up` returned.

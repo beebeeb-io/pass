@@ -1,6 +1,7 @@
 // Captures every state of screens.ts, light and dark, at 1440x900 and 390x844, into out/current/<id>-<theme>-<w>.png and
 // out/current/manifest.json. Headless Chromium against the 00a local stack (localhost only). No Rust.
 //   bun run fidelity/capture.ts [--only <regex on id>] [--list] [--out <dir>] [--headed] [--base http://localhost:<port>]
+import './guard.ts'
 import './env.ts'
 import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -49,7 +50,7 @@ async function reset(l: Live) {
   await l.ctx.setOffline(false).catch(() => {})
   await l.ctx.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {})
   const p = l.page
-  const locked = p.getByRole('heading', { name: /^Pass is locked$/ })
+  const locked = p.getByRole('heading', { name: /^(Pass is locked|Enter your password|Enter your PIN)$/ })
   if (await locked.isVisible().catch(() => false)) {
     await p.getByRole('button', { name: /Use password instead/ }).click({ timeout: 1000 }).catch(() => {})
     await p.getByLabel(/^Password$/).fill(A.password); await p.getByRole('button', { name: /^Unlock$/ }).click()

@@ -7,6 +7,8 @@ import { settingsRail } from './settings.ts'
 import { callout, confirmDialog, pill } from './ui.ts'
 import { fmtDate } from './format.ts'
 import { t } from '../i18n.ts'
+import { copyText } from './clipboard.ts'
+import { takePasswordNotice } from './password.ts'
 
 type Tab = 'account' | 'security' | 'devices' | 'activity' | 'delete'
 
@@ -21,8 +23,8 @@ const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 const grp = (label: string, ...rows: Node[]) => [h('div', { class: 't-label acc-gl' }, label), h('div', { class: 'group' }, ...rows)]
 const txt = (title: string, sub?: string) => h('div', { class: 'txt' }, h('span', { class: 't' }, title), ...(sub ? [h('span', { class: 's' }, sub)] : []))
 /** A row that opens the Beebeeb account on app.beebeeb.io in a new tab: value + chevron. */
-const out = (ctx: Ctx, title: string, value?: string, sub?: string) =>
-  h('a', { class: 'row acc-out', href: ctx.opts.accountUrl, target: '_blank', rel: 'noopener noreferrer' }, txt(title, sub),
+const out = (ctx: Ctx, title: string, value?: string, sub?: string, path = '') =>
+  h('a', { class: 'row acc-out', href: ctx.opts.accountUrl + path, target: '_blank', rel: 'noopener noreferrer' }, txt(title, sub),
     ...(value ? [h('span', { class: 'acc-value' }, value)] : []), icon('chevron-right', 16))
 const redRow = (title: string, run: () => void) =>
   h('button', { class: 'row acc-red', type: 'button', onclick: run }, txt(title), icon('chevron-right', 16))
@@ -46,21 +48,36 @@ export function accountPanel(ctx: Ctx, panel?: Panel): HTMLElement {
 }
 
 function viewAccount(ctx: Ctx, body: HTMLElement) {
-  const email = h('div', { class: 'acc-email' }, '')
+  const email = h('div', { class: 't' }, '')
+  const emailVal = h('span', { class: 'acc-value' }, '')
+  const emailCopy = h('button', { class: 'acc-copy', type: 'button', title: t('password.copy'), 'aria-label': t('password.copy') + ' ' + t('account.email'),
+    onclick: () => { if (emailVal.textContent) void copyText(ctx.pass, emailVal.textContent, t('account.email'), false).catch(() => undefined) } }, icon('copy', 16))
   const avatar = h('span', { class: 'avatar hue-e acc-avatar', 'aria-hidden': 'true' }, '')
-  void ctx.pass.email().then((e) => { email.textContent = e; avatar.textContent = (e[0] || '').toUpperCase() }).catch(() => {})
+  void ctx.pass.email().then((e) => { email.textContent = e; emailVal.textContent = e; avatar.textContent = (e[0] || '').toUpperCase() }).catch(() => {})
   // The API carries no display name and no verified flag for web, so neither is shown (the pill only when the API says so).
   const lockSet = (tab: 'autolock') => () => ctx.go({ k: 'settings', tab })
+  const done = takePasswordNotice()
   body.replaceChildren(
     h('h1', {}, t('account.title')),
-    h('div', { class: 'group acc-profile' }, avatar, email),
+    ...(done ? [callout({ tone: 'ok', icon: 'check', body: done.done }), ...(done.device ? [callout({ tone: 'warn', icon: 'alert', body: done.device })] : [])] : []),
+    h('div', { class: 'group acc-profile' }, avatar, h('div', { class: 'txt' }, email, h('span', { class: 's' }, t('account.signedIn')))),
+    // Frame 55: one card with the account facts. The API has no display name, so the email leads; the plan opens on app.beebeeb.io.
+    h('div', { class: 'group' }, out(ctx, t('account.plan'), undefined, t('account.planHint'), '/settings/billing'), h('div', { class: 'row acc-static' }, txt(t('account.email'), t('account.emailSub')), emailVal, emailCopy)),
+    ...grp(t('account.signin'),
+      h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'password' }) }, icon('lock', 18), txt(t('account.changePassword'), t('account.changePasswordSub')), icon('chevron-right', 16))),
     ...grp(t('account.recovery'),
       h('div', { class: 'row acc-static' }, icon('key', 18), txt(t('account.phrase'), t('account.phraseSub')))),
     h('p', { class: 'note' }, t('account.phraseNote')),
     ...grp(t('account.pass'),
       h('button', { class: 'row', type: 'button', onclick: lockSet('autolock') }, icon('clock', 18), txt(t('account.autolock')), icon('chevron-right', 16)),
       h('button', { class: 'row', type: 'button', onclick: lockSet('autolock') }, icon('eye', 18), txt(t('account.ask')), icon('chevron-right', 16))),
-    ...grp(t('account.plan'), out(ctx, t('account.plan'), undefined, t('account.planHint'))))
+    // Devices, account activity, sign out and delete live on the Security tab; nothing else led there (61: the panes were unreachable).
+    ...grp(t('account.security.title'), h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'account', tab: 'security' }) }, icon('key', 18), txt(t('account.security.devicesRow')), icon('chevron-right', 16))),
+    // Frame 55 ends the pane with Sign out; it asks first, as on the Security tab.
+    h('div', { class: 'acc-actions start' }, h('button', { class: 'acc-signout', type: 'button', onclick: () => {
+      void confirmDialog({ title: t('account.devices.confirmThis'), body: t('account.devices.confirmThisBody'), confirm: t('account.devices.this'), cancel: t('account.devices.cancel'), danger: true })
+        .then((ok) => { if (ok) void (async () => { try { await ctx.pass.signOut() } catch { /* wiped locally either way */ } await ctx.render() })() })
+    } }, icon('log-out', 16), ' ', t('account.security.signoutPass'))))
 }
 
 function viewSecurity(ctx: Ctx, body: HTMLElement) {
@@ -71,7 +88,8 @@ function viewSecurity(ctx: Ctx, body: HTMLElement) {
   body.replaceChildren(
     h('h1', {}, t('account.security.title')),
     ...grp(t('account.security.signin'),
-      out(ctx, t('account.security.password')), out(ctx, t('account.security.twofa')), out(ctx, t('account.security.passkeys'))),
+      out(ctx, t('account.security.password')), out(ctx, t('account.security.twofa'), undefined, undefined, '/settings/security'),
+      out(ctx, t('account.security.passkeys'), undefined, undefined, '/settings/security')),
     ...grp(t('account.security.devices'),
       h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'account', tab: 'devices' }) }, txt(t('account.security.devicesRow')), icon('chevron-right', 16)),
       h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'account', tab: 'activity' }) }, txt(t('account.activity.title')), icon('chevron-right', 16)),
@@ -144,7 +162,8 @@ function viewDevices(ctx: Ctx, body: HTMLElement) {
   void load()
 
   body.replaceChildren(
-    h('h1', {}, t('account.devices.title')), h('p', { class: 'acc-sub' }, t('account.devices.sub')), list, err,
+    h('h1', {}, t('account.devices.title')), h('p', { class: 'acc-sub' }, t('account.devices.sub')),
+    h('button', { class: 'sm signin-new', type: 'button', onclick: () => ctx.go({ k: 'approve' }) }, icon('smartphone', 15), ' ', t('link.newDevice')), list, err,
     h('div', { class: 'acc-actions start' },
       h('button', { type: 'button', onclick: () => { void confirm(t('account.devices.confirmOthers'), t('account.devices.confirmOthersBody'), t('account.devices.others'),
         async () => { await ctx.pass.revokeOthers(); await load() }) } }, t('account.devices.others'))))

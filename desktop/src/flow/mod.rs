@@ -61,6 +61,8 @@ pub enum Fail {
     /// Sign-in refused (wrong email or password, or the server said no).
     Auth,
     WrongCode,
+    /// The lock screen's password was changed elsewhere and the account has a second step: ask for the code.
+    NeedsCode,
     /// Sign-in answered 429 (PM-A21).
     RateLimited,
     /// Sign-in refused because the account was deleted (PM-A63).
@@ -125,10 +127,15 @@ impl Fail {
             Fail::WrongPassword => "That password isn't right.",
             Fail::Auth => "Beebeeb couldn't sign you in. Check your email and password.",
             Fail::WrongCode => "That code isn't right.",
+            Fail::NeedsCode => "Enter the code from your authenticator app.",
             Fail::RateLimited => "Too many attempts. Wait a minute, then try again.",
             Fail::AccountDeleted => "This Beebeeb account was deleted.",
-            Fail::BadPhrase => "That is not a valid master key. Check the 12 words and their order.",
-            Fail::WrongKey => "These words don't match your master key. Check them against what you saved.",
+            Fail::BadPhrase => {
+                "That is not a valid master key. Check the 12 words and their order."
+            }
+            Fail::WrongKey => {
+                "These words don't match your master key. Check them against what you saved."
+            }
             Fail::NoNetwork => "Beebeeb can't be reached. Check your connection.",
             Fail::NotSaved => "You're offline. That change wasn't saved.",
             Fail::Hello(HelloError::Cancelled) => interned(format!(

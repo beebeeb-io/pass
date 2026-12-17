@@ -5,7 +5,8 @@ declare const BB_API_URL: string | undefined
 export const API_URL: string = typeof BB_API_URL === 'string' && BB_API_URL ? BB_API_URL : 'https://api.beebeeb.io/api'
 /** "Immediately": locks after 3 s without use (the extension alarm floors this to 1 minute). */
 export const IMMEDIATE_LOCK_MIN = 0.05
-export const DEFAULT_AUTOLOCK_MIN = 1
+/** 30 days: unlocked until the user locks (Guus 12-15). */
+export const DEFAULT_AUTOLOCK_MIN = 43200
 
 export type ItemType = 'login' | 'note' | 'card' | 'identity' | 'password' | 'custom' | 'wifi' | 'ssh' | 'passport'
   | 'driver_licence' | 'api_credential' | 'document' | 'passkey'
@@ -68,6 +69,8 @@ export interface SessionLike {
   signOutRemote(): Promise<void>
   /** `["drive"]` or `["drive","pass"]` (`GET /auth/me`). */
   products?(): Promise<string[]>
+  /** The signed-in account's email, lowercase (`GET /auth/me`). */
+  accountEmail?(): Promise<string>
   free?(): void
 
   // auth/session
@@ -81,6 +84,12 @@ export interface SessionLike {
   // pin
   pinSet?(pin: string, deviceId: string): Promise<{ v: number; salt: string; blob: string }>
   pinUnlock?(pinRecord: unknown, pin: string, deviceId: string, sealedSession: Uint8Array): Promise<void>
+  /** Session resume (44): seal the unlocked session under the host's 32-byte secret; `withShare` also parks a share on the server. */
+  exportResume?(r: Uint8Array, deviceId: string, withShare: boolean, minutes: number): Promise<Uint8Array>
+  resume?(blob: Uint8Array, r: Uint8Array, sealedSession: Uint8Array, deviceId: string): Promise<void>
+  resumeRemove?(deviceId: string): Promise<void>
+  /** The secret the on-disk resume record keeps instead of `r` (one-way from `r`; opens nothing without the server share). */
+  resumeLocalPart?(r: Uint8Array): Uint8Array
   pinRemove?(deviceId: string): Promise<void>
   // passkey
   passkeySignIn?(email: string, assertionJson: string): Promise<string>
@@ -98,8 +107,21 @@ export interface SessionLike {
   linkApproveTyped?(linkId: string, code: string): Promise<void>
   linkDeny?(linkId: string): Promise<void>
   linkCancel?(linkId: string): void
+  // device link, no account session on the new device: QR + pairing code, approved by a signed-in device
+  linkStartAnon?(deviceName: string): Promise<LinkStart>
+  linkShortCode?(linkId: string): string | undefined
+  linkFinishDevice?(linkId: string, deviceSecret: Uint8Array): Promise<Uint8Array>
+  linkClaimBySession?(scanned: string, code: string): Promise<LinkClaim>
+  linkClaimByCode?(pairing: string, code: string): Promise<LinkClaim>
+  linkAnonReview?(linkId: string, code: string): Promise<{ deviceName: string; shortCode: string } | null>
   // account
   stepUp?(password: string): Promise<string>
+  /** Password copy (50): opens the server's copy after a password sign-in (false: none usable); `ensurePasswordCopy` puts one there
+   *  when missing; `changePassword` resolves this device's new sealed blob; `sealUnlocked` seals the open key under the password. */
+  openPasswordCopy?(password: string): Promise<boolean>
+  ensurePasswordCopy?(password: string): Promise<void>
+  changePassword?(current: string, next: string, signOutOthers: boolean): Promise<Uint8Array>
+  sealUnlocked?(password: string): Uint8Array
   deleteAccount?(confirmToken: string): Promise<void>
   // devices
   sessions?(): Promise<SessionInfo[]>
@@ -174,7 +196,7 @@ export type ParseLiveEvent = (text: string) => LiveEventInfo | null
 export type LiveBackoffMs = (attempt: number) => number
 /** wasm `liveUrl`: socket URL for an API base; the caller adds the token. */
 export type LiveUrl = (apiBase: string) => string
-export type FetchDriver = (method: string, path: string, body?: string, token?: string) => Promise<{ status: number; body: string }>
+export type FetchDriver = (method: string, path: string, body?: string, token?: string, contentType?: unknown, headers?: Record<string, string>) => Promise<{ status: number; body: string }>
 export type SessionFactory = (driver: FetchDriver) => Promise<SessionLike>
 
 export interface KV {
@@ -233,7 +255,7 @@ export interface Tools {
 export interface SshInspect { algorithm: 'ed25519' | 'rsa' | 'ecdsa'; fingerprint: string; public: string }
 export interface SshKeypair { private: string; public: string; fingerprint: string }
 export interface ImportFormatInfo { id: ImportFormat; label: string; extensions: string[] }
-export interface GenOptions { length: number; lower: boolean; upper: boolean; digits: boolean; symbols: boolean }
+export interface GenOptions { length: number; lower: boolean; upper: boolean; digits: boolean; symbols: boolean; avoidAmbiguous: boolean }
 export interface ImportPreview { total: number; counts: Partial<Record<ItemType, number>>; skipped: { label: string; reason: string }[] }
 export interface ImportResult { imported: number; failed: { label: string; reason: string }[]; preview: ImportPreview }
 /** Ids from the import registry (task 30). The first four are what the wave-2 UI already uses; the registry may list more (importFormats()). */
@@ -241,11 +263,18 @@ export type ImportFormat = '1pux' | '1password-csv' | 'bitwarden-json' | 'chrome
   | 'dashlane-json' | 'keepass-csv' | 'proton-csv' | 'beebeeb' | (string & {})
 export interface TotpState { code: string; remaining: number; period: number; digits: number }
 
-export const AUTOLOCK_CHOICES = [IMMEDIATE_LOCK_MIN, 1, 5, 15, 30, 60, 240] as const
-export const normAutoLock = (m: unknown): number => [...AUTOLOCK_CHOICES, 0].includes(Number(m)) && m !== '' && m !== null ? Number(m) : DEFAULT_AUTOLOCK_MIN
+/** "Browser closes": a deadline of one year stands in, so nothing times out; a closed browser drops the in-memory session, and the
+ *  computer's sleep locks it through `lockOnSleep`. No stored record may outlive the browser (background.ts keeps the disk resume record away). */
+export const BROWSER_CLOSE_MIN = 525600
+/** Every stored value that stays valid (older ones included). */
+export const AUTOLOCK_CHOICES = [IMMEDIATE_LOCK_MIN, 1, 5, 15, 30, 60, 240, 1440, 10080, 43200, BROWSER_CLOSE_MIN] as const
+/** What "Stay unlocked for" offers (frame 37). */
+export const STAY_UNLOCKED_CHOICES = [15, 60, 240, BROWSER_CLOSE_MIN] as const
+/** "Never" (0, from an older version) is now 30 days. */
+export const normAutoLock = (m: unknown): number => (Number(m) === 0 && m !== '' && m !== null ? DEFAULT_AUTOLOCK_MIN : (AUTOLOCK_CHOICES as readonly number[]).includes(Number(m)) && m !== '' && m !== null ? Number(m) : DEFAULT_AUTOLOCK_MIN)
 export const normHost = (h: string) => h.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/\/.*$/, '').replace(/^www\./, '')
 export const bytesOf = (d: Uint8Array | string): Uint8Array => typeof d === 'string' ? Uint8Array.from(atob(d), (c) => c.charCodeAt(0)) : d
-export const DEFAULT_GEN: GenOptions = { length: 20, lower: true, upper: true, digits: true, symbols: true }
+export const DEFAULT_GEN: GenOptions = { length: 20, lower: true, upper: true, digits: true, symbols: true, avoidAmbiguous: true }
 
 export class NotSignedIn extends Error { constructor() { super('not signed in') } }
 export class Locked extends Error { constructor() { super('locked') } }
@@ -255,7 +284,8 @@ export type PassState = 'signed-out' | 'locked' | 'unlocked' | 'not-enabled'
 export interface LockInfo { pin: boolean; passkey: boolean; /** The wasm build can unlock with a passkey (probed at runtime). Offers need it. */ passkeyAvailable?: boolean; attempts: number; waitUntilMs: number; sessionEnded: boolean; /** Why the screen is locked, when known: the page started locked, or travel mode was just turned on. */ lockReason?: 'travel' | 'reload' }
 export type Role = 'owner' | 'manager' | 'editor' | 'viewer'
 
-export interface LinkStart { linkId: string; qrSvgPath: string; size: number; code: string }
+export interface LinkStart { linkId: string; qrSvgPath: string; size: number; code: string; /** Anonymous link: what the approver can type instead of scanning (XXXXX-XXXXX). */ pairingCode?: string }
+export interface LinkClaim { linkId: string; deviceName: string; createdAt: number }
 export type LinkPoll = 'waiting' | 'approved' | 'denied' | 'expired'
 export interface LinkRequest { linkId: string; deviceName: string; createdAt: number; code?: string }
 export interface SessionInfo { id: string; deviceName: string; createdAt: number; lastSeen: number; current: boolean }
@@ -291,8 +321,22 @@ export interface EmergencyGrant { id: string; email: string; waitDays: number; s
 
 /** Settings in KV (per device). */
 /** KV key `autofill`; fixed shape, read by the extension (pass-clients-parity-23). `never` = hosts never offered a save/fill. */
-export interface Autofill { enabled: boolean; offerSave: boolean; never: string[] }
+export interface Autofill { enabled: boolean; offerSave: boolean; never: string[]
+  /** Show the fill card when a login field is clicked (default true). */
+  fillOnClick: boolean
+  /** Suggest the one-time code on a code field (default true). */
+  suggestOtp: boolean
+  /** Offer to update a saved login when its password changed (default true). */
+  offerUpdate: boolean }
+/** Ask for the password before showing the master key: once per unlock, or every time. */
+export type AskMasterKey = 'once' | 'always'
 export interface Settings { autoLockMin: number; theme: 'system' | 'light' | 'dark'; lang: string; clipSecs: number; askReveal: boolean; autofill: Autofill
+  /** Show site icons (the icon proxy); default true. */
+  siteIcons: boolean
+  /** Lock when the computer sleeps or its screen locks (chrome.idle "locked"); default true. */
+  lockOnSleep: boolean
+  /** How often the master key asks for the password; default 'once'. */
+  askMasterKey: AskMasterKey
   /** `'done'` once the web "fill passwords in your browser" step was answered (never again on that device); not wiped on sign-out. */
   extOffer: '' | 'done'
   /** `'done'` once the extension's one-time "linked to <email>" card was shown. */
@@ -386,6 +430,16 @@ export interface PassApi {
   linkDeny(linkId: string): Promise<void>
   /** The new device abandons a link: drops its state in wasm (an approved master key included). Optional: the extension proxy has no op for it. */
   linkCancel?(linkId: string): void
+  /** New browser with no sign-in at all: QR + pairing code. Approval signs it in AND unlocks it (`linkFinishDevice`), no password. */
+  linkStartAnon(deviceName: string): Promise<LinkStart>
+  /** The 6 digits both screens show once the approver answered; undefined before. */
+  linkShortCode(linkId: string): Promise<string | undefined>
+  /** After `linkPoll` said approved on an anonymous link: adopts the minted session and opens the vault. Returns a device-registration notice. */
+  linkFinishDevice(linkId: string): Promise<string | undefined>
+  /** Approver: finds the new device by what its QR says (`beebeeb-link:…`) or by its pairing code, and answers with the typed code. */
+  linkClaim(scannedOrPairing: string, code: string): Promise<LinkClaim>
+  /** Approver: null until the new device answered, then what to compare before approving. */
+  linkAnonReview(linkId: string, code: string): Promise<{ deviceName: string; shortCode: string } | null>
   // sign-up and recovery
   /** Resolves the digits in the e-mail code (core's sign-up policy). */
   signUpStart(email: string): Promise<number>
@@ -401,6 +455,10 @@ export interface PassApi {
   recoverFinish(newPassword: string): Promise<string | undefined>
   // account
   stepUp(password: string): Promise<string>
+  /** Resolves when the password is changed; a failure to register this device afterwards is a notice in `deviceError`, not an error. */
+  changePassword?(current: string, next: string, signOutOthers: boolean): Promise<void>
+  /** Why this device could not be registered again after the last `changePassword` (undefined = it was). Across the worker it is a promise. */
+  deviceError?(): string | undefined | Promise<string | undefined>
   deleteAccount(confirmToken: string): Promise<void>
   sessions(): Promise<SessionInfo[]>
   revokeSession(id: string): Promise<void>

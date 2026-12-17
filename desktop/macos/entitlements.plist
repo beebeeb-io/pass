@@ -11,6 +11,14 @@
 <dict>
     <key>com.apple.security.app-sandbox</key><true/>
     <key>com.apple.security.network.client</key><true/>
+    <key>com.apple.security.device.camera</key><true/>
     <key>com.apple.security.files.user-selected.read-write</key><true/>
+    <key>com.apple.security.temporary-exception.files.home-relative-path.read-write</key>
+    <array>
+        <string>/Library/Application Support/Google/Chrome/NativeMessagingHosts/</string>
+        <string>/Library/Application Support/Mozilla/NativeMessagingHosts/</string>
+    </array>
+    <key>com.apple.security.application-groups</key>
+    <array><string>R8352WDJJR.io.beebeeb.pass</string></array>
 </dict>
 </plist>

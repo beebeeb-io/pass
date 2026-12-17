@@ -110,10 +110,12 @@ mod tests {
     fn junk_is_none() {
         assert!(parse("nope").is_none());
         assert!(parse(r#"{"type":"file.created","data":{}}"#).is_none());
-        assert!(parse(&format!(
-            r#"{{"type":"pass.vault_changed","data":{{"vault_id":"{ID}"}}}}"#
-        ))
-        .is_none());
+        assert!(
+            parse(&format!(
+                r#"{{"type":"pass.vault_changed","data":{{"vault_id":"{ID}"}}}}"#
+            ))
+            .is_none()
+        );
         assert!(
             parse(r#"{"type":"pass.vault_changed","data":{"vault_id":"x","revision":1}}"#)
                 .is_none()

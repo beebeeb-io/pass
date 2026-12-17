@@ -4,16 +4,20 @@
 //! and `pass_root` is `derive_product_key(master, Product::Pass)`.
 //!
 //! Signed in (a session token, held by the [`HttpDriver`]) and unlocked (a `pass_root`) are separate:
-//! the server keeps no password-wrapped master key, so a password alone never unlocks a vault.
+//! a password alone does not unlock a vault here. The server MAY keep a password copy of the master key
+//! (core's `password_wrap`: the key sealed under a key from the account password, stored behind a fresh-sign-in
+//! gate), but a copy is only a way to obtain the key: [`crate::password_copy::open_password_copy`] opens it with the
+//! password, proves the key against the account and only then calls [`AuthSession::unlock`]. With no copy, a
+//! stale one or an older server, the key comes from the caller (device key store, 12 words, device link).
 //! [`AuthSession::lock`] drops `pass_root` and keeps the sign-in; [`AuthSession::sign_out`] drops both.
 
 use beebeeb_core::auth_flow::sign_in::{PendingSecondFactor, SignIn, SignInStep};
 use beebeeb_core::auth_flow::{AuthFlowError, HttpRequest, HttpResponse, Method};
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_core::product_keys::{derive_product_key, Product, ProductKey};
+use beebeeb_core::product_keys::{Product, ProductKey, derive_product_key};
 use core_flows::flows::{LockFlow, LockLevel, LockState as CoreLockState, StartFacts};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use zeroize::Zeroizing;
 
 use crate::error::PassError;

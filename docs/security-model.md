@@ -30,6 +30,27 @@ Keys and the token live in wasm memory only while unlocked. Reload, a new tab or
 | a server database copy | the PIN share and a hash of the verifier, but not the local salt or blob |
 | the unlocked page (XSS, malicious extension) | everything the open vault shows; this is why the CSP forbids inline script, `unsafe-eval` and untrusted DOM sinks (Trusted Types) |
 
+## Password copy on the server
+- **What is stored.** One row per account: the master key sealed with AES-256-GCM under a key from the account
+  password (Argon2id 256 MiB, t=4, p=2, random 32-byte salt, then HKDF), bound to the account id, 93 bytes
+  (core `password_wrap`, `crates/beebeeb-pass/src/password_copy.rs`). The server seals the row again at rest with its
+  own wrapping key. The server never sees the password or the master key.
+- **Who can guess, and at what cost.** Whoever holds both a copy of the database and the server's wrapping key can
+  guess the account password offline, one Argon2id run (256 MiB) per guess, and a right guess opens the vault. Before
+  this copy the 12 words were also needed. A strong password is the only protection against that attacker; the
+  sign-up gate (length, breach check) is the same one the password change uses.
+- **When it is served.** `GET /v1/auth/password-wrap` hands out the blob only to a session from a fresh password
+  sign-in (within 10 minutes); any other session learns only whether a copy exists. A stolen session alone gets
+  nothing to guess against. It is written only with a password step-up (`PUT`, `X-Confirm-Token`).
+- **What a client does with it.** `open_password_copy` opens it with the password just typed, then proves the key
+  against the account (`prove_account_key`) before any key is installed; a copy that does not open, or opens to
+  another account's key, installs nothing. `ensure_password_copy` writes one only after a step-up with that password,
+  so an old local password writes nothing. `change_password` sends the new copy in the same request as the new
+  password.
+- **What makes it stale.** A copy is tied to the account's password counter. A reset, a recovery, or a change made
+  by a client that sends no copy (the Drive apps for now) moves the counter: the server then reports `stored: false`,
+  and the next new device asks for the 12 words once, until a client signed in with the password puts a new copy.
+
 ## Known limits
 - **PIN is 6 digits** (10^6 values). With only the local PIN record it is safe offline, because its key needs the
   server's share and 3 wrong tries delete it. With both halves (the record and a copy of the server's database) an
@@ -254,6 +275,23 @@ the current user only), another program impersonating the host or the app (path 
 publisher check), a man in the middle during pairing (commit/reveal and the on-screen code), and replay or
 tampering on the channel. A sign-out on one side locks the other and drops the handoff; it never deletes the other
 side's keybag. A session token revoked from the devices page stays revoked for the extension.
+
+### macOS: Touch ID unlock over the release link
+The macOS release build turns the `unix-link` feature on (`scripts/macos/release-macos.sh`; debug builds always have it,
+the Linux build keeps it off until its peer check exists). The app and the `beebeeb-pass-nm` host, both in
+`Beebeeb Pass.app` and signed with the same Team ID, meet on a unix socket in the app group container
+(`~/Library/Group Containers/<TEAM_ID>.io.beebeeb.pass/pass.sock`, folder 0700). The extension asks the desktop to
+unlock; the desktop shows the Touch ID sheet (or the Mac password) and, when it passes, sends the master key and session
+over the paired, encrypted channel. The extension stores nothing biometric.
+
+Costs, stated plainly:
+- The extension is as safe as the pairing: whoever can drive the paired channel while the desktop is unlocked gets the
+  vault. The pair key is sealed in the Keychain; the host is checked by Team ID.
+- "Or the Mac password": anyone who knows the Mac login password can unlock the vault on that Mac, and the Keychain item
+  survives a fingerprint change. Weaker than Touch ID only, the same as the macOS Keychain.
+- Malware running as the same user is out of scope here too (it can read the extension's storage).
+- The PIN (no desktop app) stays core's: 6 digits, a server share deleted at the 3rd wrong try; someone holding both the
+  device storage and the server database could try all 10^6 PINs offline. No PIN, key or share in clear leaves the device.
 
 ## Local vaults
 

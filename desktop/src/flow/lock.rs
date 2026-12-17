@@ -83,8 +83,20 @@ pub fn unlock(s: &Shared, dir: &Path, bag: &Keybag, how: How) -> Result<Opened, 
         KeyError::Failed => Fail::Failed,
     };
     let (master, token) = match &how {
-        How::Password(pw) => bag.open_password(pw).map_err(key_fail)?,
-        How::PasswordTurnOnHello(pw) => bag.open_password(pw).map_err(key_fail)?,
+        How::Password(pw) | How::PasswordTurnOnHello(pw) => match bag.open_password(pw) {
+            Ok(v) => v,
+            // The keybag does not open: the password may have been changed elsewhere. Only the server knows.
+            Err(KeyError::Wrong) => {
+                return reopen_through_copy(
+                    s,
+                    dir,
+                    bag,
+                    pw,
+                    matches!(how, How::PasswordTurnOnHello(_)),
+                );
+            }
+            Err(e) => return Err(key_fail(e)),
+        },
         How::Pin(pin) => {
             let file = PinFile::load(dir).ok_or(Fail::Failed)?;
             let master = match lock(s).pin_unlock(&file.record, pin, &file.device_id) {
@@ -117,6 +129,111 @@ pub fn unlock(s: &Shared, dir: &Path, bag: &Keybag, how: How) -> Result<Opened, 
         opened.keybag = turned_on;
     }
     Ok(opened)
+}
+
+/// A locked app whose keybag refuses the typed password: ask the server with a sign-in. A refusal (or no network)
+/// is a wrong password as before and nothing on disk moves. When it accepts, the password was changed elsewhere:
+/// open through the server's copy and write a new keybag under it. Hello was bound to the old keybag, so it is
+/// offered again (unless this was the Hello opt-in itself).
+fn reopen_through_copy(
+    s: &Shared,
+    dir: &Path,
+    bag: &Keybag,
+    pw: &str,
+    turn_on_hello: bool,
+) -> Result<Opened, Fail> {
+    let mut sess = lock(s);
+    match sess.sign_in(&bag.email, pw) {
+        Ok(SignInOutcome::SignedIn) => {}
+        // Accepted but a second step is due: the lock screen asks for the code (`unlock_with_code`). The half
+        // sign-in stays in the session until then.
+        Ok(_) => return Err(Fail::NeedsCode),
+        Err(_) => return Err(Fail::WrongPassword),
+    }
+    let r = reopen_signed_in(&mut sess, dir, bag, pw, turn_on_hello);
+    if r.is_err() {
+        sess.sign_out();
+    }
+    r
+}
+
+/// The code step of a changed-elsewhere unlock: the second factor completes the sign-in `reopen_through_copy`
+/// started, then the copy opens as usual. A wrong code keeps the half sign-in so the code can be retried; any
+/// other failure ends it.
+pub fn unlock_with_code(
+    s: &Shared,
+    dir: &Path,
+    bag: &Keybag,
+    pw: &str,
+    code: &str,
+    turn_on_hello: bool,
+) -> Result<Opened, Fail> {
+    let mut sess = lock(s);
+    if let Err(e) = sess.second_factor(code.trim()) {
+        return Err(match sign_in_fail(&e) {
+            Fail::NoNetwork => Fail::NoNetwork,
+            Fail::RateLimited => Fail::RateLimited,
+            _ => Fail::WrongCode,
+        });
+    }
+    let r = reopen_signed_in(&mut sess, dir, bag, pw, turn_on_hello);
+    if r.is_err() {
+        sess.sign_out();
+    }
+    r
+}
+
+/// The part after the server accepted the password (a signed-in session): the copy opens, the vault loads, and
+/// only then the new keybag and the snapshot are written.
+pub(super) fn reopen_signed_in(
+    sess: &mut Session,
+    dir: &Path,
+    bag: &Keybag,
+    pw: &str,
+    turn_on_hello: bool,
+) -> Result<Opened, Fail> {
+    match crate::net::block_on(beebeeb_pass::password_copy::open_password_copy(
+        &mut sess.auth,
+        pw,
+    )) {
+        Ok(true) => {}
+        _ => return Err(Fail::WrongPassword),
+    }
+    let master = sess
+        .auth
+        .master_key()
+        .map(|m| beebeeb_core::kdf::MasterKey::from_bytes(*m.to_bytes()))
+        .ok_or(Fail::Failed)?;
+    let (vault, snap) = sess.load_online().map_err(|e| fail(&e))?;
+    let token = sess.token().ok_or(Fail::Failed)?;
+    let hello = if turn_on_hello {
+        Some(hello::secret(true).map_err(Fail::Hello)?)
+    } else {
+        None
+    };
+    let fresh = Keybag::create(&bag.api, &bag.email, &master, &token, pw, hello.as_deref())
+        .map_err(|_| Fail::Failed)?;
+    fresh.save(dir).map_err(|_| Fail::Disk)?;
+    let _ = snap.save(dir);
+    Ok(Opened {
+        vault,
+        keybag: Some(fresh),
+        note: None,
+    })
+}
+
+/// After an online password unlock: make sure the server holds a current password copy. In the background, errors
+/// dropped; it waits for the session like any job (core's step-up proves the password is the current one).
+pub fn ensure_copy_later(s: &Shared, password: Zeroizing<String>) {
+    let s = s.clone();
+    let _ = rune::task::spawn("pass-password-copy", move || {
+        let g = lock(&s);
+        if g.auth.is_unlocked() && !g.is_local() {
+            let _ = crate::net::block_on(beebeeb_pass::password_copy::ensure_password_copy(
+                &g.auth, &password,
+            ));
+        }
+    });
 }
 
 fn open_with(
