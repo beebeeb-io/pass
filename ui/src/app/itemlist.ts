@@ -2,6 +2,7 @@
 import { applyFilter, daysLeft, expiryState, expiryEnd, listSections, purgeable, railLetters, subtitle, usageKey, TRASH_DAYS, CHIP_TYPES, TYPE_PLURAL } from '../list.ts'
 import type { Item, ItemRow, ItemType, Vault } from '../pass.ts'
 import { onVaultChanged } from '../pass.ts'
+import { matchTier } from '../pass/search.ts'
 import { t } from '../i18n.ts'
 import { safeHref } from './item.ts'
 import { copyText } from './clipboard.ts'
@@ -37,6 +38,13 @@ export const metricsNow = () => (typeof matchMedia === 'function' && matchMedia(
 const chevron = () => { const c = icon('chevron-right', 16); c.classList.add('chev'); return c }
 const siteIcon = (i: Item) => { const d = iconDomain(i.urls?.[0]); return d ? iconFor(d) : undefined }
 const entryHeightOf = (m: { head: number; row: number; gap: number }) => (e: Entry) => (e.k === 'h' ? m.head : e.last ? m.row + m.gap : m.row)
+
+const searchCollator = new Intl.Collator(undefined, { sensitivity: 'base' })
+/** Search order of the popup: best tier first, title A-Z inside a tier. */
+export function rankedForSearch(rows: ItemRow[], q: string): ItemRow[] {
+  return rows.map((r) => ({ r, t: Math.max(0, matchTier(r.item, q)) }))
+    .sort((a, b) => a.t - b.t || searchCollator.compare(a.r.item.title, b.r.item.title)).map((x) => x.r)
+}
 
 export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   let f: ListFilter = { ...(panel?.k === 'list' ? panel.filter : ctx.filter ?? {}) }
@@ -181,11 +189,14 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
         : f.trash ? empty('trash', t('itemlist.emptyTrash')) : f.archived ? empty('archive', t('itemlist.emptyArchive')) : f.favorites ? empty('star', t('itemlist.emptyFav'))
         : empty('key', t('itemlist.emptyFirst'), t('itemlist.emptyFirstHint'), first())]
     } else {
-      const s = listSections(shown)
+      // Searching: one ranked list (title/host/username, then path, then the rest; A-Z inside a tier), no pinned block, no letter groups: same order as the popup.
+      const searching = !!f.q?.trim()
+      const s = searching ? { pinned: [] as ItemRow[], letters: [] as [string, ItemRow[]][] } : listSections(shown)
       const entries: Entry[] = []
       const section = (head: Entry, rs: ItemRow[]) => { entries.push(head); rs.forEach((r, i) => entries.push({ k: 'r', row: r, first: i === 0, last: i === rs.length - 1 })) }
       if (s.pinned.length) section({ k: 'h', label: t('itemlist.pinned'), id: 'il-L-pin' }, s.pinned)
       for (const [l, rs] of s.letters) section({ k: 'h', label: l, letter: l }, rs)
+      if (searching) rankedForSearch(shown, f.q!).forEach((r, i, a) => entries.push({ k: 'r', row: r, first: i === 0, last: i === a.length - 1 }))
       // Only the rows near the viewport are in the page, however long the list is.
       const wl = windowedList<Entry>({ rows: entries, height: entryHeightOf(metricsNow()),
         render: (e) => e.k === 'h'

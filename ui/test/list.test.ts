@@ -51,6 +51,12 @@ test('search covers title, username, urls, field names, tags; not hidden values'
   expect(ids(applyFilter(rows, { q: 'old' }))).toEqual([])
   expect(ids(applyFilter(rows, { q: 'old', archived: true }))).toEqual(['Old'])
 })
+test('search order: tier first, titles A-Z inside, pinned not first, same as the popup', async () => {
+  const { rankedForSearch } = await import('../src/app/itemlist.ts')
+  const mk = (title: string, extra: Partial<Item> = {}) => row(title, extra)
+  const rs = [mk('Zed', { urls: ['https://google.example'], pinned: true }), mk('Notes', { notes: 'google here' } as Partial<Item>), mk('Beta', { urls: ['https://x.example/google'] }), mk('Google Docs')]
+  expect(rankedForSearch(rs, 'google').map((r) => r.item.title)).toEqual(['Google Docs', 'Zed', 'Beta', 'Notes'])
+})
 test('typeCounts ignore the type filter itself', () => {
   expect(typeCounts(rows, { type: 'card' })).toEqual([['login', 3], ['card', 1]])
 })
