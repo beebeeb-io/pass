@@ -2,12 +2,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_pass::TransportError;
 use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::resume::{export_resume, open_resume, share_get, share_remove, share_set};
+use beebeeb_pass::TransportError;
 use sha2::{Digest, Sha256};
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
@@ -93,7 +93,7 @@ fn a_revoked_share_kills_the_record() {
     let f = Fake::default();
     let r = [3u8; 32];
     let master = MasterKey::from_bytes([7u8; 32]);
-    let share = block_on(share_set(&f, &r, DEV)).unwrap();
+    let share = block_on(share_set(&f, &r, DEV, Some(15))).unwrap();
     let blob = export_resume(&master, &r, Some(&share)).unwrap();
 
     // Later, locked: the share comes back and the blob opens.
@@ -123,5 +123,5 @@ fn a_server_without_the_route_is_an_error_not_a_share() {
             Ok((404, String::new()))
         }
     }
-    assert!(block_on(share_set(&Old, &[1u8; 32], DEV)).is_err());
+    assert!(block_on(share_set(&Old, &[1u8; 32], DEV, None)).is_err());
 }

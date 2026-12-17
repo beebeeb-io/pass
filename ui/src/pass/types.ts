@@ -85,7 +85,7 @@ export interface SessionLike {
   pinSet?(pin: string, deviceId: string): Promise<{ v: number; salt: string; blob: string }>
   pinUnlock?(pinRecord: unknown, pin: string, deviceId: string, sealedSession: Uint8Array): Promise<void>
   /** Session resume (44): seal the unlocked session under the host's 32-byte secret; `withShare` also parks a share on the server. */
-  exportResume?(r: Uint8Array, deviceId: string, withShare: boolean): Promise<Uint8Array>
+  exportResume?(r: Uint8Array, deviceId: string, withShare: boolean, minutes: number): Promise<Uint8Array>
   resume?(blob: Uint8Array, r: Uint8Array, sealedSession: Uint8Array, deviceId: string): Promise<void>
   resumeRemove?(deviceId: string): Promise<void>
   /** The secret the on-disk resume record keeps instead of `r` (one-way from `r`; opens nothing without the server share). */

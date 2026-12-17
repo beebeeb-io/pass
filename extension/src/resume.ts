@@ -30,6 +30,7 @@ export interface ResumeOps {
 export function createResume(o: ResumeOps) {
   const now = o.now ?? Date.now
   let lastWrite = 0
+  let lastExport = 0 // when the server last got a deadline for the share (81)
   let busy = false
   let epoch = 0 // bumped by wipe: a write that started before a lock must not put a record back
 
@@ -47,6 +48,7 @@ export function createResume(o: ResumeOps) {
   async function wipe(): Promise<void> {
     epoch++
     lastWrite = 0
+    lastExport = 0
     await Promise.all([o.mem.remove(MEM_KEY).catch(() => undefined), o.disk.remove(DISK_KEY).catch(() => undefined)])
   }
 
@@ -75,7 +77,10 @@ export function createResume(o: ResumeOps) {
       if (min <= IMMEDIATE_LOCK_MIN) { await wipe(); return }
       const until = now() + min * 60_000
       const have = await load()
-      if (have && have.from === 'mem' && lastWrite > 0) {
+      // The server keeps the share only for the chosen time from its last export (81), so an active session exports again (new
+      // secret and share, a fresh server deadline) once a quarter of the time has passed; in between only the local until moves.
+      const stale = now() - lastExport >= min * 15_000
+      if (have && have.from === 'mem' && lastWrite > 0 && !stale) {
         // refresh the deadline in place (both records)
         const bump = async (area: Area, key: string) => {
           const v = (await area.get(key))[key] as Rec | undefined
@@ -91,6 +96,7 @@ export function createResume(o: ResumeOps) {
         else await o.disk.remove(DISK_KEY)
       }
       lastWrite = now()
+      if (lastExport === 0 || stale) lastExport = lastWrite
     } catch { /* best effort: no record just means a lock after a restart */ } finally { busy = false }
   }
 

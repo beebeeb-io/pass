@@ -5,10 +5,10 @@
 //! `k = HKDF(r [|| server_share], "beebeeb/pass/resume/key/v1")`; ver 1 has no share (memory-only record), ver 2 adds the
 //! server's share (on-disk record: the server can revoke it, so a copied profile alone does not open the vault).
 //! The share lives in the same pattern as the PIN's: the server keeps `sha256(verifier)`, `verifier = HKDF(r, ".../verifier/v1")`.
-//! Routes: `POST /v1/pass/resume {device_id, verifier}` -> `{server_share}`; public `POST /v1/pass/resume/unlock` (200 share | 410
+//! Routes: `POST /v1/pass/resume {device_id, verifier, minutes?}` -> `{server_share}`; public `POST /v1/pass/resume/unlock` (200 share | 410
 //! gone); `DELETE /v1/pass/resume/{device_id}`.
-use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use beebeeb_core::kdf::MasterKey;
 use hkdf::Hkdf;
 use serde::Deserialize;
@@ -122,10 +122,13 @@ fn verifier_b64(r: &[u8]) -> Result<Zeroizing<String>, PassError> {
     Ok(Zeroizing::new(STANDARD.encode(&v[..])))
 }
 
-fn body(device_id: &str, r: &[u8]) -> Result<String, PassError> {
+fn body(device_id: &str, r: &[u8], minutes: Option<u32>) -> Result<String, PassError> {
     let v = verifier_b64(r)?;
-    serde_json::to_string(&serde_json::json!({ "device_id": device_id, "verifier": &*v }))
-        .map_err(fmt)
+    let mut b = serde_json::json!({ "device_id": device_id, "verifier": &*v });
+    if let Some(m) = minutes {
+        b["minutes"] = m.into();
+    }
+    serde_json::to_string(&b).map_err(fmt)
 }
 
 fn http_err(status: u16) -> PassError {
@@ -155,17 +158,23 @@ fn parse_share(text: &str) -> Result<Zeroizing<Vec<u8>>, PassError> {
     Ok(share)
 }
 
-/// Asks the server to hold a share for `r` (authenticated, while unlocked). An error (a server without the route answers
+/// Asks the server to hold a share for `r` (authenticated, while unlocked) for `minutes` (the user's "stay unlocked" time; the
+/// server caps it at 30 days, and `None` = 30 days, what an older client gets). An error (a server without the route answers
 /// 404) means the caller keeps a memory-only record.
 pub async fn share_set<D: HttpDriver>(
     driver: &D,
     r: &[u8],
     device_id: &str,
+    minutes: Option<u32>,
 ) -> Result<Zeroizing<Vec<u8>>, PassError> {
     check_r(r)?;
     check_device_id(device_id)?;
     let (status, text) = driver
-        .request("POST", "/v1/pass/resume", Some(body(device_id, r)?))
+        .request(
+            "POST",
+            "/v1/pass/resume",
+            Some(body(device_id, r, minutes)?),
+        )
         .await?;
     let text = Zeroizing::new(text);
     if !(200..300).contains(&status) {
@@ -184,7 +193,11 @@ pub async fn share_get<D: HttpDriver>(
     check_r(r)?;
     check_device_id(device_id)?;
     let (status, text) = driver
-        .request_public("POST", "/v1/pass/resume/unlock", Some(body(device_id, r)?))
+        .request_public(
+            "POST",
+            "/v1/pass/resume/unlock",
+            Some(body(device_id, r, None)?),
+        )
         .await?;
     let text = Zeroizing::new(text);
     match status {
@@ -269,6 +282,17 @@ mod tests {
             &*verifier_b64(&local[..]).unwrap(),
             &*verifier_b64(&r).unwrap()
         );
+    }
+
+    #[test]
+    fn share_request_carries_the_chosen_minutes_only_when_given() {
+        let r = [1u8; 32];
+        let with: serde_json::Value =
+            serde_json::from_str(&body("dev-12345678", &r, Some(15)).unwrap()).unwrap();
+        assert_eq!(with["minutes"], 15);
+        let without: serde_json::Value =
+            serde_json::from_str(&body("dev-12345678", &r, None).unwrap()).unwrap();
+        assert!(without.get("minutes").is_none(), "an older client's body");
     }
 
     #[test]

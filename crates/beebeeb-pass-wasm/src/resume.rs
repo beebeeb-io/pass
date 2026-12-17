@@ -3,20 +3,21 @@
 use wasm_bindgen::prelude::*;
 
 use crate::pin::PublicCalls;
-use crate::session::{PassSession, pe};
+use crate::session::{pe, PassSession};
 use beebeeb_pass::lock::{self, LockState, Proof};
 
 #[wasm_bindgen]
 impl PassSession {
     /// Seals the unlocked session's master key under the 32-byte secret `r` (held by the host) and returns the blob. With
     /// `with_share` the server also holds a share (the blob then needs the network to open, and the server can revoke it);
-    /// a server without the route rejects, and the host keeps a memory-only record.
+    /// `minutes` is the user's "stay unlocked" time: the server keeps the share that long (at most 30 days). A server without the route rejects, and the host keeps a memory-only record.
     #[wasm_bindgen(js_name = exportResume)]
     pub async fn export_resume(
         &self,
         r: &[u8],
         device_id: &str,
         with_share: bool,
+        minutes: u32,
     ) -> Result<Vec<u8>, JsError> {
         let master = self
             .auth
@@ -27,9 +28,10 @@ impl PassSession {
         }
         // The on-disk record is sealed under (local part, share), never under `r`; see `resumeLocalPart`.
         let local = beebeeb_pass::resume::local_part(r).map_err(pe)?;
-        let share = beebeeb_pass::resume::share_set(&self.driver, &local[..], device_id)
-            .await
-            .map_err(pe)?;
+        let share =
+            beebeeb_pass::resume::share_set(&self.driver, &local[..], device_id, Some(minutes))
+                .await
+                .map_err(pe)?;
         beebeeb_pass::resume::export_resume(master, &local[..], Some(&share[..])).map_err(pe)
     }
 

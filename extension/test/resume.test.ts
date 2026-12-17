@@ -36,6 +36,16 @@ test('touches refresh until, throttled to about 10 s, without a new export', asy
   expect((x.mem.d[MEM_KEY] as any).blob).toBe('M1')
 })
 
+test('an active session exports again after a quarter of the chosen time so the server deadline moves (81)', async () => {
+  const x = rig(60); await x.r.touch()
+  expect((x.mem.d[MEM_KEY] as any).blob).toBe('M1')
+  x.adv(14 * 60_000); await x.r.touch()
+  expect((x.mem.d[MEM_KEY] as any).blob).toBe('M1') // under 15 min: only the local until moves
+  x.adv(2 * 60_000); await x.r.touch()
+  expect(x.mem.d[MEM_KEY]).toEqual({ r: 'R2', blob: 'M2', until: x.now() + 60 * 60_000 })
+  expect(x.disk.d[DISK_KEY]).toEqual({ r: 'L2', blob: 'D2', until: x.now() + 60 * 60_000 })
+})
+
 test('a server without a share keeps the memory record only', async () => {
   const x = rig(); x.st.disk = false; await x.r.touch()
   expect(x.mem.d[MEM_KEY]).toBeDefined(); expect(x.disk.d[DISK_KEY]).toBeUndefined()

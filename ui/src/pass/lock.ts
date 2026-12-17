@@ -4,6 +4,7 @@ import type { PassCore } from './core.ts'
 import * as auth from './auth.ts'
 import { attachSnapshot, loadOfflineSnapshot } from './snapshot.ts'
 import { ensureCopy } from './password.ts'
+import { autoLockMinutes } from './settings.ts'
 import { enrollPasskeyFlow, unlockPasskeyFlow } from './passkey-flow.ts'
 import type { LockInfo, SessionLike } from './types.ts'
 
@@ -104,9 +105,11 @@ export async function exportResume(core: PassCore): Promise<ResumeExport | undef
   if (!s || !s.isUnlocked() || !s.exportResume) return undefined
   const r = crypto.getRandomValues(new Uint8Array(32))
   const dev = await deviceId(core)
-  const mem = await s.exportResume(r, dev, false)
+  // The server keeps the share only as long as the user's "stay unlocked" time (81), so a copied profile stops opening when it ends.
+  const minutes = Math.max(1, Math.ceil(await autoLockMinutes(core)))
+  const mem = await s.exportResume(r, dev, false, minutes)
   let disk: Uint8Array | undefined
-  try { disk = await s.exportResume(r, dev, true) } catch { /* no server share: memory-only record */ }
+  try { disk = await s.exportResume(r, dev, true, minutes) } catch { /* no server share: memory-only record */ }
   // The disk record keeps `local` (one-way from r) with its blob, never r: the blob opens only with local AND the server's share.
   const local = disk && s.resumeLocalPart ? s.resumeLocalPart(r) : undefined
   return { r: b64(r), mem: b64(mem), disk: disk && local ? b64(disk) : undefined, local: local && b64(local) }
