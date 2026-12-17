@@ -347,6 +347,21 @@ struct ApproveFlowView: View {
                 Text("Allow Pass on \(r.name)?").font(.largeTitle.bold()).fixedSize(horizontal: false, vertical: true)
                 Text("Someone asked to sign in to your Beebeeb account. Only approve it if that was you.")
                     .font(.subheadline).foregroundStyle(t.textSecondary)
+                if let rv = m.reviewed {
+                    // The short code the new device shows too; the user matches the two before Approve.
+                    VStack(spacing: 6) {
+                        Text("Does the other screen show this code?").font(.footnote).foregroundStyle(t.textSecondary)
+                        Text(verbatim: rv.spaced).font(.system(size: 40, weight: .semibold, design: .monospaced))
+                            .accessibilityIdentifier("approve-short-code")
+                        Text(verbatim: rv.deviceName).font(.subheadline).foregroundStyle(t.textSecondary)
+                            .accessibilityIdentifier("approve-short-device")
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 16)
+                    .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.accent, lineWidth: 2))
+                    LinkBanner(tone: .amber, icon: "exclamationmark.triangle", title: String(localized: "Only approve if the codes match"),
+                               text: String(localized: "If the other screen shows a different code, or you did not start this sign-in, tap Deny."))
+                }
                 group("Measured by Beebeeb") {
                     row("globe", "Country", r.countryName ?? String(localized: "Unknown"))
                     Divider().padding(.leading, 14)
@@ -364,21 +379,6 @@ struct ApproveFlowView: View {
                         .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
                         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(focused ? t.accent : t.cardBorder, lineWidth: focused ? 2 : 0.5))
                         .accessibilityIdentifier("approve-code")
-                }
-                if let rv = m.reviewed {
-                    // The short code the new device shows too; the user matches the two before Approve.
-                    VStack(spacing: 6) {
-                        Text("Does the other screen show this code?").font(.footnote).foregroundStyle(t.textSecondary)
-                        Text(verbatim: rv.spaced).font(.system(size: 40, weight: .semibold, design: .monospaced))
-                            .accessibilityIdentifier("approve-short-code")
-                        Text(verbatim: rv.deviceName).font(.subheadline).foregroundStyle(t.textSecondary)
-                            .accessibilityIdentifier("approve-short-device")
-                    }
-                    .frame(maxWidth: .infinity).padding(.vertical, 16)
-                    .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.accent, lineWidth: 2))
-                    LinkBanner(tone: .amber, icon: "exclamationmark.triangle", title: String(localized: "Only approve if the codes match"),
-                               text: String(localized: "If the other screen shows a different code, or you did not start this sign-in, tap Deny."))
                 }
                 ErrorLine(text: m.error)
             }.padding(.horizontal, 20).padding(.bottom, 12)
