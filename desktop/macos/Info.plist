@@ -16,6 +16,7 @@
     <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSCameraUsageDescription</key><string>Scan the sign-in code shown on a new device.</string>
     <key>NSFaceIDUsageDescription</key><string>Unlock your Beebeeb Pass vault.</string>
     <key>NSHumanReadableCopyright</key><string>© Initlabs B.V.</string>
 </dict>

@@ -60,6 +60,13 @@ pub fn qr_rows(path: &str, size: u32) -> Option<Vec<Vec<(u32, u32)>>> {
     Some(rows)
 }
 
+/// The text behind a new device's QR starts like this; anything else the camera reads is not ours.
+pub const SCAN_PREFIX: &str = "beebeeb-link:";
+
+pub fn is_scanned(text: &str) -> bool {
+    text.trim().starts_with(SCAN_PREFIX)
+}
+
 /// How a link ended, for either side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {
@@ -199,8 +206,13 @@ pub fn claim_and_approve(
 ) -> Result<String, Ended> {
     let master = open_proof(bag, proof)?;
     block_on(crate_link::prove_key(net, &master)).map_err(|e| approve_end(&e))?;
-    let info =
-        block_on(crate_link::link_lookup_by_code(net, pairing_code)).map_err(|e| lookup_end(&e))?;
+    // A scanned QR (the camera) names the link by its session; typed, it is the pairing code.
+    let info = if is_scanned(pairing_code) {
+        block_on(crate_link::link_lookup_by_session(net, pairing_code.trim()))
+    } else {
+        block_on(crate_link::link_lookup_by_code(net, pairing_code))
+    }
+    .map_err(|e| lookup_end(&e))?;
     let id = info.link_id;
     let started = Instant::now();
     let asking = loop {
