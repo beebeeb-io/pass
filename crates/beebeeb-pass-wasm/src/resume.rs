@@ -3,7 +3,7 @@
 use wasm_bindgen::prelude::*;
 
 use crate::pin::PublicCalls;
-use crate::session::{pe, PassSession};
+use crate::session::{PassSession, pe};
 use beebeeb_pass::lock::{self, LockState, Proof};
 
 #[wasm_bindgen]

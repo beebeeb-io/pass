@@ -7,8 +7,8 @@
 //! The share lives in the same pattern as the PIN's: the server keeps `sha256(verifier)`, `verifier = HKDF(r, ".../verifier/v1")`.
 //! Routes: `POST /v1/pass/resume {device_id, verifier, minutes?}` -> `{server_share}`; public `POST /v1/pass/resume/unlock` (200 share | 410
 //! gone); `DELETE /v1/pass/resume/{device_id}`.
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use beebeeb_core::kdf::MasterKey;
 use hkdf::Hkdf;
 use serde::Deserialize;

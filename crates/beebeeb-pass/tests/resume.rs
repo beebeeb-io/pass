@@ -2,12 +2,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use beebeeb_core::kdf::MasterKey;
+use beebeeb_pass::TransportError;
 use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::resume::{export_resume, open_resume, share_get, share_remove, share_set};
-use beebeeb_pass::TransportError;
 use sha2::{Digest, Sha256};
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
