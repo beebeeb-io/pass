@@ -347,6 +347,21 @@ struct ApproveFlowView: View {
                 Text("Allow Pass on \(r.name)?").font(.largeTitle.bold()).fixedSize(horizontal: false, vertical: true)
                 Text("Someone asked to sign in to your Beebeeb account. Only approve it if that was you.")
                     .font(.subheadline).foregroundStyle(t.textSecondary)
+                if let rv = m.reviewed {
+                    // The short code the new device shows too; the user matches the two before Approve.
+                    VStack(spacing: 6) {
+                        Text("Does the other screen show this code?").font(.footnote).foregroundStyle(t.textSecondary)
+                        Text(verbatim: rv.spaced).font(.system(size: 40, weight: .semibold, design: .monospaced))
+                            .accessibilityIdentifier("approve-short-code")
+                        Text(verbatim: rv.deviceName).font(.subheadline).foregroundStyle(t.textSecondary)
+                            .accessibilityIdentifier("approve-short-device")
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 16)
+                    .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.accent, lineWidth: 2))
+                    LinkBanner(tone: .amber, icon: "exclamationmark.triangle", title: String(localized: "Only approve if the codes match"),
+                               text: String(localized: "If the other screen shows a different code, or you did not start this sign-in, tap Deny."))
+                }
                 group("Measured by Beebeeb") {
                     row("globe", "Country", r.countryName ?? String(localized: "Unknown"))
                     Divider().padding(.leading, 14)
@@ -359,7 +374,7 @@ struct ApproveFlowView: View {
                            text: String(localized: "It receives the keys that unlock your Drive, Pass, VPN, Chat and Mail data, encrypted for it alone. Beebeeb can't read them."))
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Code shown on that screen").font(.footnote).foregroundStyle(t.textSecondary).padding(.leading, 4)
-                    TextField("", text: $code).font(.bbMono).textInputAutocapitalization(.characters).autocorrectionDisabled()
+                    TextField("", text: $code).font(.bbMono).disabled(m.reviewed != nil).textInputAutocapitalization(.characters).autocorrectionDisabled()
                         .focused($focused).padding(.horizontal, 14).frame(height: 46)
                         .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
                         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(focused ? t.accent : t.cardBorder, lineWidth: focused ? 2 : 0.5))
@@ -371,6 +386,13 @@ struct ApproveFlowView: View {
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 8) {
+                if m.reviewed == nil {
+                    PrimaryButton(title: "Check code", busy: m.working, id: "approve-check") {
+                        let c = code
+                        Task { await m.checkCode(r, code: c) }
+                    }
+                    .disabled(code.trimmingCharacters(in: .whitespaces).isEmpty)
+                } else {
                 PrimaryButton(title: "Approve", busy: m.working, id: "approve-go") {
                     let c = code
                     gate = IdentityRequest(sheetId: "reauth-approve", title: String(localized: "Approve a sign-in"),
@@ -378,7 +400,7 @@ struct ApproveFlowView: View {
                                            button: String(localized: "Approve"), biometryFirst: true,
                                            reason: String(localized: "Approve a sign-in on \(r.name)")) { _ in await m.approve(r, code: c) }
                 }
-                    .disabled(code.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
                 Button { Task { await m.deny(r) } } label: { Text("Deny").font(.headline).frame(maxWidth: .infinity) }
                     .buttonStyle(OutlineButtonStyle()).tint(t.text).disabled(m.working).accessibilityIdentifier("approve-deny")
             }.padding(.horizontal, 20).padding(.vertical, 10).background(t.bg)
@@ -387,7 +409,7 @@ struct ApproveFlowView: View {
         .identityGate($gate)
         .navigationBarBackButtonHidden()
         .toolbar { ToolbarItem(placement: .cancellationAction) {
-            Button { code = ""; m.error = nil; m.step = .find } label: { Label("Cancel", systemImage: "chevron.left") }
+            Button { code = ""; m.error = nil; m.reviewed = nil; m.step = .find } label: { Label("Cancel", systemImage: "chevron.left") }
                 .foregroundStyle(t.text).accessibilityIdentifier("approve-cancel")
         } }
     }
