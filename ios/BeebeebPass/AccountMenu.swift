@@ -87,7 +87,7 @@ struct AccountMenuButton: View {
     /// The account initial on an accent disc, `size` square. The colours are resolved here (light or dark), since
     /// ImageRenderer draws outside this view's environment.
     private var disc: some View {
-        Text(initial).font(.system(size: size * 0.5, weight: .bold)).lineLimit(1).minimumScaleFactor(0.5)
+        Text(initial).font(.subheadline.weight(.bold)).lineLimit(1).minimumScaleFactor(0.5)
             .foregroundStyle(Color(t.accentTextOn.resolve(in: env)))
             .frame(width: size, height: size).background(Circle().fill(Color(t.accent.resolve(in: env))))
     }

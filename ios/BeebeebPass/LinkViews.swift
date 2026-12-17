@@ -351,7 +351,7 @@ struct ApproveFlowView: View {
                     // The short code the new device shows too; the user matches the two before Approve.
                     VStack(spacing: 6) {
                         Text("Does the other screen show this code?").font(.footnote).foregroundStyle(t.textSecondary)
-                        Text(verbatim: rv.spaced).font(.system(size: 40, weight: .semibold, design: .monospaced))
+                        Text(verbatim: rv.spaced).font(.largeTitle.weight(.semibold).monospaced())
                             .accessibilityIdentifier("approve-short-code")
                         Text(verbatim: rv.deviceName).font(.subheadline).foregroundStyle(t.textSecondary)
                             .accessibilityIdentifier("approve-short-device")
