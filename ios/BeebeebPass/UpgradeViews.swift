@@ -8,7 +8,9 @@ struct TurnOnSyncSheet: View {
     var resuming = false
     /// "Create an account" from the local setup: opens on the create-account email step instead of the intro.
     var createFirst = false
-    var body: some View { UpgradeFlow(app: app, resuming: resuming, createFirst: createFirst) }
+    /// First-run "Create a Beebeeb account" (stage `.signUp`): the same steps, no vault yet (`UpgradeModel.startFresh`).
+    var fresh = false
+    var body: some View { UpgradeFlow(app: app, resuming: resuming, createFirst: createFirst, fresh: fresh) }
 }
 
 extension View {
@@ -51,13 +53,31 @@ private struct UpgradeFlow: View {
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
 
-    init(app: AppModel, resuming: Bool, createFirst: Bool = false) {
+    init(app: AppModel, resuming: Bool, createFirst: Bool = false, fresh: Bool = false) {
         let model = UpgradeModel(app: app, resuming: resuming)
-        if createFirst { model.startCreate() }
+        if fresh { model.startFresh() } else if createFirst { model.startCreate() }
         _m = StateObject(wrappedValue: model)
     }
 
     var body: some View {
+        Group {
+            switch m.step {
+            // Fresh path: PI-K10's own words screen and the Face ID offer, each with its own bar (no way back: the account exists).
+            case .words:
+                LocalMasterKeyView(words: app.localWords, step: 5, total: m.stepTotal,
+                                   sub: String(localized: "Your Beebeeb account is made. Its master key: 12 words. Your password unlocks it; these words are the way back in if you forget that password. Anyone with these words can open your vault. Beebeeb can't recover them."),
+                                   back: nil, onSaved: { m.wordsSaved() }, accountError: m.error)
+            case .faceId:
+                FaceIdOfferView(step: (6, m.stepTotal), onChoice: { on in Task { await m.faceChosen(on) } }, choiceError: m.error)
+            default: flow
+            }
+        }
+        // The step id sits on a background anchor so children keep their own ids (an id on the root hid every child's).
+        .background(Color.clear.accessibilityElement().accessibilityIdentifier("upgrade-\(String(describing: m.step))"))
+        .interactiveDismissDisabled(!m.canCancel)
+    }
+
+    private var flow: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 0) { stepView }
                 .padding(.horizontal, 20).padding(.bottom, 12)
@@ -65,9 +85,6 @@ private struct UpgradeFlow: View {
                 .background(t.surface.ignoresSafeArea())
                 .navigationBarTitleDisplayMode(.inline)
         }
-        // The step id sits on a background anchor so children keep their own ids (an id on the root hid every child's).
-        .background(Color.clear.accessibilityElement().accessibilityIdentifier("upgrade-\(String(describing: m.step))"))
-        .interactiveDismissDisabled(!m.canCancel)
     }
 
     @ViewBuilder private var stepView: some View {
@@ -87,10 +104,15 @@ private struct UpgradeFlow: View {
             case .done: DoneStep(m: m, dismiss: { dismiss() })
             case .failed:
                 if m.needsPlan { PaywallStep(m: m, store: app.plans, close: close) } else { FailedStep(m: m, close: close) }
+            case .words, .faceId: EmptyView()   // drawn outside the stack (body)
             }
     }
 
-    private func close() { m.cancel(); app.upgradeResume = false; dismiss() }
+    /// Fresh path: no sheet to dismiss; "Not now" opens the vault offline (the account exists) or goes back to the first screen.
+    private func close() {
+        if m.fresh { Task { await m.leaveFresh() }; return }
+        m.cancel(); app.upgradeResume = false; dismiss()
+    }
 }
 
 // MARK: shared bits
@@ -595,9 +617,13 @@ private struct ProgressStep: View {
             }
             .frame(width: 64, height: 64).padding(.bottom, Space.xl)
             .accessibilityElement().accessibilityIdentifier("upgrade-progress")
-            Title("Turning on sync", m.total > 0 ? "Uploading \(m.itemsDone) of \(m.itemsTotal) items. Keep Pass open." : "Getting ready. Keep Pass open.", centered: true)
-            Text("Your vault stays on this iPhone until the upload is checked.").font(.footnote).foregroundStyle(t.textTertiary)
-                .multilineTextAlignment(.center).padding(.top, Space.md)
+            if m.fresh {
+                Title("Creating your Beebeeb account", "Keep Pass open.", centered: true)
+            } else {
+                Title("Turning on sync", m.total > 0 ? "Uploading \(m.itemsDone) of \(m.itemsTotal) items. Keep Pass open." : "Getting ready. Keep Pass open.", centered: true)
+                Text("Your vault stays on this iPhone until the upload is checked.").font(.footnote).foregroundStyle(t.textTertiary)
+                    .multilineTextAlignment(.center).padding(.top, Space.md)
+            }
             Spacer(); Spacer()
         }
         .frame(maxWidth: .infinity)

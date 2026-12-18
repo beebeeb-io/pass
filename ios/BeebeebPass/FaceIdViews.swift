@@ -19,6 +19,10 @@ struct FaceIdOfferView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     var local = false
+    /// The fresh account sign-up (pass-ios-launch 117): its step bar, and the answer goes back to the sign-up (true = turn on).
+    var step: (Int, Int)? = nil
+    var onChoice: ((Bool) -> Void)? = nil
+    var choiceError: String? = nil
     var body: some View {
         #if DEBUG
         let ok = app.biometryAvailable && app.debugStageName != "faceid-unavailable"
@@ -26,7 +30,10 @@ struct FaceIdOfferView: View {
         let ok = app.biometryAvailable
         #endif
         FillOrScroll { VStack(spacing: 0) {
-            if local {
+            if let step {
+                StepProgress(step: step.0, total: step.1, name: String(localized: "Face ID", comment: "Offline setup: name of step 3"))
+                    .accessibilityIdentifier("step-bar").frame(minHeight: 44).padding(.top, Space.xl)
+            } else if local {
                 // The vault exists now, so there is no step back; the bar shows step 3 of the 5.
                 StepProgress(step: 3, total: 5, name: String(localized: "Face ID", comment: "Offline setup: name of step 3"))
                     .accessibilityElement(children: .ignore)
@@ -60,20 +67,20 @@ struct FaceIdOfferView: View {
                      : "Face ID isn't set up on this iPhone, or Pass isn't allowed to use it. Unlock with your account password. You can turn Face ID on later in Settings.")
                     .font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                ErrorLine(text: app.error)
+                ErrorLine(text: onChoice == nil ? app.error : choiceError)
             }.padding(.top, Space.lg)
             Spacer(minLength: Space.lg)
             VStack(spacing: 6) {
                 if ok {
                     PrimaryButton(title: String(localized: "Turn on Face ID"), systemImage: "faceid", busy: app.busy, id: "faceid-enable") {
-                        Task { if local { await app.localEnableFaceID() } else { await app.enableFaceID() } }
+                        if let onChoice { onChoice(true) } else { Task { if local { await app.localEnableFaceID() } else { await app.enableFaceID() } } }
                     }
-                    Button("Not now, I'll use my password") { if local { app.localSkipFaceID() } else { app.endFaceIdOffer() } }
+                    Button("Not now, I'll use my password") { if let onChoice { onChoice(false) } else if local { app.localSkipFaceID() } else { app.endFaceIdOffer() } }
                         .font(.headline).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity, minHeight: 44)
                         .contentShape(Rectangle()).accessibilityIdentifier("faceid-skip")
                 } else {
                     PrimaryButton(title: String(localized: "Continue with password"), busy: app.busy, id: "faceid-skip") {
-                        if local { app.localSkipFaceID() } else { app.endFaceIdOffer() }
+                        if let onChoice { onChoice(false) } else if local { app.localSkipFaceID() } else { app.endFaceIdOffer() }
                     }
                     Button("Open iOS Settings") {
                         if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) }
@@ -81,7 +88,7 @@ struct FaceIdOfferView: View {
                         .contentShape(Rectangle()).accessibilityIdentifier("faceid-open-settings")
                 }
             }
-            if !local {
+            if !local && step == nil {
                 Text("Step 2 of 3", comment: "First run after sign-in: the Face ID step").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textSecondary)
                     .fixedSize(horizontal: false, vertical: true).padding(.top, 20)
             }
