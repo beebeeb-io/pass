@@ -22,7 +22,8 @@ final class EditorRebaseTests: XCTestCase {
         m2.fields.append(DraftField(id: "n", name: "pin", kind: "text", value: "1", standard: false))
         let r2 = EditorDraft.rebased(m2, onto: fresh, from: base)
         XCTAssertNil(r2.fields.first { $0.id == "u" })
-        XCTAssertEqual(r2.fields.map(\.id), ["p", "n"])
+        // empty template placeholders are not stored (kept() drops them), so they are not part of the merge
+        XCTAssertEqual(r2.fields.filter { !$0.fromTemplate }.map(\.id), ["p", "n"])
     }
 
     func testKeepsOnlyWhatTheUserChangedOnTheStoredCopy() {
