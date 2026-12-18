@@ -109,7 +109,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         let m = AutoFillModel(host: page.host, scheme: page.scheme, port: page.port,
                               pick: { [weak self] user, password in
                                   self?.extensionContext.completeRequest(
-                                      withSelectedCredential: ASPasswordCredential(user: user, password: password))
+                                      withSelectedCredential: AutoFillModel.credential(user: user, password: password))
                               },
                               cancel: { [weak self] in
                                   self?.extensionContext.cancelRequest(
@@ -783,6 +783,11 @@ final class AutoFillModel: ObservableObject {
 
     /// Hands the login back, after putting its current one-time code on the pasteboard when it has a TOTP secret (iOS shows the
     /// code bar only for a field it knows is a code field; after the password fill the next screen's code field can paste it).
+    /// The credential handed to iOS: the login's user name and password as read, never one without the other (115).
+    nonisolated static func credential(user: String, password: String) -> ASPasswordCredential {
+        ASPasswordCredential(user: user, password: password)
+    }
+
     private func fillLogin(_ user: String, _ password: String) {
         if let t = fillTotp { Self.copyCode(secret: t) }
         fillTotp = nil
