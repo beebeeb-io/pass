@@ -126,7 +126,7 @@ struct SignInView: View {
     private var createAccount: some View {
         HStack(spacing: 4) {
             Text("New to Beebeeb?").foregroundStyle(t.textTertiary)
-            Button("Create an account") { app.startSignUp() }
+            Button("Create a Beebeeb account") { app.startSignUp() }
                 .underline().foregroundStyle(t.text).accessibilityIdentifier("create-account")
         }.font(.subheadline).frame(maxWidth: .infinity)
     }

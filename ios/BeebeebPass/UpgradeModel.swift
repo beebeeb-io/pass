@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 
-enum UpgradeStep: Equatable { case intro, signIn, secondFactor, prove, createEmail, createVerify, createTerms, createPassword, preview, choose, duplicates, progress, done, failed }
+enum UpgradeStep: Equatable { case intro, signIn, secondFactor, prove, createEmail, createVerify, createTerms, createPassword, preview, choose, duplicates, progress, done, failed, words, faceId }
 
 enum UpgradeChoice: Equatable { case separate, merge(String) }
 
@@ -34,6 +34,14 @@ final class UpgradeModel: ObservableObject {
     @Published var creating = false
     /// Sync was refused with pass_not_enabled: the failed step shows the paywall instead of the dead end.
     @Published var needsPlan = false
+    /// First-run "Create a Beebeeb account" (pass-ios-launch 117): no vault yet. The password step makes the vault with that
+    /// one password and creates the account on its key at once; then the words, the Face ID offer, the paywall, the vault.
+    private(set) var fresh = false
+    /// Fresh path: this model made the vault on this iPhone (only such a vault is ever erased, and only before the account exists).
+    private(set) var localMade = false
+    /// Fresh path: the Face ID offer was answered (on = carried into the account seal when that runs after the paywall).
+    private(set) var faceDone = false
+    private var faceWanted = false
     let resuming: Bool
     /// Opened by a refused write on a signed-in account (not by Turn on sync): a purchase just closes the paywall.
     var refusedWrite = false
@@ -42,7 +50,7 @@ final class UpgradeModel: ObservableObject {
     private var generatedPassword = false
 
     private unowned let app: AppModel
-    private let session: PassSession
+    private var session: PassSession
     private var password = ""
     private var finalized = false
     private var sealed = false
@@ -177,6 +185,78 @@ final class UpgradeModel: ObservableObject {
 
     func startCreate() { error = nil; creating = true; step = .createEmail }
 
+    /// The first-run path (the Welcome or sign-in screen's "Create a Beebeeb account"): no vault exists yet.
+    func startFresh() { error = nil; fresh = true; creating = true; step = .createEmail }
+
+    /// Steps the create bar counts: Email, Verify, Terms, Password, then Master key and Face ID on the fresh path.
+    var stepTotal: Int { fresh ? 6 : 5 }
+
+    /// Back on the email step: the intro of Turn on sync, or the first screen on the fresh path (nothing was made yet).
+    func backFromEmail() {
+        error = nil
+        if fresh { app.cancelSignUp(); return }
+        creating = false; step = .intro
+    }
+
+    /// What follows a failed account creation on the fresh path. Signed in = the account exists (only the upload failed;
+    /// for want of a plan the words and the Face ID offer still come before the paywall).
+    nonisolated static func freshAfterFailure(needsPlan: Bool, signedIn: Bool, wrongCode: Bool, faceDone: Bool) -> UpgradeStep {
+        if signedIn { return needsPlan && !faceDone ? .words : .failed }
+        return wrongCode ? .createVerify : .createPassword
+    }
+
+    /// The vault made for a fresh sign-up is erased only while no account holds it (the next try makes a new one with the
+    /// password then typed, so the vault and the account never get two passwords). Never a vault this model did not make.
+    nonisolated static func shouldDropFreshVault(fresh: Bool, localMade: Bool, signedIn: Bool) -> Bool { fresh && localMade && !signedIn }
+
+    /// Fresh path, the password step is done: make the vault with this one password, then create the account on its key
+    /// (core's sign-up with the vault's words adopted; the crate writes the words and the account into the Beebeeb Pass entry).
+    private func createFresh() async {
+        let pw = password, f = app.appFetch
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        step = .progress
+        if !localMade {
+            guard let made = await work({ () -> (PassSession, String) in
+                let c = try LocalCreate.begin()
+                let words = try c.words()
+                try c.acknowledgeSaved()   // the words are shown on the step right after the account exists
+                let s = try c.finish(storage: GroupStorage.shared, fetch: f, password: pw, nowMs: now)
+                return (s, words)
+            }) else { step = .createPassword; return }
+            session = made.0; localMade = true
+            app.adoptFreshVault(made.0, words: made.1)
+        }
+        await createRun()
+    }
+
+    /// Fresh path: the words were shown and the saved tick set.
+    func wordsSaved() { error = nil; app.localWords = []; step = .faceId }
+
+    /// Fresh path: the Face ID offer was answered. On a sealed account it is turned on now; before the seal (the plan comes
+    /// first) it is turned on for the vault and carried into the account seal. Then the paywall when sync was refused for
+    /// want of a plan, else the vault.
+    func faceChosen(_ on: Bool) async {
+        error = nil
+        if on {
+            if sealed {
+                if !generatedPassword { await app.enableFaceID() }
+            } else if localMade, !password.isEmpty {
+                _ = await app.localSetFaceID(on: true, password: password)
+            }
+            if let e = app.error { error = e; app.error = nil; return }
+        }
+        faceWanted = on; faceDone = true
+        if needsPlan { step = .failed } else if sealed { await app.finishUpgrade() } else { await retry() }
+    }
+
+    /// Fresh path, "Not now" on the paywall or the failed step: the account exists, sync waits for a plan. The vault on this
+    /// iPhone opens offline (its entry holds the words and the account); Settings > Turn on sync signs in to it later.
+    func leaveFresh() async {
+        if finalized { await app.finishUpgrade(); return }
+        if localMade { password = ""; await app.localOpenVault(); return }
+        app.cancelSignUp()
+    }
+
     /// Asks for the email code. The code is only checked by `createAccount`, with the password.
     func createSendCode(email: String) async {
         let f = app.appFetch
@@ -194,7 +274,12 @@ final class UpgradeModel: ObservableObject {
         resent = await work({ try su.resendCode() }) != nil
     }
 
-    func createCodeEntered(_ code: String) { emailCode = code.trimmingCharacters(in: .whitespaces); error = nil; step = .createTerms }
+    func createCodeEntered(_ code: String) {
+        emailCode = code.trimmingCharacters(in: .whitespaces); error = nil
+        // Fresh path after a wrong code: the terms and the password were given already; the same password goes on.
+        if fresh && !password.isEmpty { Task { await createFresh() }; return }
+        step = .createTerms
+    }
 
     func createTermsAccepted() { error = nil; step = .createPassword }
 
@@ -202,6 +287,7 @@ final class UpgradeModel: ObservableObject {
     /// password is the one Pass suggested, unedited; the account entry then keeps it.
     func createPasswordSet(_ pw: String, generated: Bool) async {
         password = pw; generatedPassword = generated
+        if fresh { await createFresh(); return }
         let s = session
         guard let p = await work({ try Self.localPlan(s) }) else { return }
         plan = p
@@ -238,8 +324,19 @@ final class UpgradeModel: ObservableObject {
                 return true
             })
             guard ok != nil else {
+                let wrongCode = error == String(localized: "That code is wrong or expired. Check it or ask for a new one.")
+                if fresh {
+                    let signedIn = s.isSignedIn()
+                    if signedIn { accountMade = true; needsUpload = true }
+                    if Self.shouldDropFreshVault(fresh: fresh, localMade: localMade, signedIn: signedIn) {
+                        localMade = false
+                        await app.dropFreshVault()
+                    }
+                    step = Self.freshAfterFailure(needsPlan: needsPlan, signedIn: signedIn, wrongCode: wrongCode, faceDone: faceDone)
+                    return
+                }
                 // A wrong or expired code goes back to its step; anything else stays on the failed screen.
-                if error == String(localized: "That code is wrong or expired. Check it or ask for a new one.") { step = .createVerify } else { step = .failed }
+                if wrongCode { step = .createVerify } else { step = .failed }
                 return
             }
             accountMade = true
@@ -334,7 +431,7 @@ final class UpgradeModel: ObservableObject {
     func finalize() async {
         let s = session
         step = .progress
-        if !finalized { faceWasOn = app.localFaceIdOn() }   // the finalize below wipes the local store and its Face ID item
+        if !finalized { faceWasOn = app.localFaceIdOn() || faceWanted }   // the finalize below wipes the local store and its Face ID item
         if !finalized {
             // The seal calls need the account side of the session, which exists only after `upgradeFinalize` (in local mode
             // core answers `needs_account`): sealing runs right after it, and a failed seal is retried from the failed
@@ -352,6 +449,8 @@ final class UpgradeModel: ObservableObject {
         app.ensureKeyEntryLater(s, password: password)
         password = ""
         Self.clearChoice()
+        // Fresh path: the words come next (the account was made at the password step), or, after the paywall, the vault.
+        if fresh { if faceDone { await app.finishUpgrade() } else { step = .words }; return }
         step = .done
     }
 
