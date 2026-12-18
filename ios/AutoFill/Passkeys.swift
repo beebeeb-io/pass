@@ -182,10 +182,8 @@ final class PasskeyModel: ObservableObject {
 
     private var unlockGuard = UnlockGuard()
     /// No Face ID / passcode secret exists at all (never turned on in Pass, 73): only then "Turn on Face ID or passcode
-    /// unlock in Pass" is true, with Open Pass.
+    /// unlock in Pass" is true.
     @Published private(set) var noSecret = false
-    /// Opens Pass (set by the view controller).
-    var openPass: (() -> Void)?
 
     func unlockWithFaceId() async {
         guard unlockGuard.enter() else { return }   // a tap just before the automatic prompt: one keychain read at a time
@@ -643,7 +641,7 @@ struct PasskeySheet: View {
                     ? String(localized: "Turn on Face ID or passcode unlock in Pass to use AutoFill: open Pass, go to Settings, and switch on Unlock with Face ID.")
                     : String(localized: "Open Pass and unlock it once. Then Face ID works here."),
                   titleId: "pk-hand-over", textId: "pk-hand-over-text")
-        .safeAreaInset(edge: .bottom) { AFHandOverButtons(open: m.openPass, cancel: { m.cancel() }, prefix: "pk") }
+        .safeAreaInset(edge: .bottom) { AFHandOverButtons(cancel: { m.cancel() }, prefix: "pk") }
         #if DEBUG
         .overlay(alignment: .bottom) { Text(verbatim: "why: " + KeyStore.whyBox.text).font(.caption2).accessibilityIdentifier("pk-why") }
         #endif

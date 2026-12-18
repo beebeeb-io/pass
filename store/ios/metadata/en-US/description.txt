@@ -28,7 +28,7 @@ No ads. No trackers. No analytics. No third-party SDKs.
 
 MADE IN EUROPE
 
-Beebeeb is built by Initlabs B.V. in the Netherlands, under European privacy law, on European servers. No US cloud sits in the data path.
+Beebeeb is built by Initlabs B.V. in the Netherlands, under European privacy law, on European servers. Your vault data never touches a US cloud: it is encrypted on your device and stored on our European servers.
 
 ONE ACCOUNT FOR BEEBEEB
 

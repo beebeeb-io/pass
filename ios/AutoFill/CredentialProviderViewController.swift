@@ -117,7 +117,6 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                                                          code: ASExtensionError.userCanceled.rawValue))
                               })
         m.path = page.path
-        m.openPass = { [weak self] in self?.openPass() }
         Task.detached { await RankBoost.lowerIfExpired() }   // 105: a raise from an earlier fill that was never lowered
         // An App ID only for a page with no trusted website (`app(_:)` already says nil then; the host check is belt and braces).
         if page.host.isEmpty { m.app = app }
@@ -349,7 +348,6 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             done: { [weak self] r in
                 if case .failure(let e) = r { self?.extensionContext.cancelRequest(withError: e) }
             })
-        m.openPass = { [weak self] in self?.openPass() }
         configure?(m)
         passkeyModel = m
         embed(Themed { PasskeySheet().environmentObject(m) })
@@ -360,40 +358,6 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     override func provideCredentialWithoutUserInteraction(for credentialIdentity: ASPasswordCredentialIdentity) {
         extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain,
                                                           code: ASExtensionError.userInteractionRequired.rawValue))
-    }
-
-    /// The URL that opens Pass. The scheme must be listed in Pass's Info.plist (CFBundleURLSchemes).
-    static let passURL = URL(string: "beebeeb-pass://autofill")!
-
-    /// "Open Pass" on the hand-over sheet (73). A credential provider has no supported call that opens its app, so the
-    /// URL goes to the extension context first and, when that declines, up the responder chain to the UIApplication
-    /// object (`open(_:options:completionHandler:)`, a public method reached by selector: `shared` is unavailable in an
-    /// extension). Once Pass opens, the request ends as cancelled: nothing was filled.
-    private func openPass() {
-        let url = Self.passURL
-        extensionContext.open(url) { [weak self] ok in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if ok || self.openThroughApplication(url) {
-                    self.extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain,
-                                                                           code: ASExtensionError.userCanceled.rawValue))
-                }
-            }
-        }
-    }
-
-    private func openThroughApplication(_ url: URL) -> Bool {
-        let sel = NSSelectorFromString("openURL:options:completionHandler:")
-        var r: UIResponder? = self
-        while let cur = r {
-            if let app = cur as? UIApplication, app.responds(to: sel) {
-                typealias Open = @convention(c) (AnyObject, Selector, NSURL, NSDictionary, (@convention(block) (Bool) -> Void)?) -> Void
-                unsafeBitCast(app.method(for: sel), to: Open.self)(app, sel, url as NSURL, NSDictionary(), nil)
-                return true
-            }
-            r = cur.next
-        }
-        return false
     }
 }
 
@@ -520,8 +484,6 @@ final class AutoFillModel: ObservableObject {
     @Published private var localFaceIdGone = false
     /// 73: no Face ID / passcode secret exists at all (never turned on in Pass): the hand-over says so and offers Open Pass.
     @Published private(set) var noSecret = false
-    /// Opens Pass (set by the view controller).
-    var openPass: (() -> Void)?
 
     enum Mode { case passwords, codes, save, text }
     /// `.codes` after prepareOneTimeCodeCredentialList: the sheet lists one-time codes (PI-S07). `.save` for a save
@@ -583,6 +545,14 @@ final class AutoFillModel: ObservableObject {
     private var addingSite = false
     /// Set when "Add and fill" could not write: the fill still went ahead.
     @Published var addSiteFailed: AddSitePrompt?
+    /// Set (to the host shown) while the checkmark for a saved website is on screen.
+    @Published var siteAdded: String?
+    /// The page's host, with its port when it is not the scheme's default: what "Add ... to this login" names.
+    var siteLabel: String {
+        let p = page
+        guard let port = p.port, port != Site.defaultPort(p.scheme) else { return p.host }
+        return "\(p.host):\(port)"
+    }
 
     init(host: String, scheme: String = "https", port: Int? = 443,
          pick: @escaping (String, String) -> Void, cancel: @escaping () -> Void) {
@@ -792,7 +762,12 @@ final class AutoFillModel: ObservableObject {
                 Result { try Self.writePassword(s, target: p.item, password: nil, website: pg) }
             }.value
             addingSite = false
-            if case .failure = result { addSiteFailed = p } else { fillAfterAddSite(p) }
+            if case .failure = result { addSiteFailed = p; return }
+            // A short checkmark says the website is saved, then the user name and the password fill.
+            siteAdded = siteLabel
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            siteAdded = nil
+            fillAfterAddSite(p)
         }
     }
 
@@ -1296,6 +1271,16 @@ final class AutoFillModel: ObservableObject {
         phase = .error(AppModelMessage.text(e))
     }
 
+    /// The item with the page's saved website (full host, port and scheme when not https on 443) appended to its `urls`,
+    /// unchanged when a saved website already has that host and origin (Guus 12-18: radarr on a login saved for sonarr).
+    nonisolated static func addingWebsite(to item: [String: Any], page: SitePage) -> [String: Any] {
+        let urls = (item["urls"] as? [Any])?.compactMap { $0 as? String } ?? []
+        guard Site.needsWebsite(urls: urls, page: page) else { return item }
+        var out = item
+        out["urls"] = urls + [page.savedWebsite]
+        return out
+    }
+
     /// Sets the login's password (nil: leave it) and appends `website`'s saved form to its urls when it has no website
     /// for that host. Both go through one merged save.
     nonisolated private static func writePassword(_ s: PassSession, target: AFItem, password: String?, website: SitePage?, username: String? = nil) throws {
@@ -1303,9 +1288,7 @@ final class AutoFillModel: ObservableObject {
             throw PassFfiError.Failed(message: String(localized: "This login is no longer in your vault."))
         }
         var fields = r.item["fields"] as? [[String: Any]] ?? []
-        if let website, Site.needsWebsite(urls: r.item["urls"] as? [String] ?? [], page: website) {
-            r.item["urls"] = (r.item["urls"] as? [String] ?? []) + [website.savedWebsite]
-        }
+        if let website { r.item = Self.addingWebsite(to: r.item, page: website) }
         // The item's own password field (any client's name for it: CredentialFields), its name and id kept.
         if let password, let i = CredentialFields.passwordIndex(names: fields.map { $0["name"] as? String ?? "" },
                                                   kinds: fields.map { $0["kind"] as? String ?? "" },
@@ -1839,19 +1822,14 @@ struct AFTile<Content: View>: View {
 }
 
 /// The sheet's two-line title block: icon tile, big title, secondary line.
-/// The hand-over sheet's two actions (73): Open Pass (when the extension can open it), then Cancel, as PI-09 stacks
-/// its primary button over a text button.
+/// The hand-over sheet's one action (73): Cancel. A credential provider has no supported call that opens its app,
+/// so the sheet says what to do and offers no button for it.
 struct AFHandOverButtons: View {
     @Environment(\.theme) private var t
-    let open: (() -> Void)?
     let cancel: () -> Void
     let prefix: String
     var body: some View {
         VStack(spacing: 8) {
-            if let open {
-                PrimaryButton(title: String(localized: "Open Pass", comment: "AutoFill sheet: opens the Pass app"),
-                              id: "\(prefix)-open-pass") { open() }
-            }
             Button(String(localized: "Cancel")) { cancel() }.font(.headline).foregroundStyle(t.textSecondary)
                 .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
                 .accessibilityIdentifier("\(prefix)-hand-over-cancel")
@@ -1971,7 +1949,7 @@ struct AutoFillSheet: View {
                     : String(localized: "Open Pass and unlock it once. Then Face ID works here. Nothing is filled until you pick a login."),
                   titleId: "af-hand-over", textId: "af-hand-over-text")
             .safeAreaInset(edge: .bottom) {
-                AFHandOverButtons(open: m.openPass, cancel: { m.close() }, prefix: "af")
+                AFHandOverButtons(cancel: { m.close() }, prefix: "af")
             }
     }
 
@@ -2076,6 +2054,16 @@ struct AutoFillSheet: View {
         .listStyle(.insetGrouped)
         }
         .background(t.bg)   // PI-09e: one sheet colour behind the search field and the list
+        .overlay {
+            if let h = m.siteAdded {
+                VStack(spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill").font(.system(size: 44)).foregroundStyle(t.green).accessibilityHidden(true)
+                    Text("Added \(h)").font(.headline)
+                }
+                .padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                .accessibilityElement(children: .combine).accessibilityIdentifier("af-site-added")
+            }
+        }
         .alert("Couldn't add the website", isPresented: Binding(get: { m.addSiteFailed != nil }, set: { _ in }), presenting: m.addSiteFailed) { p in
             Button("Fill anyway") { m.fillAfterAddSite(p) }
         } message: { _ in Text("The website was not added to this login. It will still be filled.") }
@@ -2127,7 +2115,7 @@ struct AutoFillSheet: View {
             // A login that does not match the page fills at once; the site can be added once, here.
             if m.mode == .passwords, m.app == nil, !m.host.isEmpty, Site.needsWebsite(urls: r.urls, page: m.page) {
                 Button { m.choose(r, addSite: true) } label: {
-                    Label("Add \(m.host) to this login", systemImage: "plus.circle").font(.caption.weight(.medium))
+                    Label("Add \(m.siteLabel) to this login", systemImage: "plus.circle").font(.caption.weight(.medium))
                 }
                 .buttonStyle(.borderless).tint(t.text).padding(.leading, 46)
                 .accessibilityIdentifier("af-add-site-\(r.title)")
