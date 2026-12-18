@@ -62,6 +62,7 @@ struct MainTabs: View {
     #endif
     @EnvironmentObject private var app: AppModel
     @ObservedObject private var exchange = CredentialExchangeInbox.shared
+    @ObservedObject private var undo = UndoToast.shared
     @State private var showExchangeImport = false
     @State private var paths: [MainTab: NavigationPath] = [:]
     /// The account screen open on each tab (Settings, Activity): an item destination on that tab's own root, not a value
@@ -144,6 +145,13 @@ struct MainTabs: View {
         .onReceive(NotificationCenter.default.publisher(for: LaunchScript.selectTab)) { selectScripted($0) }   // pass-ios-launch 100: only LaunchScript posts it
         .onChange(of: app.vaultTabRequests) { _, _ in tab = .home }
         .modifier(AutoLockWatcher())
+        // pass-ios-launch 114: the Undo toast covers every tab (a delete from Home or Search pops back to a tab with no toast of its own).
+        .overlay(alignment: .bottom) {
+            if let p = undo.pending {
+                UndoToastBar(title: p.title) { Task { await app.undoTrash(p) } }.transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.default, value: undo.pending)
         // Credential Exchange: another app's export waits in the inbox until the vault is unlocked (this view only exists then).
         .onAppear { if exchange.pending != nil { showExchangeImport = true } }
         .onChange(of: exchange.pending != nil) { _, has in if has { showExchangeImport = true } }

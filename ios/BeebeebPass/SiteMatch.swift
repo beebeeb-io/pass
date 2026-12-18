@@ -24,6 +24,18 @@ struct SitePage: Equatable {
     var savedWebsite: String {
         scheme == "https" && port == 443 ? label : origin + path
     }
+
+    /// "Add this site to the login" (114): the full host with its port, no path, so one tap covers the whole site.
+    /// https on 443 is the bare host; any other scheme or port keeps the origin (`https://host:8989`), so `needsWebsite`
+    /// is false for this page afterwards.
+    var savedHost: String {
+        scheme == "https" && port == 443 ? host : origin
+    }
+
+    /// `urls` with this page's host added (once). Unchanged when the login already covers the page.
+    func addingHost(to urls: [String]) -> [String] {
+        Site.needsWebsite(urls: urls, page: self) ? urls + [savedHost] : urls
+    }
 }
 
 /// An app asking for a login with no trusted website beside it (iOS 26.2's `.app` identifier): its App ID exactly as iOS

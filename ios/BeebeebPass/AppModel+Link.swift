@@ -149,7 +149,7 @@ extension AppModel {
         case .some(.done(let sealed, let sealedSession)):
             wrongWords = false
             store.save(sealed: sealed, session: sealedSession, email: email)
-            ensureKeyEntryLater(s, password: pw)
+            ensureKeyEntryLater(s, password: pw, words: words.joined(separator: " "))   // the typed words proved themselves in the unlock
             password = ""
             biometryAvailable = KeyStore.biometryAvailable
             stage = .faceIdOffer

@@ -252,6 +252,24 @@ enum EditorDraft {
         return (d, o)
     }
 
+    /// Field by field on id: starts from the stored copy's fields, then applies only what the user changed (edited, added or
+    /// removed by id). Every other field stays as the stored copy has it, so another device's change is never undone.
+    static func rebasedFields(_ mine: [DraftField], onto fresh: [DraftField], from base: [DraftField]) -> [DraftField] {
+        var out = fresh
+        let baseById = Dictionary(base.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let mineIds = Set(mine.map(\.id))
+        for f in base where !mineIds.contains(f.id) { out.removeAll { $0.id == f.id } }
+        for f in mine {
+            if let b = baseById[f.id] {
+                guard f != b else { continue }
+                if let i = out.firstIndex(where: { $0.id == f.id }) { out[i] = f } else { out.append(f) }
+            } else if !out.contains(where: { $0.id == f.id }) {
+                out.append(f)
+            }
+        }
+        return out
+    }
+
     static func rebased(_ mine: Draft, onto fresh: Draft, from base: Draft) -> Draft {
         var r = fresh
         if mine.type != base.type { r.type = mine.type }
@@ -259,7 +277,7 @@ enum EditorDraft {
         if mine.notes != base.notes { r.notes = mine.notes }
         if mine.totp != base.totp { r.totp = mine.totp }
         if mine.urls != base.urls { r.urls = mine.urls }
-        if mine.fields != base.fields { r.fields = mine.fields }
+        if mine.fields != base.fields { r.fields = rebasedFields(mine.fields, onto: fresh.fields, from: base.fields) }
         return r
     }
 

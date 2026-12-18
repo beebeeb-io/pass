@@ -235,11 +235,11 @@ final class AppModel: ObservableObject {
     /// pass-ios-launch 64: writes or completes the Beebeeb Pass entry (62), off the main actor. Silent on success; a failure is one
     /// debug-log line (the error text, never the words) and never blocks anything. `password` is the typed account password, when
     /// there is one. A vault that had no entry shows it in the list at once.
-    func ensureKeyEntry(_ s: PassSession, password: String? = nil) async {
+    func ensureKeyEntry(_ s: PassSession, password: String? = nil, words: String? = nil) async {
         let made: Bool = await Task.detached(priority: .utility) {
             do {
                 let had = (try? s.keyEntry()) != nil
-                _ = try s.ensureKeyEntry(words: nil, accountPassword: password)
+                _ = try s.ensureKeyEntry(words: words, accountPassword: password)
                 return !had
             } catch {
                 Self.keyLog.error("key entry not written: \(Self.message(error), privacy: .public)")
@@ -250,8 +250,8 @@ final class AppModel: ObservableObject {
     }
 
     /// The same, started and not awaited (after the list is shown).
-    func ensureKeyEntryLater(_ s: PassSession, password: String? = nil) {
-        Task { await ensureKeyEntry(s, password: password) }
+    func ensureKeyEntryLater(_ s: PassSession, password: String? = nil, words: String? = nil) {
+        Task { await ensureKeyEntry(s, password: password, words: words) }
     }
 
     nonisolated static func message(_ e: Error) -> String {

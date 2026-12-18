@@ -214,6 +214,36 @@ fn a_stateless_trash_keeps_the_item_key_and_a_stale_base_is_a_conflict() {
 }
 
 #[test]
+fn move_to_vault_refuses_the_entry_and_moves_a_login() {
+    block_on(async {
+        let (s, mut a, _b, v) = setup().await;
+        let v2 = Uuid::new_v4();
+        let meta = VaultMeta {
+            name: "Shared".into(),
+            icon: String::new(),
+            color: String::new(),
+        };
+        a.create_vault(v2, VaultKey::from_bytes([8u8; 32]), b"w2", &meta)
+            .await
+            .unwrap();
+        let entry = Uuid::new_v4();
+        let plain = Uuid::new_v4();
+        a.save_item(&v, &entry, Item::new(ItemType::Account, "Beebeeb Pass", 1))
+            .await
+            .unwrap();
+        a.save_item(&v, &plain, login("x")).await.unwrap();
+        match a.move_item(&v, &v2, &entry).await {
+            Err(PassError::Auth(m)) => assert_eq!(m, KEY_ENTRY_PROTECTED),
+            other => panic!("expected key_entry_protected, got {other:?}"),
+        }
+        assert!(s.0.stored_ciphertext(&v, &entry).is_some());
+        assert!(s.0.stored_ciphertext(&v2, &entry).is_none());
+        a.move_item(&v, &v2, &plain).await.unwrap();
+        assert!(s.0.stored_ciphertext(&v2, &plain).is_some());
+    });
+}
+
+#[test]
 fn bulk_delete_purge_and_trash_leave_the_entry() {
     block_on(async {
         let (s, mut a, _b, v) = setup().await;

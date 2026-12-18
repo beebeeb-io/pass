@@ -333,7 +333,7 @@ private struct HomeList: View, Equatable {
             if let u = row.item.username, !u.isEmpty { Button("Copy username", systemImage: "person") { copy(row, u) } }
             if let p = row.item.password, !p.isEmpty { Button("Copy password", systemImage: "key") { copy(row, p) } }
             favoriteButton(row)
-            if VaultIndex.shared.vaults.filter(\.canWrite).count > 1 {
+            if row.item.type != "account", VaultIndex.shared.vaults.filter(\.canWrite).count > 1 {
                 Button("Move to vault...", systemImage: "folder") { movingRow = row }.accessibilityIdentifier("move-row")
             }
         }

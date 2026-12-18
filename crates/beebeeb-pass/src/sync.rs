@@ -964,6 +964,9 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             .cache
             .get_item(from, item_id)?
             .ok_or_else(|| PassError::Format("item does not exist".into()))?;
+        if src.item.is_key_entry() {
+            return Err(crate::model::key_entry_protected());
+        }
         if self.cache.get_item(to, item_id)?.is_some() {
             return Err(PassError::Format(
                 "item already exists in the target vault".into(),

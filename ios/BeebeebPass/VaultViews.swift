@@ -307,12 +307,6 @@ struct VaultListView: View {
                             titleVisibility: .visible) {
             Button("Delete", role: .destructive) { if let r = deleting { Task { _ = await app.trash(r) } }; deleting = nil }
         } message: { Text(TrashCopy.confirm) }
-        .overlay(alignment: .bottom) {
-            if onScreen, let p = undo.pending {
-                UndoToastBar(title: p.title) { Task { await app.undoTrash(p) } }.transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
-        .animation(.default, value: undo.pending)
         // PI-03h: the sheet stops under the title and the "<vault> · n items" line; it can be pulled to full height.
         .sheet(isPresented: $vaultsOpen) { VaultsSheet().presentationDetents([.fraction(0.86), .large]) }
         .sheet(isPresented: $adding) { NewItemFlow().presentationDetents([.medium, .large]).presentationBackground(t.bg) }
@@ -343,7 +337,7 @@ struct VaultListView: View {
                                 Task { _ = await app.setFavorite(row, on: !row.item.favorite) }
                             }.accessibilityIdentifier("favorite-row-toggle")
                             Button("Share", systemImage: "square.and.arrow.up") { sharingRow = row }
-                            if index.vaults.filter(\.canWrite).count > 1 { Button("Move to vault...", systemImage: "folder") { movingRow = row } }
+                            if row.item.type != "account", index.vaults.filter(\.canWrite).count > 1 { Button("Move to vault...", systemImage: "folder") { movingRow = row } }
                             if row.item.type != "account" { Button("Delete", systemImage: "trash", role: .destructive) { deleting = row } }
                         }
                     }

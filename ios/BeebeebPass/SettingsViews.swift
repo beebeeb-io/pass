@@ -797,11 +797,9 @@ struct LocalPhraseSheet: View {
     }
     private func faceId() async {
         working = true; defer { working = false }
-        switch await KeyStore().localFaceIdSecretResult(reason: String(localized: "Show your master key", comment: "Face ID prompt reason")) {
-        case .secret: reveal()
-        case .cancelled: err = nil
-        default: err = String(localized: "Face ID did not match. Use your password.")
-        }
+        // Biometrics only (IdentityGate.biometrics): the passcode must not show the 12 words. reveal() needs only the open session.
+        if await IdentityGate.biometrics(reason: String(localized: "Show your master key", comment: "Face ID prompt reason")) { reveal() }
+        else { err = String(localized: "Face ID did not match. Use your password.") }
     }
     private func withPassword() async {
         let pw = password; guard !pw.isEmpty else { err = String(localized: "Enter your password."); return }
