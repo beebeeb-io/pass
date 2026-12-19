@@ -11,6 +11,19 @@ enum PassPlans {
     static func period(of id: String) -> String? { periods.first { id.hasSuffix(".\($0)") } }
     static let termsURL = URL(string: "https://beebeeb.io/terms")!
     static let privacyURL = URL(string: "https://beebeeb.io/privacy")!
+    /// The plan the paywall opens on (pass-ios-launch 126).
+    static let defaultPlan = "basic"
+    /// Storage each plan gives, shared by every Beebeeb app: the amount and its unit, as the paywall card draws them.
+    static let storage: [String: (amount: String, unit: String)] = ["starter": ("100", "GB"), "basic": ("200", "GB"), "pro": ("1", "TB")]
+    static func storageText(_ plan: String) -> String { storage[plan].map { "\($0.amount) \($0.unit)" } ?? "" }
+
+    /// Whole percent a yearly price saves against twelve monthly ones; nil when the year is not cheaper.
+    static func savingsPercent(monthly: Decimal, yearly: Decimal) -> Int? {
+        guard monthly > 0, yearly > 0 else { return nil }
+        let ratio = NSDecimalNumber(decimal: yearly / (monthly * 12)).doubleValue
+        let pct = Int(((1 - ratio) * 100).rounded())
+        return pct >= 1 ? pct : nil
+    }
 }
 
 /// The two server calls of a purchase. They go through the Rust core (`PassSession`), never a Swift HTTP call.
