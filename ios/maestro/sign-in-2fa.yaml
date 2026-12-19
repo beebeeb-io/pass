@@ -1,0 +1,26 @@
+# The variant's bundle id: scripts/ios-lib.sh exports MAESTRO_APP_ID from PASS_VARIANT (default prod on the simulator).
+appId: ${MAESTRO_APP_ID}
+# pass-ios-launch 125, part 1 of 2: Welcome -> sign in to an account with two-step sign-in on -> the code boxes.
+# Then put the account's current code on the simulator's pasteboard, spaced, and run sign-in-2fa-paste.yaml:
+#   printf '%s' "$(oathtool --totp -b "$SECRET" | sed 's/^\(...\)/\1 /')" | xcrun simctl pbcopy booted
+# (the code is copied after this flow, so the 30 s window is not spent on the sign-in.)
+---
+- tapOn: { id: welcome-sign-in }
+- extendedWaitUntil: { visible: { id: email }, timeout: 10000 }
+- tapOn: { id: email }
+- inputText: ${EMAIL}
+- tapOn: { id: password }
+- inputText: ${PASSWORD}
+- pressKey: Enter
+# iOS may offer to save the password; while that dialog is up maestro sees none of the app (see sign-in.yaml).
+- repeat:
+    while:
+      notVisible:
+        id: code-paste
+    times: 40
+    commands:
+      - waitForAnimationToEnd:
+          timeout: 3000
+      - tapOn:
+          point: "32%,63%"
+- extendedWaitUntil: { visible: { id: code }, timeout: 10000 }

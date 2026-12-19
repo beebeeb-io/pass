@@ -714,6 +714,14 @@ struct DeletePasswordView: View {
                     TextField("", text: $code).font(.bbMono).textContentType(.oneTimeCode).textInputAutocapitalization(.never)
                         .autocorrectionDisabled().focused($focus).submitLabel(.go)
                         .onSubmit { if !code.isEmpty && !busy { Task { await go() } } }
+                        // pass-ios-launch 125: a pasted "123 456" becomes "123456". A whole six-digit code that arrives at
+                        // once (paste, the keyboard's AutoFill) goes on by itself; typed digits wait for Go, since a backup
+                        // code has eight.
+                        .onChange(of: code) { old, v in
+                            guard let d = CodeEntry.compact(v) else { return }
+                            if d != v { code = d }
+                            if d.count == 6, v.count - old.count > 1, !busy { Task { await go() } }
+                        }
                         .accessibilityLabel("Code").accessibilityIdentifier("delete-code")
                 }
             }

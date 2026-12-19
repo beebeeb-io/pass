@@ -312,7 +312,8 @@ private struct SecondStep: View {
     @Environment(\.theme) private var t
     @State private var code = ""
     @State private var backup = false
-    @FocusState private var focused: Bool
+
+    private func submit(_ c: String) { guard !m.busy else { return }; Task { await m.verifySecondFactor(c) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -323,22 +324,8 @@ private struct SecondStep: View {
             if backup {
                 BBField(label: "Backup code", icon: "key", text: $code, id: "code", onSubmit: { Task { await m.verifySecondFactor(code) } }) { EmptyView() }
             } else {
-                ZStack {
-                    HStack(spacing: 10) {
-                        ForEach(0..<6, id: \.self) { i in
-                            let chars = Array(code)
-                            ZStack {
-                                RoundedRectangle(cornerRadius: Radius.xl).fill(t.field)
-                                RoundedRectangle(cornerRadius: Radius.xl)
-                                    .stroke(m.error != nil ? t.red : (i == chars.count && focused ? t.accent : t.cardBorder),
-                                            lineWidth: m.error != nil || (i == chars.count && focused) ? 2 : 0.5)
-                                if i < chars.count { Text(String(chars[i])).font(.system(.title2, design: .monospaced).weight(.medium)) }
-                            }.frame(height: 52)
-                        }
-                    }
-                    TextField("", text: $code).keyboardType(.numberPad).textContentType(.oneTimeCode)
-                        .focused($focused).opacity(0.02).accessibilityIdentifier("code")
-                }.contentShape(Rectangle()).onTapGesture { focused = true }
+                // pass-ios-launch 125: the shared boxes take a pasted or filled-in code; the sixth digit submits.
+                CodeBoxes(code: $code, failed: m.error != nil, onComplete: submit)
             }
             Button(backup ? "Use the 6-digit code" : "Use a backup code") { code = ""; backup.toggle(); m.error = nil }
                 .underline().font(.subheadline).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity).padding(.top, Space.lg)
@@ -347,13 +334,6 @@ private struct SecondStep: View {
             Spacer()
             PrimaryButton(title: "Verify", busy: m.busy, id: "verify") { Task { await m.verifySecondFactor(code) } }
                 .disabled(backup ? code.isEmpty : code.count < 6)
-                .onChange(of: code) { _, v in
-                    guard !backup else { return }
-                    let d = String(v.filter(\.isNumber).prefix(6))
-                    if d != v { code = d }
-                    if d.count == 6, !m.busy { Task { await m.verifySecondFactor(d) } }
-                }
-                .onAppear { focused = true }
         }
         .toolbar { BackItem(title: "Sign in") { m.error = nil; m.step = .signIn } }
         .navigationBarBackButtonHidden(true)

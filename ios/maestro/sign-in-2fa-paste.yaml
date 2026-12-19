@@ -1,0 +1,11 @@
+# The variant's bundle id: scripts/ios-lib.sh exports MAESTRO_APP_ID from PASS_VARIANT (default prod on the simulator).
+appId: ${MAESTRO_APP_ID}
+# pass-ios-launch 125, part 2 of 2: on the code boxes (sign-in-2fa.yaml), with "123 456" (the current code, spaced) on the
+# simulator's pasteboard: hold the boxes, tap iOS's own Paste. The code is cleaned to six digits and submitted by itself;
+# the code screen goes and the account's next step (the 12 words, or the plan) shows. A wrong or unread code stays here.
+---
+- longPressOn: { id: code }
+# The edit menu's Paste, not the Paste button under the boxes.
+- tapOn: { text: "Paste", above: { id: code-paste } }
+- extendedWaitUntil: { notVisible: { id: code-paste }, timeout: 30000 }
+- assertNotVisible: { id: verify }

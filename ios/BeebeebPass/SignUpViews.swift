@@ -42,6 +42,12 @@ struct CreateVerifyStep: View {
             SUTitle("Check your email", "If this address can be used, we sent an email. Open it to continue.")
             BBField(label: String(localized: "Code"), icon: "", text: $code, id: "signup-code", onSubmit: next) { EmptyView() }
                 .keyboardType(.numberPad).textContentType(.oneTimeCode)
+                // pass-ios-launch 125: a pasted "1234 5678" or "1234-5678" is cleaned to digits; a full code goes on by itself.
+                .onChange(of: code) { _, v in
+                    let d = CodeEntry.clean(v, length: m.codeLength)
+                    if d != v { code = d; return }
+                    if d.count == m.codeLength, !m.busy { next() }
+                }
             if let e = m.error {
                 Text(e).font(.footnote).foregroundStyle(t.redText).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("error")
             } else if m.resent {
