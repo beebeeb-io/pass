@@ -181,6 +181,8 @@ struct SecondFactorView: View {
     @State private var backup = false
     @FocusState private var focused: Bool
 
+    private func pasteCode(_ v: String) { code = String(v.filter(\.isNumber).prefix(6)) }
+
     private func change(_ v: String) {
         guard !backup else { return }
         let d = String(v.filter(\.isNumber).prefix(6))
@@ -213,6 +215,14 @@ struct SecondFactorView: View {
                         .focused($focused).opacity(0.02).accessibilityIdentifier("code")
                 }
                 .contentShape(Rectangle()).onTapGesture { focused = true }
+                // The input field is invisible behind the boxes, so iOS's own hold-to-paste menu never appears:
+                // offer Paste on a hold of the boxes and as a button (Guus 12-19).
+                .contextMenu {
+                    Button { pasteCode(UIPasteboard.general.string ?? "") } label: { Label("Paste", systemImage: "doc.on.clipboard") }
+                }
+                PasteButton(payloadType: String.self) { s in if let v = s.first { pasteCode(v) } }
+                    .buttonBorderShape(.capsule).labelStyle(.titleAndIcon).tint(t.textSecondary)
+                    .frame(maxWidth: .infinity).accessibilityIdentifier("code-paste")
                 Text("The code is checked as soon as you type the sixth digit.")
                     .font(.footnote).foregroundStyle(t.textTertiary)
             }
