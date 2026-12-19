@@ -12,6 +12,7 @@ pub mod billing;
 pub mod cache;
 pub mod devices;
 pub mod downgrade;
+pub mod duplicates;
 pub mod emergency;
 pub mod envelope;
 pub mod error;

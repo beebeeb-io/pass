@@ -214,6 +214,8 @@ struct SettingsView: View {
             .accessibilityIdentifier("settings-import")
         NavigationLink { ImportCleanupView() } label: { row("trash", "Delete imported items…", nil) }
             .accessibilityIdentifier("settings-import-cleanup")
+        NavigationLink { DuplicatesView() } label: { row("square.on.square", "Find duplicates", nil) }
+            .accessibilityIdentifier("settings-duplicates")
         NavigationLink { ExportView() } label: { row("square.and.arrow.up", "Export", nil) }
             .accessibilityIdentifier("settings-export")
     }

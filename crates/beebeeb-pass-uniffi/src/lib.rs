@@ -16,6 +16,7 @@ mod autofill;
 mod devices;
 mod drive_signin;
 mod driver;
+mod duplicates;
 mod emergency;
 mod erase;
 mod export;
@@ -41,6 +42,9 @@ mod vault_delete;
 pub use account::{PassSignUp, recover_finish, recover_start, sign_up_start};
 pub use attach::AttachProgress;
 pub use devices::revoke_with_secret;
+pub use duplicates::{
+    DuplicateGroupFfi, DuplicateItemFfi, DuplicateMergeOutcome, DuplicateTrashed, DuplicateUndoOutcome,
+};
 pub use driver::{FetchError, HttpBytesReply, HttpFetch, HttpReply};
 pub use erase::{EraseOutcome, EraseScan};
 pub use health::strength;
