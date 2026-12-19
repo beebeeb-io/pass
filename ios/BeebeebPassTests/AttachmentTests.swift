@@ -40,8 +40,10 @@ final class AttachmentTests: XCTestCase {
     func testAddReadEditRemoveOnOfflineVault() async throws {
         let (s, vault) = try offline()
         let id = try login(s, vault.id)
-        let pdf = Data("%PDF-1.4 test attachment\n".utf8) + Data((0..<5000).map { UInt8($0 % 251) })
-        let photo = Data((0..<(4 * 1024 * 1024 + 17)).map { UInt8(($0 * 7) % 256) })   // two chunks
+        var pdf = Data("%PDF-1.4 test attachment\n".utf8)
+        for i in 0..<5000 { pdf.append(UInt8(i % 251)) }
+        var photo = Data()
+        for i in 0..<(4 * 1024 * 1024 + 17) { photo.append(UInt8(truncatingIfNeeded: i &* 7)) }   // two chunks
         let files = [PendingFile(name: "contract.pdf", mime: EditorAttachments.mime(forName: "contract.pdf"), data: pdf),
                      PendingFile(name: "Photo 2026-12-19 14.20.05.jpg", mime: "image/jpeg", data: photo)]
         for f in files { try await EditorAttachments.upload(session: s, vaultId: vault.id, itemId: id, file: f) }
