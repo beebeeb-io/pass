@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use beebeeb_pass::api::*;
 use beebeeb_pass::cache::{MemoryCache, PassCache};
-use beebeeb_pass::envelope::{VaultKey, wrap_vault_key};
+use beebeeb_pass::envelope::{wrap_vault_key, VaultKey};
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, VaultMeta};
 use beebeeb_pass::sync::SyncClient;
@@ -359,7 +359,7 @@ fn failed_pull_does_not_advance_revision() {
 fn personal_vault_key_roundtrip_through_the_server() {
     block_on(async {
         use beebeeb_core::kdf::MasterKey;
-        use beebeeb_core::product_keys::{Product, derive_product_key};
+        use beebeeb_core::product_keys::{derive_product_key, Product};
         let root = derive_product_key(&MasterKey::from_bytes([3u8; 32]), Product::Pass).unwrap();
         let server = Fake::default();
         let vid = Uuid::new_v4();
@@ -523,7 +523,7 @@ fn drop_vault_forgets_key_and_items_but_keeps_others() {
 fn list_vaults_drops_a_vault_the_listing_no_longer_has() {
     block_on(async {
         use beebeeb_core::kdf::MasterKey;
-        use beebeeb_core::product_keys::{Product, derive_product_key};
+        use beebeeb_core::product_keys::{derive_product_key, Product};
         let root = derive_product_key(&MasterKey::from_bytes([3u8; 32]), Product::Pass).unwrap();
         let server = Fake::default();
         let mut a = SyncClient::new(server.clone(), MemoryCache::new(), MergePolicy::Surface);
@@ -560,5 +560,49 @@ fn list_vaults_drops_a_vault_the_listing_no_longer_has() {
         assert!(a.item_key(&gone, &Uuid::new_v4()).is_none());
         assert!(a.vault_key(&kept).is_some());
         assert_eq!(a.cache().list_items(&kept).unwrap().len(), 1);
+    })
+}
+
+#[test]
+fn save_item_from_merges_against_the_editors_base_even_when_the_cache_is_ahead() {
+    block_on(async {
+        let (_s, mut a, mut b, v) = two_devices(MergePolicy::LastWriterWins).await;
+        let id = Uuid::new_v4();
+        let base = Item::new(ItemType::Login, "Mail", 100);
+        let rev0 = a.save_item(&v, &id, base.clone()).await.unwrap().revision;
+        b.pull(&v).await.unwrap();
+
+        let mut ea = base.clone();
+        ea.notes = "from a".into();
+        ea.updated = 200;
+        a.save_item(&v, &id, ea).await.unwrap();
+        // b's cache already holds a's copy (a sync ran after the editor opened); the editor's base is still rev0.
+        b.pull(&v).await.unwrap();
+
+        let mut eb = base.clone();
+        eb.title = "Mail (b)".into();
+        eb.updated = 300;
+        let saved = b
+            .save_item_from(&v, &id, eb, Some(base.clone()), rev0, MergePolicy::Surface)
+            .await
+            .unwrap();
+        assert!(saved.merged);
+        assert_eq!(saved.item.title, "Mail (b)");
+        assert_eq!(saved.item.notes, "from a");
+
+        // The same field on both sides: a conflict, nothing written.
+        let mut ec = base.clone();
+        ec.notes = "from c".into();
+        ec.updated = 400;
+        let err = b
+            .save_item_from(&v, &id, ec, Some(base), rev0, MergePolicy::Surface)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PassError::Conflict { .. }));
+        a.pull(&v).await.unwrap();
+        assert_eq!(
+            a.cache().get_item(&v, &id).unwrap().unwrap().item.notes,
+            "from a"
+        );
     })
 }

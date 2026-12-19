@@ -57,7 +57,9 @@ struct SettingsView: View {
     @State private var confirmSignOut = false
     @State private var autofillHowTo = false
     @EnvironmentObject var autofill: AutoFillStatus
-    @State private var neverCount = Prefs.neverOffer.count
+    @State private var masterGate: IdentityRequest?
+    @State private var masterWords: [String]?
+    @State private var masterSheet = false
     @State private var phraseGate = false
     @State private var faceSheet = false
     @State private var faceOn = false
@@ -65,6 +67,7 @@ struct SettingsView: View {
     @State private var syncedOffConfirm = false
     @State private var faceGate: IdentityRequest?
     @State private var syncSheet = false
+    @State private var finishSheet = false
     @State private var backupFile: SettingsSharedFile?
     @State private var backupErr: String?
     @State private var goOffline = false
@@ -84,10 +87,12 @@ struct SettingsView: View {
             // Same reason: Turn on sync's finalize flips localUnlocked, which swaps localBody for accountBody; a sheet on
             // localBody was torn down there, before the done step (proof run 16, "upgrade-open" never appeared).
             .sheet(isPresented: $syncSheet) { TurnOnSyncSheet() }
+            .sheet(isPresented: $finishSheet) { FinishSetupSheet() }
     }
 
     private var accountBody: some View {
         List {
+            Section { SignInNewDeviceButton().listRowBackground(t.card) }
             Section {
                 Button { vaultsSheet = true } label: { row("lock", "Vaults", app.vaults.count.formatted(), chevron: true) }
                     .buttonStyle(.plain)
@@ -116,6 +121,16 @@ struct SettingsView: View {
                     Text("Face ID is not set up on this iPhone.").font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("faceid-unavailable-reason")
                 }
                 Button { app.lock() } label: { row("lock", "Lock now", nil) }.buttonStyle(.plain).accessibilityIdentifier("lock")
+                Button {
+                    masterGate = .destructive("reauth-master-key", title: String(localized: "Master key"),
+                                              reason: String(localized: "Show your master key", comment: "Face ID prompt reason")) { _ in
+                        let f = app.items.first { $0.item.type == "account" }?.item.fields.first { $0.name == "Master key" }?.value
+                        let w = (f ?? "").split(whereSeparator: { $0.isWhitespace }).map(String.init)
+                        masterWords = w.isEmpty ? nil : w
+                        masterSheet = true
+                    }
+                } label: { row("key", "Master key", String(localized: "Show", comment: "Settings, Master key row: opens the 12 words"), chevron: true) }
+                    .buttonStyle(.plain).accessibilityIdentifier("settings-master-key")
                 healthLink
                 NavigationLink { TravelView() } label: { row("airplane", "Travel mode", travel.map { $0 ? String(localized: "On") : String(localized: "Off") }) }
                     .accessibilityIdentifier("settings-travel")
@@ -169,10 +184,11 @@ struct SettingsView: View {
         }
         .bbList(t)
         .identityGate($faceGate)
+        .identityGate($masterGate)
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
         .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
         .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().bbList(t).presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.fraction(0.62), .large]).bbSheet(t) }
-        .onAppear { neverCount = Prefs.neverOffer.count }
+        .sheet(isPresented: $masterSheet) { AccountMasterKeySheet(words: masterWords) }
         .sheet(isPresented: $confirmSignOut) { signOutSheet }
         .task {
             let s = app.session, ids = app.vaults.map(\.id)
@@ -185,14 +201,12 @@ struct SettingsView: View {
     /// "1 site" / "n sites".
     private static func sites(_ n: Int) -> String { bbPlural("^[\(n) site](inflect: true)") }
 
-    /// PI-S04 / PI-S05: Turn on AutoFill (Off/On from the system state) and Never offer on.
+    /// PI-S04 / PI-S05: Turn on AutoFill (Off/On from the system state).
     private var autofillSection: some View {
         Section {
             Button { autofillHowTo = true } label: { row("pencil", "Turn on AutoFill", autofill.isOn ? String(localized: "On") : String(localized: "Off"), chevron: true) }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("autofill-setup")
-            NavigationLink { NeverOfferView() } label: { row("xmark", "Never offer on", Self.sites(neverCount)) }
-                .accessibilityIdentifier("settings-never-offer")
         } header: { head("Autofill") }
     }
 
@@ -202,6 +216,8 @@ struct SettingsView: View {
             .accessibilityIdentifier("settings-import")
         NavigationLink { ImportCleanupView() } label: { row("trash", "Delete imported items…", nil) }
             .accessibilityIdentifier("settings-import-cleanup")
+        NavigationLink { DuplicatesView() } label: { row("square.on.square", "Find duplicates", nil) }
+            .accessibilityIdentifier("settings-duplicates")
         NavigationLink { ExportView() } label: { row("square.and.arrow.up", "Export", nil) }
             .accessibilityIdentifier("settings-export")
     }
@@ -241,6 +257,10 @@ struct SettingsView: View {
         List {
             // PI-O08: the "Offline" line under the large title, then the Turn on sync card.
             Section {
+                // pass-ios-launch 122: an account made here whose plan is not chosen yet shows with "Finish setup".
+                if let pending = PendingAccount.email(in: app) {
+                    PendingAccountRows(email: pending) { finishSheet = true }
+                } else {
                 Button { syncSheet = true } label: {
                     HStack(spacing: 12) {
                         Image(systemName: "icloud.slash").frame(width: 28).accessibilityHidden(true)
@@ -253,6 +273,7 @@ struct SettingsView: View {
                             .accessibilityHidden(true)
                     }.foregroundStyle(.primary).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("settings-turn-on-sync")
+                }
             } header: {
                 // Side by side as PI-O08 draws it; one under the other at the accessibility sizes, where the pair
                 // does not fit the width.
@@ -310,7 +331,7 @@ struct SettingsView: View {
                         Image(systemName: "trash").foregroundStyle(Color.primary)
                     }
                 }.navigationLinkIndicatorVisibility(.hidden).accessibilityIdentifier("settings-remove-vault")
-            } footer: { Text("Asks for your master key first. Exported backups are not touched.").sectionText() }
+            } footer: { Text("Asks for Face ID or your password first. Exported backups are not touched.").sectionText() }
         }
         .bbList(t)
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
@@ -319,7 +340,6 @@ struct SettingsView: View {
         .defaultScrollAnchor(UserDefaults.standard.bool(forKey: "BBDebugScrollEnd") ? .bottom : .top)
         #endif
         .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().bbList(t).presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.fraction(0.62), .large]).bbSheet(t) }
-        .onAppear { neverCount = Prefs.neverOffer.count }
         .sheet(isPresented: $phraseGate) { LocalPhraseSheet() }
         .sheet(isPresented: $faceSheet, onDismiss: { faceOn = app.localFaceIdOn() }) { LocalFaceIdSheet() }
         #if DEBUG
@@ -368,7 +388,7 @@ struct SettingsView: View {
                 }
             }
             .bbList(t)
-            .navigationTitle("Sign out of Beebeeb Pass?").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Sign out of Pass?").navigationBarTitleDisplayMode(.inline)
         }.presentationDetents([.fraction(0.62), .large]).bbSheet(t)
     }
 
@@ -686,8 +706,10 @@ struct SettingsShareFile: UIViewControllerRepresentable {
 }
 
 
-/// "<Area> needs sync." card for an account-only area in a local vault. No purchase link.
+/// "<Area> needs sync." card for an account-only area in a local vault. Turn on sync; while an account made here waits
+/// for its plan (pass-ios-launch 122), "Choose a plan" instead, which opens the paywall (`FinishSetupSheet`).
 struct NeedsSyncCard: View {
+    @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @ScaledMetric(relativeTo: .title) private var tile: CGFloat = 52
     let area: LocalizedStringResource
@@ -705,8 +727,9 @@ struct NeedsSyncCard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityIdentifier("needs-sync-card")
         .navigationTitle(Text(area)).navigationBarTitleDisplayMode(largeTitle ? .large : .inline)
-        .sheet(isPresented: $sheet) { TurnOnSyncSheet() }
+        .sheet(isPresented: $sheet) { if pending { FinishSetupSheet() } else { TurnOnSyncSheet() } }
     }
+    private var pending: Bool { PendingAccount.email(in: app) != nil }
     private var card: some View {
         VStack(spacing: 14) {
             Spacer(minLength: 0)
@@ -724,14 +747,14 @@ struct NeedsSyncCard: View {
             Text(message).font(.subheadline).foregroundStyle(t.textSecondary)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("needs-sync-body")
-            PrimaryButton(title: String(localized: "Turn on sync"), id: "turn-on-sync") { sheet = true }.padding(.top, 6)
+            PrimaryButton(title: pending ? String(localized: "Choose a plan") : String(localized: "Turn on sync"), id: pending ? "needs-sync-choose-plan" : "turn-on-sync") { sheet = true }.padding(.top, 6)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 24).frame(maxWidth: .infinity)
     }
 }
 
-/// "Recovery phrase" in a local vault: Face ID or the password first, then the 12 words (PI-A39 layout).
+/// "Master key" in a local vault: Face ID or the password first, then the 12 words (PI-A39 layout).
 struct LocalPhraseSheet: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
@@ -775,7 +798,7 @@ struct LocalPhraseSheet: View {
                     }
                 }.padding(24)
             }
-            .navigationTitle("Recovery phrase").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Master key").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { words = nil; dismiss() }.accessibilityIdentifier("phrase-cancel") } }
         }.presentationDetents([.large]).bbSheet(t)
         .remaskOnBackground { words = nil }
@@ -786,11 +809,9 @@ struct LocalPhraseSheet: View {
     }
     private func faceId() async {
         working = true; defer { working = false }
-        switch await KeyStore().localFaceIdSecretResult(reason: String(localized: "Show your recovery phrase", comment: "Face ID prompt reason")) {
-        case .secret: reveal()
-        case .cancelled: err = nil
-        default: err = String(localized: "Face ID did not match. Use your password.")
-        }
+        // Biometrics only (IdentityGate.biometrics): the passcode must not show the 12 words. reveal() needs only the open session.
+        if await IdentityGate.biometrics(reason: String(localized: "Show your master key", comment: "Face ID prompt reason")) { reveal() }
+        else { err = String(localized: "Face ID did not match. Use your password.") }
     }
     private func withPassword() async {
         let pw = password; guard !pw.isEmpty else { err = String(localized: "Enter your password."); return }
@@ -799,6 +820,48 @@ struct LocalPhraseSheet: View {
         let ok = await Task.detached { (try? PassSession.localOpenPassword(storage: GroupStorage.shared, fetch: f, password: pw)) != nil }.value
         password = ""
         if ok { reveal() } else { err = String(localized: "Wrong password.") }
+    }
+}
+
+/// Settings > Security, account mode: the 12 words from the "Beebeeb Pass" entry, shown after Face ID or the password.
+/// `words` is nil when the entry has none.
+struct AccountMasterKeySheet: View {
+    @Environment(\.theme) private var t
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let words: [String]?
+    @State private var shown: [String]?
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let w = shown {
+                        Text("Your master key: 12 words. Anyone with these words can open your vault.").font(.subheadline).foregroundStyle(t.textSecondary)
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 1 : 3), spacing: 8) {
+                            ForEach(Array(w.enumerated()), id: \.offset) { i, word in
+                                HStack(spacing: 8) {
+                                    Text(verbatim: "\(i + 1)").font(.caption2.monospaced()).foregroundStyle(t.textTertiary).frame(minWidth: 18, alignment: .trailing)
+                                    Text(verbatim: word).font(.callout.monospaced()).lineLimit(1).minimumScaleFactor(0.7)
+                                    Spacer(minLength: 0)
+                                }.padding(.horizontal, 10).padding(.vertical, 8)
+                                .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(Text("Word \(i + 1): \(word)", comment: "One of the 12 master key words, read by VoiceOver"))
+                            }
+                        }.accessibilityIdentifier("phrase-words")
+                        Text("Write them on paper. Don't screenshot them or send them.").font(.subheadline).foregroundStyle(t.textTertiary)
+                    } else {
+                        Text("Your 12 words are not on this iPhone").font(.headline).accessibilityIdentifier("master-key-absent")
+                        Text("The Beebeeb Pass entry in your vault has no master key.").font(.subheadline).foregroundStyle(t.textSecondary)
+                    }
+                    PrimaryButton(title: String(localized: "Done"), id: "phrase-done") { shown = nil; dismiss() }.padding(.top, 8)
+                }.padding(24)
+            }
+            .navigationTitle("Master key").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { shown = nil; dismiss() }.accessibilityIdentifier("phrase-cancel") } }
+        }.presentationDetents([.large]).bbSheet(t)
+        .onAppear { shown = words }
+        .remaskOnBackground { shown = nil }
     }
 }
 

@@ -32,6 +32,53 @@ struct PassPasskey: Codable, Hashable {
     enum CodingKeys: String, CodingKey { case id, rpId = "rp_id", userName = "user_name", userHandle = "user_handle", credentialId = "credential_id", created }
 }
 
+/// An App ID linked to a login (item key `apps`, pass-ios-app-autofill): the `.app` identifier iOS gave, exactly as given,
+/// the app's display name ("" when iOS gave none) and when it was linked (unix ms). Never a website.
+struct LinkedApp: Codable, Hashable {
+    let id: String
+    let name: String
+    let added: Int64
+
+    init(id: String, name: String, added: Int64) { self.id = id; self.name = name; self.added = added }
+    enum CodingKeys: String, CodingKey { case id, name, added }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        added = (try? c.decodeIfPresent(Int64.self, forKey: .added)) ?? 0
+    }
+}
+
+/// A file attached to an item (item key `attachments`, core `model::Attachment`): what the item view lists. Public fields
+/// only: the file key and chunk count stay in the stored JSON and are never decoded here (core reads them to open the file).
+struct PassAttachment: Codable, Hashable, Identifiable {
+    let id: String
+    let name: String
+    let mime: String
+    let size: Int64
+    enum CodingKeys: String, CodingKey { case id, name, mime, size }
+    init(id: String, name: String, mime: String, size: Int64) { self.id = id; self.name = name; self.mime = mime; self.size = size }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        mime = (try? c.decodeIfPresent(String.self, forKey: .mime)) ?? ""
+        size = (try? c.decodeIfPresent(Int64.self, forKey: .size)) ?? 0
+    }
+}
+
+/// One entry of `attachments` that may be malformed: it decodes to nil instead of failing the whole item.
+private struct LenientAttachment: Decodable {
+    let file: PassAttachment?
+    init(from d: Decoder) throws { file = try? PassAttachment(from: d) }
+}
+
+/// One entry of `apps` that may be malformed: it decodes to nil instead of failing the whole item.
+private struct LenientLinkedApp: Decodable {
+    let app: LinkedApp?
+    init(from d: Decoder) throws { app = try? LinkedApp(from: d) }
+}
+
 struct PassItem: Codable, Hashable {
     let type: String
     let title: String
@@ -48,11 +95,27 @@ struct PassItem: Codable, Hashable {
     var favorite: Bool = false
     /// The item's tags, [] when absent.
     var tags: [String] = []
+    /// The App IDs linked to this login (item key `apps`), [] when absent or malformed. Never matched against a website.
+    var apps: [LinkedApp] = []
+    /// The item's files (pass-ios-launch 124), [] when absent; a malformed entry is left out.
+    var attachments: [PassAttachment] = []
 
-    enum CodingKeys: String, CodingKey { case type, title, fields, urls, totp, notes, created, updated, trashed, passkeys, favorite, tags }
+    enum CodingKeys: String, CodingKey { case type, title, fields, urls, totp, notes, created, updated, trashed, passkeys, favorite, tags, apps, attachments }
+    /// The key entry's wire marker (crates/beebeeb-pass/src/model.rs ACCOUNT_MARK). Decode only: never written from here.
+    private enum MarkKey: String, CodingKey { case bbAccount = "bb_account" }
+
+    /// The type the app works with. The crate writes the Beebeeb Pass entry (ItemType::Account) on the wire as type
+    /// "login" plus "bb_account": true, so older builds still read it; every check here reads "account".
+    static func appType(wire: String, marked: Bool) -> String { wire == "login" && marked ? "account" : wire }
+    /// The same rule on an item kept as the crate's raw JSON (the editor, the AutoFill extension).
+    static func appType(raw: [String: Any]) -> String {
+        appType(wire: raw["type"] as? String ?? "login", marked: (raw["bb_account"] as? Bool) == true)
+    }
+
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
-        type = try c.decode(String.self, forKey: .type)
+        let marked = (try? d.container(keyedBy: MarkKey.self).decodeIfPresent(Bool.self, forKey: .bbAccount)) ?? nil
+        type = Self.appType(wire: try c.decode(String.self, forKey: .type), marked: marked == true)
         title = try c.decode(String.self, forKey: .title)
         fields = try c.decodeIfPresent([ItemField].self, forKey: .fields) ?? []
         urls = try c.decodeIfPresent([String].self, forKey: .urls) ?? []
@@ -64,6 +127,10 @@ struct PassItem: Codable, Hashable {
         passkeys = try c.decodeIfPresent([PassPasskey].self, forKey: .passkeys) ?? []
         favorite = (try? c.decodeIfPresent(Bool.self, forKey: .favorite)) ?? false
         tags = (try? c.decodeIfPresent([String].self, forKey: .tags)) ?? []
+        let linked = ((try? c.decodeIfPresent([LenientLinkedApp].self, forKey: .apps)) ?? nil) ?? []
+        apps = linked.compactMap(\.app).filter { !$0.id.isEmpty }
+        let files = ((try? c.decodeIfPresent([LenientAttachment].self, forKey: .attachments)) ?? nil) ?? []
+        attachments = files.compactMap(\.file).filter { !$0.id.isEmpty }
     }
 
     /// The value of the first field with this name, compared case-insensitively ("Password" finds "password").
@@ -81,7 +148,7 @@ struct PassItem: Codable, Hashable {
     var identityLabel: String { username ?? title }
     /// AutoFill candidates and password identities use exactly this.
     var isLoginBearing: Bool {
-        type == "login" || type == "passkey" || (urls.contains { !$0.isEmpty } && passwordField != nil)
+        type != "account" && (type == "login" || type == "passkey" || (urls.contains { !$0.isEmpty } && passwordField != nil))
     }
     var typeLabel: String {
         switch type {
@@ -118,7 +185,12 @@ struct VaultItem: Identifiable, Hashable {
     let vaultId: String
     let item: PassItem
     /// The row's second line: username, or the first hidden field names for a server/API item.
-    var subtitle: String { item.username ?? item.urls.first ?? item.typeLabel }
+    var subtitle: String {
+        if let u = item.username { return u }
+        if let e = item.field("email"), !e.isEmpty { return e }
+        if let u = item.urls.first, let h = SiteText.hostPort(u) { return h }
+        return item.typeLabel
+    }
     /// Anchor for the whole-vault Share sheet of a vault with no items: only its vault id is read in that mode.
     static func anchor(vault: String) -> VaultItem? {
         let j = #"{"type":"note","title":"","created":0,"updated":0}"#
@@ -370,5 +442,25 @@ enum PeerPersist {
     static func load(blob: String?, into load: (String) throws -> Void) -> Bool {
         guard let blob, !blob.isEmpty else { return false }
         return (try? load(blob)) != nil
+    }
+}
+
+/// A website as text (shared with the AutoFill extension, which has no VaultIndex).
+enum SiteText {
+    /// "https://www.Airbnb.nl:8443/login?x=1" to "airbnb.nl:8443": host and port, no scheme, `www.`, path, query or fragment.
+    nonisolated static func hostPort(_ url: String) -> String? {
+        let h = split(url).0
+        return h.isEmpty ? nil : h
+    }
+
+    /// A website split into host[:port] (lowercase, no `www.`) and the rest (path, query, fragment).
+    nonisolated static func split(_ url: String) -> (String, String) {
+        var s = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let r = s.range(of: "://") { s = String(s[r.upperBound...]) }
+        let end = s.firstIndex { $0 == "/" || $0 == "?" || $0 == "#" } ?? s.endIndex
+        var host = String(s[..<end]).lowercased()
+        if let at = host.lastIndex(of: "@") { host = String(host[host.index(after: at)...]) }
+        if host.hasPrefix("www.") { host.removeFirst(4) }
+        return (host, String(s[end...]))
     }
 }

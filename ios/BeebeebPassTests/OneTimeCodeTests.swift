@@ -23,6 +23,16 @@ final class OneTimeCodeTests: XCTestCase {
         let ids = PasskeyIdentities.buildOneTimeCodes(seed.items, usage: [seed.usage.vaultId: seed.usage])
         XCTAssertEqual(Set(ids.compactMap(\.recordIdentifier)), ["t06/t-host", "t06/t-page"])
     }
+
+    /// 108: the app's full write keeps the login just filled first for 3 minutes, then item order again.
+    func testFilledLoginsCodeIsStoredFirstThenItemOrder() {
+        let seed = PasskeyIdentities.debugT06Seed(), usage = [seed.usage.vaultId: seed.usage]
+        func order(_ last: LastFill?) -> [String] { PasskeyIdentities.buildOneTimeCodes(seed.items, usage: usage, last: last).compactMap(\.recordIdentifier) }
+        let plain = order(nil), filled = plain.last ?? ""
+        XCTAssertEqual(plain.count, 2)
+        let last = LastFill(itemId: String(filled.split(separator: "/")[1]), vaultId: "t06", host: "github.com", at: 0)
+        XCTAssertEqual(order(last), [filled] + plain.dropLast())
+    }
     #endif
 
     func testCodesOnlyOnSavedHostAndSubdomains() {

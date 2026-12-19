@@ -28,7 +28,13 @@ final class AppModel: ObservableObject {
         didSet { applyStageEffect(Self.stageEffect(from: oldValue, to: stage, local: localUnlocked)) }
     }
     @Published var busy = false
-    @Published var error: String?
+    @Published var error: String? {
+        didSet { if Self.refusesPlan(error, stage: stage, local: localUnlocked) { planRefused = true; error = Self.planExpiredCopy } }
+    }
+    /// A signed-in synced account was refused with pass_not_enabled (its plan ended): the paywall is up.
+    @Published var planRefused = false
+    /// Signed in with email and password on an account with no plan: the paywall (with Use offline) comes before the key restore.
+    @Published var planGate = false
     @Published var email = ""
     @Published var items: [VaultItem] = []
     @Published var vaults: [VaultInfo] = []
@@ -84,6 +90,12 @@ final class AppModel: ObservableObject {
     var seam = ContinueSeam.live
     var openedWithCard = false
     var appFetch: URLSessionFetch { fetch }
+    /// StoreKit side of "sync needs a plan"; its Transaction.updates listener runs from launch (init).
+    lazy var plans: StoreModel = {
+        let m = StoreModel(server: { [unowned self] in SessionPlanServer(session: self.session) })
+        m.canDeliver = { [weak self] in guard let self else { return false }; return self.planGate || (self.stage == .unlocked && !self.localUnlocked) }
+        return m
+    }()
     /// Live sync socket (LiveSync.swift): open while unlocked on an account in the foreground.
     lazy var live = LiveSync(app: self)
 
@@ -103,6 +115,7 @@ final class AppModel: ObservableObject {
         case .startAccount:
             guard debugStageName == nil else { return }   // a DEBUG frame state has no server session
             live.start()
+            Task { await plans.deliverUnfinished() }
             PushSync.shared.accountUnlocked(self)
         case .stop: live.stop()
         }
@@ -155,6 +168,7 @@ final class AppModel: ObservableObject {
                 MainActor.assumeIsolated { self?.backgroundedAt = nil }
             },
         ]
+        plans.start()
         AutoFillStatus.shared.onTurnedOn = { [weak self] in await self?.writeIdentitiesOnForeground() }   // AutoFill switched on while Pass is open
         #if DEBUG
         applyDebugStage()
@@ -216,11 +230,35 @@ final class AppModel: ObservableObject {
         catch { self.error = Self.message(error); return nil }
     }
 
+    nonisolated private static let keyLog = Logger(subsystem: "io.beebeeb.pass", category: "keyentry")
+
+    /// pass-ios-launch 64: writes or completes the Beebeeb Pass entry (62), off the main actor. Silent on success; a failure is one
+    /// debug-log line (the error text, never the words) and never blocks anything. `password` is the typed account password, when
+    /// there is one. A vault that had no entry shows it in the list at once.
+    func ensureKeyEntry(_ s: PassSession, password: String? = nil, words: String? = nil) async {
+        let made: Bool = await Task.detached(priority: .utility) {
+            do {
+                let had = (try? s.keyEntry()) != nil
+                _ = try s.ensureKeyEntry(words: words, accountPassword: password)
+                return !had
+            } catch {
+                Self.keyLog.error("key entry not written: \(Self.message(error), privacy: .public)")
+                return false
+            }
+        }.value
+        if made, stage == .unlocked, session === s { await loadItems() }
+    }
+
+    /// The same, started and not awaited (after the list is shown).
+    func ensureKeyEntryLater(_ s: PassSession, password: String? = nil, words: String? = nil) {
+        Task { await ensureKeyEntry(s, password: password, words: words) }
+    }
+
     nonisolated static func message(_ e: Error) -> String {
         let raw: String
         switch e {
         case PassFfiError.Failed(let m): raw = m
-        case PassFfiError.Conflict: raw = "conflict"
+        case PassFfiError.Conflict: return conflictCopy
         case FetchError.Network(let m): raw = m
         default: raw = "\(e)"
         }
@@ -242,8 +280,19 @@ final class AppModel: ObservableObject {
         return calm(raw)
     }
 
+    /// A real clash of the same field on two devices (the merging save could not combine the edits).
+    nonisolated static var conflictCopy: String { String(localized: "This item was changed on another device too. Your edit is kept; check it and save again.") }
+
     /// Pass sync is a paid plan or trial only: no price, no purchase link, no web link.
     nonisolated static var syncNeedsPlanCopy: String { String(localized: "Sync comes with a Beebeeb plan. Your vault stays offline on this iPhone.") }
+
+    /// Signed-in account whose plan ended: no "stays offline" (the vault is still synced, only writes are refused).
+    nonisolated static var planExpiredCopy: String { String(localized: "Your Beebeeb plan has ended. Choose a plan to keep syncing.") }
+
+    /// The refusal copy on a signed-in synced account (not the offline vault, not the Turn-on-sync flow) means: show the paywall.
+    nonisolated static func refusesPlan(_ error: String?, stage: Stage, local: Bool) -> Bool {
+        error == syncNeedsPlanCopy && stage == .unlocked && !local
+    }
 
     /// Raw core or server text ("http 409: {...}", "bad format ...") never reaches the person.
     nonisolated static func calm(_ raw: String) -> String {
@@ -259,14 +308,30 @@ final class AppModel: ObservableObject {
         let s = session
         guard let r = await run({ try s.signIn(email: email, password: password) }) else { return }
         self.email = email; self.password = password
-        stage = (r == .secondFactor) ? .secondFactor : .recovery
+        if r == .secondFactor { stage = .secondFactor; return }
+        await enterRecovery()
     }
 
     func verifySecondFactor(_ code: String) async {
         let s = session
         guard await run({ try s.verifySecondFactor(code: code) }) != nil else { return }
         if wantsLink { wantsLink = false; stage = .signedOut; await beginLink(); return }
+        await enterRecovery()
+    }
+
+    /// Signed in, keys not here yet. An account with no plan sees the paywall first (journey map B: Choose a plan -> paywall,
+    /// keys only after a plan or offline is chosen); the plan call needs the session only, not the keys.
+    func enterRecovery() async {
+        let s = session
+        let j = try? await Task.detached { try s.applePlanState() }.value
+        planGate = Self.noPlan(j)
         stage = .recovery
+    }
+
+    /// True only when the server says the account has no plan; an unreadable answer keeps the old order (keys, then the refusal paywall).
+    nonisolated static func noPlan(_ json: String?) -> Bool {
+        guard let j = json, let p = PlanState.parse(j) else { return false }
+        return p.plan == "none" || p.plan.isEmpty
     }
 
     // MARK: Face ID
@@ -299,12 +364,13 @@ final class AppModel: ObservableObject {
     func unlockWithFaceID() async {
         guard faceIdEnabled, !busy, let sealedBio = store.sealedBio, let sealedSession = store.sealedSession else { return }
         var secret: Data
-        do { secret = try await store.faceIdSecret(reason: "Unlock Beebeeb Pass") }
+        do { secret = try await store.faceIdSecret(reason: "Unlock Pass") }
         catch KeyStore.BioError.gone { disableFaceID(); error = "Face ID changed on this iPhone. Use your password."; return }
         catch { faceIdFailed = true; return }
         defer { KeyStore.wipe(&secret) }
         faceIdFailed = false
         let matchedAt = Date()
+        Signpost.begin("unlock-to-list")
         let s = session, device = store.deviceId, st = store
         guard let ahead = await unlockSession({ try st.unlockWithSecret(s, slot: .bio, sealed: sealedBio, secret: secret, sealedSession: sealedSession, deviceId: device) }) else {
             if session.lockState() == "vault_closed" { await signOut() }
@@ -316,6 +382,7 @@ final class AppModel: ObservableObject {
         #endif
         loadPeers()
         await loadVaults(ahead: ahead)
+        ensureKeyEntryLater(s)
         #if DEBUG
         Self.timing.notice("faceid_to_loaded_ms=\(Int(Date().timeIntervalSince(matchedAt) * 1000))")
         #endif
@@ -343,6 +410,7 @@ final class AppModel: ObservableObject {
         pendingLock = Task.detached(priority: .userInitiated) { await before?.value; locking.lock() }
         items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []
         VaultIndex.shared.clear(); HealthStore.shared.clear(); RecentUse.shared.clear()   // no decrypted item outlives a lock
+        LastFill.clear()
         shownRevision = nil
         live.stop()
         faceIdFailed = false
@@ -357,6 +425,7 @@ final class AppModel: ObservableObject {
     func unlock(password: String) async {
         guard let sealed = store.sealed, let sealedSession = store.sealedSession else { stage = .signedOut; return }
         let s = session, device = store.deviceId
+        Signpost.begin("unlock-to-list")
         guard let ahead = await unlockSession({ try s.unlockPassword(sealed: sealed, password: password, sealedSession: sealedSession, deviceId: device) }) else {
             let a = session.attemptState()
             if a.waitUntilMs > 0 { unlockWait = Date(timeIntervalSince1970: Double(a.waitUntilMs) / 1000) }
@@ -368,6 +437,7 @@ final class AppModel: ObservableObject {
         stage = .unlocked
         loadPeers()
         await loadVaults(ahead: ahead)
+        ensureKeyEntryLater(s, password: password)
     }
 
     // MARK: vault
@@ -516,6 +586,7 @@ final class AppModel: ObservableObject {
         await PasskeyIdentities.clear()   // po-i16
         ItemCache.clear()
         LoginUsage.removeAll()
+        LastFill.clear()
         session.signOut()
         store.wipe()
         items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []; password = ""; email = ""
@@ -524,6 +595,7 @@ final class AppModel: ObservableObject {
         SharedGate.invites = 0
         faceIdEnabled = false; faceIdFailed = false
         showSignIn = true
+        planGate = false
         stage = .signedOut
         await detectDrive()   // Drive may still be signed in: show the "Continue as" card without a relaunch
     }

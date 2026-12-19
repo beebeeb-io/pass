@@ -126,7 +126,7 @@ struct SignInView: View {
     private var createAccount: some View {
         HStack(spacing: 4) {
             Text("New to Beebeeb?").foregroundStyle(t.textTertiary)
-            Button("Create an account") { app.startSignUp() }
+            Button("Create a Beebeeb account") { app.startSignUp() }
                 .underline().foregroundStyle(t.text).accessibilityIdentifier("create-account")
         }.font(.subheadline).frame(maxWidth: .infinity)
     }
@@ -173,20 +173,14 @@ struct SignInView: View {
     }
 }
 
-/// Six digit boxes (PI-A26) fed by one hidden field; the sixth digit submits. Backup codes use a plain field.
+/// Six digit boxes (PI-A26, `CodeBoxes`); the sixth digit or a pasted code submits. Backup codes use a plain field.
 struct SecondFactorView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @State private var code = ""
     @State private var backup = false
-    @FocusState private var focused: Bool
 
-    private func change(_ v: String) {
-        guard !backup else { return }
-        let d = String(v.filter(\.isNumber).prefix(6))
-        if d != v { code = d }
-        if d.count == 6, !app.busy { Task { await app.verifySecondFactor(d) } }
-    }
+    private func submit(_ c: String) { guard !app.busy else { return }; Task { await app.verifySecondFactor(c) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
@@ -197,22 +191,7 @@ struct SecondFactorView: View {
             if backup {
                 BBField(label: "Backup code", icon: "key", text: $code, id: "code", onSubmit: { Task { await app.verifySecondFactor(code) } }) { EmptyView() }
             } else {
-                ZStack {
-                    HStack(spacing: 10) {
-                        ForEach(0..<6, id: \.self) { i in
-                            let chars = Array(code)
-                            ZStack {
-                                RoundedRectangle(cornerRadius: Radius.xl).fill(t.field)
-                                RoundedRectangle(cornerRadius: Radius.xl)
-                                    .stroke(i == chars.count && focused ? t.accent : t.cardBorder, lineWidth: i == chars.count && focused ? 2 : 0.5)
-                                if i < chars.count { Text(String(chars[i])).font(.system(.title2, design: .monospaced, weight: .medium)) }
-                            }.frame(height: 52)
-                        }
-                    }
-                    TextField("", text: $code).keyboardType(.numberPad).textContentType(.oneTimeCode)
-                        .focused($focused).opacity(0.02).accessibilityIdentifier("code")
-                }
-                .contentShape(Rectangle()).onTapGesture { focused = true }
+                CodeBoxes(code: $code, onComplete: submit)
                 Text("The code is checked as soon as you type the sixth digit.")
                     .font(.footnote).foregroundStyle(t.textTertiary)
             }
@@ -225,8 +204,6 @@ struct SecondFactorView: View {
                 .disabled(backup ? code.isEmpty : code.count < 6)
         }
         .padding(.horizontal, 20).padding(.bottom, 12)
-        .onChange(of: code) { _, v in change(v) }
-        .onAppear { focused = true }
         .authBack("Sign in", id: "second-factor-back") { Task { await app.signOut() } }
     }
 }
@@ -291,6 +268,7 @@ struct UnlockView: View {
     @Environment(\.theme) private var t
     @State private var password = ""
     @State private var usePassword = false
+    @State private var confirmSignOut = false
     @EnvironmentObject private var prebuilt: PrebuiltTabs
     /// Runs an unlock with the tabs built behind this screen; a failed unlock drops them again.
     private func warmed(_ work: @escaping () async -> Void) {
@@ -347,7 +325,13 @@ struct UnlockView: View {
                     .disabled(password.isEmpty)
             }
             if !app.isLinked {
-                Button("Sign out") { Task { await app.signOut() } }.foregroundStyle(t.textTertiary).accessibilityIdentifier("unlock-sign-out")
+                Button("Sign out") { confirmSignOut = true }.foregroundStyle(t.textTertiary).accessibilityIdentifier("unlock-sign-out")
+                    .confirmationDialog("Sign out of this iPhone?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+                        Button("Sign out", role: .destructive) { Task { await app.signOut() } }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("Your items stay in your account. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device.")
+                    }
             }
         }.padding(.horizontal, 20).padding(.bottom, 12)
         .task {

@@ -235,6 +235,8 @@ fn share_vault_calls() {
     host.route("/pass/invites", 200, "[]");
     assert_eq!(json(&s.members(v.clone()).unwrap()), serde_json::json!([]));
     assert_req(&host, "GET", &format!("{v}/members"));
+    // The invite first reads the vault's items: one holding the key entry is refused (task 62).
+    host.route(&format!("{v}/items"), 200, r#"{"items":[],"revision":0}"#);
     s.invite(v.clone(), "a@beebeeb.io".into(), "editor".into())
         .unwrap();
     let r = assert_req(&host, "POST", &format!("{v}/invites"));

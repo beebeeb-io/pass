@@ -10,7 +10,7 @@ use beebeeb_pass::cache::MemoryCache;
 use beebeeb_pass::http::HttpTransport;
 use beebeeb_pass::local::LocalRoot;
 use beebeeb_pass::merge::MergePolicy;
-use beebeeb_pass::model::{Item, VaultMeta};
+use beebeeb_pass::model::{Item, ItemType, VaultMeta};
 use beebeeb_pass::store::LocalTransport;
 use beebeeb_pass::sync::SyncClient;
 use beebeeb_pass::transport::AnyTransport;
@@ -18,11 +18,11 @@ use uuid::Uuid;
 
 use crate::driver::{HttpFetch, NativeDriver};
 use crate::import_push::{
-    ImportClock, ImportProgress, Job, NoProgress, Pacer, Pushed, RealClock, push_all,
+    push_all, ImportClock, ImportProgress, Job, NoProgress, Pacer, Pushed, RealClock,
 };
 use crate::local::{LocalStorage, StorageBackend};
-use crate::tools::{ImportPreview, parse_import, preview_of};
-use crate::{PassFfiError, block_on, now_ms};
+use crate::tools::{parse_import, preview_of, ImportPreview};
+use crate::{block_on, now_ms, PassFfiError};
 
 pub(crate) type Client = SyncClient<
     AnyTransport<HttpTransport<NativeDriver>, LocalTransport<StorageBackend>>,
@@ -442,6 +442,31 @@ impl PassSession {
         ))?)
     }
 
+    /// Moves an item to the trash (recoverable): sets its `trashed` mark, the one web and desktop use,
+    /// and writes it at `base_revision` as any edit (sealed, synced; local mode too). Nothing else of the
+    /// item changes. Returns the new revision. A stale `base_revision` is `Conflict`, nothing written;
+    /// the Beebeeb Pass entry is refused (`key_entry_protected`). `delete_item` deletes for good.
+    pub fn trash_item(&self, vault_id: String, item_id: String, base_revision: u64) -> R<u64> {
+        let mut g = self.g();
+        Ok(block_on(g.client.trash_item(
+            &uuid(&vault_id)?,
+            &uuid(&item_id)?,
+            base_revision,
+            now_ms(),
+        ))?)
+    }
+
+    /// Takes an item out of the trash: clears its `trashed` mark and writes it at `base_revision`, so the
+    /// item is back as it was. Returns the new revision; conflicts as `trash_item`.
+    pub fn restore_item(&self, vault_id: String, item_id: String, base_revision: u64) -> R<u64> {
+        let mut g = self.g();
+        Ok(block_on(g.client.restore_item(
+            &uuid(&vault_id)?,
+            &uuid(&item_id)?,
+            base_revision,
+        ))?)
+    }
+
     /// Moves an item to another vault: the item is written into the target first (re-sealed under the target
     /// vault key), then deleted from the source, so a failure in between keeps the item in both. Attachment
     /// files stay under the source path (the caller must not move items that hold attachments). Returns the
@@ -479,6 +504,37 @@ impl PassSession {
             g.client
                 .save_item(&uuid(&vault_id)?, &uuid(&item_id)?, item),
         )?;
+        Ok(SavedItem {
+            item_json: json(&saved.item)?,
+            revision: saved.revision,
+            merged: saved.merged,
+        })
+    }
+
+    /// The editor's save of an existing item: `base_json` / `base_revision` are the stored copy the user started
+    /// from. If the item changed on another device meanwhile, it pulls and merges field by field against that
+    /// base (different fields: both kept, `merged` true); the same field changed on both sides is
+    /// `PassFfiError::Conflict`, nothing written, so the caller keeps the draft. Independent of the client's
+    /// own policy (delete and autofill keep last-writer-wins).
+    pub fn save_item_edit(
+        &self,
+        vault_id: String,
+        item_id: String,
+        item_json: String,
+        base_json: String,
+        base_revision: u64,
+    ) -> R<SavedItem> {
+        let item = item_from(&item_json)?;
+        let base = item_from(&base_json)?;
+        let mut g = self.g();
+        let saved = block_on(g.client.save_item_from(
+            &uuid(&vault_id)?,
+            &uuid(&item_id)?,
+            item,
+            Some(base),
+            base_revision,
+            MergePolicy::Surface,
+        ))?;
         Ok(SavedItem {
             item_json: json(&saved.item)?,
             revision: saved.revision,
@@ -757,7 +813,9 @@ fn single_vault_matcher(
     Ok(beebeeb_pass_import::Matcher::new(pool))
 }
 
-/// The vault's cached items after a pull, oldest first (a stable order for "the first match").
+/// The vault's cached items after a pull, oldest first (a stable order for "the first match"). The
+/// Beebeeb Pass entry (`ItemType::Account`) is never among them: what works on many items at once (erase,
+/// import clean-up, import matching) leaves it alone.
 pub(crate) fn live_items(c: &mut Client, vid: &Uuid) -> R<Vec<(Uuid, Item)>> {
     use beebeeb_pass::cache::PassCache;
     block_on(c.pull(vid))?;
@@ -766,6 +824,7 @@ pub(crate) fn live_items(c: &mut Client, vid: &Uuid) -> R<Vec<(Uuid, Item)>> {
         .list_items(vid)
         .map_err(PassFfiError::msg)?
         .into_iter()
+        .filter(|(_, ci)| ci.item.item_type != ItemType::Account)
         .map(|(id, ci)| (id, ci.item))
         .collect();
     v.sort_by_key(|(id, i)| (i.created, *id));

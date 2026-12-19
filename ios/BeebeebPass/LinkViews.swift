@@ -256,7 +256,13 @@ struct ApproveFlowView: View {
             }
         }
         .background(t.bg)
-        .task { await m.loadPending() }
+        .task {
+            await m.loadPending()
+            #if DEBUG
+            // Launch with -bb-scan-signin-code XXXXX-XXXXX: the typed code, looked up on open (the sim has no camera).
+            if let p = UserDefaults.standard.string(forKey: "bb-scan-signin-code"), pairing.isEmpty { pairing = p; go() }
+            #endif
+        }
     }
 
     // PI-A12
@@ -341,6 +347,21 @@ struct ApproveFlowView: View {
                 Text("Allow Pass on \(r.name)?").font(.largeTitle.bold()).fixedSize(horizontal: false, vertical: true)
                 Text("Someone asked to sign in to your Beebeeb account. Only approve it if that was you.")
                     .font(.subheadline).foregroundStyle(t.textSecondary)
+                if let rv = m.reviewed {
+                    // The short code the new device shows too; the user matches the two before Approve.
+                    VStack(spacing: 6) {
+                        Text("Does the other screen show this code?").font(.footnote).foregroundStyle(t.textSecondary)
+                        Text(verbatim: rv.spaced).font(.largeTitle.weight(.semibold).monospaced())
+                            .accessibilityIdentifier("approve-short-code")
+                        Text(verbatim: rv.deviceName).font(.subheadline).foregroundStyle(t.textSecondary)
+                            .accessibilityIdentifier("approve-short-device")
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 16)
+                    .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.accent, lineWidth: 2))
+                    LinkBanner(tone: .amber, icon: "exclamationmark.triangle", title: String(localized: "Only approve if the codes match"),
+                               text: String(localized: "If the other screen shows a different code, or you did not start this sign-in, tap Deny."))
+                }
                 group("Measured by Beebeeb") {
                     row("globe", "Country", r.countryName ?? String(localized: "Unknown"))
                     Divider().padding(.leading, 14)
@@ -353,7 +374,7 @@ struct ApproveFlowView: View {
                            text: String(localized: "It receives the keys that unlock your Drive, Pass, VPN, Chat and Mail data, encrypted for it alone. Beebeeb can't read them."))
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Code shown on that screen").font(.footnote).foregroundStyle(t.textSecondary).padding(.leading, 4)
-                    TextField("", text: $code).font(.bbMono).textInputAutocapitalization(.characters).autocorrectionDisabled()
+                    TextField("", text: $code).font(.bbMono).disabled(m.reviewed != nil).textInputAutocapitalization(.characters).autocorrectionDisabled()
                         .focused($focused).padding(.horizontal, 14).frame(height: 46)
                         .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
                         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(focused ? t.accent : t.cardBorder, lineWidth: focused ? 2 : 0.5))
@@ -365,13 +386,21 @@ struct ApproveFlowView: View {
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 8) {
+                if m.reviewed == nil {
+                    PrimaryButton(title: "Check code", busy: m.working, id: "approve-check") {
+                        let c = code
+                        Task { await m.checkCode(r, code: c) }
+                    }
+                    .disabled(code.trimmingCharacters(in: .whitespaces).isEmpty)
+                } else {
                 PrimaryButton(title: "Approve", busy: m.working, id: "approve-go") {
                     let c = code
                     gate = IdentityRequest(sheetId: "reauth-approve", title: String(localized: "Approve a sign-in"),
                                            message: String(localized: "Enter your account password to send your keys to \(r.name)."),
-                                           button: String(localized: "Approve")) { _ in await m.approve(r, code: c) }
+                                           button: String(localized: "Approve"), biometryFirst: true,
+                                           reason: String(localized: "Approve a sign-in on \(r.name)")) { _ in await m.approve(r, code: c) }
                 }
-                    .disabled(code.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
                 Button { Task { await m.deny(r) } } label: { Text("Deny").font(.headline).frame(maxWidth: .infinity) }
                     .buttonStyle(OutlineButtonStyle()).tint(t.text).disabled(m.working).accessibilityIdentifier("approve-deny")
             }.padding(.horizontal, 20).padding(.vertical, 10).background(t.bg)
@@ -380,7 +409,7 @@ struct ApproveFlowView: View {
         .identityGate($gate)
         .navigationBarBackButtonHidden()
         .toolbar { ToolbarItem(placement: .cancellationAction) {
-            Button { code = ""; m.error = nil; m.step = .find } label: { Label("Cancel", systemImage: "chevron.left") }
+            Button { code = ""; m.error = nil; m.reviewed = nil; m.step = .find } label: { Label("Cancel", systemImage: "chevron.left") }
                 .foregroundStyle(t.text).accessibilityIdentifier("approve-cancel")
         } }
     }
@@ -522,21 +551,31 @@ struct PhraseGrid: View {
     var focus: FocusState<Int?>.Binding
     var flagged = false
     var onDone: () -> Void
+    @State private var pasteNote: String?
+    @State private var boxGen = 0
 
     private var complete: Bool { !words.contains { $0.trimmingCharacters(in: .whitespaces).isEmpty } }
 
     private func spread(_ i: Int, _ v: String) {
+        if pasteNote != nil, v.split(whereSeparator: { $0.isWhitespace }).count < 2 { pasteNote = nil }
         let parts = v.lowercased().split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "," }).map(String.init)
         if parts.count == 1, v.last?.isWhitespace == true, i < 11 { words[i] = parts[0]; focus.wrappedValue = i + 1; return }
         guard parts.count > 1 else { words[i] = v.lowercased().filter { !$0.isWhitespace }; return }
-        for (k, p) in parts.enumerated() where i + k < 12 { words[i + k] = p }
-        focus.wrappedValue = min(i + parts.count, 11)
+        // Several words at once is a paste: all 12 fill the boxes from the first, or nothing changes and the screen says why.
+        guard parts.count == 12 else {
+            pasteNote = String(localized: "That paste has \(parts.count) words. Paste all 12 at once; nothing was filled.", comment: "Master key paste, wrong count")
+            boxGen += 1   // redraw the box with its own word, not the pasted text
+            return
+        }
+        pasteNote = nil
+        for (k, p) in parts.enumerated() { words[k] = p }
+        focus.wrappedValue = 11
     }
 
     private func box(_ i: Int) -> some View {
         HStack(spacing: 8) {
             Text("\(i + 1)").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textQuaternary).frame(width: 16, alignment: .trailing)
-            TextField("", text: Binding(get: { words[i] }, set: { spread(i, $0) }))
+            TextField("", text: Binding(get: { words[i] }, set: { spread(i, $0) })).id("\(i)-\(boxGen)")
                 .font(.bbMono).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(i == 11 ? .go : .next)
                 .focused(focus, equals: i)
                 .onSubmit { if i < 11 { focus.wrappedValue = i + 1 } else if complete { onDone() } }
@@ -551,6 +590,12 @@ struct PhraseGrid: View {
 
     var body: some View {
         VStack(spacing: 8) {
+            // The system Paste control reads the clipboard without the "Allow Paste" prompt; same all-12-or-none rule as the boxes.
+            PasteButton(payloadType: String.self) { strings in
+                let text = strings.joined(separator: " ")
+                Task { @MainActor in spread(0, text) }
+            }.labelStyle(.titleAndIcon).accessibilityIdentifier("phrase-paste")
+            if let pasteNote { ErrorLine(text: pasteNote) }
             ForEach(0..<4, id: \.self) { r in
                 HStack(spacing: 8) { ForEach(0..<3, id: \.self) { c in box(r * 3 + c) } }
             }
@@ -653,6 +698,20 @@ struct LostKeyView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.theme) private var t
     private static let web = "https://app.beebeeb.io"
+    /// Apple's own subscriptions page. No web billing link in the iOS app (App Store rules).
+    private func manageRow() -> some View {
+        Button { if let u = URL(string: "https://apps.apple.com/account/subscriptions") { UIApplication.shared.open(u) } } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "clock").frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Manage Apple subscriptions").font(.body)
+                    Text("Files stay, still locked.").font(.subheadline).foregroundStyle(t.textSecondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(t.textQuaternary)
+            }.foregroundStyle(t.text).padding(14)
+        }
+    }
     private func row(_ symbol: String, _ title: String, _ text: String, red: Bool, path: String) -> some View {
         Link(destination: URL(string: Self.web + path)!) {
             HStack(spacing: 12) {
@@ -673,7 +732,7 @@ struct LostKeyView: View {
                 Text("Beebeeb never holds your keys, so without your master key nothing here can be opened. This is what we can do.")
                     .font(.body).foregroundStyle(t.textSecondary)
                 VStack(spacing: 0) {
-                    row("clock", String(localized: "Cancel billing"), String(localized: "Files stay, still locked."), red: false, path: "/settings/billing")
+                    manageRow()
                     Divider()
                     row("trash", String(localized: "Erase all files"), String(localized: "Takes 72 hours; cancel any time."), red: true, path: "/settings/account")
                     Divider()

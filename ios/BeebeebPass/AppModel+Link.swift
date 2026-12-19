@@ -80,6 +80,7 @@ extension AppModel {
         }
         guard let (sealed, sealedSession) = ok else { await endLink(id, .expired); return }
         store.save(sealed: sealed, session: sealedSession, email: email)
+        ensureKeyEntryLater(s, password: pw)   // account fields only: the words are not on this device
         link?.phase = .approved
     }
 
@@ -104,6 +105,7 @@ extension AppModel {
             await endLink(id, .expired)
             return
         }
+        ensureKeyEntryLater(s)
         link?.phase = .approved
     }
 
@@ -147,6 +149,7 @@ extension AppModel {
         case .some(.done(let sealed, let sealedSession)):
             wrongWords = false
             store.save(sealed: sealed, session: sealedSession, email: email)
+            ensureKeyEntryLater(s, password: pw, words: words.joined(separator: " "))   // the typed words proved themselves in the unlock
             password = ""
             biometryAvailable = KeyStore.biometryAvailable
             stage = .faceIdOffer
@@ -217,6 +220,18 @@ struct LinkRequest: Equatable, Identifiable {
     var expired: Bool { status == "expired" || expiresAt < Date() }
 }
 
+/// `linkAnonReview`'s answer: `{device_name, short_code}`.
+struct AnonReviewed: Equatable {
+    let deviceName: String, shortCode: String
+    static func parse(_ j: String) -> AnonReviewed? {
+        guard let o = (try? JSONSerialization.jsonObject(with: Data(j.utf8))) as? [String: Any],
+              let n = o["device_name"] as? String, let c = o["short_code"] as? String, !c.isEmpty else { return nil }
+        return AnonReviewed(deviceName: n, shortCode: c)
+    }
+    /// "123456" as "123 456" for reading aloud.
+    var spaced: String { shortCode.count == 6 ? String(shortCode.prefix(3)) + " " + String(shortCode.suffix(3)) : shortCode }
+}
+
 @MainActor
 final class ApproveModel: ObservableObject {
     enum Step: Equatable { case find, review(LinkRequest), approved(LinkRequest), denied(LinkRequest), expired }
@@ -224,6 +239,9 @@ final class ApproveModel: ObservableObject {
     @Published var working = false
     @Published var error: String?
     @Published var pending: [LinkRequest] = []
+    /// The new device's name and the short code derived from the PAKE transcript, once the typed code was answered.
+    /// The approver compares it with the one on the other screen before Approve.
+    @Published var reviewed: AnonReviewed?
     private let app: AppModel
     init(app: AppModel) { self.app = app }
 
@@ -274,6 +292,39 @@ final class ApproveModel: ObservableObject {
         pending = (j.map(LinkRequest.parseList) ?? []).filter { !$0.expired }
     }
 
+    /// Answers the typed code and waits for the new device; fills `reviewed` with its name and short code.
+    /// A wrong code ends the link (core denies it), shown as the usual mismatch line.
+    func checkCode(_ r: LinkRequest, code: String) async {
+        guard !working else { return }
+        working = true; error = nil; reviewed = nil
+        defer { working = false }
+        let s = app.session, id = r.linkId, c = code.trimmingCharacters(in: .whitespaces)
+        let outcome: Result<AnonReviewed, Failure> = await Task.detached { () -> Result<AnonReviewed, Failure> in
+            for _ in 0..<40 {
+                do {
+                    let j = try s.linkAnonReview(linkId: id, code: c)
+                    if j.isEmpty { try? await Task.sleep(for: .seconds(1)); continue }
+                    if let v = AnonReviewed.parse(j) { return .success(v) }
+                    return .failure(Failure(text: String(localized: "The other device did not answer. Check its screen and try again.")))
+                } catch let e {
+                    // The raw core error first: a wrong code is "confirmation_failed", which message() would turn into generic copy.
+                    let raw: String
+                    if case PassFfiError.Failed(let r) = e { raw = r } else { raw = "\(e)" }
+                    if raw.contains("confirmation_failed") { return .failure(Failure(text: "confirmation_failed")) }
+                    let m = AppModel.message(e)
+                    if m.contains("link_waiting") || raw.contains("link_waiting") { try? await Task.sleep(for: .seconds(1)); continue }
+                    return .failure(Failure(text: m))
+                }
+            }
+            return .failure(Failure(text: String(localized: "The other device did not answer. Check its screen and try again.")))
+        }.value
+        switch outcome {
+        case .success(let v): reviewed = v
+        case .failure(let f): error = Self.approveError(f.text)
+        }
+    }
+    struct Failure: Error { let text: String }
+
     /// The view asks the account password first (identity gate, core stepUp; never Face ID or the iPhone passcode:
     /// this hands the account key to another device). Then the typed code is answered and the key goes over,
     /// encrypted for that device.
@@ -302,6 +353,7 @@ final class ApproveModel: ObservableObject {
 
     func deny(_ r: LinkRequest) async {
         guard !working else { return }
+        reviewed = nil
         working = true; error = nil
         defer { working = false }
         let s = app.session, id = r.linkId

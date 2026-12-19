@@ -169,6 +169,22 @@ impl PassSession {
         Ok(block_on(account::step_up_with(&d, &password))?)
     }
 
+    /// Asks the server to email the delete link, with a fresh token from `step_up` (single use) and, for an
+    /// account with two-step sign-in, its authenticator or backup `code`. Nothing is deleted or signed out
+    /// until the link is opened; returns when the link stops working (RFC 3339, empty when the server did
+    /// not say). Refusals carry the server's code: `second_factor_required`, `invalid_totp_code`,
+    /// `managed_by_apple`, `delete_subscription_active`, `delete_request_rate_limited`,
+    /// `delete_already_scheduled`, `delete_email_failed`.
+    pub fn request_account_delete(&self, confirm_token: String, code: Option<String>) -> R<String> {
+        let d = self.ga()?.driver.clone();
+        let sent = block_on(account::request_delete_with(
+            &d,
+            &confirm_token,
+            code.as_deref(),
+        ))?;
+        Ok(sent.link_expires_at.unwrap_or_default())
+    }
+
     /// After a password sign-in: opens the server's password copy with `password`, proves the key against the
     /// account and unlocks. `false` (nothing installed, still signed in): no copy, an older server, a copy that
     /// does not open or a key that is not the account's.

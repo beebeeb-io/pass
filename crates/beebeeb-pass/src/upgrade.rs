@@ -18,7 +18,10 @@ use crate::attach::{self, CHUNK_SIZE, copy_frames};
 use crate::cache::PassCache;
 use crate::envelope::{ItemKey, VaultKey, unwrap_vault_key, wrap_vault_key};
 use crate::error::{PassError, TransportError};
-use crate::model::{AccountEntry, Attachment, Item, ItemType};
+use crate::model::{
+    AccountEntry, Attachment, Item, ItemType, KeyEntrySummary, KeyEntryUpdate, merge_key_entry,
+    new_key_entry,
+};
 use crate::store::LocalBackend;
 use crate::sync::{SyncClient, VaultInfo};
 
@@ -456,6 +459,40 @@ impl Ticker<'_> {
     }
 }
 
+/// [`run`] for a caller with the account session: a merge into a vault that has members or open invites never
+/// carries the key entry (it would be read by them). Such a merge with a local key entry still to copy is refused
+/// with `key_entry_protected` before any item is written; pick another vault or Separate.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_guarded<
+    D: crate::http::HttpDriver,
+    L: PassTransport,
+    LC: PassCache,
+    R: PassTransport,
+    RC: PassCache,
+>(
+    auth: &crate::auth::AuthSession<D>,
+    local: &mut SyncClient<L, LC>,
+    local_root: &ProductKey,
+    remote: &mut SyncClient<R, RC>,
+    account_root: &ProductKey,
+    target: &Target,
+    rule: DuplicateRule,
+    journal: &mut Journal,
+    save: Save<'_>,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<(), PassError> {
+    let shared = match target {
+        Target::Merge { into } => crate::share::has_others(auth, into).await?,
+        Target::Separate => false,
+    };
+    run_inner(
+        local, local_root, remote, account_root, target, rule, journal, save, progress, shared,
+    )
+    .await
+}
+
+/// Unguarded: the caller has no account session to ask who is in the target vault (tests, local-only flows).
+/// Use [`run_guarded`] wherever there is one.
 #[allow(clippy::too_many_arguments)]
 pub async fn run<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassCache>(
     local: &mut SyncClient<L, LC>,
@@ -467,6 +504,25 @@ pub async fn run<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassCach
     journal: &mut Journal,
     save: Save<'_>,
     progress: &mut dyn FnMut(Progress),
+) -> Result<(), PassError> {
+    run_inner(
+        local, local_root, remote, account_root, target, rule, journal, save, progress, false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_inner<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassCache>(
+    local: &mut SyncClient<L, LC>,
+    local_root: &ProductKey,
+    remote: &mut SyncClient<R, RC>,
+    account_root: &ProductKey,
+    target: &Target,
+    rule: DuplicateRule,
+    journal: &mut Journal,
+    save: Save<'_>,
+    progress: &mut dyn FnMut(Progress),
+    shared_target: bool,
 ) -> Result<(), PassError> {
     let tag = account_tag(account_root);
     if journal.account.as_deref().is_some_and(|a| a != tag) {
@@ -491,6 +547,15 @@ pub async fn run<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassCach
     }
     if fresh {
         save(journal)?;
+    }
+    let same_root = ct_eq(local_root.as_bytes(), account_root.as_bytes());
+    fold_key_entries(remote, &account, &items, same_root, journal, save).await?;
+    if shared_target
+        && items.iter().any(|l| {
+            l.item.is_key_entry() && !journal.skipped.contains(&format!("{}:{}", l.vault, l.id))
+        })
+    {
+        return Err(crate::model::key_entry_protected());
     }
     let atts: u64 = items.iter().map(|l| l.item.attachments.len() as u64).sum();
     let vault_steps = if matches!(target, Target::Separate) {
@@ -593,6 +658,10 @@ async fn run_separate<L: PassTransport, LC: PassCache, R: PassTransport, RC: Pas
             .filter_map(|r| Some((r.id, r.ciphertext.as_deref()?)))
             .collect();
         for l in items.iter().filter(|l| l.vault == v.id) {
+            if journal.skipped.contains(&format!("{}:{}", v.id, l.id)) {
+                tk.tick(1 + l.item.attachments.len() as u64);
+                continue;
+            }
             let step = format!("i:{}:{}", v.id, l.id);
             let hash = stored.get(&l.id).map(|ct| hash_hex(ct));
             if journal.done.contains(&step)
@@ -880,7 +949,11 @@ pub async fn verify<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassC
                     .filter(|r| !r.deleted)
                     .filter_map(|r| Some((r.id, Sha256::digest(r.ciphertext.as_deref()?).to_vec())))
                     .collect();
-                for r in lraw.items.iter().filter(|r| !r.deleted) {
+                for r in lraw
+                    .items
+                    .iter()
+                    .filter(|r| !r.deleted && !journal.skipped.contains(&format!("{v}:{}", r.id)))
+                {
                     rep.items_total += 1;
                     let mine = Sha256::digest(r.ciphertext.as_deref().unwrap_or("")).to_vec();
                     if theirs.get(&r.id).is_some_and(|t| ct_eq(t, &mine)) {
@@ -890,6 +963,9 @@ pub async fn verify<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassC
                     }
                 }
                 for (id, c) in local.cache().list_items(v)? {
+                    if journal.skipped.contains(&format!("{v}:{id}")) {
+                        continue;
+                    }
                     for a in &c.item.attachments {
                         rep.attachments_total += 1;
                         let l = frames_of(local.transport(), (v, &id), a).await?;
@@ -1055,4 +1131,227 @@ pub fn find_account_entry<'a>(items: impl IntoIterator<Item = &'a Item>) -> Opti
         .into_iter()
         .filter_map(AccountEntry::from_item)
         .max_by_key(|e| e.created_ms)
+}
+
+/// A key entry found in a vault (the client's cache holds it, with its revision and item key).
+#[derive(Clone)]
+pub struct FoundKeyEntry {
+    pub vault: Uuid,
+    pub id: Uuid,
+    pub item: Item,
+}
+
+/// Where the key entry is and what it holds; `written` is false when nothing changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyEntryState {
+    pub vault: Uuid,
+    pub id: Uuid,
+    pub summary: KeyEntrySummary,
+    pub written: bool,
+}
+
+/// Ranks two key entries: the one holding the words first, then the newest.
+fn better(a: &Item, b: &Item) -> bool {
+    let (sa, sb) = (KeyEntrySummary::of(a), KeyEntrySummary::of(b));
+    let key = |s: Option<KeyEntrySummary>| s.map(|s| (s.has_words, s.has_account, s.created_ms));
+    key(sa) > key(sb)
+}
+
+/// The key entry of `vaults` (pulled into the client's cache first). With more than one (a merge left two), the one
+/// holding the words wins, then the newest. Pass only vaults this root owns: never a received one.
+pub async fn find_key_entry<T: PassTransport, C: PassCache>(
+    client: &mut SyncClient<T, C>,
+    vaults: &[Uuid],
+) -> Result<Option<FoundKeyEntry>, PassError> {
+    let mut best: Option<FoundKeyEntry> = None;
+    for v in vaults {
+        client.pull(v).await?;
+        let mut rows = client.cache().list_items(v)?;
+        rows.sort_by_key(|(id, _)| *id);
+        for (id, c) in rows {
+            if c.item.is_key_entry() && best.as_ref().is_none_or(|b| better(&c.item, &b.item)) {
+                best = Some(FoundKeyEntry {
+                    vault: *v,
+                    id,
+                    item: c.item,
+                });
+            }
+        }
+    }
+    Ok(best)
+}
+
+/// Writes `up` into the key entry `found` (retitling a c2 account entry), or, with none, makes one in `new_in`.
+/// Idempotent: nothing is written when the entry already holds all of `up`. Words are never removed.
+pub async fn apply_key_entry<T: PassTransport, C: PassCache>(
+    client: &mut SyncClient<T, C>,
+    found: Option<FoundKeyEntry>,
+    new_in: Option<Uuid>,
+    up: &KeyEntryUpdate<'_>,
+    now_ms: i64,
+) -> Result<KeyEntryState, PassError> {
+    let (vault, id, item, changed) = match found {
+        Some(mut f) => {
+            let changed = merge_key_entry(&mut f.item, up, now_ms);
+            (f.vault, f.id, f.item, changed)
+        }
+        None => {
+            let vault = new_in.ok_or_else(|| PassError::Format("no_vault".into()))?;
+            (vault, Uuid::new_v4(), new_key_entry(up, now_ms), true)
+        }
+    };
+    let summary = KeyEntrySummary::of(&item).ok_or_else(|| fmt("not a key entry"))?;
+    if changed {
+        client.save_item(&vault, &id, item).await?;
+    }
+    Ok(KeyEntryState {
+        vault,
+        id,
+        summary,
+        written: changed,
+    })
+}
+
+/// Whether `vault` holds a live key entry (a stateless fetch: the cache is not touched).
+pub async fn holds_key_entry<T: PassTransport, C: PassCache>(
+    client: &SyncClient<T, C>,
+    vault: &Uuid,
+) -> Result<bool, PassError> {
+    let (_, rows) = client.fetch_since(vault, 0).await?;
+    Ok(rows
+        .iter()
+        .any(|r| r.item.as_ref().is_some_and(Item::is_key_entry)))
+}
+
+/// The account's key entry in its owned vaults (`owned`, already listed by `remote`), opened.
+async fn account_key_entry<R: PassTransport, RC: PassCache>(
+    remote: &SyncClient<R, RC>,
+    owned: &[Uuid],
+    except: &HashSet<Uuid>,
+) -> Result<Option<(Uuid, Uuid, u64, Item)>, PassError> {
+    let mut best: Option<(Uuid, Uuid, u64, Item)> = None;
+    for v in owned {
+        let (_, rows) = remote.fetch_since(v, 0).await?;
+        for r in rows {
+            if let Some(it) = r.item.filter(Item::is_key_entry)
+                && !except.contains(&r.id)
+                && best.as_ref().is_none_or(|b| better(&it, &b.3))
+            {
+                best = Some((*v, r.id, r.revision, it));
+            }
+        }
+    }
+    Ok(best)
+}
+
+/// Key entries of the local vaults are not copied when the account already has one or the roots differ (the
+/// local words would not open the account): they go into `journal.skipped`. With the same root, what the local
+/// entry holds and the account's lacks (the words, the account fields) is merged into the account's entry, so the
+/// upgrade leaves exactly one entry and never drops the words.
+async fn fold_key_entries<R: PassTransport, RC: PassCache>(
+    remote: &mut SyncClient<R, RC>,
+    account: &[VaultInfo],
+    items: &[LocalItem],
+    same_root: bool,
+    journal: &mut Journal,
+    save: Save<'_>,
+) -> Result<(), PassError> {
+    let locals: Vec<&LocalItem> = items
+        .iter()
+        .filter(|l| {
+            l.item.is_key_entry() && !journal.skipped.contains(&format!("{}:{}", l.vault, l.id))
+        })
+        .collect();
+    if locals.is_empty() {
+        return Ok(());
+    }
+    let owned: Vec<Uuid> = account
+        .iter()
+        .filter(|v| v.role == crate::api::Role::Owner)
+        .map(|v| v.id)
+        .collect();
+    // An entry with a local entry's id is that entry's earlier copy (a kept account copy): not the account's own.
+    let ours: HashSet<Uuid> = locals.iter().map(|l| l.id).collect();
+    let theirs = account_key_entry(remote, &owned, &ours).await?;
+    let has_theirs = theirs.is_some();
+    if same_root && let Some((vault, id, rev, mut it)) = theirs {
+        let mut changed = false;
+        for l in &locals {
+            let words = crate::model::key_entry_words(&l.item);
+            let acc = AccountEntry::from_item(&l.item);
+            let mut up = acc
+                .as_ref()
+                .map(KeyEntryUpdate::account)
+                .unwrap_or_default();
+            // The account's own account fields stay; only what it lacks comes over.
+            if AccountEntry::from_item(&it).is_some() {
+                up = KeyEntryUpdate::default();
+            }
+            if crate::model::key_entry_words(&it).is_none() {
+                up.words = words.as_ref().map(|w| w.as_str());
+            }
+            if up.words.is_none() && up.email.is_none() {
+                continue;
+            }
+            let at = l.item.updated.max(it.updated);
+            changed |= merge_key_entry(&mut it, &up, at);
+        }
+        if changed {
+            remote.put_at(&vault, &id, &it, rev).await?;
+        }
+    }
+    let mut any = false;
+    for l in locals {
+        // Same root, no entry in the account: the local one is copied as it is and becomes the account's entry.
+        // Another root: words that open the local key only never reach the account.
+        let drop = has_theirs || (!same_root && crate::model::key_entry_words(&l.item).is_some());
+        if drop {
+            journal.skipped.insert(format!("{}:{}", l.vault, l.id));
+            any = true;
+        }
+    }
+    if any { save(journal) } else { Ok(()) }
+}
+
+/// Error code of words that do not open the open master key.
+pub const MASTER_KEY_MISMATCH: &str = "master_key_mismatch";
+
+/// The words open `master` (core's derivation after normalising), else `Auth("master_key_mismatch")`; a malformed
+/// phrase is a mismatch too.
+pub fn prove_words(master: &beebeeb_core::kdf::MasterKey, words: &str) -> Result<(), PassError> {
+    let mismatch = || PassError::Auth(MASTER_KEY_MISMATCH.into());
+    let from_words = crate::auth::master_from_phrase(words).map_err(|_| mismatch())?;
+    if ct_eq(&*from_words.to_bytes(), &*master.to_bytes()) {
+        Ok(())
+    } else {
+        Err(mismatch())
+    }
+}
+
+/// Epic Interfaces "Key entry": one entry per vault root, in the vault of `vaults` that already holds it, else in
+/// the first of `vaults` (the caller passes only owned vaults without members, in order). The words come from
+/// `sealed_words` (the local phrase seal), else from `offered_words` once they open `master` (`master_key_mismatch`,
+/// nothing written), else the entry keeps its own. `fields` carries the account fields (its `words` is ignored).
+/// Idempotent: a call that changes nothing writes nothing.
+#[allow(clippy::too_many_arguments)]
+pub async fn ensure_key_entry<T: PassTransport, C: PassCache>(
+    client: &mut SyncClient<T, C>,
+    vaults: &[Uuid],
+    master: &beebeeb_core::kdf::MasterKey,
+    sealed_words: Option<&str>,
+    offered_words: Option<&str>,
+    fields: KeyEntryUpdate<'_>,
+    now_ms: i64,
+) -> Result<KeyEntryState, PassError> {
+    let words: Option<&str> = match (sealed_words, offered_words) {
+        (Some(w), _) if !w.trim().is_empty() => Some(w),
+        (_, Some(w)) => {
+            prove_words(master, w)?;
+            Some(w)
+        }
+        _ => None,
+    };
+    let found = find_key_entry(client, vaults).await?;
+    let up = KeyEntryUpdate { words, ..fields };
+    apply_key_entry(client, found, vaults.first().copied(), &up, now_ms).await
 }

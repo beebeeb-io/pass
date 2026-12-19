@@ -16,7 +16,7 @@ struct Wordmark: View {
                     .foregroundStyle(t.textTertiary)
             }
         }
-        .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: "Beebeeb Pass"))
+        .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: "Pass"))
     }
 }
 
@@ -266,5 +266,47 @@ struct SkeletonList: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text("Loading your items"))
             .accessibilityIdentifier("home-skeleton")
+    }
+}
+
+/// The one delete confirm text (65): the same wherever an item can be deleted.
+enum TrashCopy {
+    static let confirm = String(localized: "Moves to Trash on every device. You can undo it now; after 30 days it is gone.")
+}
+
+/// The "Undo" toast after a soft delete: lives 8 seconds, then the item stays in the trash. Read by the vault list, so
+/// it is still there after the item's own screen closes.
+@MainActor final class UndoToast: ObservableObject {
+    static let shared = UndoToast()
+    struct Pending: Equatable { var vaultId: String, itemId: String, revision: UInt64, title: String }
+    @Published private(set) var pending: Pending?
+    private var timer: Task<Void, Never>?
+    func show(_ p: Pending) {
+        timer?.cancel()
+        pending = p
+        timer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            if !Task.isCancelled { self?.pending = nil }
+        }
+    }
+    func clear() { timer?.cancel(); pending = nil }
+}
+
+struct UndoToastBar: View {
+    @Environment(\.theme) private var t
+    let title: String
+    let undo: () -> Void
+    var body: some View {
+        HStack(spacing: Space.md) {
+            Text("Moved \u{201C}\(title)\u{201D} to Trash").font(.subheadline).foregroundStyle(t.text).lineLimit(1)
+            Spacer(minLength: Space.sm)
+            Button("Undo", action: undo).font(.subheadline.weight(.semibold)).foregroundStyle(t.accent).accessibilityIdentifier("undo-delete")
+        }
+        .padding(.horizontal, Space.lg).padding(.vertical, 12)
+        .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+        .overlay(RoundedRectangle(cornerRadius: Radius.xl).strokeBorder(t.separatorStrong, lineWidth: 1))
+        .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+        .padding(.horizontal, Space.lg).padding(.bottom, 84)   // above the floating tab bar
+        .accessibilityElement(children: .contain).accessibilityIdentifier("undo-toast")
     }
 }

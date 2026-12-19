@@ -18,7 +18,7 @@ struct BeebeebPassApp: App {
     @StateObject private var autofill = AutoFillStatus.shared
     @StateObject private var prebuilt = PrebuiltTabs()
     @Environment(\.scenePhase) private var phase
-    init() { SecretFile.sweepLeftovers(); ExportFiles.sweep(); Perf.startWatchdog() }
+    init() { Signpost.begin("cold-start-to-list"); SecretFile.sweepLeftovers(); ExportFiles.sweep(); Perf.startWatchdog() }
     var body: some Scene {
         WindowGroup {
             #if DEBUG
@@ -46,7 +46,7 @@ struct BeebeebPassApp: App {
                     case .localLocked: LocalLockedView()
                     case .signUp: SignUpView()
                     case .secondFactor: SecondFactorView()
-                    case .recovery: RecoveryView()
+                    case .recovery: if model.planGate { PlanGateView(app: model) } else { RecoveryView() }
                     case .faceIdOffer: FaceIdOfferView()
                     case .autofillOffer: AutoFillOfferView()
                     case .locked: UnlockView()
@@ -61,9 +61,10 @@ struct BeebeebPassApp: App {
             .environmentObject(VaultIndex.shared)
             .environmentObject(HealthStore.shared)
             .onChange(of: model.stage) { _, st in if st != .locked { prebuilt.building = false } }
-            .onReceive(model.$stage.dropFirst()) { if $0 == .unlocked { LaunchTiming.mark("unlocked") } }   // willSet: the moment the derivation ended
+            .onReceive(model.$stage.dropFirst()) { if $0 == .unlocked { LaunchTiming.mark("unlocked"); Signpost.begin("unlocked-to-list") } }   // willSet: the moment the derivation ended
             .task { await autofill.refresh() }
             .task { await DebugSeed.runIfRequested() }
+            .task { await LaunchScript.runIfRequested(model) }
             .task { if model.stage == .signedOut { await model.detectDrive() } }
             .modifier(CredentialExchange.ImportHandler(model: model))
             .modifier(AddCodeHost(model: model))

@@ -11,10 +11,12 @@
 
 mod account;
 mod attach;
+mod billing;
 mod autofill;
 mod devices;
 mod drive_signin;
 mod driver;
+mod duplicates;
 mod emergency;
 mod erase;
 mod export;
@@ -22,6 +24,7 @@ mod health;
 mod history;
 mod import_push;
 mod import_vaults;
+mod key_entry;
 mod link;
 mod local;
 mod lock;
@@ -39,6 +42,9 @@ mod vault_delete;
 pub use account::{PassSignUp, recover_finish, recover_start, sign_up_start};
 pub use attach::AttachProgress;
 pub use devices::revoke_with_secret;
+pub use duplicates::{
+    DuplicateGroupFfi, DuplicateItemFfi, DuplicateMergeOutcome, DuplicateTrashed, DuplicateUndoOutcome,
+};
 pub use driver::{FetchError, HttpBytesReply, HttpFetch, HttpReply};
 pub use erase::{EraseOutcome, EraseScan};
 pub use health::strength;
@@ -92,6 +98,11 @@ impl From<beebeeb_pass::PassError> for PassFfiError {
             beebeeb_pass::PassError::Transport(beebeeb_pass::TransportError::Conflict {
                 current_revision,
             }) => Self::Conflict { current_revision },
+            // A same-field clash the merge could not combine (the item and fields are not shown to the user): the
+            // host's calm conflict copy, not the raw error text. The revision is unknown here; hosts refetch it.
+            beebeeb_pass::PassError::Conflict { .. } => Self::Conflict {
+                current_revision: 0,
+            },
             e => Self::msg(e),
         }
     }

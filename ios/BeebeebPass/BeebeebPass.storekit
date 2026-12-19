@@ -1,0 +1,183 @@
+{
+  "identifier": "BB1A5E00",
+  "nonRenewingSubscriptions": [],
+  "products": [],
+  "settings": {
+    "_askToBuyEnabled": false,
+    "_billingGracePeriodEnabled": false,
+    "_failTransactionsEnabled": false,
+    "_locale": "en_US",
+    "_storefront": "NLD",
+    "_storeKitErrors": [],
+    "_timeRate": 0
+  },
+  "subscriptionGroups": [
+    {
+      "id": "21400100",
+      "localizations": [],
+      "name": "Beebeeb Pass",
+      "subscriptions": [
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "2.49",
+          "familyShareable": false,
+          "groupNumber": 3,
+          "internalID": "6740000101",
+          "introductoryOffer": {
+            "internalID": "6740000201",
+            "paymentMode": "free",
+            "subscriptionPeriod": "P2W"
+          },
+          "localizations": [
+            {
+              "description": "Sync, sharing and Send for one person.",
+              "displayName": "Starter",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "io.beebeeb.pass.starter.monthly",
+          "recurringSubscriptionPeriod": "P1M",
+          "referenceName": "Pass starter monthly",
+          "subscriptionGroupID": "21400100",
+          "type": "RecurringSubscription",
+          "winbackOffers": []
+        },
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "23.99",
+          "familyShareable": false,
+          "groupNumber": 3,
+          "internalID": "6740000102",
+          "introductoryOffer": {
+            "internalID": "6740000202",
+            "paymentMode": "free",
+            "subscriptionPeriod": "P2W"
+          },
+          "localizations": [
+            {
+              "description": "Sync, sharing and Send for one person.",
+              "displayName": "Starter",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "io.beebeeb.pass.starter.yearly",
+          "recurringSubscriptionPeriod": "P1Y",
+          "referenceName": "Pass starter yearly",
+          "subscriptionGroupID": "21400100",
+          "type": "RecurringSubscription",
+          "winbackOffers": []
+        },
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "4.99",
+          "familyShareable": false,
+          "groupNumber": 2,
+          "internalID": "6740000103",
+          "introductoryOffer": {
+            "internalID": "6740000203",
+            "paymentMode": "free",
+            "subscriptionPeriod": "P2W"
+          },
+          "localizations": [
+            {
+              "description": "More room for your passwords and files.",
+              "displayName": "Basic",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "io.beebeeb.pass.basic.monthly",
+          "recurringSubscriptionPeriod": "P1M",
+          "referenceName": "Pass basic monthly",
+          "subscriptionGroupID": "21400100",
+          "type": "RecurringSubscription",
+          "winbackOffers": []
+        },
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "46.99",
+          "familyShareable": false,
+          "groupNumber": 2,
+          "internalID": "6740000104",
+          "introductoryOffer": {
+            "internalID": "6740000204",
+            "paymentMode": "free",
+            "subscriptionPeriod": "P2W"
+          },
+          "localizations": [
+            {
+              "description": "More room for your passwords and files.",
+              "displayName": "Basic",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "io.beebeeb.pass.basic.yearly",
+          "recurringSubscriptionPeriod": "P1Y",
+          "referenceName": "Pass basic yearly",
+          "subscriptionGroupID": "21400100",
+          "type": "RecurringSubscription",
+          "winbackOffers": []
+        },
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "12.99",
+          "familyShareable": false,
+          "groupNumber": 1,
+          "internalID": "6740000105",
+          "introductoryOffer": {
+            "internalID": "6740000205",
+            "paymentMode": "free",
+            "subscriptionPeriod": "P2W"
+          },
+          "localizations": [
+            {
+              "description": "The most room, for the most devices.",
+              "displayName": "Pro",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "io.beebeeb.pass.pro.monthly",
+          "recurringSubscriptionPeriod": "P1M",
+          "referenceName": "Pass pro monthly",
+          "subscriptionGroupID": "21400100",
+          "type": "RecurringSubscription",
+          "winbackOffers": []
+        },
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "129.99",
+          "familyShareable": false,
+          "groupNumber": 1,
+          "internalID": "6740000106",
+          "introductoryOffer": {
+            "internalID": "6740000206",
+            "paymentMode": "free",
+            "subscriptionPeriod": "P2W"
+          },
+          "localizations": [
+            {
+              "description": "The most room, for the most devices.",
+              "displayName": "Pro",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "io.beebeeb.pass.pro.yearly",
+          "recurringSubscriptionPeriod": "P1Y",
+          "referenceName": "Pass pro yearly",
+          "subscriptionGroupID": "21400100",
+          "type": "RecurringSubscription",
+          "winbackOffers": []
+        }
+      ]
+    }
+  ],
+  "version": {
+    "major": 4,
+    "minor": 0
+  }
+}

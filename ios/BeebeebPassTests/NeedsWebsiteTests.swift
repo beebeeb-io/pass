@@ -25,6 +25,18 @@ final class NeedsWebsiteTests: XCTestCase {
         XCTAssertNil(Site.page(of: "com.example.app", kind: .untrusted))
         XCTAssertFalse(Site.needsWebsite(urls: ["example.com"], page: SitePage(host: "", path: "")))
     }
+    /// 114: "Add radarr... to this login" saves the full host (with its port), no path, and the page is covered afterwards.
+    func testAddingHostKeepsPortAndDropsPath() {
+        let sonarr = ["sonarr.home.example"]
+        let radarr = page("https://radarr.home.example/login")
+        XCTAssertEqual(radarr.addingHost(to: sonarr), ["sonarr.home.example", "radarr.home.example"])
+        let ported = page("https://radarr.home.example:7878/login")
+        XCTAssertEqual(ported.savedHost, "https://radarr.home.example:7878")
+        let added = ported.addingHost(to: sonarr)
+        XCTAssertEqual(added.last, "https://radarr.home.example:7878")
+        XCTAssertFalse(Site.needsWebsite(urls: added, page: ported))
+        XCTAssertEqual(ported.addingHost(to: added), added)   // once
+    }
     func testSavedWebsiteForNewHost() {
         XCTAssertEqual(page("https://crm.example.com/x").savedWebsite, "crm.example.com/x")
         XCTAssertEqual(page("http://example.com").savedWebsite, "http://example.com")

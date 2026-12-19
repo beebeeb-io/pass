@@ -132,13 +132,30 @@ final class EditorTypeChangeTests: XCTestCase {
 
     func testLockedCases() {
         XCTAssertEqual(EditorDraft.lock(draft(item("account", fields: []))), .account)
-        XCTAssertEqual(EditorDraft.lock(draft(item("bb_account", fields: []))), .account)
+        XCTAssertEqual(EditorDraft.lock(draft(item("login", fields: [], extra: ["bb_account": true]))), .account, "the key entry's wire form")
         XCTAssertEqual(EditorDraft.lock(draft(item("api_credential", fields: []))), .otherType)
         XCTAssertEqual(EditorDraft.lock(draft(item("passkey", fields: []))), .otherType)
         let pk: [String: Any] = ["id": "pk", "rp_id": "a.example", "user_name": "a", "user_handle": "aA", "credential_id": "Yw", "created": 1]
         XCTAssertEqual(EditorDraft.lock(draft(item("login", fields: [], extra: ["passkeys": [pk]]))), .passkeys)
         for k in NewKind.allCases { XCTAssertNil(EditorDraft.lock(draft(item(k.rawValue, fields: [])))) }
         XCTAssertNil(EditorDraft.lock(AppModel.newDraft(.card)), "a new item switches freely")
+    }
+
+    /// pass-ios-launch 81: the crate hands the Beebeeb Pass entry over as "login" plus "bb_account": true. The app reads it as
+    /// "account" (pinned, no delete, its own screen, out of AutoFill and Health) and a save writes the wire form back.
+    func testKeyEntryWireForm() throws {
+        let wire = item("login", fields: [field("w", "Master key", "hidden", "one two three")], extra: ["bb_account": true, "title": "Beebeeb Pass", "urls": []])
+        let decoded = try JSONDecoder().decode(PassItem.self, from: JSONSerialization.data(withJSONObject: wire))
+        XCTAssertEqual(decoded.type, "account")
+        XCTAssertFalse(decoded.isLoginBearing)
+        let plain = try JSONDecoder().decode(PassItem.self, from: JSONSerialization.data(withJSONObject: item("login", fields: [], extra: ["bb_account": false])))
+        XCTAssertEqual(plain.type, "login")
+        XCTAssertEqual(PassItem.appType(raw: wire), "account")
+        let d = draft(wire)
+        XCTAssertEqual(d.type, "account")
+        let out = saved(d)
+        XCTAssertEqual(out["type"] as? String, "login")
+        XCTAssertEqual(out["bb_account"] as? Bool, true)
     }
 
     /// The row on screen and the stored copy give the same editor content, so an open from the row keeps the edit

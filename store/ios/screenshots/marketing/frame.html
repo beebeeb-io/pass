@@ -1,0 +1,51 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,800&display=block" rel="stylesheet">
+<style>
+:root{
+  --canvas:#E8E8EC; --ink:#000; --bee:#F7B500; --bee-soft:rgba(255,190,0,.95);
+  --bezel:#141414; --shadow:rgba(20,20,30,.28);
+}
+.dark{ --canvas:#000; --ink:#fff; --bezel:#2a2a2d; --shadow:rgba(0,0,0,.7); }
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:1320px;height:2868px;overflow:hidden}
+body{background:var(--canvas);font-family:"Bricolage Grotesque",system-ui,sans-serif;position:relative}
+h1{
+  position:absolute;left:0;right:0;top:250px;text-align:center;color:var(--ink);
+  font-size:156px;line-height:.94;letter-spacing:-.035em;font-weight:800;
+  font-variation-settings:"opsz" 96;
+}
+.phone{
+  position:absolute;left:50%;top:{{PT}}px;transform:translateX(-50%);
+  width:calc({{PW}}px + {{BZ}}px*2);height:calc({{SH}}px + {{BZ}}px*2);
+  background:var(--bezel);border-radius:150px;padding:{{BZ}}px;
+  box-shadow:0 0 0 3px #3a3a3c inset, 0 60px 120px -40px var(--shadow);
+}
+.screen{width:{{PW}}px;height:{{SH}}px;border-radius:130px;overflow:hidden;background:#fff}
+.screen img{width:100%;height:100%;display:block}
+.island{position:absolute;left:50%;top:calc({{BZ}}px + 34px);transform:translateX(-50%);width:250px;height:72px;border-radius:40px;background:#000}
+/* the one loud thing: the lifted element, lit from behind in Beebeeb yellow */
+.glow{
+  position:absolute;left:50%;top:calc({{LY}}px + {{LH}}px / 2);transform:translate(-50%,-50%);
+  width:calc({{LW}}px * 1.5);height:calc({{LH}}px + 700px);
+  background:radial-gradient(closest-side,var(--bee-soft),rgba(255,190,0,.35) 55%,rgba(255,190,0,0) 100%);
+  filter:blur(50px);
+}
+.lift{
+  position:absolute;left:50%;top:{{LY}}px;transform:translateX(-50%) rotate(-1.2deg);
+  width:{{LW}}px;height:{{LH}}px;border-radius:56px;overflow:hidden;
+  box-shadow:0 2px 0 rgba(255,255,255,.6) inset, 0 50px 90px -20px rgba(15,15,30,.45), 0 10px 24px rgba(15,15,30,.18);
+  outline:6px solid rgba(255,255,255,.7);outline-offset:-2px;
+}
+.lift img{width:100%;height:100%;display:block}
+.mark{position:absolute;left:0;right:0;bottom:64px;text-align:center;font-size:40px;color:var(--ink);letter-spacing:-.01em;opacity:.85}
+.mark b{display:inline-block;width:22px;height:22px;border-radius:50%;background:var(--bee);margin-right:12px;vertical-align:2px}
+</style></head>
+<body class="{{THEME}}">
+<h1>{{H1}}</h1>
+<div class="glow"></div>
+<div class="phone"><div class="screen"><img src="{{KEY}}-screen.png"></div><div class="island"></div></div>
+<div class="lift"><img src="{{KEY}}-lift.png"></div>
+<div class="mark"><b></b>beebeeb pass</div>
+</body></html>

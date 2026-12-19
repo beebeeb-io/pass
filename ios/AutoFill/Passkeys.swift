@@ -158,15 +158,15 @@ final class PasskeyModel: ObservableObject {
     // MARK: unlock
 
     func start() async {
-        if !isLocal && !isLinked && store.sealed == nil { phase = .error(String(localized: "Open Beebeeb Pass and sign in first.")); return }
-        if hasFaceId { await unlockWithFaceId() } else { phase = .handOver }
+        if !isLocal && !isLinked && store.sealed == nil { phase = .error(String(localized: "Open Pass and sign in first.")); return }
+        if hasFaceId { await unlockWithFaceId() } else { noSecret = true; phase = .handOver }
     }
 
     /// Linked path for register and sign-in: one secret read (Face ID, the system offers the passcode), then `open`.
     private func unlockLinked() async {
         guard store.sealedLinked != nil, store.sealedSession != nil else { markLinkedGone(); return }
         phase = .locked; faceIdFailed = false; linkedGone = false
-        switch await store.linkedSecret(reason: String(localized: "Unlock Beebeeb Pass to use a passkey")) {
+        switch await store.linkedSecret(reason: String(localized: "Unlock Pass to use a passkey")) {
         case .secret(var s):
             defer { s.resetBytes(in: 0..<s.count) }
             await open(secret: s, linked: true)
@@ -181,8 +181,9 @@ final class PasskeyModel: ObservableObject {
     }
 
     private var unlockGuard = UnlockGuard()
-    /// Local vault, and Face ID is off (the keychain says it is unavailable): only then "Turn on Face ID in Pass" is true.
-    @Published private(set) var localFaceIdOff = false
+    /// No Face ID / passcode secret exists at all (never turned on in Pass, 73): only then "Turn on Face ID or passcode
+    /// unlock in Pass" is true.
+    @Published private(set) var noSecret = false
 
     func unlockWithFaceId() async {
         guard unlockGuard.enter() else { return }   // a tap just before the automatic prompt: one keychain read at a time
@@ -190,17 +191,17 @@ final class PasskeyModel: ObservableObject {
         if isLinked { await unlockLinked(); return }
         phase = .locked; faceIdFailed = false
         if isLocal {
-            switch await store.localFaceIdSecretResult(reason: String(localized: "Unlock Beebeeb Pass to use a passkey")) {
+            switch await store.localFaceIdSecretResult(reason: String(localized: "Unlock Pass to use a passkey")) {
             case .secret(var s):
                 defer { s.resetBytes(in: 0..<s.count) }
                 await open(secret: s)
             case .cancelled, .failed: faceIdFailed = true
-            case .unavailable: localFaceIdOff = true; phase = .handOver
+            case .unavailable: noSecret = true; phase = .handOver
             }
         } else {
-            guard store.sealedBio != nil, store.sealedSession != nil else { phase = .handOver; return }
+            guard store.sealedBio != nil, store.sealedSession != nil else { noSecret = true; phase = .handOver; return }
             do {
-                var s = try await store.faceIdSecret(reason: String(localized: "Unlock Beebeeb Pass to use a passkey"))
+                var s = try await store.faceIdSecret(reason: String(localized: "Unlock Pass to use a passkey"))
                 defer { s.resetBytes(in: 0..<s.count) }
                 await open(secret: s)
             } catch { faceIdFailed = true }
@@ -219,7 +220,7 @@ final class PasskeyModel: ObservableObject {
                     return .success(try PassSession.localOpenSecret(storage: GroupStorage.shared, fetch: f,
                                                                     credential: Self.localFaceCredential, secret: secret))
                 }
-                guard let sealed, let sealedSession else { throw PassFfiError.Failed(message: String(localized: "Open Beebeeb Pass and sign in first.")) }
+                guard let sealed, let sealedSession else { throw PassFfiError.Failed(message: String(localized: "Open Pass and sign in first.")) }
                 try ks.unlockWithSecret(acct, slot: linked ? .linked : .bio, sealed: sealed, secret: secret, sealedSession: sealedSession, deviceId: device, passwordFallback: false)
                 return .success(acct)
             } catch { return .failure(error) }
@@ -377,7 +378,7 @@ final class PasskeyModel: ObservableObject {
         var vaultRole: String = "owner"
         var vaultName: String = ""
         var owned: Bool { vaultRole == "owner" }
-        var type: String { item["type"] as? String ?? "" }
+        var type: String { item["type"] == nil ? "" : PassItem.appType(raw: item) }
         var title: String { item["title"] as? String ?? "" }
         var urls: [String] { item["urls"] as? [String] ?? [] }
         var passkeys: [[String: Any]] { item["passkeys"] as? [[String: Any]] ?? [] }
@@ -635,8 +636,12 @@ struct PasskeySheet: View {
 
     /// The extension never asks for the password (Argon2id, 256 MiB): the app unlocks the vault.
     private var handOver: some View {
-        AFMessage(symbol: "lock", title: m.localFaceIdOff ? String(localized: "Turn on Face ID in Pass") : String(localized: "Open Beebeeb Pass to unlock"),
-                  text: m.localFaceIdOff ? String(localized: "Turn on Face ID in Pass to use AutoFill. Open Pass, go to Settings, and switch on Unlock with Face ID.") : KeyStore.biometryAvailable ? String(localized: "Open Beebeeb Pass and unlock it once. Then Face ID works here, if you turned it on in Pass.") : String(localized: "Open Beebeeb Pass to unlock."), titleId: "pk-hand-over")
+        AFMessage(symbol: "lock", title: m.noSecret ? String(localized: "Turn on Face ID in Pass") : String(localized: "Open Pass to unlock"),
+                  text: m.noSecret
+                    ? String(localized: "Turn on Face ID or passcode unlock in Pass to use AutoFill: open Pass, go to Settings, and switch on Unlock with Face ID.")
+                    : String(localized: "Open Pass and unlock it once. Then Face ID works here."),
+                  titleId: "pk-hand-over", textId: "pk-hand-over-text")
+        .safeAreaInset(edge: .bottom) { AFHandOverButtons(cancel: { m.cancel() }, prefix: "pk") }
         #if DEBUG
         .overlay(alignment: .bottom) { Text(verbatim: "why: " + KeyStore.whyBox.text).font(.caption2).accessibilityIdentifier("pk-why") }
         #endif

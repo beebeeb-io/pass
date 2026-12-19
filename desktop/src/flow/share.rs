@@ -172,8 +172,12 @@ pub fn share_vault(
     role: Role,
 ) -> Result<Vec<Member>, ShareFail> {
     let mut sess = lock(s);
-    sess.with_parts(|auth, _| block_on(crate_share::invite(auth, &vault, email, role)))
-        .map_err(|e| share_fail(&e))?;
+    sess.with_parts(|auth, client| {
+        block_on(crate_share::invite_guarded(
+            auth, client, &vault, email, role,
+        ))
+    })
+    .map_err(|e| share_fail(&e))?;
     sess.with_parts(|auth, _| block_on(crate_share::members(auth, &vault)))
         .map_err(|e| share_fail(&e))
 }
@@ -359,11 +363,9 @@ mod tests {
     #[test]
     fn owner_cannot_be_revoked_and_roles_have_words() {
         assert!(!can_revoke(Role::Owner));
-        assert!(
-            [Role::Manager, Role::Editor, Role::Viewer]
-                .into_iter()
-                .all(can_revoke)
-        );
+        assert!([Role::Manager, Role::Editor, Role::Viewer]
+            .into_iter()
+            .all(can_revoke));
         assert_eq!(role_words(Role::Viewer), "Can view");
         assert_eq!(role_words(Role::Editor), "Can edit");
     }

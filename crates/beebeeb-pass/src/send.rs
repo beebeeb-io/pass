@@ -121,6 +121,10 @@ pub async fn send_create<D: HttpDriver, T: PassTransport, C: PassCache>(
     let mut snapshot = cached
         .ok_or_else(|| PassError::Format("item not found".into()))?
         .item;
+    // The key entry holds the 12 words: never in a link.
+    if snapshot.is_key_entry() {
+        return Err(crate::model::key_entry_protected());
+    }
     // A Send carries the item only: attachments stay behind, so do the item key and history.
     snapshot.attachments.clear();
     let json = serde_json::to_vec(&snapshot).map_err(|e| crate::error::json_err(&e))?;

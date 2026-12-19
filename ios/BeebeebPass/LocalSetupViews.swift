@@ -74,8 +74,9 @@ private struct IconPrimaryButton: View {
 struct LocalHeader: View {
     var lit: Int? = nil
     var name = ""
+    var total = 5
     var body: some View {
-        if let lit { StepProgress(step: lit, total: 5, name: name).accessibilityIdentifier("step-bar") }
+        if let lit { StepProgress(step: lit, total: total, name: name).accessibilityIdentifier("step-bar") }
     }
 }
 
@@ -105,6 +106,13 @@ struct LocalNav: ViewModifier {
 extension View {
     func localNav(back: String, id: String, action: @escaping () -> Void) -> some View {
         modifier(LocalNav(back: back, backId: id, action: action))
+    }
+
+    /// `localNav`, or, with no `back` (a step after which there is no way back, such as a new account's words), the same
+    /// system bar without a back button.
+    @ViewBuilder func localNav(back: String?, id: String, action: @escaping () -> Void) -> some View {
+        if let back { localNav(back: back, id: id, action: action) }
+        else { NavigationStack { navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(true) } }
     }
 }
 
@@ -303,7 +311,7 @@ struct WelcomeView: View {
         VStack(alignment: .leading, spacing: 0) {
             Wordmark().padding(.top, Space.xl)
             Spacer().frame(height: 72)
-            Text("Welcome to Beebeeb Pass").font(.largeTitle.weight(.bold)).tracking(-1)
+            Text("Welcome to Pass").font(.largeTitle.weight(.bold)).tracking(-1)
                 .fixedSize(horizontal: false, vertical: true)
             Text("Passwords, notes and keys, in one vault.").font(.body).foregroundStyle(t.textSecondary)
                 .padding(.top, Space.md)
@@ -319,7 +327,10 @@ struct WelcomeView: View {
             .padding(.top, Space.lg)
             Spacer()
             VStack(spacing: 12) {
-                PrimaryButton(title: "Use offline", busy: false, id: "use-offline") { app.startLocalSetup() }
+                // Guus 12-18: the two first-run choices say what they make. "Create a Beebeeb account" makes the account
+                // right away; "Use offline (no account)" makes only the master key and a password.
+                PrimaryButton(title: "Create a Beebeeb account", busy: false, id: "welcome-create-account") { app.startSignUp() }
+                GlassButton(title: "Use offline (no account)", id: "use-offline") { app.startLocalSetup() }
                 GlassButton(title: "Sign in", id: "welcome-sign-in") { app.showSignIn = true }
                 Text("Sync needs a Beebeeb account.").font(.footnote).foregroundStyle(t.textTertiary)
                     .frame(maxWidth: .infinity).padding(.top, 4)
@@ -347,16 +358,27 @@ struct LocalSetupView: View {
 }
 
 /// PI-K10: the 12 words and the saved tick. No Later, no skip, no re-typing.
+/// "Create a Beebeeb account" reuses it for the new account's master key, right after the password step: `words`, `step`,
+/// `total`, `sub` and `onSaved` then come from the sign-up, and `back` is nil (the account exists, there is no way back).
 struct LocalMasterKeyView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @Environment(\.dynamicTypeSize) private var sizeCategory
+    var words: [String]? = nil
+    var step = 1
+    var total = 5
+    var sub = String(localized: "Your master key: 12 words. Your password only unlocks it on this device. Anyone with these words can open your vault; without them, a forgotten password means the data is gone. Beebeeb can't recover it.")
+    var back: String? = String(localized: "Welcome")
+    var onBack: (() -> Void)? = nil
+    var onSaved: (() -> Void)? = nil
+    var accountError: String? = nil
     @State private var saved = false
     @State private var copied = false
     @State private var exporting = false
     @State private var kit = KitDocument(text: "")
 
-    private var text: String { app.localWords.joined(separator: " ") }
+    private var shown: [String] { words ?? app.localWords }
+    private var text: String { shown.joined(separator: " ") }
 
     private func copy() {
         // Gone from the clipboard after 60 s, and never handed to other devices.
@@ -366,7 +388,7 @@ struct LocalMasterKeyView: View {
     }
 
     private func save() {
-        let body = "Beebeeb master key\n\n" + app.localWords.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+        let body = "Beebeeb master key\n\n" + shown.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
             + "\n\nAnyone with these words can open your vault. Keep this file somewhere safe, outside Beebeeb.\n"
         // Handed to the system file exporter: the person picks where it goes. Never written by the app, never logged.
         kit = KitDocument(text: body); exporting = true
@@ -382,16 +404,14 @@ struct LocalMasterKeyView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
-                LocalHeader(lit: 1, name: "Master key")
-                ScreenTitle(title: "Your master key",
-                            sub: "Your master key: 12 words. Your password only unlocks it on this device. Anyone with these words can open your vault; without them, a forgotten password means the data is gone. Beebeeb can't recover it.",
-                            subPrimary: true)
+                LocalHeader(lit: step, name: "Master key", total: total)
+                ScreenTitle(title: "Your master key", sub: sub, subPrimary: true)
                 // Three columns as in PI-K10; two at the accessibility text sizes so a word still fits its cell.
                 let cols = sizeCategory.isAccessibilitySize ? 2 : 3
                 Grid(horizontalSpacing: 8, verticalSpacing: 8) {
-                    ForEach(Array(stride(from: 0, to: app.localWords.count, by: cols)), id: \.self) { r in
+                    ForEach(Array(stride(from: 0, to: shown.count, by: cols)), id: \.self) { r in
                         GridRow {
-                            ForEach(r..<min(r + cols, app.localWords.count), id: \.self) { i in WordCell(n: i + 1, word: app.localWords[i]) }
+                            ForEach(r..<min(r + cols, shown.count), id: \.self) { i in WordCell(n: i + 1, word: shown[i]) }
                         }
                     }
                 }
@@ -404,18 +424,20 @@ struct LocalMasterKeyView: View {
                     VStack(spacing: 10) { copyButton; saveButton }
                 }
                 Text("Write them on paper. Don't screenshot them or send them.").font(.footnote).foregroundStyle(t.textSecondary)
+                Text("You can show these again in Settings > Master key, and they are kept in the Beebeeb Pass entry at the top of your vault.")
+                    .font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("master-settings-line")
                 Toggle(isOn: $saved) { Text("I have saved my master key somewhere safe, outside Beebeeb.").font(.footnote).multilineTextAlignment(.leading) }
                     .toggleStyle(CheckToggle(small: true)).accessibilityIdentifier("master-saved")
-                ErrorLine(text: app.error)
+                ErrorLine(text: onSaved == nil ? app.error : accountError)
             }
             .padding(.horizontal, 20).padding(.bottom, 12)
         }
         .safeAreaInset(edge: .bottom) {
-            PrimaryButton(title: "Continue", busy: false, id: "master-continue") { app.localMasterSaved() }
+            PrimaryButton(title: "Continue", busy: false, id: "master-continue") { if let onSaved { onSaved() } else { app.localMasterSaved() } }
                 .disabled(!saved)
                 .padding(.horizontal, 20).padding(.bottom, 12)
         }
-        .localNav(back: "Welcome", id: "master-back") { app.cancelLocalSetup() }
+        .localNav(back: back, id: "master-back") { if let onBack { onBack() } else { app.cancelLocalSetup() } }
         .fileExporter(isPresented: $exporting, document: kit, contentType: .plainText, defaultFilename: "beebeeb-master-key") { _ in
             kit = KitDocument(text: "")
         }
@@ -493,6 +515,10 @@ struct LocalLockedView: View {
     @State private var reveal = false
     @State private var faceOn = false
     @State private var asked = false
+    @State private var erasing = false
+    @State private var eraseTyped = ""
+    @State private var eraseBusy = false
+    @State private var eraseError: String?
     @FocusState private var pwFocus: Bool
     @FocusState private var wordFocus: Int?
 
@@ -720,11 +746,63 @@ struct LocalLockedView: View {
           }.padding(.horizontal, 20).padding(.bottom, 12)
         }
         .safeAreaInset(edge: .bottom) {
-            PrimaryButton(title: "Try the password again", busy: false, id: "try-password-again") {
-                alert = nil; app.error = nil; mode = .password
+            VStack(spacing: 4) {
+                PrimaryButton(title: "Try the password again", busy: false, id: "try-password-again") {
+                    alert = nil; app.error = nil; mode = .password
+                }
+                Button { eraseTyped = ""; eraseError = nil; erasing = true } label: {
+                    Text("Erase this vault and start over").font(.headline).foregroundStyle(t.red)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderless).accessibilityIdentifier("erase-vault-start")
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }
         .localNav(back: "Master key", id: "nokey-back") { mode = .forgotWords }
+        .sheet(isPresented: $erasing) { eraseSheet }
+    }
+
+    /// Typed-word confirmation for erasing the offline vault from the lock screen. No words needed: anyone holding the
+    /// phone can already delete the app.
+    private var eraseSheet: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("This deletes every item in this vault from this iPhone. It cannot be undone. Backups you exported stay, and still open with their password or words.")
+                }
+                Section {
+                    TextField("ERASE", text: $eraseTyped).autocorrectionDisabled().textInputAutocapitalization(.characters)
+                        .accessibilityIdentifier("erase-vault-typed")
+                } header: { Text("Type ERASE to confirm") }
+                if let e = eraseError { Section { ErrorLine(text: e) } }
+                Section {
+                    Button(role: .destructive) { eraseVault() } label: {
+                        ZStack { if eraseBusy { ProgressView() } else { Text("Erase this vault") } }.frame(maxWidth: .infinity)
+                    }
+                    .disabled(eraseTyped.trimmingCharacters(in: .whitespaces) != "ERASE" || eraseBusy)
+                    .accessibilityIdentifier("erase-vault-confirm")
+                }
+            }
+            .navigationTitle("Erase this vault?").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { erasing = false }.disabled(eraseBusy) } }
+        }
+        .interactiveDismissDisabled(eraseBusy)
+    }
+
+    private func eraseVault() {
+        guard !eraseBusy, eraseTyped.trimmingCharacters(in: .whitespaces) == "ERASE" else { return }
+        eraseBusy = true; eraseError = nil
+        Task {
+            do {
+                try await Task.detached { try localEraseFromDevice(storage: GroupStorage.shared) }.value
+                KeyStore().localFaceIdDisable()
+                erasing = false
+                app.didRemoveLocalVault()
+            } catch {
+                // Running it again finishes the job; the Face ID secret stays until the vault is really gone.
+                eraseError = String(localized: "Could not erase the vault. Try again.")
+            }
+            eraseBusy = false
+        }
     }
 
     private func lookRow(_ icon: String, _ title: String, _ sub: String, mono: Bool) -> some View {

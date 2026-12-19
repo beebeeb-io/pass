@@ -53,6 +53,7 @@ export function recoverScreen(root: HTMLElement, pass: PassApi, opts: AppOptions
     { label: t('recover.back.options'), onClick: stepOptions })
   }
 
+  let accountEmail = ''
   const stepPhrase = (email = '', words: string[] = [], wrong = false) => {
     const em = h('input', { type: 'email', autocomplete: 'username', value: email, required: true })
     const boxes = Array.from({ length: 12 }, (_, i) =>
@@ -77,7 +78,7 @@ export function recoverScreen(root: HTMLElement, pass: PassApi, opts: AppOptions
       const ws = boxes.map((b) => b.value.trim().toLowerCase())
       const e = em.value.trim()
       go.setAttribute('disabled', '')
-      try { await pass.recoverStart(e, ws.join(' ')); stepPassword() } catch { stepPhrase(e, ws, true) }
+      try { await pass.recoverStart(e, ws.join(' ')); accountEmail = e; stepPassword() } catch { stepPhrase(e, ws, true) }
     }
     draw([h('h1', {}, t('recover.phrase.title')), h('p', { class: 'sub' }, t('recover.phrase.sub')),
       form(run,
@@ -117,7 +118,7 @@ export function recoverScreen(root: HTMLElement, pass: PassApi, opts: AppOptions
       }
     }
     draw([h('h1', {}, t('recover.pw.title')), h('p', { class: 'sub' }, t('recover.pw.sub')),
-      form(run, pwField.el, meter, pw2Field.el, go)])
+      form(run, h('input', { type: 'text', name: 'username', autocomplete: 'username', value: accountEmail, readonly: true, tabindex: '-1', 'aria-hidden': 'true', class: 'pw-username' }), pwField.el, meter, pw2Field.el, go)])
     pw.focus()
   }
 

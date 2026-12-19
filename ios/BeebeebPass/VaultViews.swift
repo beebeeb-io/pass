@@ -11,6 +11,7 @@ struct VaultListView: View {
     @State private var sharingRow: VaultItem?
     @State private var movingRow: VaultItem?
     @State private var deleting: VaultItem?
+    @ObservedObject private var undo = UndoToast.shared
     @State private var adding = false
     @StateObject private var shares = ShareModel()
     @State private var sharedOpen = false
@@ -231,6 +232,9 @@ struct VaultListView: View {
                         .accessibilityIdentifier("search-footer")
                 }
             }
+            if !searching && !v.pinned.isEmpty {
+                Section { resultRows(v.pinned) }.listSectionSpacing(0)
+            }
             ForEach(searching ? [] : v.groups, id: \.0) { letter, rows in
                 // PI-03: 16 pt from the card above to the letter, 10 pt from the letter to its card (the header draws both).
                 Section {
@@ -301,8 +305,8 @@ struct VaultListView: View {
         .sheet(item: $movingRow) { MoveToVaultSheet(row: $0).environmentObject(app) }
         .confirmationDialog("Delete this item?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible) {
-            Button("Delete", role: .destructive) { if let r = deleting { Task { _ = await app.delete(r) } }; deleting = nil }
-        }
+            Button("Delete", role: .destructive) { if let r = deleting { Task { _ = await app.trash(r) } }; deleting = nil }
+        } message: { Text(TrashCopy.confirm) }
         // PI-03h: the sheet stops under the title and the "<vault> · n items" line; it can be pulled to full height.
         .sheet(isPresented: $vaultsOpen) { VaultsSheet().presentationDetents([.fraction(0.86), .large]) }
         .sheet(isPresented: $adding) { NewItemFlow().presentationDetents([.medium, .large]).presentationBackground(t.bg) }
@@ -316,8 +320,15 @@ struct VaultListView: View {
                         }
                         .accessibilityIdentifier("row-\(row.item.title)")
                         .onAppear { LaunchTiming.mark("first_row") }
-                        .swipeActions(edge: .trailing) {
-                            Button("Delete", systemImage: "trash", role: .destructive) { deleting = row }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: row.item.type != "account") {
+                            // The Beebeeb Pass entry is protected: no swipe delete (its own view has the typed confirm).
+                            // It still gets an action, so a swipe is never read as a tap that opens it.
+                            if row.item.type != "account" { Button("Delete", systemImage: "trash", role: .destructive) { deleting = row } }
+                            else {
+                                Button(row.item.favorite ? "Unfavorite" : "Favorite", systemImage: row.item.favorite ? "star.slash" : "star") {
+                                    Task { _ = await app.setFavorite(row, on: !row.item.favorite) }
+                                }.tint(t.accent)
+                            }
                         }
                         .contextMenu {
                             if let u = row.item.username, !u.isEmpty { Button("Copy username", systemImage: "person") { copy(u) } }
@@ -326,8 +337,8 @@ struct VaultListView: View {
                                 Task { _ = await app.setFavorite(row, on: !row.item.favorite) }
                             }.accessibilityIdentifier("favorite-row-toggle")
                             Button("Share", systemImage: "square.and.arrow.up") { sharingRow = row }
-                            if index.vaults.filter(\.canWrite).count > 1 { Button("Move to vault...", systemImage: "folder") { movingRow = row } }
-                            Button("Delete", systemImage: "trash", role: .destructive) { deleting = row }
+                            if row.item.type != "account", index.vaults.filter(\.canWrite).count > 1 { Button("Move to vault...", systemImage: "folder") { movingRow = row } }
+                            if row.item.type != "account" { Button("Delete", systemImage: "trash", role: .destructive) { deleting = row } }
                         }
                     }
     }
@@ -451,13 +462,14 @@ struct FocusedItemView: View {
     @EnvironmentObject var app: AppModel
     let row: VaultItem
     @State private var ready = false
+    init(row: VaultItem) { self.row = row }   // "item-open" begins at the tap (Home, Search rows), not here: a NavigationLink builds this view when its row renders
     var body: some View {
         Group {
             if ready { ItemView(row: row) } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
         // The item shows at once from `row`; making its vault the selected one and reloading that vault never blocks it (measured: 250 ms of
         // spinner on 1000 items offline, a network pull more when synced).
-        .task { Perf.mark("item.open"); app.focusNow(vaultOf: row); ready = true; Perf.mark("item.ready") }
+        .task { Perf.mark("item.open"); app.focusNow(vaultOf: row); ready = true; Perf.mark("item.ready"); await Task.yield(); Signpost.end("item-open") }
     }
 }
 
@@ -697,6 +709,11 @@ struct ItemView: View {
                     if let url = URL(string: w.contains("://") ? w : "https://\(w)") { openLink(url) }
                 }
             }
+            if item.type == "login" {
+                LinkedAppsSection(apps: item.apps, canUnlink: index.vaults.first { $0.id == row.vaultId }?.canWrite ?? true) { a in
+                    await app.unlinkApp(row, appId: a.id)
+                }
+            }
             if !item.notes.isEmpty {
                 if item.type == "note" {
                     Section {
@@ -705,6 +722,9 @@ struct ItemView: View {
                             .listRowBackground(t.card)
                     }
                 } else { fieldRow(String(localized: "Notes"), item.notes, id: "field-notes", copy: item.notes) }
+            }
+            if !item.attachments.isEmpty {   // pass-ios-launch 124: AttachmentViews.swift
+                AttachmentRows(row: row, files: item.attachments, canWrite: index.vaults.first { $0.id == row.vaultId }?.canWrite ?? true)
             }
             Section {
                 VStack(alignment: .leading, spacing: 6) {
@@ -755,7 +775,7 @@ struct ItemView: View {
                     if item.type != "account", index.vaults.filter(\.canWrite).count > 1 {
                         Button("Move to vault...", systemImage: "folder") { moving = true }.accessibilityIdentifier("move-to-vault")
                     }
-                    Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = true }.accessibilityIdentifier("delete")
+                    if item.type != "account" { Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = true }.accessibilityIdentifier("delete") }
                 } label: { Image(systemName: "ellipsis") }.foregroundStyle(t.text).accessibilityIdentifier("item-menu").accessibilityLabel("More")
             }
             ToolbarItem(placement: .primaryAction) {
@@ -768,10 +788,10 @@ struct ItemView: View {
         .sheet(item: $editing.asIdentified) { box in NavigationStack { ItemEditor(draft: box.draft) }.environmentObject(app).presentationDetents([.large]) }
         .sheet(isPresented: $confirmDelete) {
             DeleteSheet(title: String(localized: "Delete \(item.title)?", comment: "Title of the delete sheet; the item's title"),
-                        message: String(localized: "This removes it from every device, and from the people you shared it with. It can't be undone."),
+                        message: TrashCopy.confirm,
                         action: String(localized: "Delete item"), id: "confirm-delete") {
                 confirmDelete = false
-                Task { if await app.delete(row) { dismiss() } }
+                Task { if await app.trash(row) { dismiss() } }
             } cancel: { confirmDelete = false }
         }
         .sheet(isPresented: Binding(get: { deletingPasskey != nil }, set: { if !$0 { deletingPasskey = nil } })) {
@@ -1082,6 +1102,8 @@ final class VaultListCache {
         var typed: [VaultItem] = []
         var filtered: [VaultItem] = []
         var groups: [(String, [VaultItem])] = []
+        /// The Beebeeb Pass entry: first row, above the letter groups, in every list that shows it.
+        var pinned: [VaultItem] = []
         var reusedCount = 0
     }
     private struct Key: Equatable { var items: [VaultItem]; var query: String; var chip: String; var typeFilter: String }
@@ -1148,7 +1170,9 @@ final class VaultListCache {
                 Self.chipOK(items[n], chip) && haystacks[n].contains(q) ? items[n] : nil
             }
         }
-        s.groups = Dictionary(grouping: s.filtered) { Self.groupKey($0.item.title) }
+        s.pinned = s.typed.filter { $0.item.type == "account" }
+        s.filtered = s.filtered.filter { $0.item.type == "account" } + s.filtered.filter { $0.item.type != "account" }
+        s.groups = Dictionary(grouping: s.filtered.filter { $0.item.type != "account" }) { Self.groupKey($0.item.title) }
             .sorted { $0.key < $1.key }
         key = k; snap = s
         return s

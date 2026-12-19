@@ -131,7 +131,14 @@ struct ContinueAsView: View {
             }.frame(maxWidth: .infinity).padding(.top, Space.xl - Space.md)
             Spacer(minLength: Space.md)
             if state == .notEnabled {
-                ContinueButton(title: String(localized: "Use another way to sign in"), id: "continue-other-way") { app.cancelContinue() }
+                VStack(spacing: 6) {
+                    ContinueButton(title: String(localized: "Choose a plan"), id: "continue-choose-plan") { app.cancelContinue() }
+                    Button { app.continueUseOffline() } label: {
+                        Text("Use offline").font(.headline).multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity).frame(minHeight: 44)
+                            .contentShape(RoundedRectangle(cornerRadius: Radius.lg))
+                    }.foregroundStyle(t.textSecondary).accessibilityIdentifier("continue-use-offline")
+                }
             } else {
                 VStack(spacing: 6) {
                     ContinueButton(title: buttonTitle, icon: faceID ? "faceid" : nil, busy: state == .working,
@@ -158,8 +165,37 @@ struct ContinueAsView: View {
         case .offline:
             ContinueNotice(title: String(localized: "You're offline"), text: String(localized: "Connect to sign in. Nothing was sent."), icon: "icloud.slash", id: "continue-notice")
         case .notEnabled:
-            ContinueNotice(title: String(localized: "Beebeeb Pass isn't turned on for this account"), text: String(localized: "Nothing was signed in."), id: "continue-notice")
+            ContinueNotice(title: String(localized: "You're signed in to Beebeeb, but Pass sync needs a plan."), text: String(localized: "Choose a plan to sync, or use Pass offline. Nothing was signed in to Pass."), id: "continue-notice")
         default: EmptyView()
         }
+    }
+}
+
+/// Signed in with email and password on an account with no plan (journey map B, section 3): the paywall comes before
+/// "Set up this device". A plan (or Use offline) is chosen first; only a plan leads on to the key restore.
+struct PlanGateView: View {
+    @EnvironmentObject var app: AppModel
+    @StateObject private var m: UpgradeModel
+    @Environment(\.theme) private var t
+    init(app: AppModel) {
+        let model = UpgradeModel(app: app)
+        model.refusedWrite = true   // a purchase only closes the paywall; here that is the onChange below
+        _m = StateObject(wrappedValue: model)
+    }
+    var body: some View {
+        NavigationStack {
+            PaywallStep(m: m, store: app.plans, close: { Task { await app.signOut() } })
+                .padding(.horizontal, 20).padding(.bottom, 12)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    Button { Task { await app.signOut(); app.showSignIn = false; app.startLocalSetup() } } label: {
+                        Text("Use offline").font(.headline).multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity).frame(minHeight: 44)
+                            .contentShape(RoundedRectangle(cornerRadius: Radius.lg))
+                    }.foregroundStyle(t.textSecondary).accessibilityIdentifier("paywall-use-offline")
+                    .padding(.horizontal, 20).background(t.surface)
+                }
+        }
+        .onChange(of: app.plans.delivered) { _, _ in app.planGate = false }   // the server took the purchase: keys next
+        .accessibilityIdentifier("plan-gate")
     }
 }

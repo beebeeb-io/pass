@@ -25,12 +25,14 @@ struct SearchView: View {
     @State private var query = ""
     @State private var tokens: [SearchToken] = []
     @State private var results: [VaultItem] = []
+    /// Item id -> the field a tier-2 result matched in (notes, a tag, a custom field).
+    @State private var via: [String: String] = [:]
+    @State private var pause: Task<Void, Never>?
     #if DEBUG
     @State private var lastMs = ""   // the proof reads the time of the last key from the accessibility tree
     #endif
 
     private static let log = Logger(subsystem: "io.beebeeb.pass.timing", category: "search")
-
     private var scopeVault: VaultInfo? {
         if case .vault(let id) = index.scope { return index.vaults.first { $0.id == id } }
         return nil
@@ -70,13 +72,21 @@ struct SearchView: View {
             .overlay { if typed && results.isEmpty && index.loaded { none } }
             .scrollDismissesKeyboard(.interactively)
             .environmentObject(shares)
-            // One tap on the search tab: the field is up with the keyboard (when the system has not raised it itself).
+            // No manual focus: `.tabViewSearchActivation(.searchTabSelection)` (MainTabs) activates the field itself (about 200 ms
+            // after the tab is selected); the old 150 ms `focused = true` only repeated that (pass-ios-launch 104).
             .onAppear {
                 recompute(timed: false)
-                guard !typed else { return }
-                Task { try? await Task.sleep(for: .milliseconds(150)); focused = true }
             }
-            .onChange(of: query) { _, _ in recompute(timed: true) }
+            // 100 ms pause in typing before the filter runs (pass-ios-launch 90); an emptied field answers at once.
+            .onChange(of: query) { _, q in
+                pause?.cancel()
+                if q.trimmingCharacters(in: .whitespaces).isEmpty { recompute(timed: true); return }
+                pause = Task {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    guard !Task.isCancelled else { return }
+                    recompute(timed: true)
+                }
+            }
             .onChange(of: tokens) { _, _ in recompute(timed: false) }
             .onChange(of: index.scope) { _, _ in recompute(timed: false) }
             .onChange(of: index.all.count) { _, _ in recompute(timed: false) }
@@ -89,7 +99,11 @@ struct SearchView: View {
 
     private func recompute(timed: Bool) {
         let start = DispatchTime.now().uptimeNanoseconds
-        results = typed ? index.search(query, types: types, hasCode: hasCode).filter { !tokens.contains(.favorite) || $0.item.favorite } : []
+        if timed { Signpost.begin("search-key") }
+        defer { if timed { Signpost.end("search-key") } }
+        let hits = typed ? index.hits(query, types: types, hasCode: hasCode).filter { !tokens.contains(.favorite) || $0.row.item.favorite } : []
+        results = hits.map(\.row)
+        via = Dictionary(hits.compactMap { h in h.via.map { (h.row.id, $0) } }, uniquingKeysWith: { a, _ in a })
         if timed {
             let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
             #if DEBUG
@@ -126,12 +140,12 @@ struct SearchView: View {
                 Section("Recently added") { ForEach(recent) { resultRow($0) } }
             }
         } else if !results.isEmpty {
+            // No header: a section header under the system search field showed through the field text (TF 2409, 12-17).
             Section {
                 ForEach(results) { resultRow($0) }
-            } header: {
-                Text("^[\(results.count) result](inflect: true)").accessibilityIdentifier("search-count")
             } footer: {
-                Text("Search runs on this iPhone, over titles, usernames, websites and tags.")
+                Text("^[\(results.count) result](inflect: true) · Search runs on this iPhone, over titles, usernames, websites, tags and notes.")
+                    .accessibilityIdentifier("search-count")
             }
         }
     }
@@ -139,12 +153,12 @@ struct SearchView: View {
     /// Interfaces "Rows": monogram, title, "<host, username or type> · <vault>", the system chevron; copy and favorite in
     /// the swipe actions and the context menu.
     private func resultRow(_ row: VaultItem) -> some View {
-        let lead = ItemMonogram.host(row.item) ?? row.item.username ?? row.item.field("email") ?? row.item.typeLabel
-        let sub = [lead, index.vault(of: row)?.name].compactMap { $0 }.joined(separator: " · ")
+        // The user name or email, always; the host only when there is none (VaultItem.subtitle). A match in another field says which.
+        let sub = [row.subtitle, via[row.id].map { String(localized: "in \($0)") } ?? index.vault(of: row)?.name].compactMap { $0 }.joined(separator: " · ")
         let password = row.item.password.flatMap { $0.isEmpty ? nil : $0 }
         let username = row.item.username.flatMap { $0.isEmpty ? nil : $0 }
         return NavigationLink {
-            FocusedItemView(row: row).environmentObject(shares).onAppear { RecentUse.shared.touch(row.id) }
+            FocusedItemView(row: row).environmentObject(shares).onAppear { Signpost.begin("item-open"); RecentUse.shared.touch(row.id) }
         } label: {
             HStack(spacing: 12) {
                 ItemMonogram(row: row)

@@ -8,15 +8,15 @@ use std::sync::{Arc, MutexGuard};
 use beebeeb_core::kdf::MasterKey;
 use beebeeb_pass::auth::SignInOutcome;
 use beebeeb_pass::local::{LocalRoot, LocalRootFile, ROOT_FILE};
-use beebeeb_pass::model::AccountEntry;
+use beebeeb_pass::model::{AccountEntry, KeyEntryUpdate};
 use beebeeb_pass::store::{LocalBackend, LocalTransport};
 use beebeeb_pass::upgrade::{self as up, DuplicateRule, Journal, Target};
-use beebeeb_pass::{PassError, backup, downgrade, link};
+use beebeeb_pass::{backup, downgrade, link, PassError};
 use uuid::Uuid;
 
 use crate::local::{LocalStorage, StorageBackend};
-use crate::session::{Inner, PassSession, SignInResult, new_client, new_local_client, uuid};
-use crate::{PassFfiError, block_on, now_ms};
+use crate::session::{new_client, new_local_client, uuid, Inner, PassSession, SignInResult};
+use crate::{block_on, now_ms, PassFfiError};
 
 type R<T> = Result<T, PassFfiError>;
 
@@ -212,7 +212,6 @@ impl PassSession {
         password: String,
         email_code: String,
         api_base: String,
-        keep_password: bool,
     ) -> R<()> {
         let (mut g, b) = self.gl()?;
         let g = &mut *g;
@@ -221,10 +220,10 @@ impl PassSession {
             block_on(LocalRootFile::load(&b))?.ok_or_else(|| PassFfiError::msg("no_root"))?;
         let phrase = local.phrase(&file)?;
         let vaults = block_on(g.client.list_vaults(local.pass_root())).map_err(code)?;
-        let vault = vaults
-            .first()
-            .ok_or_else(|| PassFfiError::msg("no_vault"))?
-            .id;
+        if vaults.is_empty() {
+            return Err(PassFfiError::msg("no_vault"));
+        }
+        let vault_ids: Vec<Uuid> = vaults.iter().map(|v| v.id).collect();
         let made = block_on(up::create_account(
             &g.driver,
             &email,
@@ -244,10 +243,20 @@ impl PassSession {
             api_base,
             user_id: made.user_id,
             created_ms: now,
-            password: keep_password.then(|| password.clone()),
+            password: Some(password.clone()),
         };
-        // Before the upload, so the entry travels with the vault.
-        block_on(g.client.save_item(&vault, &Uuid::new_v4(), entry.to_item())).map_err(code)?;
+        // Before the upload, so the entry travels with the vault: the local vault's one key entry gets the adopted
+        // words and the account fields (a c2 entry is retitled, never doubled), and the upload copies that one entry.
+        block_on(up::ensure_key_entry(
+            &mut g.client,
+            &vault_ids,
+            local.master(),
+            Some(phrase.as_str()),
+            None,
+            KeyEntryUpdate::account(&entry),
+            now,
+        ))
+        .map_err(code)?;
         let local_root = g.local.as_ref().ok_or(PassError::Locked)?.pass_root();
         let account_root = g.auth.pass_root().map_err(|_| not_proven())?;
         let mut remote = new_client(&g.driver);
@@ -380,7 +389,8 @@ impl PassSession {
         let mut remote = new_client(&g.driver);
         let mut journal = load_journal(&b)?.unwrap_or_default();
         let jb = b.clone();
-        block_on(up::run(
+        block_on(up::run_guarded(
+            &g.auth,
             &mut g.client,
             local_root,
             &mut remote,
@@ -437,10 +447,11 @@ impl PassSession {
         Ok(())
     }
 
-    /// c2: creates the account on the local master key (the vault's own words are adopted, so there is no prove
-    /// step), writes the account entry into the first local vault, then uploads the local vaults and verifies.
-    /// The session stays local and is also signed in and unlocked for the account. `api_base` is only recorded in
-    /// the entry (this crate does not know the host's base URL). The password is not stored.
+    /// Creates the account on the local master key (the vault's own words are adopted, so there is no prove
+    /// step), writes the words and the account fields into the key entry ("Beebeeb Pass", one per root), then
+    /// uploads the local vaults and verifies. The session stays local and is also signed in and unlocked for the
+    /// account. `api_base` is only recorded in the entry (this crate does not know the host's base URL). The key
+    /// entry keeps the account password (Guus 12-13, epic Decisions).
     pub fn create_account(
         &self,
         email: String,
@@ -448,10 +459,10 @@ impl PassSession {
         email_code: String,
         api_base: String,
     ) -> R<()> {
-        self.create_account_inner(email, password, email_code, api_base, false)
+        self.create_account_inner(email, password, email_code, api_base)
     }
 
-    /// Same as `create_account`, for a password Pass generated: the entry keeps it (sealed with the vault key).
+    /// Same as `create_account` (kept for hosts that call it for a password Pass generated).
     pub fn create_account_generated(
         &self,
         email: String,
@@ -459,7 +470,7 @@ impl PassSession {
         email_code: String,
         api_base: String,
     ) -> R<()> {
-        self.create_account_inner(email, password, email_code, api_base, true)
+        self.create_account_inner(email, password, email_code, api_base)
     }
 
     /// Deletes an upgrade journal that is not verified, so the upgrade can start over (another account or choice).
@@ -628,15 +639,9 @@ mod tests {
                         json(serde_json::json!({}))
                     }
                 }
-                (
-                    "POST",
-                    [
-                        "v1",
-                        "devices",
-                        "link",
-                        "lookup-by-session" | "lookup-by-code",
-                    ],
-                ) => json(serde_json::json!({"id": "link-1", "device_name": "New phone"})),
+                ("POST", ["v1", "devices", "link", "lookup-by-session" | "lookup-by-code"]) => {
+                    json(serde_json::json!({"id": "link-1", "device_name": "New phone"}))
+                }
                 ("GET", ["v1", "pass", "vaults"]) => json(serde_json::json!({
                     "vaults": self.vaults.lock().unwrap().values().cloned().collect::<Vec<_>>()
                 })),
@@ -858,14 +863,12 @@ mod tests {
             g.auth.unlock(&MasterKey::from_bytes([7; 32])).unwrap();
         }
         assert!(s.link_lookup_by_code("ABCDE-FGHJK".into()).is_err());
-        assert!(
-            !refuse
-                .log
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(_, p)| p.contains("lookup-by"))
-        );
+        assert!(!refuse
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, p)| p.contains("lookup-by")));
     }
 
     #[test]
@@ -901,12 +904,10 @@ mod tests {
             target_in(&UpgradeTargetFfi::Separate).unwrap(),
             Target::Separate
         );
-        assert!(
-            target_in(&UpgradeTargetFfi::Merge {
-                into_vault_id: "nope".into()
-            })
-            .is_err()
-        );
+        assert!(target_in(&UpgradeTargetFfi::Merge {
+            into_vault_id: "nope".into()
+        })
+        .is_err());
         assert_eq!(rule_in(DuplicateRuleFfi::KeepBoth), DuplicateRule::KeepBoth);
         assert_eq!(
             rule_in(DuplicateRuleFfi::KeepNewer),

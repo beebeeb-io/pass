@@ -55,6 +55,7 @@ extension AppModel {
         session = s; localUnlocked = true
         localCreate = nil; localWords = []; localChallenge = []
         biometryAvailable = KeyStore.biometryAvailable
+        await ensureKeyEntry(s)   // before the first list: the entry is the first item of a new vault
         await loadVaults(afterLocalCreate: true)
         stage = .localSetup(.faceId)
     }
@@ -130,6 +131,7 @@ extension AppModel {
         #endif
         stage = .unlocked
         await loadVaults()
+        ensureKeyEntryLater(s)   // a vault from before the entry gets it now, words from its own sealed copy
     }
 
     /// po-i6, after `upgradeFinalize`: the session is the account session. Seals the account master and the session as at
@@ -201,6 +203,7 @@ extension AppModel {
 
     /// po-i6 "Open Pass" on the done step: the account vaults open.
     func finishUpgrade() async {
+        PendingAccount.clear()   // the account has its plan and its vault: nothing waits any more
         localUnlocked = false; upgradeResume = false
         vaultTabRequests += 1
         faceIdEnabled = store.faceIdEnabled
@@ -210,6 +213,7 @@ extension AppModel {
 
     /// po-i13: the local vault was removed from this device (core call + Face ID Keychain item done): back to Welcome (PI-O01).
     func didRemoveLocalVault() {
+        PendingAccount.clear()
         PasskeyIdentities.startClear()   // po-i16: queued now, so any later write lands behind it
         ItemCache.clear()
         LoginUsage.removeAll()
@@ -224,7 +228,7 @@ extension AppModel {
     func localUnlockFaceID() async -> LocalLockAlert? {
         guard !busy else { return nil }
         var secret: Data
-        switch await KeyStore().localFaceIdSecretResult(reason: "Unlock Beebeeb Pass") {
+        switch await KeyStore().localFaceIdSecretResult(reason: "Unlock Pass") {
         case .cancelled: return .faceCancelled
         case .failed: return .faceFailed
         case .unavailable: error = "Face ID changed on this iPhone. Use your password."; return .faceFailed

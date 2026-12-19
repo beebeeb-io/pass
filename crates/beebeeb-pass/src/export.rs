@@ -394,7 +394,12 @@ fn csv_of(vaults: &[ExVault]) -> Result<Vec<u8>, PassError> {
     let fail = |e: csv::Error| PassError::Format(e.to_string());
     w.write_record(CSV_HEADER).map_err(fail)?;
     for v in vaults {
-        for (_, item) in v.items.iter().filter(|(_, i)| i.trashed.is_none()) {
+        // Plaintext: the key entry (the 12 words) stays out; the encrypted export keeps it.
+        for (_, item) in v
+            .items
+            .iter()
+            .filter(|(_, i)| i.trashed.is_none() && !i.is_key_entry())
+        {
             let row = [
                 item.title.clone(),
                 item.item_type.name(),
@@ -632,7 +637,11 @@ pub fn cxf_document(vaults: &[VaultDoc<'_>], now_ms: i64) -> Result<Vec<u8>, Pas
     let mut collections = Vec::new();
     for (vid, name, _icon, list) in vaults {
         let mut linked = Vec::new();
-        for (id, item) in list.iter().filter(|(_, i)| i.trashed.is_none()) {
+        // Plaintext: the key entry (the 12 words) stays out.
+        for (id, item) in list
+            .iter()
+            .filter(|(_, i)| i.trashed.is_none() && !i.is_key_entry())
+        {
             linked.push(serde_json::json!({"item": b64u(id.as_bytes())}));
             items.push(cxf_item(id, item));
         }
