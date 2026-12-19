@@ -27,6 +27,8 @@ final class UpgradeModel: ObservableObject {
     @Published var total: UInt64 = 0
     @Published var report: VerifyReportFfi?
     @Published var email = ""
+    /// Finish setup for an existing account: the sign-in step opens with this email.
+    var prefillEmail = ""
     @Published var codeLength = 8
     @Published var minPassword = 12
     @Published var resent = false

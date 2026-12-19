@@ -142,14 +142,24 @@ struct PlanState: Equatable {
 /// while the vault's own Beebeeb Pass entry names the same email, so a later vault never inherits it. Never a password.
 enum PendingAccount {
     private static let key = "pass-pending-account"
+    private static let signInKey = "pass-pending-account-signin"
     static func save(_ email: String, defaults: UserDefaults = .standard) {
         let e = email.trimmingCharacters(in: .whitespaces)
         guard !e.isEmpty else { return }
         defaults.set(e, forKey: key)
+        defaults.set(false, forKey: signInKey)
     }
-    static func clear(defaults: UserDefaults = .standard) { defaults.removeObject(forKey: key) }
+    /// pass-ios-launch 127: an EXISTING account signed in through Turn on sync whose paywall was answered "Not now". The
+    /// vault has no entry for it (only the create path writes one), so this kind is shown without the entry match.
+    static func saveSignedIn(_ email: String, defaults: UserDefaults = .standard) {
+        save(email, defaults: defaults)
+        if defaults.string(forKey: key) != nil { defaults.set(true, forKey: signInKey) }
+    }
+    static func isSignIn(defaults: UserDefaults = .standard) -> Bool { defaults.bool(forKey: signInKey) }
+    static func clear(defaults: UserDefaults = .standard) { defaults.removeObject(forKey: key); defaults.removeObject(forKey: signInKey) }
     /// The pending email when the open vault's account entry ("Email" field) names it; nil otherwise.
     static func email(entryEmail: String?, defaults: UserDefaults = .standard) -> String? {
+        if defaults.bool(forKey: signInKey), let saved = defaults.string(forKey: key) { return saved }
         guard let saved = defaults.string(forKey: key), let entry = entryEmail?.trimmingCharacters(in: .whitespaces),
               saved.caseInsensitiveCompare(entry) == .orderedSame else { return nil }
         return saved
@@ -158,9 +168,20 @@ enum PendingAccount {
     static func entryEmail(_ items: [VaultItem]) -> String? {
         items.first { $0.item.type == "account" }?.item.fields.first { $0.name == "Email" }?.value
     }
-    @MainActor static func email(in app: AppModel) -> String? {
+    @MainActor static func email(in app: AppModel) -> String? {   // the Settings row and every locked entry read this
         guard app.localUnlocked else { return nil }
         return email(entryEmail: entryEmail(app.items))
+    }
+}
+
+/// Where "Finish setup" goes for an account that waits for its plan (pass-ios-launch 127): signed in and no plan -> the
+/// plans sheet; a plan on the account already (bought on the web) -> straight to sync, no paywall; not signed in (after a
+/// relaunch or lock the sign-in is gone) -> sign in with that email.
+enum FinishSetupStart: Equatable {
+    case plans, sync, signIn
+    static func start(signedIn: Bool, planActive: Bool) -> FinishSetupStart {
+        guard signedIn else { return .signIn }
+        return planActive ? .sync : .plans
     }
 }
 
@@ -203,8 +224,26 @@ struct PendingAccountRows: View {
                 }.contentShape(Rectangle()).frame(minHeight: 44)
             }
             .buttonStyle(.plain).accessibilityIdentifier("settings-finish-setup")
+            Button(role: .destructive) { signOut() } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "rectangle.portrait.and.arrow.right").frame(width: 28).accessibilityHidden(true)
+                    Text("Sign out")
+                    Spacer(minLength: 0)
+                }.contentShape(Rectangle()).frame(minHeight: 44)
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("settings-pending-sign-out")
         }
         .task { let s = app.session; signedIn = await Task.detached { s.isSignedIn() }.value }
+    }
+
+    /// Leaves the account: the server token is revoked when this run holds one, and the vault is plainly offline again.
+    private func signOut() {
+        Task {
+            if signedIn { let f = app.fetch; _ = await app.run({ f.revoke(); return true }) }
+            PendingAccount.clear()
+            signedIn = false
+            app.objectWillChange.send()
+        }
     }
 }
 

@@ -65,7 +65,10 @@ struct PaywallStep: View {
 
     /// "Not now" / close. On the create path the account exists already: Settings then shows it with "Finish setup".
     private func leave() {
-        if m.creating, !m.email.isEmpty { PendingAccount.save(m.email) }
+        if !m.email.isEmpty {
+            if m.creating { PendingAccount.save(m.email) }
+            else if m.needsPlan, !m.refusedWrite { PendingAccount.saveSignedIn(m.email) }   // 127: sign-in path, no plan
+        }
         close()
     }
 
@@ -470,7 +473,7 @@ private struct AmberButton: View {
 struct FinishSetupSheet: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.dismiss) private var dismiss
-    private enum Phase { case paywall, sync }
+    private enum Phase { case paywall, sync, signIn(String) }
     @State private var phase: Phase?
 
     var body: some View {
@@ -478,13 +481,21 @@ struct FinishSetupSheet: View {
             switch phase {
             case .paywall: FinishPaywall(app: app, close: { dismiss() }, next: { phase = .sync })
             case .sync: TurnOnSyncSheet()
+            case .signIn(let email): TurnOnSyncSheet(signInEmail: email)
             case nil: ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .task {
             guard phase == nil else { return }
             let s = app.session
-            phase = await Task.detached { s.isSignedIn() }.value ? .paywall : .sync
+            let signedIn = await Task.detached { s.isSignedIn() }.value
+            // A plan bought elsewhere (web) is picked up here: no paywall, Turn on sync carries on.
+            let planActive = signedIn ? await Task.detached { (try? s.applePlanState()).flatMap(PlanState.parse).map { $0.plan != "none" && !$0.plan.isEmpty } ?? false }.value : false
+            switch FinishSetupStart.start(signedIn: signedIn, planActive: planActive) {
+            case .plans: phase = .paywall
+            case .sync: phase = .sync
+            case .signIn: phase = PendingAccount.isSignIn() ? .signIn(PendingAccount.email(entryEmail: nil) ?? "") : .sync
+            }
         }
     }
 }
