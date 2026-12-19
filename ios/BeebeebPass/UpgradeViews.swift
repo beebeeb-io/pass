@@ -10,7 +10,9 @@ struct TurnOnSyncSheet: View {
     var createFirst = false
     /// First-run "Create a Beebeeb account" (stage `.signUp`): the same steps, no vault yet (`UpgradeModel.startFresh`).
     var fresh = false
-    var body: some View { UpgradeFlow(app: app, resuming: resuming, createFirst: createFirst, fresh: fresh) }
+    /// Finish setup for an existing account (pass-ios-launch 127): opens on the sign-in step with this email.
+    var signInEmail: String? = nil
+    var body: some View { UpgradeFlow(app: app, resuming: resuming, createFirst: createFirst, fresh: fresh, signInEmail: signInEmail) }
 }
 
 extension View {
@@ -53,9 +55,9 @@ private struct UpgradeFlow: View {
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
 
-    init(app: AppModel, resuming: Bool, createFirst: Bool = false, fresh: Bool = false) {
+    init(app: AppModel, resuming: Bool, createFirst: Bool = false, fresh: Bool = false, signInEmail: String? = nil) {
         let model = UpgradeModel(app: app, resuming: resuming)
-        if fresh { model.startFresh() } else if createFirst { model.startCreate() }
+        if let e = signInEmail, !e.isEmpty { model.prefillEmail = e; model.start() } else if fresh { model.startFresh() } else if createFirst { model.startCreate() }
         _m = StateObject(wrappedValue: model)
     }
 
@@ -277,9 +279,10 @@ private struct SignInStep: View {
     @ObservedObject var m: UpgradeModel
     let close: () -> Void
     @Environment(\.theme) private var t
-    @State private var email = ""
+    @State private var email: String
     @State private var password = ""
     @State private var reveal = false
+    init(m: UpgradeModel, close: @escaping () -> Void) { _m = ObservedObject(wrappedValue: m); self.close = close; _email = State(initialValue: m.prefillEmail) }
 
     private func submit() {
         guard !email.isEmpty, !password.isEmpty, !m.busy else { return }

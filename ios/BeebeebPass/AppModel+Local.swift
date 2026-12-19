@@ -203,6 +203,7 @@ extension AppModel {
 
     /// po-i6 "Open Pass" on the done step: the account vaults open.
     func finishUpgrade() async {
+        PendingAccount.clear()   // the account has its plan and its vault: nothing waits any more
         localUnlocked = false; upgradeResume = false
         vaultTabRequests += 1
         faceIdEnabled = store.faceIdEnabled
@@ -212,6 +213,7 @@ extension AppModel {
 
     /// po-i13: the local vault was removed from this device (core call + Face ID Keychain item done): back to Welcome (PI-O01).
     func didRemoveLocalVault() {
+        PendingAccount.clear()
         PasskeyIdentities.startClear()   // po-i16: queued now, so any later write lands behind it
         ItemCache.clear()
         LoginUsage.removeAll()

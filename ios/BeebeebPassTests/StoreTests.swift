@@ -284,6 +284,30 @@ final class StoreTests: XCTestCase {
         XCTAssertNil(model.message)
     }
 
+    /// pass-ios-launch 127: an existing account signed in through Turn on sync, paywall answered "Not now".
+    func testSignedInPendingAccountResumesWithoutAVaultEntryAndSurvivesRelaunch() {
+        let d = UserDefaults(suiteName: "pil127-\(UUID().uuidString)")!
+        PendingAccount.saveSignedIn("old@beebeeb.io", defaults: d)
+        XCTAssertEqual(PendingAccount.email(entryEmail: nil, defaults: d), "old@beebeeb.io", "no account entry in the vault")
+        XCTAssertTrue(PendingAccount.isSignIn(defaults: d))
+        // A relaunch is a new process over the same UserDefaults: the state is only what was saved.
+        XCTAssertEqual(PendingAccount.email(entryEmail: "x@beebeeb.io", defaults: d), "old@beebeeb.io")
+        PendingAccount.save("new@beebeeb.io", defaults: d)   // the create path resets the kind
+        XCTAssertFalse(PendingAccount.isSignIn(defaults: d))
+        XCTAssertNil(PendingAccount.email(entryEmail: nil, defaults: d))
+        PendingAccount.saveSignedIn("  ", defaults: d)
+        PendingAccount.clear(defaults: d)
+        XCTAssertNil(PendingAccount.email(entryEmail: nil, defaults: d))
+        XCTAssertFalse(PendingAccount.isSignIn(defaults: d))
+    }
+
+    func testFinishSetupStart() {
+        XCTAssertEqual(FinishSetupStart.start(signedIn: true, planActive: false), .plans)
+        XCTAssertEqual(FinishSetupStart.start(signedIn: true, planActive: true), .sync)
+        XCTAssertEqual(FinishSetupStart.start(signedIn: false, planActive: false), .signIn)
+        XCTAssertEqual(FinishSetupStart.start(signedIn: false, planActive: true), .signIn)
+    }
+
     func testPendingAccountShowsOnlyForTheVaultsOwnEntry() {
         let d = UserDefaults(suiteName: "pending-\(UUID().uuidString)")!
         XCTAssertNil(PendingAccount.email(entryEmail: "new@beebeeb.io", defaults: d))
