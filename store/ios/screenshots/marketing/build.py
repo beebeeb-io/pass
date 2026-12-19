@@ -1,6 +1,6 @@
 import sys, os, json
 from PIL import Image
-RAW = os.path.expanduser('~/code/bb-worktrees/pil-rc/store/ios/screenshots/en-US')
+RAW = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'en-US')
 OUT = sys.argv[1]
 os.makedirs(OUT, exist_ok=True)
 f = 4.02
@@ -13,7 +13,7 @@ FRAMES = [
  ('05-health','07-health.png',['Spot weak','passwords early'],(12,110,288,172),'light'),
  ('06-import','06-import.png',['Move in','from any app'],(16,174,284,246),'dark'),
  ('07-sharing','08-sharing.png',['Share with the','right person'],(13,218,287,342),'light'),
- ('08-offline','05-welcome.png',['No account','needed'],(16,244,284,390),'light'),
+ ('08-offline','05-welcome.png',['No account','needed'],(12,200,288,362),'light'),
 ]
 # canvas geometry
 W,H = 1320,2868
