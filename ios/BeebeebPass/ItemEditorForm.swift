@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import PhotosUI
+import UniformTypeIdentifiers
 import os
 
 // PI-07 .. PI-07i, PI-20: the item form (types, drafts, the editor, masked and custom fields). Shared by the app and the AutoFill
@@ -20,6 +22,137 @@ import os
     var editorCanScan: Bool { get }
     func editorScanner(_ onCode: @escaping (String) -> Void) -> AnyView?
     nonisolated static var editorConflictCopy: String { get }
+    /// pass-ios-launch 124: the form lists the item's files and adds or removes them on Save (the app; not the AutoFill sheet).
+    var editorCanAttach: Bool { get }
+    /// True when `editorCamera` can take a photo here (a device with a camera, in the app).
+    var editorCanTakePhoto: Bool { get }
+    /// The camera for a photo to attach (JPEG data); nil where the host has none.
+    func editorCamera(_ onPhoto: @escaping (Data) -> Void) -> AnyView?
+    /// Files were added or removed: reload what the lists and the item view show.
+    func editorFilesChanged() async
+}
+
+extension EditorBackend {
+    var editorCanAttach: Bool { false }
+    var editorCanTakePhoto: Bool { false }
+    func editorCamera(_ onPhoto: @escaping (Data) -> Void) -> AnyView? { nil }
+    func editorFilesChanged() async {}
+}
+
+/// A file picked in the editor. It is encrypted and stored through core (`attach_upload`) once the item is saved.
+struct PendingFile: Identifiable, Equatable {
+    var id = newId()
+    let name: String
+    let mime: String
+    let data: Data
+    var size: Int64 { Int64(data.count) }
+}
+
+/// The editor's attachment rules and calls, pure or off the main actor so the unit tests run them (pass-ios-launch 124).
+/// Encryption, the item entry and the blob all go through core's `PassSession.attach*`, offline and synced alike.
+enum EditorAttachments {
+    /// core `attach::MAX_FILE_SIZE`: the largest file in this version.
+    static let maxBytes: Int64 = 100 * 1024 * 1024
+
+    static func sizeText(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
+
+    static var tooBigCopy: String {
+        String(localized: "Files can be at most 100 MB. Choose a smaller file.", comment: "Attachments: the picked file is over the size limit")
+    }
+    static func noRoomCopy(size: Int64, left: Int64?) -> String {
+        if let left {
+            return String(localized: "This file is \(sizeText(size)), and your plan has \(sizeText(max(left, 0))) left. Remove files you no longer need, or choose a bigger plan.",
+                          comment: "Attachments: the file does not fit in the plan's storage; the file size and the space left")
+        }
+        return String(localized: "Your plan has no room left for this file. Remove files you no longer need, or choose a bigger plan.",
+                      comment: "Attachments: the server refused the file for the plan's storage limit")
+    }
+
+    /// The stored item's files (its raw JSON), public fields only.
+    static func stored(_ raw: [String: Any]) -> [PassAttachment] {
+        let list = raw["attachments"] as? [Any] ?? []
+        return list.compactMap { e -> PassAttachment? in
+            guard let o = e as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: o) else { return nil }
+            return try? JSONDecoder().decode(PassAttachment.self, from: data)
+        }.filter { !$0.id.isEmpty }
+    }
+
+    /// The MIME type stored with a file, from its name's extension.
+    static func mime(forName name: String) -> String {
+        UTType(filenameExtension: (name as NSString).pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+    }
+
+    /// A picked photo's file name: "Photo 2026-12-19 14.20.05.heic" (a second one of the same moment gets " 2").
+    static func photoName(ext: String, at date: Date, index: Int = 0) -> String {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        let base = String(localized: "Photo \(f.string(from: date))", comment: "File name of an attached photo; the date and time it was added")
+        return (index > 0 ? "\(base) \(index + 1)" : base) + "." + (ext.isEmpty ? "jpg" : ext)
+    }
+
+    /// `{used, quota}` from core `usage()`, nil when there is none (the offline vault) or it can't be read.
+    static func room(_ json: String) -> (used: Int64, quota: Int64)? {
+        guard let o = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let u = (o["used"] as? NSNumber)?.int64Value, let q = (o["quota"] as? NSNumber)?.int64Value, q > 0 else { return nil }
+        return (u, q)
+    }
+
+    /// The person's words for a failed add or remove. Raw core or server text never shows.
+    nonisolated static func message(_ e: Error, size: Int64 = 0) -> String {
+        let raw: String
+        switch e {
+        case PassFfiError.Failed(let m): raw = m
+        case PassFfiError.Conflict: raw = "conflict"
+        case FetchError.Network(let m): raw = "network " + m
+        default: raw = "\(e)"
+        }
+        let r = raw.lowercased()
+        if r.contains("quota_exceeded") || r.contains("not enough storage") { return noRoomCopy(size: size, left: nil) }
+        if r.contains("at most") && r.contains("mib") { return tooBigCopy }
+        if r.contains("pass_not_enabled") || r.contains("plan") && r.contains("402") {
+            return String(localized: "Adding files needs an active Beebeeb plan.", comment: "Attachments: the account has no plan that syncs")
+        }
+        if r.contains("network") || r.contains("offline") || r.contains("internet") || r.contains("connect") || r.contains("timed out") {
+            return String(localized: "You're offline. Check your connection and try again.")
+        }
+        if r.contains("unavailable") || r.contains(" 503") {
+            return String(localized: "File storage isn't available right now. Try again in a moment.", comment: "Attachments: the server's file store is down")
+        }
+        if r.contains("conflict") {
+            return String(localized: "This item was changed on another device. Try again.", comment: "Attachments: the item changed while the file was added")
+        }
+        return String(localized: "Couldn't update this item's files. Try again.", comment: "Attachments: any other failure")
+    }
+
+    /// Encrypts and stores one file and adds its entry to the item (core saves the item). Blocking work, off the main actor.
+    nonisolated static func upload(session s: PassSession, vaultId: String, itemId: String, file f: PendingFile) async throws {
+        _ = try await Task.detached(priority: .userInitiated) {
+            try s.attachUpload(vaultId: vaultId, itemId: itemId, name: f.name, mime: f.mime, bytes: f.data, progress: NoAttachProgress())
+        }.value
+    }
+
+    /// Removes the entry from the item, then the stored file (core: the item is saved first, so it never points at a missing file).
+    nonisolated static func remove(session s: PassSession, vaultId: String, itemId: String, attachmentId: String) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            try s.attachDelete(vaultId: vaultId, itemId: itemId, attachmentId: attachmentId)
+        }.value
+    }
+
+    /// The plan's storage left, nil without one (the offline vault keeps files on this iPhone).
+    nonisolated static func room(session s: PassSession) async -> (used: Int64, quota: Int64)? {
+        await Task.detached(priority: .userInitiated) { (try? s.usage()).flatMap { room($0) } }.value
+    }
+}
+
+/// A file read from the Files app, or why it was not.
+enum PickedFile {
+    case file(PendingFile)
+    case tooBig
+    case unreadable
+}
+
+/// Upload progress is not shown per chunk: the editor counts whole files.
+final class NoAttachProgress: AttachProgress, @unchecked Sendable {
+    func onProgress(doneChunks: UInt32, totalChunks: UInt32) {}
 }
 
 struct EditorStoredCopy: @unchecked Sendable {
@@ -418,6 +551,17 @@ struct EditorForm<B: EditorBackend>: View {
     @State private var saving = false
     @State private var confirmDiscard = false
     @State private var meter: (score: Int, bits: Int)?
+    /// pass-ios-launch 124: files picked here (stored on Save) and stored files marked for removal (removed on Save).
+    @State private var addedFiles: [PendingFile] = []
+    @State private var removedFiles: Set<String> = []
+    @State private var choosingSource = false
+    @State private var pickingFile = false
+    @State private var pickingPhoto = false
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var takingPhoto = false
+    @State private var fileError: String?
+    /// "Adding file 1 of 2" while Save stores the files.
+    @State private var fileProgress: (done: Int, total: Int)?
     /// Reads the stored copy (raw JSON + revision) after the form is on screen.
     @State private var loader: Task<Void, Never>?
     /// The stored item changed since the copy on screen while this edit was already dirty: a save would overwrite it.
@@ -496,10 +640,12 @@ struct EditorForm<B: EditorBackend>: View {
     private var dirty: Bool {
         if draft.isNew {
             return !draft.title.trimmingCharacters(in: .whitespaces).isEmpty || !EditorDraft.storedUrls(draft).isEmpty || !draft.totp.isEmpty
-                || !draft.notes.isEmpty || draft.fields.contains { !$0.value.isEmpty }
+                || !draft.notes.isEmpty || draft.fields.contains { !$0.value.isEmpty } || fileEdits
         }
-        return EditorDraft.content(original) != EditorDraft.content(draft)
+        return EditorDraft.content(original) != EditorDraft.content(draft) || fileEdits
     }
+    /// Files added or marked for removal and not stored yet.
+    private var fileEdits: Bool { !addedFiles.isEmpty || !removedFiles.isEmpty }
 
     var body: some View {
         Form {
@@ -542,6 +688,7 @@ struct EditorForm<B: EditorBackend>: View {
             } footer: {
                 Text("Encrypted on this iPhone before it syncs.").frame(maxWidth: .infinity).accessibilityIdentifier("edit-encrypted")
             }
+            filesSection
         }
         .formStyle(.grouped)
         // A failed save's message is pinned above the form, so it is visible without scrolling.
@@ -585,6 +732,29 @@ struct EditorForm<B: EditorBackend>: View {
         }
         .sheet(isPresented: $scanning) { if let v = app.editorScanner({ draft.totp = $0 }) { v } }
         .sheet(isPresented: $addingField) { AddFieldSheet { draft.fields.append($0); addingField = false } }
+        .confirmationDialog(String(localized: "Add attachment"), isPresented: $choosingSource, titleVisibility: .hidden) {
+            Button(String(localized: "Choose file", comment: "Attachments: pick a file from Files")) { pickingFile = true }.accessibilityIdentifier("attach-file")
+            Button(String(localized: "Choose photo", comment: "Attachments: pick a photo from the library")) { pickingPhoto = true }.accessibilityIdentifier("attach-photo")
+            if app.editorCanTakePhoto {
+                Button(String(localized: "Take photo", comment: "Attachments: take a photo with the camera")) { takingPhoto = true }.accessibilityIdentifier("attach-camera")
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result { Task { await addFiles(urls) } }
+        }
+        .photosPicker(isPresented: $pickingPhoto, selection: $photoItems, maxSelectionCount: 10, matching: .images, preferredItemEncoding: .current)
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
+            photoItems = []
+            Task { await addPhotos(items) }
+        }
+        .sheet(isPresented: $takingPhoto) {
+            if let v = app.editorCamera({ data in
+                takingPhoto = false
+                addPicked(PendingFile(name: EditorAttachments.photoName(ext: "jpg", at: Date()), mime: "image/jpeg", data: data))
+            }) { v }
+        }
         .onAppear {
             if warmUp { return }
             // Only when set: any write to an @Published re-renders every view that observes AppModel (the 1000-row
@@ -932,20 +1102,182 @@ struct EditorForm<B: EditorBackend>: View {
 
     private func save() async {
         submitted = true
-        if !draft.isNew, EditorDraft.content(original) == EditorDraft.content(draft) { close(); return }
+        let contentEdit = draft.isNew || EditorDraft.content(original) != EditorDraft.content(draft)
+        if !contentEdit && !fileEdits { close(); return }
         guard titleError == nil, totpError == nil, urlError == nil else { return }
         saving = true
         defer { saving = false }
-        if !draft.loaded {
-            if loader == nil { startLoad() }
-            await loader?.value
+        if contentEdit {
+            if !draft.loaded {
+                if loader == nil { startLoad() }
+                await loader?.value
+            }
+            guard draft.loaded else {
+                app.error = String(localized: "Couldn't read this item to save it. Check your connection and try again.")
+                return
+            }
+            if fileEdits, draft.vaultId == nil { draft.vaultId = app.editorSelectedVaultId }
+            guard await app.editorSave(draft) else {
+                if app.error == B.editorConflictCopy { await rebaseAfterConflict() }
+                return
+            }
+            if !fileEdits { close(); return }
+            // The item is stored now: a retry of the files never saves it as new again, and the text is not "changed".
+            draft.isNew = false
+            original = draft
         }
-        guard draft.loaded else {
-            app.error = String(localized: "Couldn't read this item to save it. Check your connection and try again.")
-            return
+        if await storeFiles() { close(); return }
+        await reloadStored()
+    }
+
+    /// pass-ios-launch 124: removes the files marked for removal, then stores the new ones, one at a time through core
+    /// (the item exists now). What succeeded leaves the lists; on a failure the rest stays, with the reason, for another Save.
+    private func storeFiles() async -> Bool {
+        guard let vault = draft.vaultId ?? app.editorSelectedVaultId else {
+            fileError = String(localized: "Couldn't save: no vault is open. Your edit is kept here; open a vault and try again.")
+            return false
         }
-        if await app.editorSave(draft) { close(); return }
-        if app.error == B.editorConflictCopy { await rebaseAfterConflict() }
+        fileError = nil
+        let s = app.editorSession, item = draft.itemId
+        var changed = false
+        defer { fileProgress = nil }
+        for id in removedFiles.sorted() {
+            do {
+                try await EditorAttachments.remove(session: s, vaultId: vault, itemId: item, attachmentId: id)
+                removedFiles.remove(id); changed = true
+            } catch {
+                fileError = EditorAttachments.message(error)
+                if changed { await app.editorFilesChanged() }
+                return false
+            }
+        }
+        if !addedFiles.isEmpty, let r = await EditorAttachments.room(session: s) {
+            let need = addedFiles.reduce(Int64(0)) { $0 + $1.size }
+            if r.used + need > r.quota {
+                fileError = EditorAttachments.noRoomCopy(size: need, left: r.quota - r.used)
+                if changed { await app.editorFilesChanged() }
+                return false
+            }
+        }
+        let total = addedFiles.count
+        for (n, f) in addedFiles.enumerated() {
+            fileProgress = (n + 1, total)
+            do {
+                try await EditorAttachments.upload(session: s, vaultId: vault, itemId: item, file: f)
+                addedFiles.removeAll { $0.id == f.id }; changed = true
+            } catch {
+                fileError = EditorAttachments.message(error, size: f.size)
+                if changed { await app.editorFilesChanged() }
+                return false
+            }
+        }
+        if changed { await app.editorFilesChanged() }
+        return true
+    }
+
+    /// After a file failed: the editor takes the stored copy now (the files already stored are in it, and its revision),
+    /// keeping what the user typed.
+    private func reloadStored() async {
+        guard let vault = draft.vaultId ?? app.editorSelectedVaultId else { return }
+        let s = app.editorSession, id = draft.itemId
+        guard let got = try? await Task.detached(operation: { try EditorStore.storedCopy(session: s, vaultId: vault, itemId: id) }).value else { return }
+        let fresh = EditorDraft.make(raw: got.raw, itemId: id, revision: got.revision, vaultId: vault)
+        draft = EditorDraft.rebased(draft, onto: fresh, from: original)
+        original = fresh
+    }
+
+    // MARK: attachments (pass-ios-launch 124)
+
+    /// The stored files still shown (not marked for removal). Empty while the stored copy is still being read.
+    private var storedFiles: [PassAttachment] { EditorAttachments.stored(draft.raw).filter { !removedFiles.contains($0.id) } }
+
+    /// The item's files as rows (paperclip, name, size), the new ones marked, and "Add attachment" last.
+    @ViewBuilder private var filesSection: some View {
+        if app.editorCanAttach {
+            Section {
+                ForEach(storedFiles) { f in
+                    fileRow(f.name, size: f.size, note: nil, id: "edit-file-\(f.name)") { removedFiles.insert(f.id) }
+                }
+                ForEach(addedFiles) { f in
+                    fileRow(f.name, size: f.size, note: String(localized: "Added when you save", comment: "Attachments: a picked file that is stored on Save"),
+                            id: "edit-file-\(f.name)") { addedFiles.removeAll { $0.id == f.id } }
+                }
+                Button { fileError = nil; choosingSource = true } label: { Label(String(localized: "Add attachment"), systemImage: "plus") }
+                    .disabled(saving).accessibilityIdentifier("add-attachment")
+            } header: {
+                Text("Attachments", comment: "Heading of an item's files")
+            } footer: {
+                if let e = fileError { Text(e).foregroundStyle(t.redText).accessibilityIdentifier("attachment-error") }
+                else if let p = fileProgress {
+                    Text("Adding file \(p.done) of \(p.total)…", comment: "Attachments: progress while Save stores the files").accessibilityIdentifier("attachment-progress")
+                } else if !removedFiles.isEmpty {
+                    Text("Removed files are deleted when you save.", comment: "Attachments: files marked for removal in the editor")
+                } else {
+                    Text("Files are encrypted on this iPhone before they're stored. Up to 100 MB each.", comment: "Attachments: footer of the editor's files")
+                }
+            }
+        }
+    }
+
+    private func fileRow(_ name: String, size: Int64, note: String?, id: String, remove: @escaping () -> Void) -> some View {
+        let sizeText = EditorAttachments.sizeText(size)
+        return HStack(spacing: 10) {
+            Image(systemName: "paperclip").foregroundStyle(t.textTertiary).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: name).lineLimit(3)
+                Text(verbatim: note.map { "\(sizeText) · \($0)" } ?? sizeText).font(.footnote).foregroundStyle(t.textSecondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            Button(action: remove) { Image(systemName: "minus.circle.fill").foregroundStyle(t.redText).frame(minWidth: 44, minHeight: 44) }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(Text("Remove \(name)", comment: "VoiceOver: remove an attached file in the editor; the file name"))
+                .accessibilityIdentifier("remove-\(id)")
+        }
+        .accessibilityElement(children: .contain).accessibilityIdentifier(id)
+    }
+
+    /// Adds one picked file, or says why not (over the size limit).
+    private func addPicked(_ f: PendingFile) {
+        guard f.size <= EditorAttachments.maxBytes else { fileError = EditorAttachments.tooBigCopy; return }
+        fileError = nil
+        addedFiles.append(f)
+    }
+
+    /// Files from the Files app: read off the main actor, each checked against the size limit before it is read.
+    private func addFiles(_ urls: [URL]) async {
+        let max = EditorAttachments.maxBytes
+        let read: [PickedFile] = await Task.detached(priority: .userInitiated) {
+            urls.map { url -> PickedFile in
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let name = url.lastPathComponent
+                if let n = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, Int64(n) > max { return .tooBig }
+                guard let data = try? Data(contentsOf: url) else { return .unreadable }
+                return .file(PendingFile(name: name, mime: EditorAttachments.mime(forName: name), data: data))
+            }
+        }.value
+        fileError = nil
+        for r in read {
+            switch r {
+            case .file(let f): addPicked(f)
+            case .tooBig: fileError = EditorAttachments.tooBigCopy
+            case .unreadable: fileError = String(localized: "Couldn't read that file. Try another one.", comment: "Attachments: a picked file could not be read")
+            }
+        }
+    }
+
+    /// Photos from the library, in their own format (HEIC, JPEG, PNG), named by the moment they were added.
+    private func addPhotos(_ items: [PhotosPickerItem]) async {
+        let now = Date()
+        for (n, it) in items.enumerated() {
+            guard let data = try? await it.loadTransferable(type: Data.self) else {
+                fileError = String(localized: "Couldn't read that photo. Try another one.", comment: "Attachments: a picked photo could not be read"); continue
+            }
+            let type = it.supportedContentTypes.first { $0.conforms(to: .image) }
+            addPicked(PendingFile(name: EditorAttachments.photoName(ext: type?.preferredFilenameExtension ?? "jpg", at: now, index: n),
+                                  mime: type?.preferredMIMEType ?? "image/jpeg", data: data))
+        }
     }
 
     /// The same field changed on two devices: the draft stays as typed, but on the stored copy now (its raw JSON and
