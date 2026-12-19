@@ -135,6 +135,79 @@ struct PlanState: Equatable {
     }
 }
 
+// MARK: account made, plan not chosen (pass-ios-launch 122)
+
+/// The account made on the first-run path whose paywall was answered "Not now": the vault opens offline on this iPhone and
+/// Settings shows the account with "Finish setup: choose a plan". Kept as the email only (UserDefaults), and shown only
+/// while the vault's own Beebeeb Pass entry names the same email, so a later vault never inherits it. Never a password.
+enum PendingAccount {
+    private static let key = "pass-pending-account"
+    static func save(_ email: String, defaults: UserDefaults = .standard) {
+        let e = email.trimmingCharacters(in: .whitespaces)
+        guard !e.isEmpty else { return }
+        defaults.set(e, forKey: key)
+    }
+    static func clear(defaults: UserDefaults = .standard) { defaults.removeObject(forKey: key) }
+    /// The pending email when the open vault's account entry ("Email" field) names it; nil otherwise.
+    static func email(entryEmail: String?, defaults: UserDefaults = .standard) -> String? {
+        guard let saved = defaults.string(forKey: key), let entry = entryEmail?.trimmingCharacters(in: .whitespaces),
+              saved.caseInsensitiveCompare(entry) == .orderedSame else { return nil }
+        return saved
+    }
+    /// The "Email" field of the vault's Beebeeb Pass entry (item type "account").
+    static func entryEmail(_ items: [VaultItem]) -> String? {
+        items.first { $0.item.type == "account" }?.item.fields.first { $0.name == "Email" }?.value
+    }
+    @MainActor static func email(in app: AppModel) -> String? {
+        guard app.localUnlocked else { return nil }
+        return email(entryEmail: entryEmail(app.items))
+    }
+}
+
+/// Settings of the offline vault, in place of "Turn on sync" while an account waits for its plan: the account (email,
+/// signed in or not) and "Finish setup: choose a plan", which opens the paywall (`FinishSetupSheet`).
+struct PendingAccountRows: View {
+    @EnvironmentObject var app: AppModel
+    @Environment(\.theme) private var t
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .title3) private var avatar: CGFloat = 44
+    let email: String
+    let finish: () -> Void
+    @State private var signedIn = false
+
+    var body: some View {
+        Group {
+            HStack(spacing: 12) {
+                Text(verbatim: String(email.prefix(2)).uppercased()).font(.headline)
+                    .frame(width: avatar, height: avatar).background(t.tile, in: Circle()).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: email).font(.subheadline.monospaced())
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1).minimumScaleFactor(0.7)
+                        .accessibilityIdentifier("settings-pending-email")
+                    (signedIn ? Text("Signed in. Sync starts once you choose a plan.") : Text("Your Beebeeb account. Sync starts once you choose a plan."))
+                        .font(.footnote).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("settings-pending-state")
+                }
+            }
+            .padding(.vertical, 4).accessibilityElement(children: .combine).accessibilityIdentifier("settings-pending-account")
+            Button(action: finish) {
+                HStack(spacing: 12) {
+                    Image(systemName: "creditcard").frame(width: 28).foregroundStyle(t.accentDeep).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Finish setup: choose a plan").foregroundStyle(t.text)
+                        Text("Sync, sharing and Send come with every plan.").font(.subheadline).foregroundStyle(t.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+                }.contentShape(Rectangle()).frame(minHeight: 44)
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("settings-finish-setup")
+        }
+        .task { let s = app.session; signedIn = await Task.detached { s.isSignedIn() }.value }
+    }
+}
+
 /// Settings > Account > Plan. Apple plans: "Managed by Apple", Manage subscription, Change plan inside the group. Web
 /// plans: a line only; no purchase button and no link to the web. After a changed plan the server is asked again.
 private struct PlanSection: View {

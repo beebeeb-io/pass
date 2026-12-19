@@ -32,6 +32,10 @@ struct SessionPlanServer: PlanServer, @unchecked Sendable {
 @MainActor
 final class StoreModel: ObservableObject {
     enum Load: Equatable { case idle, loading, ready, failed }
+    /// A purchase outcome the person sees (pass-ios-launch 122): every one ends visibly.
+    /// `active`: the server took it (the plan's display name when known). `pending`: Ask to Buy, waiting for approval.
+    /// `otherAccount`: this Apple Account already pays for a Pass plan that belongs to another Beebeeb account.
+    enum Outcome: Equatable { case active(String?), pending, otherAccount }
 
     @Published private(set) var products: [Product] = []
     /// Product id -> free-trial days, only for products whose introductory offer this Apple ID can still use.
@@ -40,6 +44,8 @@ final class StoreModel: ObservableObject {
     @Published private(set) var buying: String?
     @Published private(set) var restoring = false
     @Published var message: String?
+    /// How the last purchase or restore ended, when it is more than an error line: the paywall shows each one.
+    @Published private(set) var outcome: Outcome?
     /// Bumped each time the server accepted a transaction.
     @Published private(set) var delivered = 0
     /// Runs after the server accepted a transaction and it was finished: the caller retries sync.
@@ -67,6 +73,20 @@ final class StoreModel: ObservableObject {
         if charged { return chargedCopy }
         return UpgradeModel.calm(e)
     }
+
+    /// The server's answer for a transaction bound to another Beebeeb account: its token names another account
+    /// (`apple_account_mismatch`) or its original transaction is already that account's (`apple_transaction_owned`).
+    nonisolated static func isOtherAccount(_ e: Error) -> Bool {
+        let raw: String
+        switch e {
+        case PassFfiError.Failed(let m): raw = m
+        default: raw = "\(e)"
+        }
+        return raw.contains("apple_account_mismatch") || raw.contains("apple_transaction_owned")
+    }
+
+    /// The paywall opened again: an outcome or error of an earlier visit is not shown as if it were new.
+    func clearOutcome() { outcome = nil; message = nil }
 
     /// Apple took the payment but the hand-over to the server failed: the purchase is kept, Restore sends it again.
     nonisolated static var chargedCopy: String { String(localized: "Your purchase went through, but it isn't on your account yet. Tap Restore Purchases to finish it.") }
@@ -138,7 +158,7 @@ final class StoreModel: ObservableObject {
 
     func purchase(_ product: Product) async {
         guard buying == nil else { return }
-        buying = product.id; message = nil
+        buying = product.id; message = nil; outcome = nil
         defer { buying = nil }
         let srv = server()
         let token: UUID
@@ -148,20 +168,45 @@ final class StoreModel: ObservableObject {
             token = u
         } catch { message = Self.copy(for: error); return }
         do {
-            switch try await product.purchase(options: [.appAccountToken(token)]) {
-            case .success(let result): _ = await handle(result)
-            case .pending: message = String(localized: "Waiting for approval. Sync turns on once it is approved.")
-            case .userCancelled: break
-            @unknown default: break
-            }
+            let result = try await product.purchase(options: [.appAccountToken(token)])
+            await settle(result, token: token)
         } catch { message = String(localized: "The purchase didn't go through. Nothing was charged. Try again in a moment.") }
+    }
+
+    /// Every way a purchase sheet can end, made visible (pass-ios-launch 122):
+    /// - success: the server takes it (`outcome = .active`), or says it is another account's (`.otherAccount`);
+    ///   a transaction StoreKit hands back that is bound to another account (the Apple Account already pays for a plan
+    ///   bought under it) is shown as `.otherAccount` without posting it.
+    /// - pending (Ask to Buy): `.pending`.
+    /// - cancelled: quiet, unless the Apple Account already holds a Pass plan. Apple then ends the sheet with "You're
+    ///   already subscribed" and StoreKit reports a cancel: that plan is this account's (sent to the server) or
+    ///   another account's (`.otherAccount`).
+    func settle(_ result: Product.PurchaseResult, token: UUID) async {
+        switch result {
+        case .success(let r):
+            if case .verified(let tx) = r, let owner = tx.appAccountToken, owner != token { outcome = .otherAccount; return }
+            _ = await handle(r)
+        case .pending: outcome = .pending
+        case .userCancelled: await settleExisting(token: token)
+        @unknown default: break
+        }
+    }
+
+    /// After a cancel: the Pass plan this Apple Account already pays for, if any.
+    private func settleExisting(token: UUID) async {
+        for await r in Transaction.currentEntitlements {
+            guard case .verified(let tx) = r, PassPlans.productIDs.contains(tx.productID), tx.revocationDate == nil else { continue }
+            if let owner = tx.appAccountToken, owner != token { outcome = .otherAccount; return }
+            _ = await handle(r)
+            return
+        }
     }
 
     /// A verified transaction goes to the server; only an OK finishes it. Unverified ones are never sent.
     @discardableResult
     func handle(_ result: VerificationResult<Transaction>, report: Bool = true) async -> Bool {
         switch result {
-        case .verified(let tx): return await deliver(jws: result.jwsRepresentation, report: report) { await tx.finish() }
+        case .verified(let tx): return await deliver(jws: result.jwsRepresentation, product: tx.productID, report: report) { await tx.finish() }
         case .unverified:
             if report { message = String(localized: "Apple couldn't confirm this purchase. Nothing was changed.") }
             return false
@@ -170,12 +215,18 @@ final class StoreModel: ObservableObject {
 
     /// Sends the JWS, then (only on the server's OK) `finish`, then lets the caller retry sync.
     @discardableResult
-    func deliver(jws: String, report: Bool = true, finish: () async -> Void) async -> Bool {
+    func deliver(jws: String, product: String? = nil, report: Bool = true, finish: () async -> Void) async -> Bool {
         let srv = server()
         do { try await Task.detached { try srv.submit(jws: jws) }.value }
-        catch { if report { message = Self.copy(for: error, charged: true) }; return false }
+        catch {
+            guard report else { return false }
+            if Self.isOtherAccount(error) { outcome = .otherAccount; message = nil } else { message = Self.copy(for: error, charged: true) }
+            return false
+        }
         await finish()
         if report { message = nil }
+        // A plan the server took for THIS account replaces any earlier "another account" state.
+        outcome = .active(product.flatMap { id in products.first { $0.id == id }?.displayName })
         delivered += 1
         await onDelivered?()
         return true
@@ -185,15 +236,20 @@ final class StoreModel: ObservableObject {
 
     /// "Restore Purchases": asks the App Store to sync, then sends every current entitlement again.
     func restore(sync: @escaping () async throws -> Void = { try await AppStore.sync() }) async {
-        restoring = true; message = nil
+        restoring = true; message = nil; outcome = nil
         defer { restoring = false }
         do { try await sync() }
         catch StoreKitError.userCancelled { return }
         catch { message = String(localized: "Couldn't reach the App Store. Check your connection and try again."); return }
-        var sent = 0
+        let srv = server()
+        let mine = (try? await Task.detached { try srv.accountToken() }.value).flatMap { UUID(uuidString: $0) }
+        var sent = 0, others = 0
         for await result in Transaction.currentEntitlements {
+            // Bound to another Beebeeb account: not posted with this account's sign-in; the paywall says whose it is not.
+            if case .verified(let tx) = result, let owner = tx.appAccountToken, let mine, owner != mine { others += 1; continue }
             if await handle(result) { sent += 1 }
         }
-        if sent == 0, message == nil { message = String(localized: "No earlier purchase was found for this Apple account.") }
+        if sent == 0, others > 0 { outcome = .otherAccount; message = nil; return }
+        if sent == 0, message == nil, outcome == nil { message = String(localized: "No earlier purchase was found for this Apple account.") }
     }
 }

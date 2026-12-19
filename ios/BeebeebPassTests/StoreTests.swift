@@ -205,6 +205,96 @@ final class StoreTests: XCTestCase {
         XCTAssertFalse(m.contains("Nothing"))
     }
 
+    // MARK: pass-ios-launch 122: every purchase outcome ends visibly
+
+    private var mine: UUID { UUID(uuidString: server.token)! }
+
+    func testSuccessEndsInPlanActive() async throws {
+        await model.purchase(try starterMonthly())
+        guard case .active(let name) = model.outcome else { return XCTFail("success shows Plan active, got \(String(describing: model.outcome))") }
+        XCTAssertNotNil(name, "the plan's display name")
+        XCTAssertNil(model.message)
+    }
+
+    func testAskToBuyEndsInPending() async throws {
+        session.askToBuyEnabled = true
+        await model.purchase(try starterMonthly())
+        XCTAssertEqual(model.outcome, .pending)
+        XCTAssertTrue(server.submitted.isEmpty, "nothing to hand over until it is approved")
+        XCTAssertNil(model.message)
+    }
+
+    func testCancelWithNoPlanStaysQuiet() async {
+        await model.settle(.userCancelled, token: mine)
+        XCTAssertNil(model.outcome)
+        XCTAssertNil(model.message)
+        XCTAssertTrue(server.submitted.isEmpty)
+    }
+
+    /// Guus 12-19: the Apple Account already pays for a plan bought under another Beebeeb account; Apple ends the new
+    /// purchase with "already subscribed" (a cancel to StoreKit). The paywall says so at once, and posts nothing.
+    func testCancelWhileAppleAccountPaysForAnotherAccountShowsOtherAccount() async throws {
+        await model.purchase(try starterMonthly())       // account A bought it
+        await waitFor("entitlement") { await self.entitlements() }
+        server.clear()
+        server.token = UUID().uuidString                 // account B is signed in now
+        await model.settle(.userCancelled, token: mine)
+        XCTAssertEqual(model.outcome, .otherAccount)
+        XCTAssertNil(model.message)
+        XCTAssertTrue(server.submitted.isEmpty, "A's transaction is never posted with B's sign-in")
+    }
+
+    func testCancelWhileAppleAccountPaysForThisAccountHandsItOver() async throws {
+        await model.purchase(try starterMonthly())
+        await waitFor("entitlement") { await self.entitlements() }
+        server.clear()
+        await model.settle(.userCancelled, token: mine)
+        XCTAssertEqual(server.submitted.count, 1, "the plan this account already has goes to the server")
+        guard case .active = model.outcome else { return XCTFail("ends in Plan active") }
+    }
+
+    func testServerSaysOtherAccountShowsTheCardNotTheChargedCopy() async throws {
+        server.failure = PassFfiError.Failed(message: "http 403: {\"error\":\"apple_transaction_owned\"}")
+        await model.purchase(try starterMonthly())
+        XCTAssertEqual(model.outcome, .otherAccount)
+        XCTAssertNil(model.message)
+    }
+
+    func testRestoreOfAnotherAccountsPlanShowsOtherAccountWithoutPosting() async throws {
+        await model.purchase(try starterMonthly())
+        await waitFor("entitlement") { await self.entitlements() }
+        server.clear()
+        server.token = UUID().uuidString
+        await model.restore(sync: {})
+        XCTAssertTrue(server.submitted.isEmpty)
+        XCTAssertEqual(model.outcome, .otherAccount)
+        XCTAssertNil(model.message, "not 'No earlier purchase was found'")
+    }
+
+    func testAFreshPurchaseForThisAccountReplacesOtherAccount() async throws {
+        server.failure = PassFfiError.Failed(message: "http 403: {\"error\":\"apple_account_mismatch\"}")
+        await model.purchase(try starterMonthly())
+        XCTAssertEqual(model.outcome, .otherAccount)
+        server.failure = nil
+        let ok = await model.deliver(jws: "a.b.c", product: "io.beebeeb.pass.starter.monthly") {}
+        XCTAssertTrue(ok)
+        guard case .active = model.outcome else { return XCTFail("never the other-account state after this account's own purchase") }
+        model.clearOutcome()
+        XCTAssertNil(model.outcome)
+        XCTAssertNil(model.message)
+    }
+
+    func testPendingAccountShowsOnlyForTheVaultsOwnEntry() {
+        let d = UserDefaults(suiteName: "pending-\(UUID().uuidString)")!
+        XCTAssertNil(PendingAccount.email(entryEmail: "new@beebeeb.io", defaults: d))
+        PendingAccount.save("new@beebeeb.io", defaults: d)
+        XCTAssertEqual(PendingAccount.email(entryEmail: "New@beebeeb.io", defaults: d), "new@beebeeb.io")
+        XCTAssertNil(PendingAccount.email(entryEmail: "other@beebeeb.io", defaults: d), "a later vault never inherits it")
+        XCTAssertNil(PendingAccount.email(entryEmail: nil, defaults: d))
+        PendingAccount.clear(defaults: d)
+        XCTAssertNil(PendingAccount.email(entryEmail: "new@beebeeb.io", defaults: d))
+    }
+
     func testRestoreWithNothingSaysSo() async {
         await model.restore(sync: {})
         XCTAssertTrue(server.submitted.isEmpty)

@@ -67,6 +67,7 @@ struct SettingsView: View {
     @State private var syncedOffConfirm = false
     @State private var faceGate: IdentityRequest?
     @State private var syncSheet = false
+    @State private var finishSheet = false
     @State private var backupFile: SettingsSharedFile?
     @State private var backupErr: String?
     @State private var goOffline = false
@@ -86,6 +87,7 @@ struct SettingsView: View {
             // Same reason: Turn on sync's finalize flips localUnlocked, which swaps localBody for accountBody; a sheet on
             // localBody was torn down there, before the done step (proof run 16, "upgrade-open" never appeared).
             .sheet(isPresented: $syncSheet) { TurnOnSyncSheet() }
+            .sheet(isPresented: $finishSheet) { FinishSetupSheet() }
     }
 
     private var accountBody: some View {
@@ -255,6 +257,10 @@ struct SettingsView: View {
         List {
             // PI-O08: the "Offline" line under the large title, then the Turn on sync card.
             Section {
+                // pass-ios-launch 122: an account made here whose plan is not chosen yet shows with "Finish setup".
+                if let pending = PendingAccount.email(in: app) {
+                    PendingAccountRows(email: pending) { finishSheet = true }
+                } else {
                 Button { syncSheet = true } label: {
                     HStack(spacing: 12) {
                         Image(systemName: "icloud.slash").frame(width: 28).accessibilityHidden(true)
@@ -267,6 +273,7 @@ struct SettingsView: View {
                             .accessibilityHidden(true)
                     }.foregroundStyle(.primary).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("settings-turn-on-sync")
+                }
             } header: {
                 // Side by side as PI-O08 draws it; one under the other at the accessibility sizes, where the pair
                 // does not fit the width.
@@ -699,8 +706,10 @@ struct SettingsShareFile: UIViewControllerRepresentable {
 }
 
 
-/// "<Area> needs sync." card for an account-only area in a local vault. No purchase link.
+/// "<Area> needs sync." card for an account-only area in a local vault. Turn on sync; while an account made here waits
+/// for its plan (pass-ios-launch 122), "Choose a plan" instead, which opens the paywall (`FinishSetupSheet`).
 struct NeedsSyncCard: View {
+    @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @ScaledMetric(relativeTo: .title) private var tile: CGFloat = 52
     let area: LocalizedStringResource
@@ -718,8 +727,9 @@ struct NeedsSyncCard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityIdentifier("needs-sync-card")
         .navigationTitle(Text(area)).navigationBarTitleDisplayMode(largeTitle ? .large : .inline)
-        .sheet(isPresented: $sheet) { TurnOnSyncSheet() }
+        .sheet(isPresented: $sheet) { if pending { FinishSetupSheet() } else { TurnOnSyncSheet() } }
     }
+    private var pending: Bool { PendingAccount.email(in: app) != nil }
     private var card: some View {
         VStack(spacing: 14) {
             Spacer(minLength: 0)
@@ -737,7 +747,7 @@ struct NeedsSyncCard: View {
             Text(message).font(.subheadline).foregroundStyle(t.textSecondary)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("needs-sync-body")
-            PrimaryButton(title: String(localized: "Turn on sync"), id: "turn-on-sync") { sheet = true }.padding(.top, 6)
+            PrimaryButton(title: pending ? String(localized: "Choose a plan") : String(localized: "Turn on sync"), id: pending ? "needs-sync-choose-plan" : "turn-on-sync") { sheet = true }.padding(.top, 6)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 24).frame(maxWidth: .infinity)
