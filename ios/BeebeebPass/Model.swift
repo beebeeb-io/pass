@@ -49,6 +49,30 @@ struct LinkedApp: Codable, Hashable {
     }
 }
 
+/// A file attached to an item (item key `attachments`, core `model::Attachment`): what the item view lists. Public fields
+/// only: the file key and chunk count stay in the stored JSON and are never decoded here (core reads them to open the file).
+struct PassAttachment: Codable, Hashable, Identifiable {
+    let id: String
+    let name: String
+    let mime: String
+    let size: Int64
+    enum CodingKeys: String, CodingKey { case id, name, mime, size }
+    init(id: String, name: String, mime: String, size: Int64) { self.id = id; self.name = name; self.mime = mime; self.size = size }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        mime = (try? c.decodeIfPresent(String.self, forKey: .mime)) ?? ""
+        size = (try? c.decodeIfPresent(Int64.self, forKey: .size)) ?? 0
+    }
+}
+
+/// One entry of `attachments` that may be malformed: it decodes to nil instead of failing the whole item.
+private struct LenientAttachment: Decodable {
+    let file: PassAttachment?
+    init(from d: Decoder) throws { file = try? PassAttachment(from: d) }
+}
+
 /// One entry of `apps` that may be malformed: it decodes to nil instead of failing the whole item.
 private struct LenientLinkedApp: Decodable {
     let app: LinkedApp?
@@ -73,8 +97,10 @@ struct PassItem: Codable, Hashable {
     var tags: [String] = []
     /// The App IDs linked to this login (item key `apps`), [] when absent or malformed. Never matched against a website.
     var apps: [LinkedApp] = []
+    /// The item's files (pass-ios-launch 124), [] when absent; a malformed entry is left out.
+    var attachments: [PassAttachment] = []
 
-    enum CodingKeys: String, CodingKey { case type, title, fields, urls, totp, notes, created, updated, trashed, passkeys, favorite, tags, apps }
+    enum CodingKeys: String, CodingKey { case type, title, fields, urls, totp, notes, created, updated, trashed, passkeys, favorite, tags, apps, attachments }
     /// The key entry's wire marker (crates/beebeeb-pass/src/model.rs ACCOUNT_MARK). Decode only: never written from here.
     private enum MarkKey: String, CodingKey { case bbAccount = "bb_account" }
 
@@ -103,6 +129,8 @@ struct PassItem: Codable, Hashable {
         tags = (try? c.decodeIfPresent([String].self, forKey: .tags)) ?? []
         let linked = ((try? c.decodeIfPresent([LenientLinkedApp].self, forKey: .apps)) ?? nil) ?? []
         apps = linked.compactMap(\.app).filter { !$0.id.isEmpty }
+        let files = ((try? c.decodeIfPresent([LenientAttachment].self, forKey: .attachments)) ?? nil) ?? []
+        attachments = files.compactMap(\.file).filter { !$0.id.isEmpty }
     }
 
     /// The value of the first field with this name, compared case-insensitively ("Password" finds "password").

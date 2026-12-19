@@ -723,6 +723,9 @@ struct ItemView: View {
                     }
                 } else { fieldRow(String(localized: "Notes"), item.notes, id: "field-notes", copy: item.notes) }
             }
+            if !item.attachments.isEmpty {   // pass-ios-launch 124: AttachmentViews.swift
+                AttachmentRows(row: row, files: item.attachments, canWrite: index.vaults.first { $0.id == row.vaultId }?.canWrite ?? true)
+            }
             Section {
                 VStack(alignment: .leading, spacing: 6) {
                     if item.type == "note" { Text("Edited \(date(item.updated))", comment: "Item footer; a date and time") }
