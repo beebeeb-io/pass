@@ -18,6 +18,8 @@ import SwiftUI
     @Published public var restoring = false
     @Published public var message: String?
     @Published public var outcome: Outcome?
+    /// With `.otherAccount`: the buyer's masked email (m•••@beebeeb.io) when the server named it; nil otherwise.
+    @Published public var ownerMasked: String?
     @Published public var delivered = 0
     public var onDelivered: (() -> Void)?
     /// False while signed out or locked: the listener and the drain then post nothing and leave the transaction
@@ -80,7 +82,10 @@ import SwiftUI
         return r.contains("apple_account_mismatch") || r.contains("apple_transaction_owned")
     }
 
-    public func clearOutcome() { outcome = nil; message = nil }
+    /// The masked buyer email the server sent with an other-account refusal (`m•••@host`), if the error carries one.
+    nonisolated static func maskedOwner(_ e: Error) -> String? { (e as? AccountKitError)?.ownerEmailMasked }
+
+    public func clearOutcome() { outcome = nil; message = nil; ownerMasked = nil }
 
     // MARK: listener
 
@@ -232,7 +237,7 @@ import SwiftUI
         do { try await backend.submit(jws: jws) }
         catch {
             guard report else { return false }
-            if Self.isOtherAccount(error) { outcome = .otherAccount; message = nil } else { message = Self.copy(for: error, charged: true) }
+            if Self.isOtherAccount(error) { outcome = .otherAccount; ownerMasked = Self.maskedOwner(error); message = nil } else { message = Self.copy(for: error, charged: true) }
             return false
         }
         await finish()
@@ -250,7 +255,7 @@ import SwiftUI
     public func restore() async { await restore(sync: { try await AppStore.sync() }) }
 
     func restore(sync: @escaping () async throws -> Void) async {
-        restoring = true; message = nil; outcome = nil
+        restoring = true; message = nil; outcome = nil; ownerMasked = nil
         defer { restoring = false }
         do { try await sync() }
         catch StoreKitError.userCancelled { return }

@@ -71,6 +71,15 @@ final class StoreClientTests: XCTestCase {
         XCTAssertEqual(c.message, StoreClient.chargedCopy)
     }
 
+    func testMaskedOwnerFromError() async {
+        let b = FakePlanBackend(); b.submitResult = .failure(AccountKitError(code: "apple_transaction_owned", ownerEmailMasked: "m•••@beebeeb.io"))
+        let c = client(b, tmp())
+        _ = await c.deliver(jws: "jws") { b.events.append("finish") }
+        XCTAssertEqual(c.outcome, .otherAccount)
+        XCTAssertEqual(c.ownerMasked, "m•••@beebeeb.io")
+        c.clearOutcome(); XCTAssertNil(c.ownerMasked)
+    }
+
     func testOtherAccountOutcome() async {
         let b = FakePlanBackend(); b.submitResult = .failure(AccountKitError(code: "apple_account_mismatch"))
         let c = client(b, tmp())
