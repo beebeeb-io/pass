@@ -26,12 +26,15 @@ private func sampleOffers(trial: Int? = 14, price: Bool = true) -> Offers {
 }
 
 @MainActor
-private func paywall(trial: Int? = 14, price: Bool = true, _ setup: (StoreClient) -> Void) -> some View {
+private func paywall(trial: Int? = 14, price: Bool = true, _ setup: @escaping @MainActor (StoreClient) -> Void) -> some View {
     let s = StoreClient(backend: FakePlanBackend(), app: "pass")
     s.offers = sampleOffers(trial: trial, price: price)
     s.load = .ready
     setup(s)
-    return PaywallView(store: s, onClose: {}, onSignInElsewhere: {})}
+    // The paywall clears any outcome when it opens; re-apply the state once it has appeared so the snapshot shows it.
+    return PaywallView(store: s, onClose: {}, onSignInElsewhere: {})
+        .task { try? await Task.sleep(nanoseconds: 100_000_000); setup(s) }
+}
 
 @MainActor
 final class PaywallSnapshots: XCTestCase {

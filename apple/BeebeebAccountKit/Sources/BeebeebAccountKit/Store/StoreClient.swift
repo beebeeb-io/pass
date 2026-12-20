@@ -83,11 +83,7 @@ import SwiftUI
     }
 
     /// The masked buyer email the server sent with an other-account refusal (`m•••@host`), if the error carries one.
-    nonisolated static func maskedOwner(_ e: Error) -> String? {
-        let text = raw(e)
-        guard let r = text.range(of: #"[^\s"'\\,:{}@]+•+@[^\s"'\\,{}]+"#, options: .regularExpression) else { return nil }
-        return String(text[r])
-    }
+    nonisolated static func maskedOwner(_ e: Error) -> String? { (e as? AccountKitError)?.ownerEmailMasked }
 
     public func clearOutcome() { outcome = nil; message = nil; ownerMasked = nil }
 
