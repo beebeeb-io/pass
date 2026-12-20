@@ -91,6 +91,8 @@ final class AFEditorHost: ObservableObject, EditorBackend {
     private let onSaved: () -> Void
     /// True once the item is written: the form's own close afterwards must not cancel the request.
     private(set) var saved = false
+    /// What the "Saved" moment shows: the title and user name as saved (never the password).
+    private(set) var savedTitle = "", savedUser = ""
 
     init(session: PassSession, vaults: [VaultInfo], selected: String?, onSaved: @escaping () -> Void) {
         editorSession = session; editorVaults = vaults; editorSelectedVaultId = selected; self.onSaved = onSaved
@@ -125,6 +127,8 @@ final class AFEditorHost: ObservableObject, EditorBackend {
             LastSaveVault.remember(vault)
             await PasskeyIdentities.sync(session: s)   // QuickType offers the new login
             saved = true
+            savedTitle = d.title
+            savedUser = d.fields.first { $0.name.lowercased() == "username" }?.value ?? ""
             onSaved()
             return true
         }
