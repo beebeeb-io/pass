@@ -2,7 +2,7 @@ import SwiftUI
 import XCTest
 @testable import BeebeebAccountKit
 
-private struct FakeAuth: AuthBackend {
+private struct SignUpFakeAuth: AuthBackend {
     var codeLength: Int { 6 }
     var minLength: Int { 12 }
     func signIn(email: String, password: String) async throws -> SignInStep { .done }
@@ -20,7 +20,7 @@ private struct FakeAuth: AuthBackend {
 final class SignUpSnapshots: XCTestCase {
     private func shot(_ name: String, _ s: SignUpFlowView.Start) {
         var s = s; s.autoFocus = false
-        snap(SignUpFlowView(backend: FakeAuth(), onCreated: {}, start: s), name: name)
+        snap(SignUpFlowView(backend: SignUpFakeAuth(), onCreated: {}, start: s), name: name)
     }
 
     func testEmail() { shot("L02", .init(step: .email, email: "anna@northwind.studio")) }
