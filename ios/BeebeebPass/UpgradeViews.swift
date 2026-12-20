@@ -1,4 +1,5 @@
 import SwiftUI
+import BeebeebAccountKit
 
 /// "Turn on sync" (po-i6). Sign-in steps follow PI-A03/A18/A19/A26/A27; the other steps are not drawn yet and
 /// borrow the nearest frames' layout (PI-A23 phrase, PI-A58 list card, PI-A43/A44 progress and done).
@@ -70,7 +71,9 @@ private struct UpgradeFlow: View {
                                    sub: String(localized: "Your Beebeeb account is made. Its master key: 12 words. Your password unlocks it; these words are the way back in if you forget that password. Anyone with these words can open your vault. Beebeeb can't recover them."),
                                    back: nil, onSaved: { m.wordsSaved() }, accountError: m.error)
             case .faceId:
-                FaceIdOfferView(step: (6, m.stepTotal), onChoice: { on in Task { await m.faceChosen(on) } }, choiceError: m.error)
+                FaceIdOfferView(step: (5, m.stepTotal), onChoice: { on in Task { await m.faceChosen(on) } }, choiceError: m.error)
+            // PI-L02..L05: one branch for the four steps, so the package's screen keeps its state while the model follows it.
+            case .createEmail, .createVerify, .createTerms, .createPassword: createFlow
             default: flow
             }
         }
@@ -95,10 +98,6 @@ private struct UpgradeFlow: View {
             case .signIn: SignInStep(m: m, close: close)
             case .secondFactor: SecondStep(m: m, close: close)
             case .prove: ProveStep(m: m, close: close)
-            case .createEmail: CreateEmailStep(m: m)
-            case .createVerify: CreateVerifyStep(m: m)
-            case .createTerms: CreateTermsStep(m: m)
-            case .createPassword: CreatePasswordStep(m: m)
             case .preview: PreviewStep(m: m, close: close)
             case .choose: ChooseStep(m: m, close: close)
             case .duplicates: DuplicatesStep(m: m, close: close)
@@ -106,8 +105,29 @@ private struct UpgradeFlow: View {
             case .done: DoneStep(m: m, dismiss: { dismiss() })
             case .failed:
                 if m.needsPlan { PaywallStep(m: m, store: app.plans, close: close) } else { FailedStep(m: m, close: close) }
-            case .words, .faceId: EmptyView()   // drawn outside the stack (body)
+            case .words, .faceId, .createEmail, .createVerify, .createTerms, .createPassword: EmptyView()   // drawn outside the stack (body)
             }
+    }
+
+    /// The package's create-account steps (`SignUpFlowView` over `PassAuthBackend`): its own bar ("n of 5") and Back
+    /// between its steps; the toolbar's back leaves the flow (Turn on sync's intro, or the first screen on the fresh path).
+    /// The line above it is a refused email code, which the package's password step does not show.
+    private var createFlow: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 0) {
+                if let e = m.error { ErrorLine(text: e).padding(.horizontal, 24).padding(.top, Space.sm) }
+                AccountKitThemed { signUpFlow }
+            }
+            .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { BackItem(title: m.fresh ? String(localized: "Welcome") : String(localized: "Turn on sync")) { m.backFromEmail() } }
+        }
+    }
+
+    private var signUpFlow: some View {
+        var v = SignUpFlowView(backend: PassAuthBackend(upgrade: m), onCreated: { m.kitCreated() })
+        v.onPasswordSet = { _, made in m.kitPasswordChosen(generated: made) }
+        return v
     }
 
     /// Fresh path: no sheet to dismiss; "Not now" opens the vault offline (the account exists) or goes back to the first screen.

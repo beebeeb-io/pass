@@ -1,4 +1,5 @@
 import Foundation
+import BeebeebAccountKit
 
 /// Kept for `AppModel.signUpStep`; the old in-app sign-up (phrase, confirm, device name) is gone.
 enum SignUpStep: Int { case email = 1, verify, terms, password, phrase, device, creating, done }
@@ -25,5 +26,54 @@ extension AppModel {
         _ = try? await Task.detached { try localEraseFromDevice(storage: GroupStorage.shared) }.value
         session = PassSession.signedOut(fetch: fetch)
         localUnlocked = false; localWords = []
+    }
+
+    // MARK: the package's sign-in screens (PassAuthBackend)
+
+    /// `signIn` for the package's screen: a failure throws (the screen shows it) instead of setting `error`.
+    func kitSignIn(email: String, password: String) async throws -> BeebeebAccountKit.SignInStep {
+        let s = session
+        let r = try await kitRun { try s.signIn(email: email, password: password) }
+        self.email = email; self.password = password
+        if r == .secondFactor { stage = .secondFactor; return .secondFactor }
+        await enterRecovery()
+        return .done
+    }
+
+    func kitVerifySecondFactor(_ code: String) async throws {
+        let s = session
+        try await kitRun { try s.verifySecondFactor(code: code) }
+        if wantsLink { wantsLink = false; stage = .signedOut; await beginLink(); return }
+        await enterRecovery()
+    }
+
+    /// Trouble signing in (PI-K53/K50): the words are proved with `recoverStart`; nothing changes until `kitRecoverFinish`.
+    func kitRecoverStart(email em: String, phrase: String) async throws {
+        let f = fetch
+        try await kitRun { try recoverStart(fetch: f, email: em, phrase: phrase) }
+        email = em
+    }
+
+    /// The new password is set: the session is sealed as at sign-in, then the Face ID offer.
+    func kitRecoverFinish(_ pw: String) async throws {
+        let device = store.deviceId
+        let (s, sealed, sealedSession) = try await kitRun { () -> (PassSession, Data, Data) in
+            let s = try recoverFinish(newPassword: pw)
+            return (s, try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device))
+        }
+        session = s
+        store.save(sealed: sealed, session: sealedSession, email: email)
+        password = ""; showSignIn = false
+        biometryAvailable = KeyStore.biometryAvailable
+        stage = .faceIdOffer
+    }
+
+    /// `run` that throws the package's error instead of setting `error` (the screen owns the message).
+    @discardableResult
+    func kitRun<T>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        busy = true; error = nil
+        defer { busy = false }
+        do { return try await Task.detached(priority: .userInitiated, operation: work).value }
+        catch { throw PassAuthBackend.kitError(error) }
     }
 }

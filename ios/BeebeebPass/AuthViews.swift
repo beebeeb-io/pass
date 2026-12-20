@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import BeebeebAccountKit
 
 /// Auth screens that go back: the system toolbar back button inside the screen's own NavigationStack.
 struct AuthBack: ViewModifier {
@@ -38,24 +39,14 @@ extension View {
     }
 }
 
-/// PI-A03 (sign in), PI-A18..20 states (working, wrong password, offline) and the second-factor step.
+/// PI-A03 sign in and its states (A18 working, A19 wrong password, A20 offline, A21/A22): the package's `SignInView` over
+/// `PassAuthBackend`. A sign-in moves the app on by its stage (the two-step code, or the keys); "Forgot password?" opens the
+/// package's Trouble signing in (PI-K53, the 12 words PI-K50, a new password). The Drive card (PI-A02) is its Continue card.
 struct SignInView: View {
     @EnvironmentObject var app: AppModel
-    @Environment(\.theme) private var t
-    @State private var email = ""
-    @State private var password = ""
-    @State private var reveal = false
-
-    private func submit() {
-        guard !email.isEmpty, !password.isEmpty, !app.busy else { return }
-        Task { await app.signIn(email: email.trimmingCharacters(in: .whitespaces), password: password) }
-    }
-
-    private static let mismatchCopy = "That email and password do not match an account. Nothing was unlocked."
-    private var mismatch: Bool { app.error == "Wrong email or password." }
+    @State private var trouble = false
     /// ContinueModel's text, compared as the same localized value so the check holds in every language.
     private static let endedNotice = String(localized: "Sign in again to open Pass", comment: "Notice on the sign-in screen: the Drive link is gone")
-    @State private var trouble = false
 
     private func viaDevice() {
         guard !app.busy else { return }
@@ -68,143 +59,46 @@ struct SignInView: View {
                 ContinueAsView()
             }
             .fullScreenCover(isPresented: $trouble) {
-                TroubleView(email: email, viaDevice: { trouble = false; viaDevice() }).environmentObject(app).environment(\.theme, t)
+                AccountKitThemed {
+                    BeebeebAccountKit.RecoverWordsView(backend: PassAuthBackend(app: app), onDone: { trouble = false }, email: app.email,
+                                                       onBack: { trouble = false }, onOtherDevice: { trouble = false; viaDevice() })
+                }
             }
         }
     }
 
-    private var otherDeviceButton: some View {
-        Button(action: viaDevice) {
-            Label("Sign in with another device", systemImage: "laptopcomputer")
-                .font(.headline).multilineTextAlignment(.center)
-                .lineLimit(nil).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
+    /// The Drive account on this iPhone, as the package's Continue card: its name is the address's local part.
+    private var continueAs: BeebeebAccountKit.SignInView.ContinueAs? {
+        app.driveCard.map { c in
+            .init(name: String(c.email.split(separator: "@").first ?? Substring(c.email)), email: c.email, signedInTo: "Drive")
         }
-        .buttonStyle(OutlineButtonStyle()).accessibilityIdentifier("sign-in-other-device")
-        .tint(t.text).disabled(app.busy)
-    }
-
-    private func divider(_ label: String) -> some View {
-        HStack(spacing: 10) {
-            Rectangle().fill(t.separator).frame(height: 0.5)
-            Text(label).font(.caption).foregroundStyle(t.textTertiary).fixedSize()
-            Rectangle().fill(t.separator).frame(height: 0.5)
-        }
-    }
-
-    /// The secondary "Sign in" under the Drive card (PI-A02b): the card holds the one amber button.
-    private var secondarySignIn: some View {
-        Button(action: submit) { Text("Sign in").font(.headline).frame(maxWidth: .infinity) }
-            .buttonStyle(OutlineButtonStyle()).accessibilityIdentifier("sign-in")
-            .tint(t.text).foregroundStyle(t.text).disabled(app.busy || email.isEmpty || password.isEmpty)
-    }
-
-    private var fields: some View {
-        VStack(alignment: .leading, spacing: Space.md) {
-            BBField(label: "Email", icon: "envelope", text: $email, id: "email") { EmptyView() }
-                .keyboardType(.emailAddress).textContentType(.username)
-            BBField(label: "Password", icon: "lock", text: $password, secure: true, reveal: reveal, id: "password", onSubmit: submit) {
-                Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }.accessibilityLabel(reveal ? "Hide" : "Show")
-            }.textContentType(.password)
-            .overlay(alignment: .bottom) {
-                if mismatch { RoundedRectangle(cornerRadius: Radius.xl).stroke(t.redText, lineWidth: 1.5).frame(height: 46).allowsHitTesting(false) }
-            }
-            if mismatch {
-                // PI-A19: the field error sits directly under the password field, before the links.
-                Text(Self.mismatchCopy).font(.footnote).foregroundStyle(t.redText)
-                    .fixedSize(horizontal: false, vertical: true).padding(.leading, 4).padding(.top, -6)
-                    .accessibilityIdentifier("error")
-            }
-            HStack {
-                Button("Forgot password?") { trouble = true }.underline().accessibilityIdentifier("forgot-password")
-                Spacer(minLength: 0)
-                // "Use a passkey" does nothing yet: hidden under the NEEDS DATA rule (PI-A03 shows it once passkeys exist).
-            }.font(.subheadline).fixedSize(horizontal: false, vertical: true).foregroundStyle(t.textSecondary)
-            ErrorLine(text: mismatch || app.error == Self.endedNotice ? nil : app.error)
-        }
-    }
-
-    private var createAccount: some View {
-        HStack(spacing: 4) {
-            Text("New to Beebeeb?").foregroundStyle(t.textTertiary)
-            Button("Create a Beebeeb account") { app.startSignUp() }
-                .underline().foregroundStyle(t.text).accessibilityIdentifier("create-account")
-        }.font(.subheadline).frame(maxWidth: .infinity)
     }
 
     private var form: some View {
-        GeometryReader { geo in
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.md) {
-                    Wordmark()
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Sign in to Pass").font(.largeTitle.bold())
-                        Text("One Beebeeb account for Drive, Pass, VPN, Chat and Mail.")
-                            .font(.body).foregroundStyle(t.textSecondary)
-                            .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let notice = app.error, notice == Self.endedNotice {
-                        ContinueNotice(title: notice, text: "Your iPhone passcode was turned off. Nothing in your vault was lost.", id: "session-ended")
-                    }
-                    if let card = app.driveCard {
-                        DriveContinueCard(card: card)
-                        otherDeviceButton
-                        divider("or use email and password")
-                        fields
-                        secondarySignIn
-                        createAccount
-                    } else {
-                        fields
-                        Spacer(minLength: 0)
-                        PrimaryButton(title: "Sign in", busy: app.busy, id: "sign-in", action: submit)
-                            .disabled(email.isEmpty || password.isEmpty)
-                            .padding(.bottom, -6.7)
-                        divider("or")
-                            .padding(.bottom, -4.7)
-                        otherDeviceButton
-                            .padding(.bottom, -2)
-                        createAccount
-                    }
-                }
-                .padding(.horizontal, 20).padding(.bottom, 12)
-                .frame(minHeight: geo.size.height, alignment: .top)
-            }.scrollDismissesKeyboard(.interactively)
+        VStack(spacing: 0) {
+            if let notice = app.error, notice == Self.endedNotice {
+                ContinueNotice(title: notice, text: "Your iPhone passcode was turned off. Nothing in your vault was lost.", id: "session-ended")
+                    .padding(.horizontal, 20).padding(.top, 8)
+            }
+            AccountKitThemed {
+                BeebeebAccountKit.SignInView(backend: PassAuthBackend(app: app), onDone: {}, onTrouble: { app.error = nil; trouble = true },
+                                             appName: "Pass", onOtherDevice: viaDevice, onCreateAccount: { app.startSignUp() },
+                                             onSecondFactor: {})
+                    .continueAs(continueAs) { Task { await app.continueAsDrive() } }
+            }
         }
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .authBack("Welcome", id: "signin-back") { app.error = nil; app.showSignIn = false }
     }
 }
 
-/// Six digit boxes (PI-A26, `CodeBoxes`); the sixth digit or a pasted code submits. Backup codes use a plain field.
+/// PI-A26: the package's six code boxes (a backup code behind "Use a backup code"). Back signs out of the half-done sign-in.
 struct SecondFactorView: View {
     @EnvironmentObject var app: AppModel
-    @Environment(\.theme) private var t
-    @State private var code = ""
-    @State private var backup = false
-
-    private func submit(_ c: String) { guard !app.busy else { return }; Task { await app.verifySecondFactor(c) } }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.lg) {
-            Text(backup ? "Use a backup code" : "Two-factor authentication").font(.largeTitle.bold())
-            Text(backup ? "Enter one of the backup codes you saved when you turned on two-factor."
-                        : "Your account is protected with two-factor. Enter the 6-digit code from your authenticator app.")
-                .font(.body).foregroundStyle(t.textSecondary)
-            if backup {
-                BBField(label: "Backup code", icon: "key", text: $code, id: "code", onSubmit: { Task { await app.verifySecondFactor(code) } }) { EmptyView() }
-            } else {
-                CodeBoxes(code: $code, onComplete: submit)
-                Text("The code is checked as soon as you type the sixth digit.")
-                    .font(.footnote).foregroundStyle(t.textTertiary)
-            }
-            Button(backup ? "Use the 6-digit code" : "Use a backup code") { code = ""; backup.toggle(); app.error = nil }
-                .underline().font(.subheadline).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity)
-                .accessibilityIdentifier("toggle-backup")
-            ErrorLine(text: app.error)
-            Spacer()
-            PrimaryButton(title: "Verify", busy: app.busy, id: "verify") { Task { await app.verifySecondFactor(code) } }
-                .disabled(backup ? code.isEmpty : code.count < 6)
+        AccountKitThemed {
+            BeebeebAccountKit.SecondFactorView(backend: PassAuthBackend(app: app), onDone: {}, onBack: { Task { await app.signOut() } })
         }
-        .padding(.horizontal, 20).padding(.bottom, 12)
-        .authBack("Sign in", id: "second-factor-back") { Task { await app.signOut() } }
     }
 }
 
