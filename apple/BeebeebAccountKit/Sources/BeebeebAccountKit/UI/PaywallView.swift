@@ -228,7 +228,7 @@ public struct PaywallView: View {
         let on = per == period
         let yearly = per == "yearly"
         let sub: String = {
-            guard yearly, let m = o?.perMonth else { return String(localized: "per month") }
+            guard yearly, let m = o.flatMap({ store.perMonth[$0.productID] ?? $0.perMonth }) else { return String(localized: "per month") }
             return String(localized: "\(m) per month", comment: "Under a yearly price: the same price per month, such as € 3,92 per month")
         }()
         return Button { period = per } label: {

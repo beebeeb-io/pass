@@ -21,6 +21,8 @@ import SwiftUI
     /// With `.otherAccount`: the buyer's masked email (m•••@beebeeb.io) when the server named it; nil otherwise.
     @Published public var ownerMasked: String?
     @Published public var delivered = 0
+    /// Yearly product id -> its per-month price in the store's format ("€ 3,92"); core sends a bare decimal.
+    @Published public var perMonth: [String: String] = [:]
     public var onDelivered: (() -> Void)?
     /// False while signed out or locked: the listener and the drain then post nothing and leave the transaction
     /// unfinished (a post without a bearer gets 401). Default open.
@@ -133,8 +135,9 @@ import SwiftUI
             catalogJSON = json; catalogSource = "server"
             try? json.write(to: cacheURL, atomically: true, encoding: .utf8)
         }
-        // The server may list ids the cached or default catalog did not: ask StoreKit again for the new ones.
+        // The server may list ids the cached or default catalog did not: merge first, then ask StoreKit for the new ones.
         var all = found
+        if json != nil { products = Dictionary(all.products.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }); infos = all.infos; remerge() }
         let extra = productIDs().filter { id in !all.products.contains { $0.id == id } }
         if !extra.isEmpty, !ids.isEmpty || json != nil {
             let more = await productLoader(extra)
@@ -153,6 +156,19 @@ import SwiftUI
 
     private func remerge() {
         if let o = try? backend.merge(catalogJSON: catalogJSON, source: catalogSource, app: app, products: infos) { offers = o }
+        var out: [String: String] = [:]
+        for p in offers.plans.flatMap(\.periods) {
+            guard let bare = p.perMonth, let product = products[p.productID],
+                  let s = Self.formatPerMonth(bare, style: product.priceFormatStyle) else { continue }
+            out[p.productID] = s
+        }
+        perMonth = out
+    }
+
+    /// Core's bare decimal ("3.92") in the store's currency format and locale ("€ 3,92"); nil when it is not a plain number.
+    nonisolated static func formatPerMonth(_ bare: String, style: Decimal.FormatStyle.Currency) -> String? {
+        guard let d = Decimal(string: bare, locale: Locale(identifier: "en_US_POSIX")) else { return nil }
+        return d.formatted(style)
     }
 
     nonisolated static func storeProducts(_ ids: [String]) async -> (products: [Product], infos: [StoreProductInfo]) {
