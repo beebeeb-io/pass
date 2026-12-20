@@ -2,10 +2,27 @@
 
 use beebeeb_pass::billing;
 
+use std::sync::Arc;
+
+use crate::driver::{HttpFetch, NativeDriver};
 use crate::session::PassSession;
 use crate::{block_on, PassFfiError};
 
 type R<T> = Result<T, PassFfiError>;
+
+/// The plan catalog (`GET /v1/billing/plans`, public) as JSON: plans (id, name, storage_bytes, storage_label)
+/// and `default_plan`. Works signed out.
+#[uniffi::export]
+pub fn billing_catalog(fetch: Arc<dyn HttpFetch>) -> R<String> {
+    let driver = NativeDriver::new(fetch);
+    Ok(block_on(billing::catalog(&driver))?)
+}
+
+/// Today's catalog built in (starter 100 GB, basic 200 GB, pro 1 TB, default basic), same JSON shape.
+#[uniffi::export]
+pub fn default_catalog() -> String {
+    billing::DEFAULT_CATALOG.to_string()
+}
 
 #[uniffi::export]
 impl PassSession {

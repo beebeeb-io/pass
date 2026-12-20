@@ -14,7 +14,7 @@ struct PaywallStep: View {
     /// "Sign in with that account" on the other-account card. Nil: the host's default (`signInElsewhere`).
     var onSignInElsewhere: (() -> Void)? = nil
     /// The plan and period the sheet opens on: Basic, yearly (lead 12-19).
-    var initialPlan = PassPlans.defaultPlan
+    var initialPlan: String? = nil
     var initialPeriod = "yearly"
     @EnvironmentObject private var app: AppModel
     @Environment(\.theme) private var t
@@ -27,7 +27,7 @@ struct PaywallStep: View {
     private var ty = PaywallType()
 
     init(m: UpgradeModel, store: StoreModel, close: @escaping () -> Void, onContinue: (() async -> Void)? = nil,
-         onSignInElsewhere: (() -> Void)? = nil, initialPlan: String = PassPlans.defaultPlan, initialPeriod: String = "yearly") {
+         onSignInElsewhere: (() -> Void)? = nil, initialPlan: String? = nil, initialPeriod: String = "yearly") {
         self.m = m; self.store = store; self.close = close; self.onContinue = onContinue
         self.onSignInElsewhere = onSignInElsewhere; self.initialPlan = initialPlan; self.initialPeriod = initialPeriod
     }
@@ -38,12 +38,14 @@ struct PaywallStep: View {
         ("person.2", "Sharing and Send"),
     ]
 
-    private var currentPlan: String { plan ?? initialPlan }
+    private var currentPlan: String { plan ?? initialPlan ?? store.catalog.defaultPlan }
+    /// The plans the switcher offers, in the server's order.
+    private var planIDs: [String] { store.catalog.plans.map(\.id) }
     private var currentPeriod: String { period ?? initialPeriod }
     private func product(_ plan: String, _ period: String) -> Product? { store.products.first { $0.id == "io.beebeeb.pass.\(plan).\(period)" } }
     private var chosen: Product? { product(currentPlan, currentPeriod) }
-    /// The plan's name as the App Store has it ("Basic"); the id capitalised while the products load.
-    private func planName(_ plan: String) -> String { product(plan, "monthly")?.displayName ?? product(plan, "yearly")?.displayName ?? plan.capitalized }
+    /// The plan's name from the server's catalog ("Basic"); the App Store's name, then the id capitalised, if it is missing.
+    private func planName(_ plan: String) -> String { store.catalog.plan(plan)?.name ?? product(plan, "monthly")?.displayName ?? product(plan, "yearly")?.displayName ?? plan.capitalized }
 
     // The design's fills: cards and the close button sit on these, the ticket and the button on amber.
     private var cardFill: Color { t.dark ? t.card : t.tile }
@@ -58,7 +60,9 @@ struct PaywallStep: View {
         .task {
             // An outcome or error left by an earlier visit (the store lives as long as the app) is not shown as new.
             if !opened { opened = true; store.clearOutcome() }
+            async let catalog: Void = store.loadCatalog()
             if store.load == .idle { await store.loadProducts() }
+            await catalog
         }
         .manageSubscriptionsSheet(isPresented: $manage)
     }
@@ -144,7 +148,7 @@ struct PaywallStep: View {
     /// Plan active: the same ticket with "Plan active" over the storage.
     private func ticket(plan: String, active: Bool) -> some View {
         let ink = t.accentTextOn
-        let s = PassPlans.storage[plan] ?? (amount: "", unit: "")
+        let s = store.catalog.plan(plan).map { (amount: $0.amount, unit: $0.unit) } ?? PassPlans.storage[plan] ?? (amount: "", unit: "")
         let name = Text(planName(plan)).font(.system(size: ty.label, weight: .heavy)).tracking(0.04 * ty.label)
             .textCase(.uppercase).foregroundStyle(ink.opacity(0.65)).accessibilityIdentifier("paywall-plan-name")
         return VStack(alignment: .leading, spacing: 0) {
@@ -180,17 +184,17 @@ struct PaywallStep: View {
     /// 100 GB / 200 GB / 1 TB inside the ticket: picks the plan.
     private var switcher: some View {
         HStack(spacing: 0) {
-            ForEach(PassPlans.plans, id: \.self) { p in
+            ForEach(planIDs, id: \.self) { p in
                 let on = p == currentPlan
                 Button { plan = p } label: {
-                    Text(PassPlans.storageText(p)).font(.system(size: ty.small, weight: .bold)).lineLimit(1).fixedSize()
+                    Text(store.catalog.plan(p)?.storageText ?? PassPlans.storageText(p)).font(.system(size: ty.small, weight: .bold)).lineLimit(1).fixedSize()
                         .padding(.vertical, 5).padding(.horizontal, 10)
                         .foregroundStyle(on ? t.accent : t.accentTextOn)
                         .background(on ? t.accentTextOn : .clear, in: RoundedRectangle(cornerRadius: 9))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(Text("\(planName(p)), \(PassPlans.storageText(p))"))
+                .accessibilityLabel(Text("\(planName(p)), \(store.catalog.plan(p)?.storageText ?? PassPlans.storageText(p))"))
                 .accessibilityAddTraits(on ? .isSelected : [])
                 .accessibilityIdentifier("paywall-plan-\(p)")
             }
