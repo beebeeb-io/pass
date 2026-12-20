@@ -92,7 +92,7 @@ struct AccPrimaryButton: View {
             }
             .font(.headline)
             .foregroundStyle(outlined ? t.text.opacity(enabled || busy ? 1 : 0.55) : (enabled || busy ? t.accentTextOn : t.accentTextOn.opacity(0.55)))
-            .frame(maxWidth: .infinity, minHeight: 50)
+            .frame(maxWidth: .infinity, minHeight: outlined ? 44 : 50)
             .background(outlined ? t.card : (enabled || busy ? t.accent : t.accentDim), in: RoundedRectangle(cornerRadius: Radius.xl))
             .overlay { if outlined { RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5) } }
             .contentShape(RoundedRectangle(cornerRadius: Radius.xl))
@@ -243,9 +243,7 @@ public struct SignInView: View {
 
     @ViewBuilder private var otherDeviceButton: some View {
         if let onOtherDevice {
-            Button(action: onOtherDevice) {
-                Label("Sign in with another device", systemImage: "laptopcomputer").font(.headline).frame(maxWidth: .infinity)
-            }.buttonStyle(OutlineButtonStyle()).tint(t.text).accessibilityIdentifier("sign-in-other-device")
+            AccPrimaryButton(title: "Sign in with another device", systemImage: "laptopcomputer", outlined: true, id: "sign-in-other-device", action: onOtherDevice)
         }
     }
 
@@ -361,11 +359,11 @@ public struct ContinueAsFaceIDView: View {
                         .stroke(stage == .failed ? t.red : t.text, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                         .rotationEffect(.degrees(stage == .prompt ? 110 : 90))
                     Image(systemName: "faceid").font(.system(size: 40, weight: .light)).foregroundStyle(t.text)
-                }.frame(width: 104, height: 104).padding(.top, Space.sm).accessibilityHidden(true)
-                Text("Continue as \(who.name)").font(.system(size: 34, weight: .bold)).multilineTextAlignment(.center)
+                }.frame(width: 104, height: 104).padding(.top, Space.sm + 40).accessibilityHidden(true)
+                Text("Continue as \(who.name)").font(.system(size: 32, weight: .bold)).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                 Text("\(appName) joins your Beebeeb account on this iPhone. Confirm with Face ID first: it never happens silently.")
-                    .font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    .font(.system(size: 16)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 if stage == .cancelled {
                     HStack(spacing: Space.sm) {
                         Text(initials).font(.system(size: 11, weight: .bold)).foregroundStyle(Color(hex: t.dark ? 0x0f1a2b : 0x1c2a40))
@@ -388,7 +386,7 @@ public struct ContinueAsFaceIDView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(t.bg)
             if dimmed { Color.black.opacity(t.dark ? 0.55 : 0.30).ignoresSafeArea() }
-            if standIn && stage != .cancelled { systemSheetStandIn }
+            if standIn && stage != .cancelled { VStack { systemSheetStandIn.padding(.top, 410); Spacer(minLength: 0) } }
         }
     }
 
@@ -408,8 +406,7 @@ public struct ContinueAsFaceIDView: View {
             }
         }
         .padding(Space.lg).frame(width: 236)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28))
+        .background((t.dark ? Color(hex: 0x262524) : Color(hex: 0xe9e7e3)).opacity(0.82), in: RoundedRectangle(cornerRadius: 28))
         .overlay(RoundedRectangle(cornerRadius: 28).stroke(t.cardBorder, lineWidth: 0.5))
-        .offset(y: stage == .failed ? 0 : -30)
     }
 }

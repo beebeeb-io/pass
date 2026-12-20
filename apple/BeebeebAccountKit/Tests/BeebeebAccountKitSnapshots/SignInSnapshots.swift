@@ -18,6 +18,12 @@ struct FakeAuth: AuthBackend {
     func recoverFinish(newPassword: String) async throws { if let failure { throw failure } }
 }
 
+/// Frames include the status bar and home indicator; the host window has no safe area, so add the iPhone 16 Pro one.
+@MainActor
+private func snapPhone<V: View>(_ v: V, name: String) {
+    snap(v.safeAreaPadding(.top, 59).safeAreaPadding(.bottom, 34), name: name)
+}
+
 @MainActor
 final class SignInSnapshots: XCTestCase {
     private let backend = FakeAuth()
@@ -28,26 +34,26 @@ final class SignInSnapshots: XCTestCase {
     }
 
     func testSignInStates() {
-        snap(signIn(), name: "signin")
-        snap(signIn(continueAs: anna), name: "signin-continue-as")
-        snap(ContinueAsFaceIDView(who: anna, stage: .prompt, standIn: true), name: "continue-as-prompt")
-        snap(ContinueAsFaceIDView(who: anna, stage: .failed, standIn: true), name: "continue-as-failed")
-        snap(ContinueAsFaceIDView(who: anna, stage: .cancelled, standIn: true), name: "continue-as-cancelled")
-        snap(signIn(true), name: "signin-working")
-        snap(signIn(false, .mismatch), name: "signin-wrong-password")
-        snap(signIn(false, .offline), name: "signin-offline")
-        snap(signIn(false, .rateLimited), name: "signin-rate-limited")
-        snap(signIn(false, .locked), name: "signin-locked")
-        snap(signIn(false, .deleted), name: "signin-deleted")
+        snapPhone(signIn(), name: "signin")
+        snapPhone(signIn(continueAs: anna), name: "signin-continue-as")
+        snapPhone(ContinueAsFaceIDView(who: anna, stage: .prompt, standIn: true), name: "continue-as-prompt")
+        snapPhone(ContinueAsFaceIDView(who: anna, stage: .failed, standIn: true), name: "continue-as-failed")
+        snapPhone(ContinueAsFaceIDView(who: anna, stage: .cancelled, standIn: true), name: "continue-as-cancelled")
+        snapPhone(signIn(true), name: "signin-working")
+        snapPhone(signIn(false, .mismatch), name: "signin-wrong-password")
+        snapPhone(signIn(false, .offline), name: "signin-offline")
+        snapPhone(signIn(false, .rateLimited), name: "signin-rate-limited")
+        snapPhone(signIn(false, .locked), name: "signin-locked")
+        snapPhone(signIn(false, .deleted), name: "signin-deleted")
     }
 
     func testSecondFactor() {
         func v(_ code: String, backup: Bool = false, issue: AuthIssue? = nil) -> SecondFactorView {
             SecondFactorView(backend: backend, onDone: {}, onBack: {}, code: code, backup: backup, issue: issue, autoFocus: false)
         }
-        snap(v("4820"), name: "second-factor")
-        snap(v("482016", issue: .mismatch), name: "second-factor-wrong")
-        snap(v("", backup: true), name: "second-factor-backup")
+        snapPhone(v("4820"), name: "second-factor")
+        snapPhone(v("482016", issue: .mismatch), name: "second-factor-wrong")
+        snapPhone(v("", backup: true), name: "second-factor-backup")
     }
 
     func testRecoverWords() {
@@ -56,10 +62,10 @@ final class SignInSnapshots: XCTestCase {
         func v(_ stage: RecoverWordsView.Stage, _ words: [String] = Array(repeating: "", count: 12), _ issue: AuthIssue? = nil) -> RecoverWordsView {
             RecoverWordsView(backend: backend, onDone: {}, email: "anna@northwind.studio", onBack: {}, onOtherDevice: {}, stage: stage, words: words, issue: issue)
         }
-        snap(v(.options), name: "recover-options")
-        snap(v(.words, some), name: "recover-words")
-        snap(v(.words, all, .wrongWords(3)), name: "recover-wrong-words")
-        snap(v(.password), name: "recover-new-password")
+        snapPhone(v(.options), name: "recover-options")
+        snapPhone(v(.words, some), name: "recover-words")
+        snapPhone(v(.words, all, .wrongWords(3)), name: "recover-wrong-words")
+        snapPhone(v(.password), name: "recover-new-password")
     }
 
     func testIssueMapping() {
