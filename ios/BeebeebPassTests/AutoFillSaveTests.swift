@@ -160,3 +160,42 @@ final class AutoFillSaveTests: XCTestCase {
         XCTAssertEqual(AutoFillModel.generatedRequest("x").user, "")
     }
 }
+
+/// 130: a duplicate save request for one sign-up completes without UI. Made-up data only.
+final class SaveMarkerTests: XCTestCase {
+    private func suite() -> UserDefaults {
+        let name = "savemarker-test-\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: name)!
+        d.removePersistentDomain(forName: name)
+        return d
+    }
+
+    func testMarkedSignUpIsRecentForTwoMinutesOnly() {
+        let d = suite(), t0 = Date(timeIntervalSince1970: 1_000_000)
+        SaveMarker.mark(origin: "https://q-park.example", user: "anna", password: "pw-one", now: t0, in: d)
+        XCTAssertTrue(SaveMarker.isRecent(origin: "https://q-park.example", user: "anna", password: "pw-one", now: t0.addingTimeInterval(119), in: d))
+        XCTAssertFalse(SaveMarker.isRecent(origin: "https://q-park.example", user: "anna", password: "pw-one", now: t0.addingTimeInterval(121), in: d))
+    }
+
+    func testAnotherUserPasswordOrSiteIsNotADuplicate() {
+        let d = suite(), t0 = Date()
+        SaveMarker.mark(origin: "https://a.example", user: "anna", password: "pw-one", now: t0, in: d)
+        XCTAssertFalse(SaveMarker.isRecent(origin: "https://a.example", user: "bob", password: "pw-one", now: t0, in: d))
+        XCTAssertFalse(SaveMarker.isRecent(origin: "https://a.example", user: "anna", password: "pw-two", now: t0, in: d))
+        XCTAssertFalse(SaveMarker.isRecent(origin: "https://b.example", user: "anna", password: "pw-one", now: t0, in: d))
+        XCTAssertFalse(SaveMarker.isRecent(origin: "https://a.example", user: "anna", password: "", now: t0, in: d))
+    }
+
+    func testNoPasswordIsStored() {
+        let d = suite()
+        SaveMarker.mark(origin: "https://a.example", user: "anna", password: "pw-secret-xyz", in: d)
+        let dump = String(describing: d.dictionaryRepresentation())
+        XCTAssertFalse(dump.contains("pw-secret-xyz"))
+        XCTAssertFalse(dump.contains("anna"))
+    }
+
+    func testSaltChangesTheDigest() {
+        XCTAssertNotEqual(SaveMarker.digest(salt: "s1", origin: "o", user: "u", password: "p"),
+                          SaveMarker.digest(salt: "s2", origin: "o", user: "u", password: "p"))
+    }
+}

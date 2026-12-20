@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import CryptoKit
 
 // pass-ios-launch 106: the save request's sheet shows the app's whole new-item form (EditorForm, ItemEditorForm.swift),
 // prefilled from the request. Save writes the item into the chosen vault and returns to the page; Cancel writes nothing.
@@ -26,6 +27,45 @@ enum LastSaveVault {
 
     /// The vaults a save may go into: owned ones, never another person's shared vault (review A1), the account's own first.
     static func writable(_ vaults: [VaultInfo]) -> [VaultInfo] { vaults.filter { $0.role == "owner" } }
+}
+
+/// 130: iOS can send the same save request twice for one sign-up (the password sits in two fields), each to a fresh, locked
+/// extension. After a save the model leaves a marker here, so the duplicate completes without a sheet or a second Face ID.
+/// Only a salted SHA-256 of origin + user + password and a time are kept (app group UserDefaults, 2 minutes): never the password.
+enum SaveMarker {
+    nonisolated static let ttl: TimeInterval = 120
+    nonisolated static let key = "savemarker.v1"
+    nonisolated static let saltKey = "savemarker.salt.v1"
+    nonisolated private static func defaults() -> UserDefaults? { UserDefaults(suiteName: GroupStorage.groupId) }
+
+    nonisolated private static func salt(_ d: UserDefaults) -> String {
+        if let s = d.string(forKey: saltKey) { return s }
+        let s = UUID().uuidString
+        d.set(s, forKey: saltKey)
+        return s
+    }
+
+    nonisolated static func digest(salt: String, origin: String, user: String, password: String) -> String {
+        let text = [salt, origin.lowercased(), user.lowercased(), password].joined(separator: "\n")
+        return SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    nonisolated private static func live(_ d: UserDefaults, now: Date) -> [String: Double] {
+        let all = (d.dictionary(forKey: key) as? [String: Double]) ?? [:]
+        return all.filter { now.timeIntervalSince1970 - $0.value < ttl && $0.value <= now.timeIntervalSince1970 + 5 }
+    }
+
+    nonisolated static func mark(origin: String, user: String, password: String, now: Date = Date(), in d: UserDefaults? = defaults()) {
+        guard let d, !password.isEmpty else { return }
+        var e = live(d, now: now)
+        e[digest(salt: salt(d), origin: origin, user: user, password: password)] = now.timeIntervalSince1970
+        d.set(e, forKey: key)
+    }
+
+    nonisolated static func isRecent(origin: String, user: String, password: String, now: Date = Date(), in d: UserDefaults? = defaults()) -> Bool {
+        guard let d, !password.isEmpty else { return false }
+        return live(d, now: now)[digest(salt: salt(d), origin: origin, user: user, password: password)] != nil
+    }
 }
 
 enum AFSaveDraft {
