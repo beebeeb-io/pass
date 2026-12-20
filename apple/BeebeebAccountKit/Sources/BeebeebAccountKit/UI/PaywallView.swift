@@ -234,18 +234,22 @@ public struct PaywallView: View {
         return Button { period = per } label: {
             VStack(alignment: .leading, spacing: 0) {
                 Text(yearly ? "Yearly" : "Monthly").font(.system(size: ty.small)).foregroundStyle(t.textSecondary)
-                if loading {
-                    (staticLayout ? AnyView(Image(systemName: "circle.dotted").foregroundStyle(t.textSecondary)) : AnyView(ProgressView()))
-                        .frame(height: ty.price * 1.3).padding(.top, 2).padding(.leading, 2)
-                } else {
-                    Text(o?.displayPrice ?? "–").font(.system(size: ty.price, weight: .bold)).foregroundStyle(t.text).padding(.top, 2)
-                    Text(sub).font(.system(size: ty.tiny)).foregroundStyle(t.textTertiary).fixedSize(horizontal: false, vertical: true)
-                }
+                // While loading the priced rows are laid out invisibly, so the tile keeps its height when prices arrive.
+                Text(loading ? "€ 00,00" : (o?.displayPrice ?? "–")).font(.system(size: ty.price, weight: .bold)).foregroundStyle(t.text).padding(.top, 2)
+                    .opacity(loading ? 0 : 1)
+                Text(sub).font(.system(size: ty.tiny)).foregroundStyle(t.textTertiary).fixedSize(horizontal: false, vertical: true)
+                    .opacity(loading ? 0 : 1)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(.vertical, 10).padding(.horizontal, 14)
             .background(cardFill, in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(on ? t.accent : .clear, lineWidth: 1.5))
+            .overlay(alignment: .topLeading) {
+                if loading {
+                    (staticLayout ? AnyView(Image(systemName: "circle.dotted").foregroundStyle(t.textSecondary)) : AnyView(ProgressView()))
+                        .frame(height: ty.price * 1.3).padding(.leading, 16).padding(.top, 10 + ty.small * 1.2 + 6)
+                }
+            }
             .overlay(alignment: .topTrailing) {
                 if !loading, yearly, let s = current?.savingsPercent {
                     Text("−\(s)%").font(.system(size: ty.badge, weight: .bold)).foregroundStyle(t.accentTextOn)
@@ -269,15 +273,15 @@ public struct PaywallView: View {
                 Image(systemName: "wifi.slash").font(.system(size: ty.icon * 0.82)).foregroundStyle(t.text)
                     .frame(width: ty.icon + 4, height: ty.icon).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Plans can't be loaded right now").font(.system(size: ty.price, weight: .bold)).fixedSize(horizontal: false, vertical: true)
-                    Text("Check your connection and try again.").font(.system(size: ty.lead + 2)).foregroundStyle(t.textSecondary)
+                    Text("Plans can't be loaded right now").font(.system(size: ty.lead + 1, weight: .bold)).fixedSize(horizontal: false, vertical: true)
+                    Text("Check your connection and try again.").font(.system(size: ty.lead - 0.5)).foregroundStyle(t.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Button { Task { await store.load() } } label: {
                 Text("Try again").font(.system(size: ty.price - 1, weight: .semibold)).foregroundStyle(t.text)
                     .frame(maxWidth: .infinity).padding(.vertical, 15)
-                    .background(t.dark ? t.tile : Color.white, in: Capsule()).contentShape(Capsule())
+                    .background(t.dark ? Color.white.opacity(0.12) : Color.white, in: Capsule()).contentShape(Capsule())
             }
             .buttonStyle(.plain).accessibilityIdentifier("paywall-reload")
         }
@@ -331,10 +335,10 @@ public struct PaywallView: View {
             Image(systemName: "person.crop.circle.badge.exclamationmark").font(.system(size: ty.icon)).foregroundStyle(t.redText)
                 .frame(width: ty.icon + 4).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Space.sm) {
-                Text("This purchase belongs to another Beebeeb account").font(.headline).fixedSize(horizontal: false, vertical: true)
+                Text("This purchase belongs to another Beebeeb account").font(.system(size: ty.lead + 1, weight: .bold)).fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader).accessibilityIdentifier("paywall-other-title")
                 otherAccountBody
-                    .font(.subheadline).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.system(size: ty.lead - 0.5)).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("paywall-other-body")
             }
         }
