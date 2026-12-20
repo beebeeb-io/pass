@@ -148,7 +148,7 @@ if ((! DRY)); then
   spctl -a -t open --context context:primary-signature -vv "$DMG" 2>&1 | grep -q "Notarized Developer ID" || die "spctl does not report Notarized Developer ID (dmg)"
 fi
 
-banner "sha256"
+echo "    sha256 file"
 if ((DRY)); then
   echo "    (dry-run) would write $DMG and $DMG.sha256"
   echo "DRY RUN complete: no build, signature or upload was made."
