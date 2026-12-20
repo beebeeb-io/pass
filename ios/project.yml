@@ -177,7 +177,39 @@ targets:
         BUNDLE_LOADER: "$(TEST_HOST)"
         DEVELOPMENT_TEAM: R8352WDJJR
         CODE_SIGN_STYLE: Automatic
+  # The real check (shared-account-plans 23): drives the app through its screens against a local stack; scripts/realcheck-ios.sh.
+  BeebeebPassUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: BeebeebPassUITests
+      # The same StoreKit configuration the scheme loads: the tests start a StoreKitTest session from it (see Support.swift).
+      - path: BeebeebPass/BeebeebPass.storekit
+        buildPhase: resources
+    dependencies:
+      - target: BeebeebPass
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: io.beebeeb.pass.ios.uitests
+        TEST_TARGET_NAME: BeebeebPass
+        DEVELOPMENT_TEAM: R8352WDJJR
+        CODE_SIGN_STYLE: Automatic
 schemes:
+  # The UI tests only, with the StoreKit configuration loaded: purchases go to the local StoreKit test session, no App Store.
+  BeebeebPass-UITests:
+    build:
+      targets:
+        BeebeebPass: all
+    run:
+      config: Debug
+      storeKitConfiguration: BeebeebPass/BeebeebPass.storekit
+    test:
+      config: Debug
+      # The test plan carries the StoreKit configuration (xcodegen writes a scheme's own into the Run action only).
+      testPlans:
+        - path: RealCheck.xctestplan
+          defaultPlan: true
   # The test scheme: the same app and tests with the StoreKit configuration (six Pass products, 14-day free trial).
   # The plain BeebeebPass scheme has none, so a run from it talks to the real App Store.
   BeebeebPass-StoreKit:
