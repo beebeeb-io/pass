@@ -192,7 +192,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     @available(iOS 26.2, *)
     override func performWithoutUserInteractionIfPossible(savePasswordRequest: ASSavePasswordRequest) {
         // 130: the same sign-up was saved a moment ago (iOS sends a second request): done, no sheet, no Face ID.
-        if Self.isDuplicateSave(savePasswordRequest) {
+        if Self.isDuplicateSave(savePasswordRequest, entry: "silent") {
             extensionContext.completeSavePasswordRequest(completionHandler: nil)
             return
         }
@@ -201,16 +201,16 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     @available(iOS 26.2, *)
-    private static func isDuplicateSave(_ r: ASSavePasswordRequest) -> Bool {
+    private static func isDuplicateSave(_ r: ASSavePasswordRequest, entry: String) -> Bool {
         let hit = SaveMarker.isRecent(origin: r.serviceIdentifier.identifier, password: r.credential.password)
-        AutoFillModel.textLog.notice("save request event=\(String(describing: r.event)) hasUser=\(!r.credential.user.isEmpty) duplicate=\(hit)")
+        AutoFillModel.textLog.notice("save request entry=\(entry) event=\(String(describing: r.event)) host=\(r.serviceIdentifier.identifier, privacy: .public) hasUser=\(!r.credential.user.isEmpty) markerMatched=\(hit)")
         return hit
     }
 
     @available(iOS 26.2, *)
     override func prepareInterface(for savePasswordRequest: ASSavePasswordRequest) {
         Self.logIdentifiers("save", [savePasswordRequest.serviceIdentifier])
-        if Self.isDuplicateSave(savePasswordRequest) {
+        if Self.isDuplicateSave(savePasswordRequest, entry: "interface") {
             extensionContext.completeSavePasswordRequest(completionHandler: nil)
             return
         }
