@@ -26,10 +26,3 @@ public struct RecoverWordsView: View {
     public init(backend: any AuthBackend, onDone: @escaping () -> Void) { self.backend = backend; self.onDone = onDone }
     public var body: some View { EmptyView() }
 }
-
-public struct SignUpFlowView: View {
-    let backend: any AuthBackend
-    let onCreated: () -> Void
-    public init(backend: any AuthBackend, onCreated: @escaping () -> Void) { self.backend = backend; self.onCreated = onCreated }
-    public var body: some View { EmptyView() }
-}
