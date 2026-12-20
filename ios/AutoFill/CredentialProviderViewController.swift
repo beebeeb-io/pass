@@ -202,7 +202,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     @available(iOS 26.2, *)
     private static func isDuplicateSave(_ r: ASSavePasswordRequest) -> Bool {
-        let hit = SaveMarker.isRecent(origin: r.serviceIdentifier.identifier, user: r.credential.user, password: r.credential.password)
+        let hit = SaveMarker.isRecent(origin: r.serviceIdentifier.identifier, password: r.credential.password)
         AutoFillModel.textLog.notice("save request event=\(String(describing: r.event)) hasUser=\(!r.credential.user.isEmpty) duplicate=\(hit)")
         return hit
     }
@@ -1184,7 +1184,7 @@ final class AutoFillModel: ObservableObject {
 
     /// 130: a duplicate request for this sign-up completes without UI.
     private func markSaved() {
-        if let r = saveRequest { SaveMarker.mark(origin: r.origin, user: r.user, password: r.password) }
+        if let r = saveRequest { SaveMarker.mark(origin: r.origin, password: r.password) }
     }
 
     /// A login was just written (new, or the user name added): the person sees "Saved" once and taps Done. A request that must

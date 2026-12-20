@@ -172,30 +172,34 @@ final class SaveMarkerTests: XCTestCase {
 
     func testMarkedSignUpIsRecentForTwoMinutesOnly() {
         let d = suite(), t0 = Date(timeIntervalSince1970: 1_000_000)
-        SaveMarker.mark(origin: "https://q-park.example", user: "anna", password: "pw-one", now: t0, in: d)
-        XCTAssertTrue(SaveMarker.isRecent(origin: "https://q-park.example", user: "anna", password: "pw-one", now: t0.addingTimeInterval(119), in: d))
-        XCTAssertFalse(SaveMarker.isRecent(origin: "https://q-park.example", user: "anna", password: "pw-one", now: t0.addingTimeInterval(121), in: d))
+        SaveMarker.mark(origin: "https://q-park.example", password: "pw-one", now: t0, in: d)
+        XCTAssertTrue(SaveMarker.isRecent(origin: "https://q-park.example", password: "pw-one", now: t0.addingTimeInterval(119), in: d))
+        XCTAssertFalse(SaveMarker.isRecent(origin: "https://q-park.example", password: "pw-one", now: t0.addingTimeInterval(121), in: d))
     }
 
-    func testAnotherUserPasswordOrSiteIsNotADuplicate() {
+    /// The marker has no user name: a request with an empty user and one with a name are the same sign-up.
+    func testDuplicateMatchesWhateverTheUserName() {
         let d = suite(), t0 = Date()
-        SaveMarker.mark(origin: "https://a.example", user: "anna", password: "pw-one", now: t0, in: d)
-        XCTAssertFalse(SaveMarker.isRecent(origin: "https://a.example", user: "bob", password: "pw-one", now: t0, in: d))
-        XCTAssertFalse(SaveMarker.isRecent(origin: "https://a.example", user: "anna", password: "pw-two", now: t0, in: d))
-        XCTAssertFalse(SaveMarker.isRecent(origin: "https://b.example", user: "anna", password: "pw-one", now: t0, in: d))
-        XCTAssertFalse(SaveMarker.isRecent(origin: "https://a.example", user: "anna", password: "", now: t0, in: d))
+        SaveMarker.mark(origin: "https://a.example", password: "pw-one", now: t0, in: d)
+        XCTAssertTrue(SaveMarker.isRecent(origin: "https://a.example", password: "pw-one", now: t0, in: d))
+    }
+
+    func testAnotherPasswordOrSiteIsNotADuplicate() {
+        let d = suite(), t0 = Date()
+        SaveMarker.mark(origin: "https://a.example", password: "pw-one", now: t0, in: d)
+        XCTAssertFalse(SaveMarker.isRecent(origin: "https://a.example", password: "pw-two", now: t0, in: d))
+        XCTAssertFalse(SaveMarker.isRecent(origin: "https://b.example", password: "pw-one", now: t0, in: d))
+        XCTAssertFalse(SaveMarker.isRecent(origin: "https://a.example", password: "", now: t0, in: d))
     }
 
     func testNoPasswordIsStored() {
         let d = suite()
-        SaveMarker.mark(origin: "https://a.example", user: "anna", password: "pw-secret-xyz", in: d)
-        let dump = String(describing: d.dictionaryRepresentation())
-        XCTAssertFalse(dump.contains("pw-secret-xyz"))
-        XCTAssertFalse(dump.contains("anna"))
+        SaveMarker.mark(origin: "https://a.example", password: "pw-secret-xyz", in: d)
+        XCTAssertFalse(String(describing: d.dictionaryRepresentation()).contains("pw-secret-xyz"))
     }
 
     func testSaltChangesTheDigest() {
-        XCTAssertNotEqual(SaveMarker.digest(salt: "s1", origin: "o", user: "u", password: "p"),
-                          SaveMarker.digest(salt: "s2", origin: "o", user: "u", password: "p"))
+        XCTAssertNotEqual(SaveMarker.digest(salt: "s1", origin: "o", password: "p"),
+                          SaveMarker.digest(salt: "s2", origin: "o", password: "p"))
     }
 }

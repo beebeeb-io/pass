@@ -31,7 +31,7 @@ enum LastSaveVault {
 
 /// 130: iOS can send the same save request twice for one sign-up (the password sits in two fields), each to a fresh, locked
 /// extension. After a save the model leaves a marker here, so the duplicate completes without a sheet or a second Face ID.
-/// Only a salted SHA-256 of origin + user + password and a time are kept (app group UserDefaults, 2 minutes): never the password.
+/// The user name is not part of the key (one request may carry none, the other a name). Only a salted SHA-256 of origin + password and a time are kept (app group UserDefaults, 2 minutes): never the password.
 enum SaveMarker {
     nonisolated static let ttl: TimeInterval = 120
     nonisolated static let key = "savemarker.v1"
@@ -45,8 +45,8 @@ enum SaveMarker {
         return s
     }
 
-    nonisolated static func digest(salt: String, origin: String, user: String, password: String) -> String {
-        let text = [salt, origin.lowercased(), user.lowercased(), password].joined(separator: "\n")
+    nonisolated static func digest(salt: String, origin: String, password: String) -> String {
+        let text = [salt, origin.lowercased(), password].joined(separator: "\n")
         return SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -55,16 +55,16 @@ enum SaveMarker {
         return all.filter { now.timeIntervalSince1970 - $0.value < ttl && $0.value <= now.timeIntervalSince1970 + 5 }
     }
 
-    nonisolated static func mark(origin: String, user: String, password: String, now: Date = Date(), in d: UserDefaults? = defaults()) {
+    nonisolated static func mark(origin: String, password: String, now: Date = Date(), in d: UserDefaults? = defaults()) {
         guard let d, !password.isEmpty else { return }
         var e = live(d, now: now)
-        e[digest(salt: salt(d), origin: origin, user: user, password: password)] = now.timeIntervalSince1970
+        e[digest(salt: salt(d), origin: origin, password: password)] = now.timeIntervalSince1970
         d.set(e, forKey: key)
     }
 
-    nonisolated static func isRecent(origin: String, user: String, password: String, now: Date = Date(), in d: UserDefaults? = defaults()) -> Bool {
+    nonisolated static func isRecent(origin: String, password: String, now: Date = Date(), in d: UserDefaults? = defaults()) -> Bool {
         guard let d, !password.isEmpty else { return false }
-        return live(d, now: now)[digest(salt: salt(d), origin: origin, user: user, password: password)] != nil
+        return live(d, now: now)[digest(salt: salt(d), origin: origin, password: password)] != nil
     }
 }
 
