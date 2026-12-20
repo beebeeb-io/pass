@@ -35,30 +35,6 @@ public struct PaywallView: View {
     public var body: some View { EmptyView() }
 }
 
-public struct SignInView: View {
-    let backend: any AuthBackend
-    let onDone: () -> Void
-    let onTrouble: () -> Void
-    public init(backend: any AuthBackend, onDone: @escaping () -> Void, onTrouble: @escaping () -> Void) {
-        self.backend = backend; self.onDone = onDone; self.onTrouble = onTrouble
-    }
-    public var body: some View { EmptyView() }
-}
-
-public struct SecondFactorView: View {
-    let backend: any AuthBackend
-    let onDone: () -> Void
-    public init(backend: any AuthBackend, onDone: @escaping () -> Void) { self.backend = backend; self.onDone = onDone }
-    public var body: some View { EmptyView() }
-}
-
-public struct RecoverWordsView: View {
-    let backend: any AuthBackend
-    let onDone: () -> Void
-    public init(backend: any AuthBackend, onDone: @escaping () -> Void) { self.backend = backend; self.onDone = onDone }
-    public var body: some View { EmptyView() }
-}
-
 public struct SignUpFlowView: View {
     let backend: any AuthBackend
     let onCreated: () -> Void
