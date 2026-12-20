@@ -26,6 +26,11 @@ final class StoreKitHostedTests: XCTestCase {
     private func note(_ s: String) { notes.append(s); NSLog("HOSTED %@", s) }
 
 
+    /// A plain BeebeebPassTests run has no stack: only realcheck-ios.sh sets BBT_API_LOG (as TEST_RUNNER_BBT_API_LOG).
+    override func setUpWithError() throws {
+        try XCTSkipUnless(env("API_LOG") != nil, "needs the local stack that scripts/realcheck-ios.sh starts (BBT_API_LOG unset)")
+    }
+
     override func tearDown() async throws {
         let a = XCTAttachment(string: notes.joined(separator: "\n") + "\n")
         a.name = "hosted-\(name.split(separator: " ").last.map { String($0).replacingOccurrences(of: "]", with: "") } ?? "test")"

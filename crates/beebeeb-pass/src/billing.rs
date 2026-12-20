@@ -1,7 +1,7 @@
 //! Apple in-app purchase calls: the account token a purchase is bound to, and the signed transaction
 //! hand-over. The server decides the plan from the verified product id; the client sends only Apple's JWS.
 //! Must not: carry a price, a plan or a web checkout link.
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use beebeeb_account::offers::{self, CatalogSource, StoreProduct};
 

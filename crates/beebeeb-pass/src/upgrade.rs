@@ -486,7 +486,16 @@ pub async fn run_guarded<
         Target::Separate => false,
     };
     run_inner(
-        local, local_root, remote, account_root, target, rule, journal, save, progress, shared,
+        local,
+        local_root,
+        remote,
+        account_root,
+        target,
+        rule,
+        journal,
+        save,
+        progress,
+        shared,
     )
     .await
 }
@@ -506,7 +515,16 @@ pub async fn run<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassCach
     progress: &mut dyn FnMut(Progress),
 ) -> Result<(), PassError> {
     run_inner(
-        local, local_root, remote, account_root, target, rule, journal, save, progress, false,
+        local,
+        local_root,
+        remote,
+        account_root,
+        target,
+        rule,
+        journal,
+        save,
+        progress,
+        false,
     )
     .await
 }
