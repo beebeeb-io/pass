@@ -206,10 +206,9 @@ schemes:
       storeKitConfiguration: BeebeebPass/BeebeebPass.storekit
     test:
       config: Debug
-      # The test plan carries the StoreKit configuration (xcodegen writes a scheme's own into the Run action only).
-      testPlans:
-        - path: RealCheck.xctestplan
-          defaultPlan: true
+      storeKitConfiguration: BeebeebPass/BeebeebPass.storekit
+      targets:
+        - BeebeebPassUITests
   # The test scheme: the same app and tests with the StoreKit configuration (six Pass products, 14-day free trial).
   # The plain BeebeebPass scheme has none, so a run from it talks to the real App Store.
   BeebeebPass-StoreKit:
