@@ -25,16 +25,6 @@ import SwiftUI
     public func clearOutcome() { outcome = nil }
 }
 
-public struct PaywallView: View {
-    let store: StoreClient
-    let onClose: () -> Void
-    let onSignInElsewhere: () -> Void
-    public init(store: StoreClient, onClose: @escaping () -> Void, onSignInElsewhere: @escaping () -> Void) {
-        self.store = store; self.onClose = onClose; self.onSignInElsewhere = onSignInElsewhere
-    }
-    public var body: some View { EmptyView() }
-}
-
 public struct SignInView: View {
     let backend: any AuthBackend
     let onDone: () -> Void
