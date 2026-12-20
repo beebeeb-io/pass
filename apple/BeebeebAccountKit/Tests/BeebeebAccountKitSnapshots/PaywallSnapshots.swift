@@ -32,12 +32,17 @@ private func paywall(trial: Int? = 14, price: Bool = true, _ setup: @escaping @M
     s.load = .ready
     setup(s)
     // The paywall clears any outcome when it opens; re-apply the state once it has appeared so the snapshot shows it.
+    // The design frames are device captures: white page, status bar above and home indicator below.
     return PaywallView(store: s, onClose: {}, onSignInElsewhere: {})
         .task { try? await Task.sleep(nanoseconds: 100_000_000); setup(s) }
+        .padding(.top, 36).padding(.bottom, 32)
+        .background(Color(.systemBackground).ignoresSafeArea())
 }
 
 @MainActor
 final class PaywallSnapshots: XCTestCase {
+    /// PI-SAP01: the idle buy state, "Try 14 days free / then € 46,99 per year", before any tap.
+    func testBuyIdle() { snap(paywall { _ in }, name: "paywall-buy-idle") }
     func testBuyingBasicYearly() { snap(paywall { $0.buying = "io.beebeeb.basic.yearly" }, name: "paywall-buying-basic-yearly") }
     func testLoading() { snap(paywall { $0.load = .loading }, name: "paywall-loading") }
     func testFailed() { snap(paywall { $0.load = .failed }, name: "paywall-failed") }

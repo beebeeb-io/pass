@@ -212,19 +212,18 @@ public struct PaywallView: View {
         let state: StoreClient.Load = store.load
         if state == .failed {
             failed
-        } else if state == .ready {
+        } else {
+            // Loading keeps both tiles, each with a spinner where the price goes (PI-SAP02).
             AdaptiveStack(alignment: .top, spacing: 10) {
-                periodTile("monthly")
-                periodTile("yearly")
+                periodTile("monthly", loading: state != .ready)
+                periodTile("yearly", loading: state != .ready)
             }
             .fixedSize(horizontal: false, vertical: true)
-        } else {
-            (staticLayout ? AnyView(Image(systemName: "circle.dotted").foregroundStyle(t.textSecondary)) : AnyView(ProgressView()))
-                .frame(maxWidth: .infinity).padding(.vertical, Space.xl).accessibilityIdentifier("paywall-loading")
+            .accessibilityIdentifier(state == .ready ? "paywall-tiles" : "paywall-loading")
         }
     }
 
-    private func periodTile(_ per: String) -> some View {
+    private func periodTile(_ per: String, loading: Bool = false) -> some View {
         let o = offer(current, per)
         let on = per == period
         let yearly = per == "yearly"
@@ -235,15 +234,20 @@ public struct PaywallView: View {
         return Button { period = per } label: {
             VStack(alignment: .leading, spacing: 0) {
                 Text(yearly ? "Yearly" : "Monthly").font(.system(size: ty.small)).foregroundStyle(t.textSecondary)
-                Text(o?.displayPrice ?? "–").font(.system(size: ty.price, weight: .bold)).foregroundStyle(t.text).padding(.top, 2)
-                Text(sub).font(.system(size: ty.tiny)).foregroundStyle(t.textTertiary).fixedSize(horizontal: false, vertical: true)
+                if loading {
+                    (staticLayout ? AnyView(Image(systemName: "circle.dotted").foregroundStyle(t.textSecondary)) : AnyView(ProgressView()))
+                        .frame(height: ty.price * 1.3).padding(.top, 2).padding(.leading, 2)
+                } else {
+                    Text(o?.displayPrice ?? "–").font(.system(size: ty.price, weight: .bold)).foregroundStyle(t.text).padding(.top, 2)
+                    Text(sub).font(.system(size: ty.tiny)).foregroundStyle(t.textTertiary).fixedSize(horizontal: false, vertical: true)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(.vertical, 10).padding(.horizontal, 14)
             .background(cardFill, in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(on ? t.accent : .clear, lineWidth: 1.5))
             .overlay(alignment: .topTrailing) {
-                if yearly, let s = current?.savingsPercent {
+                if !loading, yearly, let s = current?.savingsPercent {
                     Text("−\(s)%").font(.system(size: ty.badge, weight: .bold)).foregroundStyle(t.accentTextOn)
                         .padding(.vertical, 2).padding(.horizontal, 7)
                         .background(t.accent, in: RoundedRectangle(cornerRadius: 8))
@@ -260,10 +264,26 @@ public struct PaywallView: View {
     }
 
     private var failed: some View {
-        VStack(alignment: .leading, spacing: Space.md) {
-            Text("Plans can't be loaded right now. Check your connection and try again.").font(.body).foregroundStyle(t.textSecondary)
-            secondaryButton("Try again", id: "paywall-reload") { Task { await store.load() } }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "wifi.slash").font(.system(size: ty.icon * 0.82)).foregroundStyle(t.text)
+                    .frame(width: ty.icon + 4, height: ty.icon).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Plans can't be loaded right now").font(.system(size: ty.price, weight: .bold)).fixedSize(horizontal: false, vertical: true)
+                    Text("Check your connection and try again.").font(.system(size: ty.lead + 2)).foregroundStyle(t.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Button { Task { await store.load() } } label: {
+                Text("Try again").font(.system(size: ty.price - 1, weight: .semibold)).foregroundStyle(t.text)
+                    .frame(maxWidth: .infinity).padding(.vertical, 15)
+                    .background(t.dark ? t.tile : Color.white, in: Capsule()).contentShape(Capsule())
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("paywall-reload")
         }
+        .padding(.vertical, 16).padding(.horizontal, 18)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(cardFill, in: RoundedRectangle(cornerRadius: 22))
         .accessibilityIdentifier("paywall-failed")
     }
 
@@ -283,8 +303,14 @@ public struct PaywallView: View {
             }
             switch store.outcome {
             case .pending:
-                Label { Text("Waiting for approval. Sync turns on once it is approved.").fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "hourglass").foregroundStyle(iconTint) }
-                    .font(.body).accessibilityElement(children: .combine).accessibilityIdentifier("paywall-pending")
+                HStack(spacing: 12) {
+                    Image(systemName: "hourglass").font(.system(size: ty.icon * 0.82, weight: .medium)).foregroundStyle(iconTint)
+                        .frame(width: ty.icon, height: ty.icon)
+                    Text("Waiting for approval. Sync turns on once it is approved.").font(.system(size: ty.lead))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 6)
+                .accessibilityElement(children: .combine).accessibilityIdentifier("paywall-pending")
             case .otherAccount: otherAccount
             default: EmptyView()
             }
@@ -331,8 +357,9 @@ public struct PaywallView: View {
     }
 
     private var footer: some View {
-        let c = Self.cta(chosen)
         let state: StoreClient.Load = store.load
+        let c = Self.cta(state == .ready ? chosen : nil)
+        let pending: Bool = { if case .pending = store.outcome { return true } else { return false } }()
         return VStack(spacing: 0) {
             if ownedElsewhere {
                 AmberButton(title: String(localized: "Sign in with that account"), sub: nil, busy: false, id: "paywall-other-sign-in") {
@@ -343,7 +370,7 @@ public struct PaywallView: View {
                 AmberButton(title: c.title, sub: c.sub, busy: store.buying != nil, id: "paywall-buy") {
                     if let id = chosen?.productID { Task { await store.purchase(productID: id) } }
                 }
-                .disabled(!staticLayout && (chosen == nil || state != .ready || store.restoring || store.buying != nil))
+                .disabled(!staticLayout && (chosen == nil || state != .ready || pending || store.restoring || store.buying != nil))
                 .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             }
             if !typeSize.isAccessibilitySize { secondary }
