@@ -28,46 +28,37 @@ struct CodeBoxes: View {
     var id = "code"
     var autoFocus = true
     var board: UIPasteboard = .general
+    /// Draws the focus ring on the next empty cell without a keyboard (the snapshot test); the app leaves it false.
+    var showFocus = false
     let onComplete: (String) -> Void
 
     @Environment(\.theme) private var t
     @State private var focused = false
     @ScaledMetric(relativeTo: .title2) private var height: CGFloat = 52
+    @ScaledMetric(relativeTo: .title2) private var width: CGFloat = 44
 
     var body: some View {
-        VStack(spacing: Space.md) {
-            HStack(spacing: 10) {
-                ForEach(0..<length, id: \.self) { i in
-                    let chars = Array(code)
-                    let current = i == chars.count && focused
-                    ZStack {
-                        RoundedRectangle(cornerRadius: Radius.xl).fill(t.field)
-                        RoundedRectangle(cornerRadius: Radius.xl)
-                            .stroke(failed ? t.red : (current ? t.accent : t.cardBorder), lineWidth: failed || current ? 2 : 0.5)
-                        if i < chars.count { Text(String(chars[i])).font(.system(.title2, design: .monospaced).weight(.medium)) }
-                    }.frame(height: height)
-                }
+        // A compact centred row of fixed-size cells; the field lies over the row only, so the next line sits tight under it.
+        // Paste: hold on the row (iOS's edit menu), the keyboard's code AutoFill, or the system paste; no separate button.
+        HStack(spacing: Space.sm) {
+            ForEach(0..<length, id: \.self) { i in
+                let chars = Array(code)
+                let current = i == chars.count && (focused || showFocus)
+                ZStack {
+                    RoundedRectangle(cornerRadius: Radius.xl).fill(t.field)
+                    RoundedRectangle(cornerRadius: Radius.xl)
+                        .stroke(failed ? t.red : (current ? t.accent : t.cardBorder), lineWidth: failed || current ? 2 : 0.5)
+                    if i < chars.count { Text(String(chars[i])).font(.system(.title2, design: .monospaced).weight(.medium)) }
+                }.frame(width: width, height: height)
             }
-            .accessibilityHidden(true)   // the field over the boxes carries the label and the value
-            .overlay {
-                CodeInput(code: $code, focused: $focused, length: length, id: id, autoFocus: autoFocus, board: board,
-                          label: String(localized: "Code"), onComplete: onComplete)
-            }
-            // The system Paste control reads the clipboard without the "Allow Paste" prompt.
-            PasteButton(payloadType: String.self) { s in
-                let v = s.first ?? ""
-                Task { @MainActor in paste(v) }
-            }
-            .buttonBorderShape(.capsule).labelStyle(.titleAndIcon).tint(t.textSecondary)
-            .frame(maxWidth: .infinity).accessibilityIdentifier("\(id)-paste")
         }
-    }
-
-    private func paste(_ v: String) {
-        let c = CodeEntry.clean(v, length: length)
-        guard !c.isEmpty else { return }
-        code = c
-        if c.count == length { onComplete(c) }
+        .fixedSize()
+        .accessibilityHidden(true)   // the field over the boxes carries the label and the value
+        .overlay {
+            CodeInput(code: $code, focused: $focused, length: length, id: id, autoFocus: autoFocus, board: board,
+                      label: String(localized: "Code"), onComplete: onComplete)
+        }
+        .frame(maxWidth: .infinity)
     }
 }
 
