@@ -26,16 +26,60 @@ enum PassPlans {
     }
 }
 
+/// The plans the server lists (`GET /v1/billing/plans`, read through the Rust core): name, storage and the plan the
+/// paywall opens on. Product ids and prices are not in it; those come from PassPlans and StoreKit.
+struct PlanCatalog: Equatable, Sendable {
+    struct Plan: Equatable, Sendable {
+        let id: String, name: String, amount: String, unit: String
+        var storageText: String { "\(amount) \(unit)" }
+    }
+    let plans: [Plan]
+    let defaultPlan: String
+
+    func plan(_ id: String) -> Plan? { plans.first { $0.id == id } }
+
+    /// Today's plans from the Rust default (starter 100 GB, basic 200 GB, pro 1 TB, default basic).
+    static let builtIn: PlanCatalog = parse(defaultCatalog()) ?? PlanCatalog(plans: [], defaultPlan: PassPlans.defaultPlan)
+
+    /// nil when the JSON is not a plan list. A missing or unknown `default_plan` reads as basic.
+    static func parse(_ json: String) -> PlanCatalog? {
+        guard let obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
+              let list = obj["plans"] as? [[String: Any]] else { return nil }
+        let plans: [Plan] = list.compactMap { p in
+            guard let id = p["id"] as? String, PassPlans.plans.contains(id), let name = p["name"] as? String else { return nil }
+            let (amount, unit) = storage(label: p["storage_label"] as? String, bytes: (p["storage_bytes"] as? NSNumber)?.int64Value)
+            guard !amount.isEmpty else { return nil }
+            return Plan(id: id, name: name, amount: amount, unit: unit)
+        }
+        guard !plans.isEmpty else { return nil }
+        let d = obj["default_plan"] as? String
+        return PlanCatalog(plans: plans, defaultPlan: d.flatMap { x in plans.contains { $0.id == x } ? x : nil } ?? (plans.contains { $0.id == "basic" } ? "basic" : plans[0].id))
+    }
+
+    private static func storage(label: String?, bytes: Int64?) -> (String, String) {
+        if let parts = label?.split(separator: " "), parts.count == 2 { return (String(parts[0]), String(parts[1])) }
+        guard let bytes, bytes > 0 else { return ("", "") }
+        return bytes >= 1_000_000_000_000 && bytes % 1_000_000_000_000 == 0 ? ("\(bytes / 1_000_000_000_000)", "TB") : ("\(bytes / 1_000_000_000)", "GB")
+    }
+}
+
 /// The two server calls of a purchase. They go through the Rust core (`PassSession`), never a Swift HTTP call.
 protocol PlanServer: Sendable {
     func accountToken() throws -> String
     func submit(jws: String) throws
+    /// The plan catalog JSON (public route, through the Rust core).
+    func catalog() throws -> String
+}
+
+extension PlanServer {
+    func catalog() throws -> String { throw PassFfiError.Failed(message: "no catalog") }
 }
 
 struct SessionPlanServer: PlanServer, @unchecked Sendable {
     let session: PassSession
     func accountToken() throws -> String { try session.appleAccountToken() }
     func submit(jws: String) throws { try session.appleSubmitTransaction(jws: jws) }
+    func catalog() throws -> String { try billingCatalog(fetch: URLSessionFetch(base: AppModel.apiBase)) }
 }
 
 /// StoreKit 2 side of "sync needs a plan": products, purchase, restore and the transaction listener.
@@ -54,6 +98,8 @@ final class StoreModel: ObservableObject {
     /// Product id -> free-trial days, only for products whose introductory offer this Apple ID can still use.
     @Published private(set) var trialDays: [String: Int] = [:]
     @Published private(set) var load: Load = .idle
+    /// Names, storage and default plan: the built-in catalog first, then the last server answer (kept for the app's life).
+    @Published private(set) var catalog: PlanCatalog = .builtIn
     @Published private(set) var buying: String?
     @Published private(set) var restoring = false
     @Published var message: String?
@@ -135,6 +181,16 @@ final class StoreModel: ObservableObject {
             guard canDeliver() else { return }
             _ = await deliverQuietly(result)
         }
+    }
+
+    // MARK: catalog
+
+    /// Asks the server for the plan list when the paywall opens. A failed or unreadable answer keeps what is shown.
+    func loadCatalog() async {
+        let srv = server()
+        guard let json = try? await Task.detached(operation: { try srv.catalog() }).value,
+              let fresh = PlanCatalog.parse(json), fresh != catalog else { return }
+        catalog = fresh
     }
 
     // MARK: products

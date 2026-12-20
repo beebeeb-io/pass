@@ -42,6 +42,27 @@ pub async fn post_transaction<D: HttpDriver>(driver: &D, jws: &str) -> Result<()
     }
 }
 
+/// The catalog shown when the server has not answered (and the first paint): today's plans as the server
+/// lists them. Same shape as `GET /v1/billing/plans`; `default_plan` is optional there and reads as basic.
+pub const DEFAULT_CATALOG: &str = r#"{"default_plan":"basic","plans":[{"id":"starter","name":"Starter","storage_bytes":100000000000,"storage_label":"100 GB","tier_rank":1,"purchasable_here":true,"features":[]},{"id":"basic","name":"Basic","storage_bytes":200000000000,"storage_label":"200 GB","tier_rank":2,"purchasable_here":true,"features":[]},{"id":"pro","name":"Pro","storage_bytes":1000000000000,"storage_label":"1 TB","tier_rank":3,"purchasable_here":true,"features":[]}]}"#;
+
+/// `GET /v1/billing/plans` (public): the catalog JSON as the server sent it, checked to be a `{"plans":[..]}`
+/// document. A missing `default_plan` is filled with `basic`.
+pub async fn catalog<D: HttpDriver>(driver: &D) -> Result<String, PassError> {
+    let (status, text) = driver.request("GET", "/v1/billing/plans", None).await?;
+    if !(200..300).contains(&status) {
+        return Err(http_error(status, text));
+    }
+    let mut v: Value = serde_json::from_str(&text).map_err(|e| crate::error::json_err(&e))?;
+    if !v.get("plans").map(Value::is_array).unwrap_or(false) {
+        return Err(PassError::Format("no plans".into()));
+    }
+    if v.get("default_plan").and_then(Value::as_str).is_none() {
+        v["default_plan"] = json!("basic");
+    }
+    Ok(v.to_string())
+}
+
 impl PassError {
     /// True for the server's 409 whose JSON body `error` is [`MANAGED_ON_WEB`].
     pub fn is_managed_on_web(&self) -> bool {
@@ -121,6 +142,24 @@ mod tests {
         );
         assert!(block_on(account_token(&fake(200, "{}"))).is_err());
         assert!(block_on(account_token(&fake(401, "{}"))).is_err());
+    }
+
+    #[test]
+    fn catalog_is_read_and_default_plan_filled() {
+        let d = fake(
+            200,
+            r#"{"plans":[{"id":"basic","name":"Basic","storage_bytes":1,"storage_label":"1 B"}]}"#,
+        );
+        let out: Value = serde_json::from_str(&block_on(catalog(&d)).unwrap()).unwrap();
+        assert_eq!(out["default_plan"], "basic");
+        assert_eq!(d.seen.lock().unwrap()[0].1, "/v1/billing/plans");
+        let d = fake(200, r#"{"default_plan":"pro","plans":[]}"#);
+        let out: Value = serde_json::from_str(&block_on(catalog(&d)).unwrap()).unwrap();
+        assert_eq!(out["default_plan"], "pro");
+        assert!(block_on(catalog(&fake(200, "{}"))).is_err());
+        assert!(block_on(catalog(&fake(500, "x"))).is_err());
+        let v: Value = serde_json::from_str(DEFAULT_CATALOG).unwrap();
+        assert_eq!(v["plans"].as_array().unwrap().len(), 3);
     }
 
     #[test]
