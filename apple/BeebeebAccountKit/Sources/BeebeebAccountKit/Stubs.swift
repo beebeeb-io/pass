@@ -1,28 +1,3 @@
 import SwiftUI
 
-// Signatures of the epic's Interfaces so tasks 08-11 build in parallel. Bodies are empty; each task replaces its stub
-// (and moves it out of this file).
-
-public struct SignInView: View {
-    let backend: any AuthBackend
-    let onDone: () -> Void
-    let onTrouble: () -> Void
-    public init(backend: any AuthBackend, onDone: @escaping () -> Void, onTrouble: @escaping () -> Void) {
-        self.backend = backend; self.onDone = onDone; self.onTrouble = onTrouble
-    }
-    public var body: some View { EmptyView() }
-}
-
-public struct SecondFactorView: View {
-    let backend: any AuthBackend
-    let onDone: () -> Void
-    public init(backend: any AuthBackend, onDone: @escaping () -> Void) { self.backend = backend; self.onDone = onDone }
-    public var body: some View { EmptyView() }
-}
-
-public struct RecoverWordsView: View {
-    let backend: any AuthBackend
-    let onDone: () -> Void
-    public init(backend: any AuthBackend, onDone: @escaping () -> Void) { self.backend = backend; self.onDone = onDone }
-    public var body: some View { EmptyView() }
-}
+// All stubs of the epic's Interfaces are replaced by the real types (tasks 08-11).
