@@ -244,12 +244,12 @@ public struct SignInView: View {
                 Text("One Beebeeb account for Drive, Pass, VPN, Chat and Mail.")
                     .font(.body).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
             }
+            if issue == .offline { AccBanner(icon: "icloud.slash", title: "You're offline", text: "Connect to sign in. Nothing was sent.", deeper: true) }
             if let continueAs, let onContinue {
                 continueCard(continueAs, onContinue)
                 otherDeviceButton
                 orDivider("or use email and password")
             }
-            if issue == .offline { AccBanner(icon: "icloud.slash", title: "You're offline", text: "Connect to sign in. Nothing was sent.", deeper: true) }
             AccField(label: "Email", icon: "envelope", text: $email, id: "email", keyboard: .emailAddress, contentType: .username)
             VStack(alignment: .leading, spacing: 6) {
                 AccField(label: "Password", icon: "lock", text: $password, secure: true, flagged: issue != nil && issue != .offline && issue != .other,
