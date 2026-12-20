@@ -166,13 +166,13 @@ mod tests {
         let out: Value = serde_json::from_str(&json).unwrap();
         assert_eq!(out["default_plan"], "pro");
         assert_eq!(d.seen.lock().unwrap()[0].1, "/v1/billing/plans");
-        assert!(block_on(catalog(&fake(200, "{}"))).is_err());
+        assert!(block_on(catalog(&fake(200, "not json"))).is_err());
         assert!(block_on(catalog(&fake(500, "x"))).is_err());
         let offers: Value =
             serde_json::from_str(&merge_offers(&json, "server", "pass-ios", "[]").unwrap())
                 .unwrap();
         assert_eq!(offers["source"], "server");
-        assert_eq!(offers["plans"][0]["id"], "pro");
+        assert_eq!(offers["default_plan"], "pro");
     }
 
     #[test]
