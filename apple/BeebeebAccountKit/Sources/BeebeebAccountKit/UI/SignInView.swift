@@ -73,34 +73,6 @@ struct AccField: View {
     }
 }
 
-/// The frames' main button: amber, 50 pt; dim when disabled (PI-K50); a spinner while `busy`.
-struct AccPrimaryButton: View {
-    @Environment(\.theme) private var t
-    @Environment(\.isEnabled) private var enabled
-    let title: LocalizedStringKey
-    var systemImage: String?
-    var busy = false
-    /// White, outlined: the secondary look PI-A02 gives "Sign in" while the Face ID card is the main action.
-    var outlined = false
-    var id: String
-    let action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            Group {
-                if busy { ProgressView().tint(outlined ? t.text : t.accentTextOn) }
-                else if let systemImage { Label(title, systemImage: systemImage) } else { Text(title) }
-            }
-            .font(.headline)
-            .foregroundStyle(outlined ? t.text.opacity(enabled || busy ? 1 : 0.55) : (enabled || busy ? t.accentTextOn : t.accentTextOn.opacity(0.55)))
-            .frame(maxWidth: .infinity, minHeight: outlined ? 44 : 50)
-            .background(outlined ? t.card : (enabled || busy ? t.accent : t.accentDim), in: RoundedRectangle(cornerRadius: Radius.xl))
-            .overlay { if outlined { RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5) } }
-            .contentShape(RoundedRectangle(cornerRadius: Radius.xl))
-        }
-        .buttonStyle(.plain).accessibilityIdentifier(id)
-    }
-}
-
 /// A banner: tint, icon, bold title, a line under it (PI-A20 offline, PI-K51 wrong words).
 struct AccBanner: View {
     @Environment(\.theme) private var t

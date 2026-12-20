@@ -128,7 +128,7 @@ public struct SignUpFlowView: View {
     }
 
     private func primary(_ title: String, id: String, enabled: Bool, action: @escaping () -> Void) -> some View {
-        AmberButton(title: title, sub: nil, busy: busy, id: id, action: action).disabled(!enabled || busy)
+        AmberButton(title: title, sub: nil, busy: busy, shape: .rounded, id: id, action: action).disabled(!enabled || busy)
     }
 
     // MARK: step 1, email (PI-L02)

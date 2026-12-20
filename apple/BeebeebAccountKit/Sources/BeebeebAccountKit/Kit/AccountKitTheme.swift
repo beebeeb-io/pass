@@ -45,7 +45,7 @@ public struct AccountKitTheme {
     let accentTint, greenTint, redTint: Color
 
     /// Accent for a disabled primary button (PI-K50), the error banner tint and the wrong-word outline (PI-K51).
-    var accentDim: Color { dark ? Color(hex: 0x846204) : Color(hex: 0xf6d677) }
+    var accentDim: Color { dark ? Color(hex: 0x7c5b00) : Color(hex: 0xe9c14f) }
     var errorTint: Color { dark ? Color(hex: 0x2c1410) : Color(hex: 0xf4ddda) }
     var errorOutline: Color { dark ? Color(hex: 0xf54748) : Color(hex: 0xea3c3f) }
 

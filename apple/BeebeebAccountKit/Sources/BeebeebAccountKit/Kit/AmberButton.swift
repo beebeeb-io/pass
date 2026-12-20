@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// The sheet's buy button: amber capsule, 54 pt, a second line under the title (the trial's price). PrimaryButton
+/// The sheet's buy button: amber capsule (or rounded rectangle, `shape`), 54 pt, a second line under the title (the trial's price). PrimaryButton
 /// carries one line only.
 struct AmberButton: View {
+    enum Shape { case capsule, rounded }
     @Environment(\.theme) private var t
     @Environment(\.isEnabled) private var isEnabled
     @ScaledMetric(relativeTo: .headline) private var size: CGFloat = 17
@@ -10,8 +11,11 @@ struct AmberButton: View {
     let title: String
     let sub: String?
     var busy = false
+    var shape: Shape = .capsule
     let id: String
     let action: () -> Void
+    private var live: Bool { isEnabled || busy }
+    private var fill: Color { live ? t.accent : t.accentDim }
     var body: some View {
         Button(action: action) {
             ZStack {
@@ -28,13 +32,17 @@ struct AmberButton: View {
             .foregroundStyle(t.accentTextOn)
             .frame(maxWidth: .infinity, minHeight: 54)
             .padding(.horizontal, Space.lg)
-            .background(t.accent.opacity(isEnabled || busy ? 1 : 0.5), in: Capsule())
-            .contentShape(Capsule())
+            .background(fill, in: shapeValue)
+            .contentShape(shapeValue)
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Text([title, sub].compactMap { $0 }.joined(separator: ", ")))
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier(id)
+    }
+
+    private var shapeValue: AnyShape {
+        shape == .capsule ? AnyShape(Capsule()) : AnyShape(RoundedRectangle(cornerRadius: Radius.xl))
     }
 }
