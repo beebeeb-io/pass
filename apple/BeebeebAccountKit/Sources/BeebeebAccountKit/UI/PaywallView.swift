@@ -68,9 +68,11 @@ public struct PaywallView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         header
                         ticket(current, active: false).padding(.top, 18)
-                        benefits.padding(.top, 18).padding(.horizontal, 6)
-                        periods.padding(.top, 18)
-                        status.id("paywall-status").padding(.top, Space.md)
+                        if !ownedElsewhere {
+                            benefits.padding(.top, 18).padding(.horizontal, 6)
+                            periods.padding(.top, 18)
+                        }
+                        status.id("paywall-status").padding(.top, ownedElsewhere ? 18 : Space.md)
                         if typeSize.isAccessibilitySize { secondary.padding(.top, Space.lg) }
                     }
                     .padding(.bottom, Space.md)
@@ -82,6 +84,9 @@ public struct PaywallView: View {
         }
         .overlay(alignment: .topTrailing) { closeButton }
     }
+
+    /// The purchase belongs to another Beebeeb account (PI-SAP06): no benefits, tiles or buy button, only the card.
+    private var ownedElsewhere: Bool { if case .otherAccount = store.outcome { return true } else { return false } }
 
     private var closeButton: some View {
         Button(action: onClose) {
@@ -296,14 +301,16 @@ public struct PaywallView: View {
     }
 
     private var otherAccount: some View {
-        VStack(alignment: .leading, spacing: Space.md) {
-            Label { Text("This purchase belongs to another Beebeeb account").font(.headline).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "person.crop.circle.badge.exclamationmark").foregroundStyle(t.redText) }
-                .accessibilityAddTraits(.isHeader).accessibilityIdentifier("paywall-other-title")
-            otherAccountBody
-                .font(.subheadline).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("paywall-other-body")
-            secondaryButton(String(localized: "Sign in with that account"), id: "paywall-other-sign-in") { store.clearOutcome(); onSignInElsewhere() }
-            secondaryButton(String(localized: "Manage subscription"), id: "paywall-other-manage") { manage = true }
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: "person.crop.circle.badge.exclamationmark").font(.system(size: ty.icon)).foregroundStyle(t.redText)
+                .frame(width: ty.icon + 4).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Space.sm) {
+                Text("This purchase belongs to another Beebeeb account").font(.headline).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader).accessibilityIdentifier("paywall-other-title")
+                otherAccountBody
+                    .font(.subheadline).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("paywall-other-body")
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Space.lg).background(cardFill, in: RoundedRectangle(cornerRadius: 16))
@@ -327,11 +334,18 @@ public struct PaywallView: View {
         let c = Self.cta(chosen)
         let state: StoreClient.Load = store.load
         return VStack(spacing: 0) {
-            AmberButton(title: c.title, sub: c.sub, busy: store.buying != nil, id: "paywall-buy") {
-                if let id = chosen?.productID { Task { await store.purchase(productID: id) } }
+            if ownedElsewhere {
+                AmberButton(title: String(localized: "Sign in with that account"), sub: nil, busy: false, id: "paywall-other-sign-in") {
+                    store.clearOutcome(); onSignInElsewhere()
+                }
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            } else {
+                AmberButton(title: c.title, sub: c.sub, busy: store.buying != nil, id: "paywall-buy") {
+                    if let id = chosen?.productID { Task { await store.purchase(productID: id) } }
+                }
+                .disabled(!staticLayout && (chosen == nil || state != .ready || store.restoring || store.buying != nil))
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             }
-            .disabled(!staticLayout && (chosen == nil || state != .ready || store.restoring || store.buying != nil))
-            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             if !typeSize.isAccessibilitySize { secondary }
         }
         .padding(.top, Space.md)
@@ -340,12 +354,16 @@ public struct PaywallView: View {
     private var secondary: some View {
         VStack(spacing: 0) {
             AdaptiveStack(spacing: typeSize.isAccessibilitySize ? 0 : 22) {
-                textButton(store.restoring ? String(localized: "Restoring…") : String(localized: "Restore Purchases"), id: "paywall-restore") { Task { await store.restore() } }
-                    .disabled(store.buying != nil || store.restoring)
+                if ownedElsewhere {
+                    textButton(String(localized: "Manage subscription"), id: "paywall-other-manage") { manage = true }
+                } else {
+                    textButton(store.restoring ? String(localized: "Restoring…") : String(localized: "Restore Purchases"), id: "paywall-restore") { Task { await store.restore() } }
+                        .disabled(store.buying != nil || store.restoring)
+                }
                 textButton(String(localized: "Not now"), id: "paywall-close", action: onClose)
             }
             .padding(.top, 3)
-            legal
+            if !ownedElsewhere { legal }
         }
     }
 
