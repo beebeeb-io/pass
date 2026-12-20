@@ -12,13 +12,13 @@ use beebeeb_pass::cache::MemoryCache;
 use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{
-    key_entry_words, normalize_words, AccountEntry, Field, FieldKind, Item, ItemType,
-    KeyEntryUpdate, VaultMeta, KEY_ENTRY_PROTECTED, KEY_ENTRY_TITLE,
+    AccountEntry, Field, FieldKind, Item, ItemType, KEY_ENTRY_PROTECTED, KEY_ENTRY_TITLE,
+    KeyEntryUpdate, VaultMeta, key_entry_words, normalize_words,
 };
 use beebeeb_pass::store::{LocalTransport, MemoryBackend};
 use beebeeb_pass::sync::SyncClient;
-use beebeeb_pass::upgrade::{self, DuplicateRule, Journal, Target, MASTER_KEY_MISMATCH};
-use beebeeb_pass::{export, peers::PeerStore, send, share, PassError, TransportError};
+use beebeeb_pass::upgrade::{self, DuplicateRule, Journal, MASTER_KEY_MISMATCH, Target};
+use beebeeb_pass::{PassError, TransportError, export, peers::PeerStore, send, share};
 use uuid::Uuid;
 
 type Client = SyncClient<LocalTransport<MemoryBackend>, MemoryCache>;
