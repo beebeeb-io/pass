@@ -183,9 +183,6 @@ targets:
     platform: iOS
     sources:
       - path: BeebeebPassUITests
-      # The same StoreKit configuration the scheme loads: the tests start a StoreKitTest session from it (see Support.swift).
-      - path: BeebeebPass/BeebeebPass.storekit
-        buildPhase: resources
     dependencies:
       - target: BeebeebPass
     settings:
