@@ -39,11 +39,11 @@ final class SignInSnapshots: XCTestCase {
         snapPhone(ContinueAsFaceIDView(who: anna, stage: .prompt, standIn: true), name: "continue-as-prompt")
         snapPhone(ContinueAsFaceIDView(who: anna, stage: .failed, standIn: true), name: "continue-as-failed")
         snapPhone(ContinueAsFaceIDView(who: anna, stage: .cancelled, standIn: true), name: "continue-as-cancelled")
-        snapPhone(signIn(true), name: "signin-working")
-        snapPhone(signIn(false, .mismatch), name: "signin-wrong-password")
-        snapPhone(signIn(false, .offline), name: "signin-offline")
-        snapPhone(signIn(false, .rateLimited), name: "signin-rate-limited")
-        snapPhone(signIn(false, .locked), name: "signin-locked")
+        snapPhone(signIn(true, continueAs: anna), name: "signin-working")
+        snapPhone(signIn(false, .mismatch, continueAs: anna), name: "signin-wrong-password")
+        snapPhone(signIn(false, .offline, continueAs: anna), name: "signin-offline")
+        snapPhone(signIn(false, .rateLimited, continueAs: anna), name: "signin-rate-limited")
+        snapPhone(signIn(false, .locked, continueAs: anna), name: "signin-locked")
         snapPhone(signIn(false, .deleted), name: "signin-deleted")
     }
 

@@ -80,6 +80,8 @@ struct AccBanner: View {
     let title: LocalizedStringKey
     let text: LocalizedStringKey
     var red = false
+    /// Offline: a darker tile than the page in light (PI-A20).
+    var deeper = false
     var body: some View {
         HStack(alignment: .top, spacing: Space.md) {
             Image(systemName: icon).foregroundStyle(red ? t.redText : t.textSecondary).accessibilityHidden(true)
@@ -90,7 +92,7 @@ struct AccBanner: View {
             Spacer(minLength: 0)
         }
         .padding(Space.md).frame(maxWidth: .infinity, alignment: .leading)
-        .background(red ? t.errorTint : t.tile, in: RoundedRectangle(cornerRadius: Radius.xl))
+        .background(red ? t.errorTint : (deeper && !t.dark ? t.field : t.tile), in: RoundedRectangle(cornerRadius: Radius.xl))
         .accessibilityElement(children: .combine)
     }
 }
@@ -161,13 +163,13 @@ public struct SignInView: View {
         self.onPasskey = preview.passkey ? {} : nil
     }
 
-    /// Offline does not block: the button works again as soon as the connection is back.
-    static func canSubmit(email: String, password: String, working: Bool) -> Bool { !email.isEmpty && !password.isEmpty && !working }
+    /// Sign in is disabled while the offline banner shows; editing a field clears it and enables the button again.
+    static func canSubmit(email: String, password: String, working: Bool, offline: Bool = false) -> Bool { !email.isEmpty && !password.isEmpty && !working && !offline }
 
     /// Editing either field clears the last error, offline included.
     static func issueAfterEdit(_ issue: AuthIssue?) -> AuthIssue? { nil }
 
-    private var canSubmit: Bool { Self.canSubmit(email: email, password: password, working: working) }
+    private var canSubmit: Bool { Self.canSubmit(email: email, password: password, working: working, offline: issue == .offline) }
 
     private func submit() {
         guard canSubmit else { return }
@@ -247,7 +249,7 @@ public struct SignInView: View {
                 otherDeviceButton
                 orDivider("or use email and password")
             }
-            if issue == .offline { AccBanner(icon: "icloud.slash", title: "You're offline", text: "Connect to sign in. Nothing was sent.") }
+            if issue == .offline { AccBanner(icon: "icloud.slash", title: "You're offline", text: "Connect to sign in. Nothing was sent.", deeper: true) }
             AccField(label: "Email", icon: "envelope", text: $email, id: "email", keyboard: .emailAddress, contentType: .username)
             VStack(alignment: .leading, spacing: 6) {
                 AccField(label: "Password", icon: "lock", text: $password, secure: true, flagged: issue != nil && issue != .offline && issue != .other,
@@ -275,7 +277,7 @@ public struct SignInView: View {
                 }
             }.font(.subheadline).foregroundStyle(t.textSecondary)
             Spacer(minLength: 0)
-            AccPrimaryButton(title: working ? "Signing in..." : "Sign in", busy: working, outlined: continueAs != nil, id: "sign-in", action: submit).disabled(!canSubmit)
+            AccPrimaryButton(title: working ? "Unlocking vault..." : "Sign in", busy: working, outlined: continueAs != nil, id: "sign-in", action: submit).disabled(!canSubmit)
             if continueAs == nil {
                 if onOtherDevice != nil { orDivider("or") }
                 otherDeviceButton
