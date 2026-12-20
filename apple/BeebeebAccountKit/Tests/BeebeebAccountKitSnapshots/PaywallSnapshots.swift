@@ -19,17 +19,22 @@ private func sampleOffers(trial: Int? = 14, price: Bool = true) -> Offers {
                             OfferPeriod(period: "yearly", productID: "io.beebeeb.\(id).yearly", displayPrice: price ? yr : nil, perMonth: pm, trialDays: trial)])
     }
     return Offers(defaultPlan: "basic", plans: [
-        plan("starter", "Starter", "100", "GB", 1, "€ 2,49", "€ 23,99", "€ 2,00", 20),
-        plan("basic", "Basic", "200", "GB", 2, "€ 4,99", "€ 46,99", "€ 3,92", 22),
-        plan("pro", "Pro", "1", "TB", 3, "€ 12,99", "€ 119,99", "€ 10,00", 23),
+        plan("starter", "Starter", "100", "GB", 1, "€ 2,49", "€ 23,99", "2.00", 20),
+        plan("basic", "Basic", "200", "GB", 2, "€ 4,99", "€ 46,99", "3.92", 22),
+        plan("pro", "Pro", "1", "TB", 3, "€ 12,99", "€ 119,99", "10.00", 23),
     ])
 }
 
 @MainActor
-private func paywall(trial: Int? = 14, price: Bool = true, _ setup: @escaping @MainActor (StoreClient) -> Void) -> some View {
+private func paywall(trial: Int? = 14, price: Bool = true, locale: Locale = Locale(identifier: "nl_NL"), _ setup: @escaping @MainActor (StoreClient) -> Void) -> some View {
     let s = StoreClient(backend: FakePlanBackend(), app: "pass")
     s.offers = sampleOffers(trial: trial, price: price)
     s.load = .ready
+    // Core sends the bare decimal; the tile shows it in the store's format (what StoreClient.remerge does with a Product).
+    let style = Decimal.FormatStyle.Currency(code: "EUR", locale: locale)
+    for p in s.offers.plans.flatMap(\.periods) {
+        if let bare = p.perMonth, let f = StoreClient.formatPerMonth(bare, style: style) { s.perMonth[p.productID] = f }
+    }
     setup(s)
     // The paywall clears any outcome when it opens; re-apply the state once it has appeared so the snapshot shows it.
     // The design frames are device captures: white page, status bar above and home indicator below.
@@ -53,6 +58,12 @@ final class PaywallSnapshots: XCTestCase {
     func testNoTrial() { snap(paywall(trial: nil) { _ in }, name: "paywall-no-trial") }
     /// A product StoreKit gave no price for: tiles show "–", the button reads "Choose a plan" and is disabled.
     func testMissingPrice() { snap(paywall(price: false) { _ in }, name: "paywall-missing-price") }
+    func testPerMonthIsStoreFormatted() {
+        XCTAssertEqual(StoreClient.formatPerMonth("3.92", style: .init(code: "EUR", locale: Locale(identifier: "nl_NL"))), "€\u{00A0}3,92")
+        XCTAssertEqual(StoreClient.formatPerMonth("3.92", style: .init(code: "USD", locale: Locale(identifier: "en_US"))), "$3.92")
+        XCTAssertNil(StoreClient.formatPerMonth("€ 3,92", style: .init(code: "EUR", locale: Locale(identifier: "nl_NL"))))
+    }
+    func testBuyIdleEnUS() { snap(paywall(locale: Locale(identifier: "en_US")) { _ in }, name: "paywall-buy-idle-en-US") }
     func testCtaTexts() {
         XCTAssertEqual(PaywallView.cta(OfferPeriod(period: "yearly", productID: "x", displayPrice: nil, trialDays: nil)).title, "Choose a plan")
         XCTAssertEqual(PaywallView.cta(OfferPeriod(period: "yearly", productID: "x", displayPrice: "€ 1", trialDays: nil)).title, "Subscribe")
