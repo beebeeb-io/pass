@@ -21,13 +21,14 @@ struct FakeAuth: AuthBackend {
 @MainActor
 final class SignInSnapshots: XCTestCase {
     private let backend = FakeAuth()
-    private func signIn(_ working: Bool = false, _ issue: AuthIssue? = nil, password: String = "correcthorse1") -> SignInView {
+    private func signIn(_ working: Bool = false, _ issue: AuthIssue? = nil, password: String = "correcthorse1", continueAs: SignInView.ContinueAs? = nil) -> SignInView {
         SignInView(backend: backend, onDone: {}, onTrouble: {}, appName: "Pass", onOtherDevice: {}, onCreateAccount: {}, onSecondFactor: nil,
-                   preview: .init(email: "anna@northwind.studio", password: password, working: working, issue: issue))
+                   preview: .init(email: "anna@northwind.studio", password: password, working: working, issue: issue, continueAs: continueAs))
     }
 
     func testSignInStates() {
         snap(signIn(), name: "signin")
+        snap(signIn(continueAs: .init(name: "Anna Visser", email: "anna@northwind.studio", signedInTo: "Drive")), name: "signin-continue-as")
         snap(signIn(true), name: "signin-working")
         snap(signIn(false, .mismatch), name: "signin-wrong-password")
         snap(signIn(false, .offline), name: "signin-offline")

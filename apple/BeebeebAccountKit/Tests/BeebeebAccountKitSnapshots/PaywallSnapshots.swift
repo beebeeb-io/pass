@@ -12,11 +12,11 @@ private struct FakePlanBackend: PlanBackend {
 
 /// The fixed Offers sample: Starter 100 GB, Basic 200 GB, Pro 1 TB; Basic yearly is 22 % under twelve months.
 @MainActor
-private func sampleOffers() -> Offers {
+private func sampleOffers(trial: Int? = 14, price: Bool = true) -> Offers {
     func plan(_ id: String, _ name: String, _ amount: String, _ unit: String, _ order: Int, _ mo: String, _ yr: String, _ pm: String, _ save: Int) -> OfferPlan {
         OfferPlan(id: id, name: name, storageBytes: 0, storageAmount: amount, storageUnit: unit, sortOrder: order, available: true, savingsPercent: save,
-                  periods: [OfferPeriod(period: "monthly", productID: "io.beebeeb.\(id).monthly", displayPrice: mo, trialDays: 14),
-                            OfferPeriod(period: "yearly", productID: "io.beebeeb.\(id).yearly", displayPrice: yr, perMonth: pm, trialDays: 14)])
+                  periods: [OfferPeriod(period: "monthly", productID: "io.beebeeb.\(id).monthly", displayPrice: price ? mo : nil, trialDays: trial),
+                            OfferPeriod(period: "yearly", productID: "io.beebeeb.\(id).yearly", displayPrice: price ? yr : nil, perMonth: pm, trialDays: trial)])
     }
     return Offers(defaultPlan: "basic", plans: [
         plan("starter", "Starter", "100", "GB", 1, "€ 2,49", "€ 23,99", "€ 2,00", 20),
@@ -26,13 +26,12 @@ private func sampleOffers() -> Offers {
 }
 
 @MainActor
-private func paywall(_ setup: (StoreClient) -> Void) -> some View {
+private func paywall(trial: Int? = 14, price: Bool = true, _ setup: (StoreClient) -> Void) -> some View {
     let s = StoreClient(backend: FakePlanBackend(), app: "pass")
-    s.offers = sampleOffers()
+    s.offers = sampleOffers(trial: trial, price: price)
     s.load = .ready
     setup(s)
-    return PaywallView(store: s, onClose: {}, onSignInElsewhere: {}).environment(\.paywallStaticLayout, true)
-}
+    return PaywallView(store: s, onClose: {}, onSignInElsewhere: {})}
 
 @MainActor
 final class PaywallSnapshots: XCTestCase {
@@ -42,5 +41,13 @@ final class PaywallSnapshots: XCTestCase {
     func testActive() { snap(paywall { $0.outcome = .active("Basic") }, name: "paywall-active") }
     func testPending() { snap(paywall { $0.outcome = .pending }, name: "paywall-pending") }
     func testChargedNotDelivered() { snap(paywall { $0.message = "Your purchase went through, but it isn't on your account yet. Tap Restore Purchases to finish it." }, name: "paywall-charged") }
+    /// No trial: the buy button reads "Subscribe" over "€ 46,99 per year".
+    func testNoTrial() { snap(paywall(trial: nil) { _ in }, name: "paywall-no-trial") }
+    /// A product StoreKit gave no price for: tiles show "–", the button reads "Choose a plan" and is disabled.
+    func testMissingPrice() { snap(paywall(price: false) { _ in }, name: "paywall-missing-price") }
+    func testCtaTexts() {
+        XCTAssertEqual(PaywallView.cta(OfferPeriod(period: "yearly", productID: "x", displayPrice: nil, trialDays: nil)).title, "Choose a plan")
+        XCTAssertEqual(PaywallView.cta(OfferPeriod(period: "yearly", productID: "x", displayPrice: "€ 1", trialDays: nil)).title, "Subscribe")
+    }
     func testOtherAccount() { snap(paywall { $0.outcome = .otherAccount }, name: "paywall-other") }
 }

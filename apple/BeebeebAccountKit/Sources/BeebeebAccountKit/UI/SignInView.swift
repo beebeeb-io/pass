@@ -135,7 +135,7 @@ struct AccBack: View {
 /// PI-A03 sign in and its states PI-A18 (working), A19 (wrong password), A20 (offline), A21 (rate limited), A22 (locked); deleted
 /// shows the same line under the field. The password is cleared once the step is over and nothing is logged.
 public struct SignInView: View {
-    struct Preview { var email = ""; var password = ""; var working = false; var issue: AuthIssue? }
+    struct Preview { var email = ""; var password = ""; var working = false; var issue: AuthIssue?; var continueAs: ContinueAs? }
 
     let backend: any AuthBackend
     let onDone: () -> Void
@@ -144,6 +144,19 @@ public struct SignInView: View {
     var onOtherDevice: (() -> Void)?
     var onCreateAccount: (() -> Void)?
     var onSecondFactor: (() -> Void)?
+    /// PI-A02: another Beebeeb app on this device is signed in; offers "Continue as <name> with Face ID". Nil hides the card.
+    var continueAs: ContinueAs?
+    var onContinue: (() -> Void)?
+
+    public struct ContinueAs: Equatable {
+        public var name: String, email: String, signedInTo: String
+        public init(name: String, email: String, signedInTo: String) { self.name = name; self.email = email; self.signedInTo = signedInTo }
+    }
+
+    /// Chainable setter for the Face ID card, so the public initialiser stays as it was.
+    public func continueAs(_ who: ContinueAs?, action: @escaping () -> Void) -> SignInView {
+        var v = self; v.continueAs = who; v.onContinue = action; return v
+    }
 
     @Environment(\.theme) private var t
     @State private var email: String
@@ -164,6 +177,7 @@ public struct SignInView: View {
         self.onOtherDevice = onOtherDevice; self.onCreateAccount = onCreateAccount; self.onSecondFactor = onSecondFactor
         _email = State(initialValue: preview.email); _password = State(initialValue: preview.password)
         _working = State(initialValue: preview.working); _issue = State(initialValue: preview.issue)
+        self.continueAs = preview.continueAs; self.onContinue = {}
     }
 
     private var canSubmit: Bool { !email.isEmpty && !password.isEmpty && !working && issue != .offline }
@@ -183,13 +197,50 @@ public struct SignInView: View {
         }
     }
 
+    /// The frames' brand row: the amber b tile, "beebeeb.io", and the app's name small under it (PI-A02, A03).
+    private var brandRow: some View {
+        HStack(spacing: 8) {
+            Text("b").font(.system(size: 20, weight: .heavy).width(.expanded)).foregroundStyle(t.accentTextOn)
+                .frame(width: 30, height: 30).background(t.accent, in: RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 0) {
+                (Text("beebeeb").foregroundStyle(t.text) + Text(".io").foregroundStyle(t.accent)).font(.system(size: 19, weight: .heavy)).tracking(-0.5)
+                Text(appName.uppercased()).font(.system(size: 9, weight: .medium, design: .monospaced)).tracking(1.2).foregroundStyle(t.textTertiary)
+            }
+        }
+        .accessibilityElement(children: .ignore).accessibilityLabel(Text("Beebeeb \(appName)"))
+    }
+
+    /// PI-A02: "Continue as <name>", the email, where it is signed in, and the Face ID button.
+    private func continueCard(_ who: ContinueAs, _ action: @escaping () -> Void) -> some View {
+        let initials = who.name.split(separator: " ").prefix(2).compactMap { $0.first.map(String.init) }.joined().uppercased()
+        return VStack(alignment: .leading, spacing: Space.md) {
+            HStack(spacing: Space.md) {
+                Text(initials).font(.subheadline.weight(.bold)).foregroundStyle(t.text)
+                    .frame(width: 40, height: 40).background(t.tile, in: Circle())
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Continue as \(who.name)").font(.headline)
+                    Text(who.email).font(.system(size: 11, design: .monospaced)).foregroundStyle(t.textSecondary)
+                    Text("Signed in to \(who.signedInTo) on this iPhone").font(.caption).foregroundStyle(t.textSecondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .accessibilityElement(children: .combine)
+            AccPrimaryButton(title: "Continue with Face ID", systemImage: "faceid", id: "continue-faceid", action: action)
+        }
+        .padding(14)
+        .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: Space.md) {
+            brandRow
             VStack(alignment: .leading, spacing: 6) {
                 Text("Sign in to \(appName)").font(.largeTitle.bold())
                 Text("One Beebeeb account for Drive, Pass, VPN, Chat and Mail.")
                     .font(.body).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
             }
+            if let continueAs, let onContinue { continueCard(continueAs, onContinue) }
             if issue == .offline { AccBanner(icon: "icloud.slash", title: "You're offline", text: "Connect to sign in. Nothing was sent.") }
             AccField(label: "Email", icon: "envelope", text: $email, id: "email", keyboard: .emailAddress, contentType: .username)
             VStack(alignment: .leading, spacing: 6) {
