@@ -286,11 +286,20 @@ public struct PaywallView: View {
         }
     }
 
+    /// "...pays for a plan on **m•••@beebeeb.io**. ..." when the server named the buyer, else the generic sentence.
+    private var otherAccountBody: Text {
+        if let who = store.ownerMasked {
+            return Text("Your Apple Account already pays for a plan on ") + Text(who).bold().foregroundColor(t.text)
+                + Text(". Sign in with that account to use it, or change the subscription in your Apple Account.")
+        }
+        return Text("Your Apple Account already pays for a Beebeeb plan that was bought while signed in to another Beebeeb account. Sign in with that account to use it, or change the subscription in your Apple Account.")
+    }
+
     private var otherAccount: some View {
         VStack(alignment: .leading, spacing: Space.md) {
             Label { Text("This purchase belongs to another Beebeeb account").font(.headline).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "person.crop.circle.badge.exclamationmark").foregroundStyle(t.redText) }
                 .accessibilityAddTraits(.isHeader).accessibilityIdentifier("paywall-other-title")
-            Text("Your Apple Account already pays for a Beebeeb plan that was bought while signed in to another Beebeeb account. Sign in with that account to use it, or change the subscription in your Apple Account.")
+            otherAccountBody
                 .font(.subheadline).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("paywall-other-body")
             secondaryButton(String(localized: "Sign in with that account"), id: "paywall-other-sign-in") { store.clearOutcome(); onSignInElsewhere() }

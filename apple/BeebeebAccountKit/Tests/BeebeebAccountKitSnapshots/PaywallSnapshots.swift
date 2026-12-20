@@ -49,5 +49,6 @@ final class PaywallSnapshots: XCTestCase {
         XCTAssertEqual(PaywallView.cta(OfferPeriod(period: "yearly", productID: "x", displayPrice: nil, trialDays: nil)).title, "Choose a plan")
         XCTAssertEqual(PaywallView.cta(OfferPeriod(period: "yearly", productID: "x", displayPrice: "€ 1", trialDays: nil)).title, "Subscribe")
     }
+    func testOtherAccountMasked() { snap(paywall { $0.outcome = .otherAccount; $0.ownerMasked = "m•••@beebeeb.io" }, name: "paywall-other-masked") }
     func testOtherAccount() { snap(paywall { $0.outcome = .otherAccount }, name: "paywall-other") }
 }
