@@ -10,8 +10,8 @@ use crate::{block_on, PassFfiError};
 
 type R<T> = Result<T, PassFfiError>;
 
-/// The plan catalog (`GET /v1/billing/plans`, public) as JSON: plans (id, name, storage_bytes, storage_label)
-/// and `default_plan`. Works signed out.
+/// The plan catalog (`GET /v1/billing/plans`, public) as JSON, read by core's offers (plans with their
+/// store product ids, `default_plan`). Works signed out; feed it to `offers_merge`.
 #[uniffi::export]
 pub fn billing_catalog(fetch: Arc<dyn HttpFetch>) -> R<String> {
     let driver = NativeDriver::new(fetch);
@@ -21,7 +21,26 @@ pub fn billing_catalog(fetch: Arc<dyn HttpFetch>) -> R<String> {
 /// Today's catalog built in (starter 100 GB, basic 200 GB, pro 1 TB, default basic), same JSON shape.
 #[uniffi::export]
 pub fn default_catalog() -> String {
-    billing::DEFAULT_CATALOG.to_string()
+    billing::default_catalog()
+}
+
+/// Core's merge of a catalog with the store's products: `catalog_json` from `billing_catalog`,
+/// `default_catalog` or the app's cache; `source` is `default`, `cache` or `server`; `app` is `pass-ios`;
+/// `store_products_json` is a JSON array of `{product_id, price, currency, display_price, trial_days}`.
+/// Returns the Offers JSON (plans, periods, prices, savings).
+#[uniffi::export]
+pub fn offers_merge(
+    catalog_json: String,
+    source: String,
+    app: String,
+    store_products_json: String,
+) -> R<String> {
+    Ok(billing::merge_offers(
+        &catalog_json,
+        &source,
+        &app,
+        &store_products_json,
+    )?)
 }
 
 #[uniffi::export]
