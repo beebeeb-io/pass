@@ -189,7 +189,13 @@ public struct SignInView: View {
         self.onPasskey = preview.passkey ? {} : nil
     }
 
-    private var canSubmit: Bool { !email.isEmpty && !password.isEmpty && !working && issue != .offline }
+    /// Offline does not block: the button works again as soon as the connection is back.
+    static func canSubmit(email: String, password: String, working: Bool) -> Bool { !email.isEmpty && !password.isEmpty && !working }
+
+    /// Editing either field clears the last error, offline included.
+    static func issueAfterEdit(_ issue: AuthIssue?) -> AuthIssue? { nil }
+
+    private var canSubmit: Bool { Self.canSubmit(email: email, password: password, working: working) }
 
     private func submit() {
         guard canSubmit else { return }
@@ -312,6 +318,8 @@ public struct SignInView: View {
         .padding(.horizontal, 20).padding(.top, Space.xl).padding(.bottom, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(t.bg)
+        .onChange(of: email) { _, _ in issue = Self.issueAfterEdit(issue) }
+        .onChange(of: password) { _, _ in issue = Self.issueAfterEdit(issue) }
     }
 }
 
