@@ -108,12 +108,12 @@ public struct RecoverWordsView: View {
             if let onOtherDevice {
                 card("iphone", "I have another device signed in", "Approve this iPhone from a signed-in device. No master key needed.") {
                     Button(action: onOtherDevice) { Text("Sign in with another device").font(.headline).frame(maxWidth: .infinity) }
-                        .buttonStyle(OutlineButtonStyle()).tint(t.text).accessibilityIdentifier("recover-other-device")
+                        .buttonStyle(OptionButtonStyle(t: t)).accessibilityIdentifier("recover-other-device")
                 }
             }
             card("xmark", "I have neither", "We'll explain what that means for your data.") {
                 Button { stage = .lost } label: { Text("Show my options").font(.headline).frame(maxWidth: .infinity) }
-                    .buttonStyle(OutlineButtonStyle()).tint(t.text).accessibilityIdentifier("recover-neither")
+                    .buttonStyle(OptionButtonStyle(t: t)).accessibilityIdentifier("recover-neither")
             }
         }
     }
@@ -186,5 +186,19 @@ public struct RecoverWordsView: View {
             Text("Beebeeb can't read your files, so we can't reset the keys for you. If you have no master key and no signed-in device, your encrypted data can't be opened. Check where you saved the 12 words, or sign in on a device that still has access.")
                 .font(.body).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+/// PI-K53's secondary buttons: page-paper fill (darker than the card in dark), hairline, as tall as the amber button.
+private struct OptionButtonStyle: ButtonStyle {
+    let t: AccountKitTheme
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(t.text)
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(t.bg, in: RoundedRectangle(cornerRadius: Radius.xl))
+            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .contentShape(RoundedRectangle(cornerRadius: Radius.xl))
     }
 }
