@@ -80,17 +80,21 @@ struct AccPrimaryButton: View {
     let title: LocalizedStringKey
     var systemImage: String?
     var busy = false
+    /// White, outlined: the secondary look PI-A02 gives "Sign in" while the Face ID card is the main action.
+    var outlined = false
     var id: String
     let action: () -> Void
     var body: some View {
         Button(action: action) {
             Group {
-                if busy { ProgressView().tint(t.accentTextOn) }
+                if busy { ProgressView().tint(outlined ? t.text : t.accentTextOn) }
                 else if let systemImage { Label(title, systemImage: systemImage) } else { Text(title) }
             }
-            .font(.headline).foregroundStyle(enabled || busy ? t.accentTextOn : t.accentTextOn.opacity(0.55))
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .background(enabled || busy ? t.accent : t.accentDim, in: RoundedRectangle(cornerRadius: Radius.xl))
+            .font(.headline)
+            .foregroundStyle(outlined ? t.text.opacity(enabled || busy ? 1 : 0.55) : (enabled || busy ? t.accentTextOn : t.accentTextOn.opacity(0.55)))
+            .frame(maxWidth: .infinity, minHeight: outlined ? 44 : 50)
+            .background(outlined ? t.card : (enabled || busy ? t.accent : t.accentDim), in: RoundedRectangle(cornerRadius: Radius.xl))
+            .overlay { if outlined { RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5) } }
             .contentShape(RoundedRectangle(cornerRadius: Radius.xl))
         }
         .buttonStyle(.plain).accessibilityIdentifier(id)
@@ -135,7 +139,7 @@ struct AccBack: View {
 /// PI-A03 sign in and its states PI-A18 (working), A19 (wrong password), A20 (offline), A21 (rate limited), A22 (locked); deleted
 /// shows the same line under the field. The password is cleared once the step is over and nothing is logged.
 public struct SignInView: View {
-    struct Preview { var email = ""; var password = ""; var working = false; var issue: AuthIssue?; var continueAs: ContinueAs? }
+    struct Preview { var email = ""; var password = ""; var working = false; var issue: AuthIssue?; var continueAs: ContinueAs?; var passkey = false }
 
     let backend: any AuthBackend
     let onDone: () -> Void
@@ -147,11 +151,15 @@ public struct SignInView: View {
     /// PI-A02: another Beebeeb app on this device is signed in; offers "Continue as <name> with Face ID". Nil hides the card.
     var continueAs: ContinueAs?
     var onContinue: (() -> Void)?
+    /// PI-A03: "Use a passkey" at the right of "Forgot password?". Nil hides it.
+    var onPasskey: (() -> Void)?
 
     public struct ContinueAs: Equatable {
         public var name: String, email: String, signedInTo: String
         public init(name: String, email: String, signedInTo: String) { self.name = name; self.email = email; self.signedInTo = signedInTo }
     }
+
+    public func passkey(_ action: @escaping () -> Void) -> SignInView { var v = self; v.onPasskey = action; return v }
 
     /// Chainable setter for the Face ID card, so the public initialiser stays as it was.
     public func continueAs(_ who: ContinueAs?, action: @escaping () -> Void) -> SignInView {
@@ -178,6 +186,7 @@ public struct SignInView: View {
         _email = State(initialValue: preview.email); _password = State(initialValue: preview.password)
         _working = State(initialValue: preview.working); _issue = State(initialValue: preview.issue)
         self.continueAs = preview.continueAs; self.onContinue = {}
+        self.onPasskey = preview.passkey ? {} : nil
     }
 
     private var canSubmit: Bool { !email.isEmpty && !password.isEmpty && !working && issue != .offline }
@@ -215,8 +224,8 @@ public struct SignInView: View {
         let initials = who.name.split(separator: " ").prefix(2).compactMap { $0.first.map(String.init) }.joined().uppercased()
         return VStack(alignment: .leading, spacing: Space.md) {
             HStack(spacing: Space.md) {
-                Text(initials).font(.subheadline.weight(.bold)).foregroundStyle(t.text)
-                    .frame(width: 40, height: 40).background(t.tile, in: Circle())
+                Text(initials).font(.subheadline.weight(.bold)).foregroundStyle(Color(hex: t.dark ? 0x0f1a2b : 0x1c2a40))
+                    .frame(width: 40, height: 40).background(Color(hex: t.dark ? 0x8fb0d8 : 0xc5dcf5), in: Circle())
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Continue as \(who.name)").font(.headline)
                     Text(who.email).font(.system(size: 11, design: .monospaced)).foregroundStyle(t.textSecondary)
@@ -232,6 +241,21 @@ public struct SignInView: View {
         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
     }
 
+    @ViewBuilder private var otherDeviceButton: some View {
+        if let onOtherDevice {
+            AccPrimaryButton(title: "Sign in with another device", systemImage: "laptopcomputer", outlined: true, id: "sign-in-other-device", action: onOtherDevice)
+        }
+    }
+
+    /// A hairline, a small word, a hairline (PI-A02, A03).
+    private func orDivider(_ word: LocalizedStringKey) -> some View {
+        HStack(spacing: Space.md) {
+            Rectangle().fill(t.separator).frame(height: 0.5)
+            Text(word).font(.caption).foregroundStyle(t.textTertiary).fixedSize()
+            Rectangle().fill(t.separator).frame(height: 0.5)
+        }.accessibilityElement(children: .combine)
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: Space.md) {
             brandRow
@@ -240,7 +264,11 @@ public struct SignInView: View {
                 Text("One Beebeeb account for Drive, Pass, VPN, Chat and Mail.")
                     .font(.body).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
             }
-            if let continueAs, let onContinue { continueCard(continueAs, onContinue) }
+            if let continueAs, let onContinue {
+                continueCard(continueAs, onContinue)
+                otherDeviceButton
+                orDivider("or use email and password")
+            }
             if issue == .offline { AccBanner(icon: "icloud.slash", title: "You're offline", text: "Connect to sign in. Nothing was sent.") }
             AccField(label: "Email", icon: "envelope", text: $email, id: "email", keyboard: .emailAddress, contentType: .username)
             VStack(alignment: .leading, spacing: 6) {
@@ -263,13 +291,16 @@ public struct SignInView: View {
             HStack {
                 Button("Forgot password?", action: onTrouble).underline().accessibilityIdentifier("forgot-password")
                 Spacer(minLength: 0)
+                if let onPasskey {
+                    Button(action: onPasskey) { Label("Use a passkey", systemImage: "person.badge.key") }
+                        .labelStyle(PasskeyLabel()).underline().accessibilityIdentifier("use-passkey")
+                }
             }.font(.subheadline).foregroundStyle(t.textSecondary)
             Spacer(minLength: 0)
-            AccPrimaryButton(title: working ? "Signing in..." : "Sign in", busy: working, id: "sign-in", action: submit).disabled(!canSubmit)
-            if let onOtherDevice {
-                Button(action: onOtherDevice) {
-                    Label("Sign in with another device", systemImage: "laptopcomputer").font(.headline).frame(maxWidth: .infinity)
-                }.buttonStyle(OutlineButtonStyle()).tint(t.text).accessibilityIdentifier("sign-in-other-device")
+            AccPrimaryButton(title: working ? "Signing in..." : "Sign in", busy: working, outlined: continueAs != nil, id: "sign-in", action: submit).disabled(!canSubmit)
+            if continueAs == nil {
+                if onOtherDevice != nil { orDivider("or") }
+                otherDeviceButton
             }
             if let onCreateAccount {
                 HStack(spacing: 4) {
@@ -281,5 +312,101 @@ public struct SignInView: View {
         .padding(.horizontal, 20).padding(.top, Space.xl).padding(.bottom, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(t.bg)
+    }
+}
+
+/// Icon first, small gap: the passkey link's label.
+private struct PasskeyLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 6) { configuration.icon.font(.footnote); configuration.title }
+    }
+}
+
+// MARK: - Continue as, after the tap
+
+/// PI-A04 (Face ID prompt up), PI-A05 (not recognised) and PI-A06 (cancelled). The system sheet itself is drawn by iOS; the
+/// preview draws a stand-in for it so the frames can be compared. Nothing is signed in until the prompt succeeds.
+public struct ContinueAsFaceIDView: View {
+    public enum Stage: Equatable { case prompt, failed, cancelled }
+    let who: SignInView.ContinueAs
+    var appName = "Pass"
+    var stage: Stage
+    let onRetry: () -> Void
+    let onOther: () -> Void
+    let onBack: () -> Void
+    var standIn = false
+    @Environment(\.theme) private var t
+
+    public init(who: SignInView.ContinueAs, appName: String = "Pass", stage: Stage, onRetry: @escaping () -> Void,
+                onOther: @escaping () -> Void, onBack: @escaping () -> Void) {
+        self.who = who; self.appName = appName; self.stage = stage; self.onRetry = onRetry; self.onOther = onOther; self.onBack = onBack
+    }
+
+    init(who: SignInView.ContinueAs, stage: Stage, standIn: Bool) {
+        self.init(who: who, stage: stage, onRetry: {}, onOther: {}, onBack: {}); self.standIn = standIn
+    }
+
+    private var initials: String { who.name.split(separator: " ").prefix(2).compactMap { $0.first.map(String.init) }.joined().uppercased() }
+    private var dimmed: Bool { standIn && stage != .cancelled }
+
+    public var body: some View {
+        ZStack {
+            VStack(spacing: Space.lg) {
+                HStack { AccBack(label: "Sign in", id: "continue-back", action: onBack); Spacer(minLength: 0) }
+                ZStack {
+                    Circle().stroke(t.separatorStrong, lineWidth: 2)
+                    Circle().trim(from: 0, to: stage == .failed ? 0.01 : (stage == .prompt ? 0.72 : 0.75))
+                        .stroke(stage == .failed ? t.red : t.text, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(stage == .prompt ? 110 : 90))
+                    Image(systemName: "faceid").font(.system(size: 40, weight: .light)).foregroundStyle(t.text)
+                }.frame(width: 104, height: 104).padding(.top, Space.sm + 40).accessibilityHidden(true)
+                Text("Continue as \(who.name)").font(.system(size: 32, weight: .bold)).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("\(appName) joins your Beebeeb account on this iPhone. Confirm with Face ID first: it never happens silently.")
+                    .font(.system(size: 16)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                if stage == .cancelled {
+                    HStack(spacing: Space.sm) {
+                        Text(initials).font(.system(size: 11, weight: .bold)).foregroundStyle(Color(hex: t.dark ? 0x0f1a2b : 0x1c2a40))
+                            .frame(width: 28, height: 28).background(Color(hex: t.dark ? 0x8fb0d8 : 0xc5dcf5), in: Circle())
+                        Text(who.email).font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textSecondary)
+                    }
+                    AccBanner(icon: "info.circle", title: "You cancelled Face ID", text: "Nothing was signed in. You can try again or choose another way.")
+                }
+                if stage == .failed {
+                    AccBanner(icon: "exclamationmark.circle", title: "Face ID did not recognize you",
+                              text: "Nothing was signed in. Try again, or choose another way.", red: true)
+                }
+                Spacer(minLength: 0)
+                AccPrimaryButton(title: stage == .prompt ? "Continue with Face ID" : "Try Face ID again", systemImage: "faceid",
+                                 id: "continue-faceid", action: onRetry).disabled(stage == .prompt)
+                Button(action: onOther) { Text("Use another way to sign in").font(.headline).foregroundStyle(t.textSecondary).frame(minHeight: 44) }
+                    .accessibilityIdentifier("continue-other-way")
+            }
+            .padding(.horizontal, 20).padding(.top, Space.sm).padding(.bottom, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(t.bg)
+            if dimmed { Color.black.opacity(t.dark ? 0.55 : 0.30).ignoresSafeArea() }
+            if standIn && stage != .cancelled { VStack { systemSheetStandIn.padding(.top, 410); Spacer(minLength: 0) } }
+        }
+    }
+
+    /// What iOS draws over the screen; only the previews show this.
+    private var systemSheetStandIn: some View {
+        VStack(spacing: Space.sm) {
+            Image(systemName: "faceid").font(.system(size: 34, weight: .light)).foregroundStyle(stage == .failed ? t.red : t.text)
+            Text(stage == .failed ? "Face ID did not recognize you" : "Face ID").font(.headline).multilineTextAlignment(.center)
+            Text("Continue to \(appName) as \(who.name)").font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+            if stage == .failed {
+                HStack(spacing: Space.md) {
+                    Text("Cancel").font(.headline).foregroundStyle(t.dark ? Color.white : Color.black).frame(maxWidth: .infinity, minHeight: 44)
+                        .background(t.dark ? Color.white.opacity(0.14) : Color.white, in: Capsule())
+                    Text("Try again").font(.headline).foregroundStyle(t.dark ? Color.black : Color.white).frame(maxWidth: .infinity, minHeight: 44)
+                        .background(t.dark ? Color.white : Color.black, in: Capsule())
+                }.padding(.top, Space.sm)
+            }
+        }
+        .padding(Space.lg).frame(width: 236)
+        .background((t.dark ? Color(hex: 0x262524) : Color(hex: 0xe9e7e3)).opacity(0.82), in: RoundedRectangle(cornerRadius: 28))
+        .overlay(RoundedRectangle(cornerRadius: 28).stroke(t.cardBorder, lineWidth: 0.5))
     }
 }
