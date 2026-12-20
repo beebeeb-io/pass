@@ -44,6 +44,9 @@ settings:
       BB_LOCAL_NETWORKING: "YES"
       BB_API_BASE: "http://localhost:3001/api"
       BB_APS_ENV: development
+packages:
+  BeebeebAccountKit:
+    path: ../apple/BeebeebAccountKit
 targets:
   BeebeebPass:
     type: application
@@ -59,6 +62,7 @@ targets:
       - path: ../target/apple/swift/beebeeb_pass_uniffi.swift
         group: Generated
     dependencies:
+      - package: BeebeebAccountKit
       - framework: ../target/apple/BeebeebPassFFI.xcframework
         embed: false
         link: true
