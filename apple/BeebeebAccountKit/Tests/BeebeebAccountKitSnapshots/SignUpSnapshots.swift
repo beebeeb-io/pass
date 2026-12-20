@@ -27,14 +27,13 @@ final class SignUpSnapshots: XCTestCase {
     func testCode() { shot("L03", .init(step: .code, code: "4829", secondsLeft: 42)) }
     func testCodeWrong() { shot("L03b", .init(step: .code, code: "482916", codeError: true, secondsLeft: 42)) }
     func testTerms() { shot("L04", .init(step: .terms, agreed: true, understood: true)) }
-    func testPassword() { shot("L05", .init(step: .password, password: "tW9$kQ2m-Zd8Nx!4cRv7")) }
-    func testPasswordShort() { shot("L05b", .init(step: .password, ownPassword: true, password: "hunter22xyz", again: "hunter22xyz")) }
+    func testPassword() { shot("L05", .init(step: .password, password: "tW9$kQ2m-Zd8Nx!4cRv7", again: "tW9$kQ2m-Zd8Nx!4cRv7")) }
+    func testPasswordShort() { shot("L05b", .init(step: .password, password: "hunter22xyz", again: "hunter22xyz")) }
 
     func testStrengthAndMessages() {
         XCTAssertEqual(SignUpFlowView.strength("", min: 12), 0)
         XCTAssertEqual(SignUpFlowView.strength("short", min: 12), 1)
         XCTAssertGreaterThanOrEqual(SignUpFlowView.strength("tW9$kQ2m-Zd8Nx!4cRv7", min: 12), 3)
         XCTAssertEqual(SignUpFlowView.message(AccountKitError(code: "invalid_code")), SignUpFlowView.wrongCode)
-        XCTAssertEqual(SignUpFlowView.generate().count, 24)
     }
 }

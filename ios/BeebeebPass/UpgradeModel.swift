@@ -50,7 +50,8 @@ final class UpgradeModel: ObservableObject {
     var refusedWrite = false
     private var signUp: PassSignUp?
     private var emailCode = ""
-    private var generatedPassword = false
+    /// Always false now: the person types their own master password (no generated one, so Face ID can unlock it).
+    private let generatedPassword = false
 
     private unowned let app: AppModel
     private var session: PassSession
@@ -197,6 +198,7 @@ final class UpgradeModel: ObservableObject {
 
     /// Back on the email step: the intro of Turn on sync, or the first screen on the fresh path (nothing was made yet).
     func backFromEmail() {
+        guard !busy else { return }   // a running sign-up call would carry on and seal an account whose words were never shown
         error = nil
         if fresh { app.cancelSignUp(); return }
         creating = false; step = .intro
@@ -288,7 +290,7 @@ final class UpgradeModel: ObservableObject {
 
     /// The password step. Fresh path: the vault is made with this one password and the account at once on its key (a
     /// failure before the account exists throws for the screen and erases that vault). Turn on sync: the local vault's
-    /// counts are read for the preview. `kitPasswordChosen` and `kitCreated` follow when this returns.
+    /// counts are read for the preview. `kitCreated` follows when this returns.
     func kitSetPassword(_ pw: String) async throws {
         password = pw; kitNext = nil
         do {
@@ -299,10 +301,6 @@ final class UpgradeModel: ObservableObject {
             throw PassAuthBackend.kitError(error)
         }
     }
-
-    /// True only when the password is the one the package made, unedited: the account then unlocks with Face ID or the
-    /// passcode (`AppModel.sealPlan`), as nobody knows that password.
-    func kitPasswordChosen(generated: Bool) { generatedPassword = generated }
 
     /// The package's flow ended: the preview (Turn on sync), or the upload and seal (fresh path), or where a failed upload
     /// of a made account goes on.
