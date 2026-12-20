@@ -12,7 +12,6 @@ public struct SignUpFlowView: View {
         var code = ""
         var codeError = false
         var secondsLeft = 0
-        var ownPassword = false
         var password: String?
         var again = ""
         var agreed = false
@@ -22,8 +21,8 @@ public struct SignUpFlowView: View {
 
     let backend: any AuthBackend
     let onCreated: () -> Void
-    /// Called with the password just set, and whether this view made it, before `onCreated` (a host that keeps it).
-    public var onPasswordSet: ((String, Bool) -> Void)?
+    /// Tells the host the password step is working (the host disables its own back item meanwhile).
+    public var onBusy: ((Bool) -> Void)?
 
     @Environment(\.theme) private var t
     @State private var step: Step
@@ -38,9 +37,7 @@ public struct SignUpFlowView: View {
     @State private var understood: Bool
     @State private var password: String
     @State private var again: String
-    @State private var own: Bool
     @State private var reveal: Bool
-    @State private var generated: String
     private let autoFocus: Bool
     @FocusState private var focus: Field?
     private enum Field { case email, password, again }
@@ -51,15 +48,12 @@ public struct SignUpFlowView: View {
 
     init(backend: any AuthBackend, onCreated: @escaping () -> Void, start s: Start) {
         self.backend = backend; self.onCreated = onCreated
-        let made = s.password ?? Self.generate()
         _step = State(initialValue: s.step); _email = State(initialValue: s.email); _code = State(initialValue: s.code)
         _codeError = State(initialValue: s.codeError)
         _error = State(initialValue: s.codeError ? Self.wrongCode : nil)
         _secondsLeft = State(initialValue: s.secondsLeft)
         _agreed = State(initialValue: s.agreed); _understood = State(initialValue: s.understood)
-        _own = State(initialValue: s.ownPassword)
-        _generated = State(initialValue: made)
-        _password = State(initialValue: s.ownPassword ? (s.password ?? "") : made)
+        _password = State(initialValue: s.password ?? "")
         _again = State(initialValue: s.again)
         _reveal = State(initialValue: false)
         autoFocus = s.autoFocus
@@ -81,6 +75,7 @@ public struct SignUpFlowView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(t.bg)
         .task(id: step) { await countdown() }
+        .onChange(of: busy) { _, b in onBusy?(b) }
     }
 
     // MARK: pieces
@@ -89,7 +84,7 @@ public struct SignUpFlowView: View {
         VStack(alignment: .leading, spacing: Space.lg) {
             if step != .email {
                 Button { back() } label: { Label("Back", systemImage: "chevron.left").labelStyle(.titleAndIcon).font(.body) }
-                    .foregroundStyle(t.text).accessibilityIdentifier("signup-back")
+                    .disabled(busy).foregroundStyle(t.text).accessibilityIdentifier("signup-back")
             }
             HStack(spacing: Space.sm) {
                 HStack(spacing: Space.sm) {
@@ -280,66 +275,52 @@ public struct SignUpFlowView: View {
     // MARK: step 4, password (PI-L05, PI-L05b)
 
     private var min: Int { backend.minLength }
-    private var ready: Bool { password.count >= min && (!own || again == password) }
+    private var ready: Bool { password.count >= min && again == password }
 
+    /// The person types and confirms their own master password: no path makes one they never saw.
     private var passwordStep: some View {
         VStack(alignment: .leading, spacing: Space.md) {
-            title("Account password", own ? "You sign in with it on your other devices and on beebeeb.io."
-                  : "You sign in with it on your other devices and on beebeeb.io. We made a strong one for you.")
+            title("Choose your master password", "You sign in with it on your other devices and on beebeeb.io, and it unlocks your vault.")
             VStack(alignment: .leading, spacing: Space.sm) {
                 label("Password")
-                fieldBox(focused: own && autoFocus) {
+                fieldBox(focused: autoFocus) {
                     HStack(spacing: Space.md) {
                         Image(systemName: "lock").foregroundStyle(t.textTertiary).accessibilityHidden(true)
                         Group {
-                            if own && !reveal { SecureField("", text: $password) }
-                            else if own { TextField("", text: $password).textInputAutocapitalization(.never).autocorrectionDisabled() }
-                            else { Text(reveal ? password : String(repeating: "\u{2022}", count: password.count)).lineLimit(1) }
+                            if reveal { TextField("", text: $password).textInputAutocapitalization(.never).autocorrectionDisabled() }
+                            else { SecureField("", text: $password) }
                         }
-                        .font(own && !reveal ? .body : .system(.body, design: .monospaced)).textContentType(.newPassword)
-                        .focused($focus, equals: .password).accessibilityIdentifier("signup-password")
+                        .textContentType(.newPassword).focused($focus, equals: .password).accessibilityIdentifier("signup-password")
                         Spacer(minLength: 0)
                         Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary)
                             .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
                             .accessibilityLabel(reveal ? Text("Hide password") : Text("Show password"))
-                        if !own {
-                            Button { password = Self.generate(); generated = password } label: { Image(systemName: "arrow.clockwise")
-                                .foregroundStyle(t.textTertiary).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
-                                .accessibilityLabel(Text("Make another")).accessibilityIdentifier("signup-regenerate")
-                        }
                     }
                 }
                 strength
             }
-            if own {
-                VStack(alignment: .leading, spacing: Space.sm) {
-                    label("Confirm password")
-                    fieldBox(failed: !again.isEmpty && again != password) {
-                        HStack(spacing: Space.md) {
-                            Image(systemName: "lock").foregroundStyle(t.textTertiary).accessibilityHidden(true)
-                            Group { if reveal { TextField("", text: $again).textInputAutocapitalization(.never).autocorrectionDisabled() }
-                                    else { SecureField("", text: $again) } }
-                                .textContentType(.newPassword).focused($focus, equals: .again).submitLabel(.go).onSubmit(setPassword)
-                                .accessibilityIdentifier("signup-password-again")
-                        }
-                    }
-                    if !again.isEmpty && again != password {
-                        Text("The two passwords differ.").font(.footnote).foregroundStyle(t.redText).padding(.leading, Space.xs)
-                            .accessibilityIdentifier("password-differ")
+            VStack(alignment: .leading, spacing: Space.sm) {
+                label("Confirm password")
+                fieldBox(failed: !again.isEmpty && again != password) {
+                    HStack(spacing: Space.md) {
+                        Image(systemName: "lock").foregroundStyle(t.textTertiary).accessibilityHidden(true)
+                        Group { if reveal { TextField("", text: $again).textInputAutocapitalization(.never).autocorrectionDisabled() }
+                                else { SecureField("", text: $again) } }
+                            .textContentType(.newPassword).focused($focus, equals: .again).submitLabel(.go).onSubmit(setPassword)
+                            .accessibilityIdentifier("signup-password-again")
                     }
                 }
-                Text("Mix upper and lowercase, and add a number or symbol.").font(.footnote).foregroundStyle(t.textTertiary)
-                Button("Use a password from Pass") { own = false; password = generated; again = ""; reveal = false }
-                    .underline().foregroundStyle(t.text).accessibilityIdentifier("signup-use-generated")
-            } else {
-                Text("It is saved for you with this account, and your master key doesn't change.").font(.footnote).foregroundStyle(t.textTertiary)
-                Button("Choose my own password") { own = true; password = ""; again = ""; reveal = false; if autoFocus { focus = .password } }
-                    .underline().foregroundStyle(t.text).accessibilityIdentifier("signup-own-password")
+                if !again.isEmpty && again != password {
+                    Text("The two passwords differ.").font(.footnote).foregroundStyle(t.redText).padding(.leading, Space.xs)
+                        .accessibilityIdentifier("password-differ")
+                }
             }
+            Text("Mix upper and lowercase, and add a number or symbol.").font(.footnote).foregroundStyle(t.textTertiary)
             errorLine(error)
             Spacer(minLength: 0)
             primary("Continue", id: "signup-set-password", enabled: ready, action: setPassword)
         }
+        .onAppear { if autoFocus { focus = .password } }
     }
 
     private var level: Int { Self.strength(password, min: min) }
@@ -362,8 +343,8 @@ public struct SignUpFlowView: View {
 
     private func setPassword() {
         guard ready, !busy else { return }
-        let p = password, made = !own
-        run { try await backend.setPassword(p) } done: { onPasswordSet?(p, made); onCreated() }
+        let p = password
+        run { try await backend.setPassword(p) } done: { onCreated() }
     }
 
     // MARK: behaviour
@@ -419,12 +400,5 @@ public struct SignUpFlowView: View {
         let classes = [p.contains { $0.isLowercase }, p.contains { $0.isUppercase }, p.contains { $0.isNumber },
                        p.contains { !$0.isLetter && !$0.isNumber }].filter { $0 }.count
         return Swift.min(4, Swift.max(2, classes + (p.count >= min + 6 ? 1 : 0)))
-    }
-
-    /// 24 characters from the system generator.
-    static func generate() -> String {
-        let pool = Array("abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!$-_")
-        var g = SystemRandomNumberGenerator()
-        return String((0..<24).map { _ in pool.randomElement(using: &g)! })
     }
 }

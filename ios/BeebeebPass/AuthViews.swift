@@ -45,6 +45,8 @@ extension View {
 struct SignInView: View {
     @EnvironmentObject var app: AppModel
     @State private var trouble = false
+    /// The address last submitted on this screen: Trouble signing in starts with it (the app has none while signed out).
+    @State private var typed = TypedEmail()
     /// ContinueModel's text, compared as the same localized value so the check holds in every language.
     private static let endedNotice = String(localized: "Sign in again to open Pass", comment: "Notice on the sign-in screen: the Drive link is gone")
 
@@ -60,7 +62,8 @@ struct SignInView: View {
             }
             .fullScreenCover(isPresented: $trouble) {
                 AccountKitThemed {
-                    BeebeebAccountKit.RecoverWordsView(backend: PassAuthBackend(app: app), onDone: { trouble = false }, email: app.email,
+                    BeebeebAccountKit.RecoverWordsView(backend: PassAuthBackend(app: app), onDone: { trouble = false },
+                                                       email: app.email.isEmpty ? typed.value : app.email,
                                                        onBack: { trouble = false }, onOtherDevice: { trouble = false; viaDevice() })
                 }
             }
@@ -81,7 +84,7 @@ struct SignInView: View {
                     .padding(.horizontal, 20).padding(.top, 8)
             }
             AccountKitThemed {
-                BeebeebAccountKit.SignInView(backend: PassAuthBackend(app: app), onDone: {}, onTrouble: { app.error = nil; trouble = true },
+                BeebeebAccountKit.SignInView(backend: NotingBackend(PassAuthBackend(app: app), typed), onDone: {}, onTrouble: { app.error = nil; trouble = true },
                                              appName: "Pass", onOtherDevice: viaDevice, onCreateAccount: { app.startSignUp() },
                                              onSecondFactor: {})
                     .continueAs(continueAs) { Task { await app.continueAsDrive() } }
@@ -90,6 +93,33 @@ struct SignInView: View {
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .authBack("Welcome", id: "signin-back") { app.error = nil; app.showSignIn = false }
     }
+}
+
+final class TypedEmail: @unchecked Sendable {
+    private let lock = NSLock()
+    private var v = ""
+    var value: String { get { lock.withLock { v } } set { lock.withLock { v = newValue } } }
+}
+
+/// Passes every call to the Pass backend and remembers the address of the last sign-in attempt.
+struct NotingBackend: AuthBackend {
+    let inner: PassAuthBackend
+    let typed: TypedEmail
+    init(_ inner: PassAuthBackend, _ typed: TypedEmail) { self.inner = inner; self.typed = typed }
+    var codeLength: Int { inner.codeLength }
+    var minLength: Int { inner.minLength }
+    func signIn(email: String, password: String) async throws -> BeebeebAccountKit.SignInStep {
+        typed.value = email
+        return try await inner.signIn(email: email, password: password)
+    }
+    func verifySecondFactor(code: String) async throws { try await inner.verifySecondFactor(code: code) }
+    func signUpStart(email: String) async throws { try await inner.signUpStart(email: email) }
+    func verifyEmail(code: String) async throws { try await inner.verifyEmail(code: code) }
+    func resendCode() async throws { try await inner.resendCode() }
+    func acceptTerms() async throws { try await inner.acceptTerms() }
+    func setPassword(_ password: String) async throws { try await inner.setPassword(password) }
+    func recoverStart(email: String, words: [String]) async throws { try await inner.recoverStart(email: email, words: words) }
+    func recoverFinish(newPassword: String) async throws { try await inner.recoverFinish(newPassword: newPassword) }
 }
 
 /// PI-A26: the package's six code boxes (a backup code behind "Use a backup code"). Back signs out of the half-done sign-in.

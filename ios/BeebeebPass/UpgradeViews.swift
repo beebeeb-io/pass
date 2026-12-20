@@ -55,6 +55,8 @@ private struct UpgradeFlow: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
+    /// The package's own busy (any sign-up call): with the model's, it keeps the toolbar back off while an account is being made.
+    @State private var flowBusy = false
 
     init(app: AppModel, resuming: Bool, createFirst: Bool = false, fresh: Bool = false, signInEmail: String? = nil) {
         let model = UpgradeModel(app: app, resuming: resuming)
@@ -120,13 +122,13 @@ private struct UpgradeFlow: View {
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { BackItem(title: m.fresh ? String(localized: "Welcome") : String(localized: "Turn on sync")) { m.backFromEmail() } }
+            .toolbar { BackItem(title: m.fresh ? String(localized: "Welcome") : String(localized: "Turn on sync"), disabled: m.busy || flowBusy) { m.backFromEmail() } }
         }
     }
 
     private var signUpFlow: some View {
         var v = SignUpFlowView(backend: PassAuthBackend(upgrade: m), onCreated: { m.kitCreated() })
-        v.onPasswordSet = { _, made in m.kitPasswordChosen(generated: made) }
+        v.onBusy = { flowBusy = $0 }
         return v
     }
 
@@ -142,11 +144,12 @@ private struct UpgradeFlow: View {
 /// System toolbar items. `Back` steps back inside the flow; `Cancel` leaves it.
 private struct BackItem: ToolbarContent {
     let title: String
+    var disabled = false
     let action: () -> Void
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             Button(action: action) { Label(title, systemImage: "chevron.left").labelStyle(.titleAndIcon) }
-                .accessibilityIdentifier("upgrade-back")
+                .disabled(disabled).accessibilityIdentifier("upgrade-back")
         }
     }
 }
