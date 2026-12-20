@@ -39,15 +39,49 @@ final class StoreKitHostedTests: XCTestCase {
     private var apiBase: String { env("API_BASE") ?? AppModel.apiBase }
 
     /// A fresh StoreKit test session: no transactions, no dialogs. One Apple ID for every account of the test.
-    private func storeKit() throws -> SKTestSession {
-        if let s = Self.ks { s.clearTransactions(); return s }   // not resetToDefaultState again: StoreKit then stops answering
+    private func storeKit() async throws -> SKTestSession {
+        if let old = Self.ks {   // a new session per test: the old one's subscription state survives clearTransactions
+            let all = (try? old.allTransactions()) ?? []
+            note("clearing \(all.count) test transaction(s) of the previous test")
+            for t in all { try? old.deleteTransaction(identifier: t.identifier) }
+            old.clearTransactions()
+            Self.ks = nil
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            let s = try newSession()
+            s.clearTransactions()
+            // The previous test's subscription is still listed for a moment: a purchase made now would end in "already subscribed".
+            for _ in 0..<40 {
+                var held = 0
+                for await _ in StoreKit.Transaction.currentEntitlements { held += 1 }
+                if held == 0 { return s }
+                try await Task.sleep(nanoseconds: 500_000_000)
+            }
+            XCTFail("the Apple ID still holds a subscription 20 s after clearTransactions")
+            return s
+        }
+        let s = try newSession()
+        s.clearTransactions()
+        return s
+    }
+
+    private func newSession() throws -> SKTestSession {
         guard let url = Bundle(for: Self.self).url(forResource: "BeebeebPass", withExtension: "storekit") else {
             throw XCTSkip("BLOCKER: BeebeebPass.storekit is not in the test bundle")
         }
         let s = try SKTestSession(contentsOf: url)
-        s.resetToDefaultState(); s.disableDialogs = true; s.askToBuyEnabled = false; s.clearTransactions()
+        s.resetToDefaultState(); s.disableDialogs = true; s.askToBuyEnabled = false
         Self.ks = s
         return s
+    }
+
+    /// For a failure: what StoreKit holds for this Apple ID.
+    private func dumpEntitlements() async {
+        for await r in StoreKit.Transaction.all {
+            if case .verified(let tx) = r { note("  transaction \(tx.id) \(tx.productID) original \(tx.originalID) token \(tx.appAccountToken?.uuidString ?? "nil") revoked \(tx.revocationDate != nil)") }
+        }
+        for await r in StoreKit.Transaction.currentEntitlements {
+            if case .verified(let tx) = r { note("  entitlement \(tx.id) \(tx.productID) token \(tx.appAccountToken?.uuidString ?? "nil")") }
+        }
     }
 
     private func mailCodes() -> [String] {
@@ -127,7 +161,7 @@ final class StoreKitHostedTests: XCTestCase {
     // MARK: 18.2
 
     func test1_pricesBuyActiveRestore() async throws {
-        _ = try storeKit()
+        _ = try await storeKit()
         let a = try await account("a")
         let store = store(a.session, cache: "a")
         await store.load()
@@ -165,7 +199,7 @@ final class StoreKitHostedTests: XCTestCase {
     // MARK: 18.5
 
     func test2_otherAccountSeesMaskedOwner() async throws {
-        _ = try storeKit()
+        _ = try await storeKit()
         let b = try await account("b"), c = try await account("c")
         let bStore = store(b.session, cache: "b")
         note("B load")
@@ -173,6 +207,7 @@ final class StoreKitHostedTests: XCTestCase {
         note("B loaded: \(bStore.load)")
         await bStore.purchase(productID: Self.basicYearly)
         note("B bought: outcome \(describe(bStore.outcome)), message \(bStore.message ?? "nil")")
+        if case .active = bStore.outcome {} else { await dumpEntitlements() }
         guard case .active = bStore.outcome else { return XCTFail("account B's purchase did not go through (message: \(bStore.message ?? "nil"))") }
         let jws = await entitlementJWS()
         XCTAssertEqual(jws.count, 1, "the Apple ID should hold B's one subscription")
@@ -208,7 +243,7 @@ final class StoreKitHostedTests: XCTestCase {
     // MARK: 18.1
 
     func test3_catalogKeptWhenTheStackIsStopped() async throws {
-        _ = try storeKit()
+        _ = try await storeKit()
         let fetch = URLSessionFetch(base: apiBase)
         let signedOut = PassSession.signedOut(fetch: fetch)   // the catalog is public
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("sap26-catalog-offline-\(Self.stamp).json")
