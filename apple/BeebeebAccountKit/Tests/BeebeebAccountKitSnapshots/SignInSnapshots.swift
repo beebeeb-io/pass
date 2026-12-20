@@ -21,14 +21,18 @@ struct FakeAuth: AuthBackend {
 @MainActor
 final class SignInSnapshots: XCTestCase {
     private let backend = FakeAuth()
+    private let anna = SignInView.ContinueAs(name: "Anna Visser", email: "anna@northwind.studio", signedInTo: "Drive")
     private func signIn(_ working: Bool = false, _ issue: AuthIssue? = nil, password: String = "correcthorse1", continueAs: SignInView.ContinueAs? = nil) -> SignInView {
         SignInView(backend: backend, onDone: {}, onTrouble: {}, appName: "Pass", onOtherDevice: {}, onCreateAccount: {}, onSecondFactor: nil,
-                   preview: .init(email: "anna@northwind.studio", password: password, working: working, issue: issue, continueAs: continueAs))
+                   preview: .init(email: "anna@northwind.studio", password: password, working: working, issue: issue, continueAs: continueAs, passkey: true))
     }
 
     func testSignInStates() {
         snap(signIn(), name: "signin")
-        snap(signIn(continueAs: .init(name: "Anna Visser", email: "anna@northwind.studio", signedInTo: "Drive")), name: "signin-continue-as")
+        snap(signIn(continueAs: anna), name: "signin-continue-as")
+        snap(ContinueAsFaceIDView(who: anna, stage: .prompt, standIn: true), name: "continue-as-prompt")
+        snap(ContinueAsFaceIDView(who: anna, stage: .failed, standIn: true), name: "continue-as-failed")
+        snap(ContinueAsFaceIDView(who: anna, stage: .cancelled, standIn: true), name: "continue-as-cancelled")
         snap(signIn(true), name: "signin-working")
         snap(signIn(false, .mismatch), name: "signin-wrong-password")
         snap(signIn(false, .offline), name: "signin-offline")
