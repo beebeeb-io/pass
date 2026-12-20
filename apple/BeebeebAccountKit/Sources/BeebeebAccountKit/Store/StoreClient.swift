@@ -265,7 +265,8 @@ import SwiftUI
         var sent = 0, others = 0
         for await result in StoreKit.Transaction.currentEntitlements {
             if case .verified(let tx) = result, !ids.isEmpty, !ids.contains(tx.productID) { continue }
-            if case .verified(let tx) = result, let owner = tx.appAccountToken, let mine, owner != mine { others += 1; continue }
+            // Another account's purchase: the server is asked anyway, so its refusal names the buyer (masked) for the owner state.
+            if case .verified(let tx) = result, let owner = tx.appAccountToken, let mine, owner != mine { others += 1; _ = await handle(result); continue }
             if await handle(result) { sent += 1 }
         }
         if sent == 0, others > 0 { outcome = .otherAccount; message = nil; return }
