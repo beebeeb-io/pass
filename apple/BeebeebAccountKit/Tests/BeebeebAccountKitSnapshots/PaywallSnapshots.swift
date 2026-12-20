@@ -31,7 +31,7 @@ private func paywall(_ setup: (StoreClient) -> Void) -> some View {
     s.offers = sampleOffers()
     s.load = .ready
     setup(s)
-    return PaywallView(store: s, onClose: {}, onSignInElsewhere: {})
+    return PaywallView(store: s, onClose: {}, onSignInElsewhere: {}).environment(\.paywallStaticLayout, true)
 }
 
 @MainActor
@@ -40,5 +40,7 @@ final class PaywallSnapshots: XCTestCase {
     func testLoading() { snap(paywall { $0.load = .loading }, name: "paywall-loading") }
     func testFailed() { snap(paywall { $0.load = .failed }, name: "paywall-failed") }
     func testActive() { snap(paywall { $0.outcome = .active("Basic") }, name: "paywall-active") }
+    func testPending() { snap(paywall { $0.outcome = .pending }, name: "paywall-pending") }
+    func testChargedNotDelivered() { snap(paywall { $0.message = "Your purchase went through, but it isn't on your account yet. Tap Restore Purchases to finish it." }, name: "paywall-charged") }
     func testOtherAccount() { snap(paywall { $0.outcome = .otherAccount }, name: "paywall-other") }
 }

@@ -11,6 +11,7 @@ public struct PaywallView: View {
 
     @Environment(\.theme) private var t
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.paywallStaticLayout) private var staticLayout
     @State private var plan: String?
     @State private var period = "yearly"
     @State private var opened = false
@@ -26,6 +27,13 @@ public struct PaywallView: View {
         ("iphone", "Sync on all your devices"),
         ("person.2", "Sharing and Send"),
     ]
+
+    /// The sheet's scroller. The snapshot helper's ImageRenderer draws nothing inside a ScrollView (or a ProgressView), so
+    /// the tests set `paywallStaticLayout` and the content is laid out plainly from the top instead.
+    @ViewBuilder private func scroller<C: View>(@ViewBuilder _ content: () -> C) -> some View {
+        if staticLayout { content().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top) }
+        else { ScrollView { content() }.scrollIndicators(.hidden) }
+    }
 
     // MARK: offers
 
@@ -56,7 +64,7 @@ public struct PaywallView: View {
     private var buyBody: some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
-                ScrollView {
+                scroller {
                     VStack(alignment: .leading, spacing: 0) {
                         header
                         ticket(current, active: false).padding(.top, 18)
@@ -67,7 +75,6 @@ public struct PaywallView: View {
                     }
                     .padding(.bottom, Space.md)
                 }
-                .scrollIndicators(.hidden)
                 .onChange(of: store.outcome) { _, o in if o != nil { withAnimation { proxy.scrollTo("paywall-status", anchor: .center) } } }
                 .onChange(of: store.message) { _, m in if m != nil { withAnimation { proxy.scrollTo("paywall-status", anchor: .center) } } }
             }
@@ -207,7 +214,8 @@ public struct PaywallView: View {
             }
             .fixedSize(horizontal: false, vertical: true)
         } else {
-            ProgressView().frame(maxWidth: .infinity).padding(.vertical, Space.xl).accessibilityIdentifier("paywall-loading")
+            (staticLayout ? AnyView(Image(systemName: "circle.dotted").foregroundStyle(t.textSecondary)) : AnyView(ProgressView()))
+                .frame(maxWidth: .infinity).padding(.vertical, Space.xl).accessibilityIdentifier("paywall-loading")
         }
     }
 
@@ -313,7 +321,7 @@ public struct PaywallView: View {
             AmberButton(title: c.title, sub: c.sub, busy: store.buying != nil, id: "paywall-buy") {
                 if let id = chosen?.productID { Task { await store.purchase(productID: id) } }
             }
-            .disabled(chosen == nil || state != .ready || store.restoring || store.buying != nil)
+            .disabled(!staticLayout && (chosen == nil || state != .ready || store.restoring || store.buying != nil))
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             if !typeSize.isAccessibilitySize { secondary }
         }
@@ -355,7 +363,7 @@ public struct PaywallView: View {
     private func activeBody(_ name: String?) -> some View {
         let bought = name.flatMap { n in plans.first { $0.name == n } } ?? current
         return VStack(spacing: 0) {
-            ScrollView {
+            scroller {
                 VStack(alignment: .leading, spacing: 0) {
                     appsRow.padding(.top, 14).padding(.horizontal, 4)
                     ticket(bought, active: true).padding(.top, 18)
@@ -368,13 +376,18 @@ public struct PaywallView: View {
                 }
                 .padding(.bottom, Space.md)
             }
-            .scrollIndicators(.hidden)
             AmberButton(title: String(localized: "Done"), sub: nil, id: "paywall-continue") { store.clearOutcome(); onClose() }
                 .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 .padding(.top, Space.md).padding(.bottom, Space.lg)
         }
         .accessibilityIdentifier("paywall-active")
     }
+}
+
+private struct PaywallStaticLayoutKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    /// Tests only: lay the sheet out without ScrollView / ProgressView / disabled state, which ImageRenderer cannot draw.
+    var paywallStaticLayout: Bool { get { self[PaywallStaticLayoutKey.self] } set { self[PaywallStaticLayoutKey.self] = newValue } }
 }
 
 private struct AdaptiveStack<Content: View>: View {
