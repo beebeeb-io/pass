@@ -3,6 +3,9 @@
 //! Must not: carry a price, a plan or a web checkout link.
 use serde_json::{json, Value};
 
+use beebeeb_account::offers::{self, CatalogSource, StoreProduct};
+
+use crate::core_http::CoreHttp;
 use crate::error::{PassError, TransportError};
 use crate::http::HttpDriver;
 
@@ -42,25 +45,34 @@ pub async fn post_transaction<D: HttpDriver>(driver: &D, jws: &str) -> Result<()
     }
 }
 
-/// The catalog shown when the server has not answered (and the first paint): today's plans as the server
-/// lists them. Same shape as `GET /v1/billing/plans`; `default_plan` is optional there and reads as basic.
-pub const DEFAULT_CATALOG: &str = r#"{"default_plan":"basic","plans":[{"id":"starter","name":"Starter","storage_bytes":100000000000,"storage_label":"100 GB","tier_rank":1,"purchasable_here":true,"features":[]},{"id":"basic","name":"Basic","storage_bytes":200000000000,"storage_label":"200 GB","tier_rank":2,"purchasable_here":true,"features":[]},{"id":"pro","name":"Pro","storage_bytes":1000000000000,"storage_label":"1 TB","tier_rank":3,"purchasable_here":true,"features":[]}]}"#;
+/// The catalog shown when the server has not answered (and the first paint): core's built-in one (starter
+/// 100 GB, basic 200 GB, pro 1 TB, default basic, both apps' Apple product ids) as catalog JSON.
+pub fn default_catalog() -> String {
+    offers::default_catalog().to_json()
+}
 
-/// `GET /v1/billing/plans` (public): the catalog JSON as the server sent it, checked to be a `{"plans":[..]}`
-/// document. A missing `default_plan` is filled with `basic`.
+/// `GET /v1/billing/plans` (public) through core's `offers::fetch_catalog`: the catalog as JSON, ready for
+/// [`merge_offers`].
 pub async fn catalog<D: HttpDriver>(driver: &D) -> Result<String, PassError> {
-    let (status, text) = driver.request("GET", "/v1/billing/plans", None).await?;
-    if !(200..300).contains(&status) {
-        return Err(http_error(status, text));
-    }
-    let mut v: Value = serde_json::from_str(&text).map_err(|e| crate::error::json_err(&e))?;
-    if !v.get("plans").map(Value::is_array).unwrap_or(false) {
-        return Err(PassError::Format("no plans".into()));
-    }
-    if v.get("default_plan").and_then(Value::as_str).is_none() {
-        v["default_plan"] = json!("basic");
-    }
-    Ok(v.to_string())
+    Ok(offers::fetch_catalog(&CoreHttp(driver)).await?.to_json())
+}
+
+/// Core's `offers::merge` over JSON: `catalog_json` (from [`catalog`], [`default_catalog`] or the app's
+/// cache), `source` (`default`, `cache` or `server`), the app (`pass-ios`) and the store's products
+/// (a JSON array of `StoreProduct`, Apple's). Returns the Offers JSON.
+pub fn merge_offers(
+    catalog_json: &str,
+    source: &str,
+    app: &str,
+    store_products_json: &str,
+) -> Result<String, PassError> {
+    let catalog = offers::parse_catalog(catalog_json)?;
+    let source: CatalogSource = serde_json::from_value(Value::String(source.to_string()))
+        .map_err(|_| PassError::Format(format!("catalog source {source}")))?;
+    let products: Vec<StoreProduct> =
+        serde_json::from_str(store_products_json).map_err(|e| crate::error::json_err(&e))?;
+    let merged = offers::merge(&catalog, source, app, "apple", &products);
+    serde_json::to_string(&merged).map_err(|e| crate::error::json_err(&e))
 }
 
 impl PassError {
@@ -145,21 +157,36 @@ mod tests {
     }
 
     #[test]
-    fn catalog_is_read_and_default_plan_filled() {
+    fn catalog_is_read_through_core_and_merges() {
         let d = fake(
             200,
-            r#"{"plans":[{"id":"basic","name":"Basic","storage_bytes":1,"storage_label":"1 B"}]}"#,
+            r#"{"default_plan":"pro","plans":[{"id":"pro","name":"Pro","storage_bytes":1000000000000,"features":[]}]}"#,
         );
-        let out: Value = serde_json::from_str(&block_on(catalog(&d)).unwrap()).unwrap();
-        assert_eq!(out["default_plan"], "basic");
-        assert_eq!(d.seen.lock().unwrap()[0].1, "/v1/billing/plans");
-        let d = fake(200, r#"{"default_plan":"pro","plans":[]}"#);
-        let out: Value = serde_json::from_str(&block_on(catalog(&d)).unwrap()).unwrap();
+        let json = block_on(catalog(&d)).unwrap();
+        let out: Value = serde_json::from_str(&json).unwrap();
         assert_eq!(out["default_plan"], "pro");
-        assert!(block_on(catalog(&fake(200, "{}"))).is_err());
+        assert_eq!(d.seen.lock().unwrap()[0].1, "/v1/billing/plans");
+        assert!(block_on(catalog(&fake(200, "not json"))).is_err());
         assert!(block_on(catalog(&fake(500, "x"))).is_err());
-        let v: Value = serde_json::from_str(DEFAULT_CATALOG).unwrap();
+        let offers: Value =
+            serde_json::from_str(&merge_offers(&json, "server", "pass-ios", "[]").unwrap())
+                .unwrap();
+        assert_eq!(offers["source"], "server");
+        assert_eq!(offers["default_plan"], "pro");
+    }
+
+    #[test]
+    fn default_catalog_has_the_three_plans_and_merges_as_default() {
+        let json = default_catalog();
+        let v: Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["plans"].as_array().unwrap().len(), 3);
+        assert_eq!(v["default_plan"], "basic");
+        let offers: Value =
+            serde_json::from_str(&merge_offers(&json, "default", "pass-ios", "[]").unwrap())
+                .unwrap();
+        assert_eq!(offers["plans"].as_array().unwrap().len(), 3);
+        assert!(merge_offers(&json, "nowhere", "pass-ios", "[]").is_err());
+        assert!(merge_offers(&json, "default", "pass-ios", "nope").is_err());
     }
 
     #[test]
