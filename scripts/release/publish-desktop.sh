@@ -27,10 +27,10 @@ TAG="pass-desktop-v$VERSION"
 ASSETS=(
   "beebeeb-pass-macos-universal-$VERSION.dmg"
   "beebeeb-pass-macos-universal-$VERSION.dmg.sha256"
-  "beebeeb-pass-windows-x64-$VERSION.exe"
-  "beebeeb-pass-windows-x64-$VERSION.exe.sha256"
+  "beebeeb-pass-setup-windows-$VERSION.exe"
+  "beebeeb-pass-setup-windows-$VERSION.exe.sha256"
 )
-NOTES="docs/release-notes/$VERSION.md"
+NOTES="$DIR/pass-desktop-$VERSION.md"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -66,7 +66,7 @@ if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
   fail "release $TAG already exists on $REPO"
 fi
 
-[ -f "$NOTES" ] || fail "release notes file $NOTES not found (run from the repo root)"
+[ -f "$NOTES" ] || fail "release notes file $NOTES not found"
 say "all checks passed"
 
 FILES=()
@@ -74,17 +74,17 @@ for a in "${ASSETS[@]}"; do FILES+=("$DIR/$a"); done
 
 if [ "$DRY" = 1 ]; then
   say "dry run: would run"
-  echo "gh release create $TAG -R $REPO --draft --title \"Beebeeb Pass desktop $VERSION\" --notes-file $NOTES"
+  echo "gh release create $TAG -R $REPO --draft --title \"Beebeeb Pass $VERSION\" --notes-file $NOTES"
   echo "gh release upload $TAG -R $REPO ${FILES[*]}"
   echo "gh release download $TAG -R $REPO -D <tmp>   # then re-verify sha256"
-  echo "gh release edit $TAG -R $REPO --draft=false"
+  echo "gh release edit $TAG -R $REPO --draft=false --latest"
   for a in "${ASSETS[@]}"; do echo "https://github.com/$REPO/releases/download/$TAG/$a"; done
   exit 0
 fi
 
 # ---- draft, upload, verify, publish ----
 say "creating draft release"
-gh release create "$TAG" -R "$REPO" --draft --title "Beebeeb Pass desktop $VERSION" --notes-file "$NOTES" >/dev/null \
+gh release create "$TAG" -R "$REPO" --draft --title "Beebeeb Pass $VERSION" --notes-file "$NOTES" >/dev/null \
   || fail "could not create draft release $TAG"
 say "uploading four assets"
 gh release upload "$TAG" -R "$REPO" "${FILES[@]}" || fail "upload failed; draft $TAG left on $REPO for inspection"
@@ -102,5 +102,5 @@ check_sha "$TMP/dl/${ASSETS[0]}" "$TMP/dl/${ASSETS[1]}"
 check_sha "$TMP/dl/${ASSETS[2]}" "$TMP/dl/${ASSETS[3]}"
 
 say "publishing"
-gh release edit "$TAG" -R "$REPO" --draft=false >/dev/null || fail "could not publish $TAG"
+gh release edit "$TAG" -R "$REPO" --draft=false --latest >/dev/null || fail "could not publish $TAG"
 for a in "${ASSETS[@]}"; do echo "https://github.com/$REPO/releases/download/$TAG/$a"; done
