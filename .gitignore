@@ -1,7 +1,20 @@
 target/
-board/evidence/**/*.log
 
-board/
 store-dist/
-/board/
+
+# Private material never goes in the public tree.
+.claude/
+**/evidence/
+private/
+test-results/
+*.p8
+*.p12
+*.mobileprovision
+*.provisionprofile
+.env*
+!.env.example
 /.claude/tasks/
+
+# Workspace board: evidence, logs and briefs live in the workspace, never here.
+board/
+/board/

@@ -10,10 +10,11 @@
 # Uploads nothing.
 #   scripts/macos/release-macos.sh [--dry-run]     --dry-run: run the read-only gates, print every other command, run none
 # Env (no secret stored here):
-#   APPLE_SIGNING_IDENTITY       [Developer ID Application: Devidee B.V. (R8352WDJJR)]
-#   MACOS_PASS_PROVISION_PROFILE [~/.private_keys/macos-developer-id-profiles/BeebeebPass.provisionprofile]
-#   BB_NOTARY_KEY_ID [ASC_KEY_ID]  BB_NOTARY_ISSUER [issuer id]  BB_NOTARY_KEY_PATH [~/.private_keys/AuthKey_<key id>.p8]
-#   BB_NOTARY_TIMEOUT [45m]        PASS_RELEASE_OUT [target/macos-release]
+# Env, all required, no defaults (the maintainers keep their values in a private env file; source it first):
+#   APPLE_SIGNING_IDENTITY       the "Developer ID Application: ..." identity
+#   MACOS_PASS_PROVISION_PROFILE path of the Developer ID provisioning profile
+#   BB_NOTARY_KEY_ID  BB_NOTARY_ISSUER  BB_NOTARY_KEY_PATH   App Store Connect API key id, issuer id, .p8 path
+# Optional: BB_NOTARY_TIMEOUT [45m]  PASS_RELEASE_OUT [target/macos-release]
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
@@ -27,11 +28,14 @@ case "${1:-}" in
 esac
 [[ $# -le 1 ]] || { echo "usage: scripts/macos/release-macos.sh [--dry-run]" >&2; exit 2; }
 
-IDENTITY="${APPLE_SIGNING_IDENTITY:-Developer ID Application: Devidee B.V. (R8352WDJJR)}"
-PROFILE="${MACOS_PASS_PROVISION_PROFILE:-$HOME/.private_keys/macos-developer-id-profiles/BeebeebPass.provisionprofile}"
-KEY_ID="${BB_NOTARY_KEY_ID:-ASC_KEY_ID}"
-ISSUER="${BB_NOTARY_ISSUER:-00000000-0000-0000-0000-000000000000}"
-KEY_PATH="${BB_NOTARY_KEY_PATH:-$HOME/.private_keys/AuthKey_${KEY_ID}.p8}"
+for v in APPLE_SIGNING_IDENTITY MACOS_PASS_PROVISION_PROFILE BB_NOTARY_KEY_ID BB_NOTARY_ISSUER BB_NOTARY_KEY_PATH; do
+  [[ -n "${!v:-}" ]] || { echo "missing environment variable $v (see the header of this script)" >&2; exit 2; }
+done
+IDENTITY="$APPLE_SIGNING_IDENTITY"
+PROFILE="$MACOS_PASS_PROVISION_PROFILE"
+KEY_ID="$BB_NOTARY_KEY_ID"
+ISSUER="$BB_NOTARY_ISSUER"
+KEY_PATH="$BB_NOTARY_KEY_PATH"
 TIMEOUT="${BB_NOTARY_TIMEOUT:-45m}"
 TARGETS=(aarch64-apple-darwin x86_64-apple-darwin)
 PLIST="$ROOT/desktop/macos/Info.plist"

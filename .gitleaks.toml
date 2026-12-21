@@ -1,0 +1,27 @@
+title = "Beebeeb Pass gitleaks config"
+
+[extend]
+useDefault = true
+
+# Path-only allowlist: known test fixtures and false positives. Regexes end in $ so they match from any scan root.
+# No regex on content: a new secret in any other file, or in these files' neighbours, is still reported.
+[[allowlists]]
+description = "Known fixture and false-positive files"
+paths = [
+  '''(^|/)crates/beebeeb-pass-import/tests/cxf_coverage\.rs$''',
+  '''(^|/)crates/beebeeb-pass-import/tests/cxf_spec\.rs$''',
+  '''(^|/)crates/beebeeb-pass-import/tests/fixtures/cxf-appendix-a\.json$''',
+  '''(^|/)crates/beebeeb-pass-uniffi/tests/bindings\.rs$''',
+  '''(^|/)crates/beebeeb-pass/src/duplicates\.rs$''',
+  '''(^|/)crates/beebeeb-pass/src/ssh\.rs$''',
+  '''(^|/)crates/beebeeb-pass/tests/link_anon\.rs$''',
+  '''(^|/)extension/manifest\.json$''',
+  '''(^|/)ios/BeebeebPassTests/AutoFillOtherItemTests\.swift$''',
+  '''(^|/)ios/BeebeebPassTests/CredentialExchangeTests\.swift$''',
+  '''(^|/)ios/BeebeebPassTests/DuplicatesTests\.swift$''',
+  '''(^|/)ios/BeebeebPassTests/FavoriteToggleTests\.swift$''',
+  '''(^|/)ios/BeebeebPassTests/ImportExportRoundTripTests\.swift$''',
+  '''(^|/)ios/BeebeebPassTests/OneTimeCodeTests\.swift$''',
+  '''(^|/)store/ios/screenshots/marketing/build\.py$''',
+  '''(^|/)ui/src/i18n/signup\.ts$''',
+]

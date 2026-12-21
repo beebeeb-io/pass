@@ -3,7 +3,7 @@
 Status: **unverified against a device or the iOS 26 SDK.** The CXF side (key names, encodings) is checked against
 the CXF 1.0 Proposed Standard (2025-08-14), section 3 and Appendix A (`tests/cxf_spec.rs`, fixture
 `tests/fixtures/cxf-appendix-a.json`). The Apple Swift names below are from the notes in
-`board/evidence/pass-ios-launch/c5b/cxf-spec-notes.md` and memory of `AuthenticationServices`; the iOS builder must
+the CXF spec notes and memory of `AuthenticationServices`; the iOS builder must
 confirm each against the Xcode 26 headers (`ASImportableAccount`, `ASImportableItem`, `ASImportableCredential`,
 `ASImportableEditableField`, `ASExportedCredentialData`) before shipping. The CXF import row ships behind a flag, off,
 until a real export is verified.

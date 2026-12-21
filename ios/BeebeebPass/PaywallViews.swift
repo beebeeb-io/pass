@@ -2,7 +2,7 @@ import BeebeebAccountKit
 import StoreKit
 import SwiftUI
 
-/// The plans sheet: the package's `PaywallView` (design F of board/briefs/pass-ios-launch/lead-12-19-paywall-v4) driven by the
+/// The plans sheet: the package's `PaywallView` (design F) driven by the
 /// package's `StoreClient`, with what only Pass knows around it: the pending-account bookkeeping on "Not now", the
 /// carry-on after "Done", and where "Sign in with that account" goes. Shown when sync is refused with pass_not_enabled,
 /// at the plan gate and from "Finish setup".

@@ -1,7 +1,7 @@
 # Fidelity capture
 
 Screenshots of every screen and state of the Pass web app, to compare against the design frames
-(`board/briefs/pass-board/INDEX.md`). Headless Chromium against the local stack; no Rust build.
+(the design frames folder, passed as `--frames`). Headless Chromium against the local stack; no Rust build.
 
 | File | What it is |
 | --- | --- |
@@ -91,14 +91,14 @@ A run that dies between those two leaves account A in travel mode; `--only '^tra
 
 | File | What it is |
 | --- | --- |
-| `frames.ts` | State id -> macOS frame ids (`PM-*` in `board/briefs/pass-board/`). A state without a frame carries the nearest frame and a reason. |
+| `frames.ts` | State id -> macOS frame ids (`PM-*` in the frames folder). A state without a frame carries the nearest frame and a reason. |
 | `compare.ts` | Reads `out/current/manifest.json` plus `frames.ts`; writes `out/compare/<id>.html` per state, `out/compare/index.html` and `UNDRAWN.md`. |
 | `UNDRAWN.md` | Generated list of states with no frame, each with the nearest one. |
 
 ```sh
 cd web
 bun run fidelity/compare.ts                 # needs out/current from capture.ts; exits 1 if a state has no map entry or a frame PNG is missing
-bun run fidelity/compare.ts --frames DIR    # another folder of frame PNGs (default: the workspace board/briefs/pass-board)
+bun run fidelity/compare.ts --frames DIR    # the folder of frame PNGs (required)
 open fidelity/out/compare/index.html
 ```
 

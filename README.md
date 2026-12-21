@@ -1,69 +1,90 @@
-# Beebeeb Pass
+<p align="center">
+  <a href="https://beebeeb.io"><img src="https://beebeeb.io/assets/beebeeb-icon.png" alt="beebeeb" width="72" height="72" /></a>
+</p>
+<h1 align="center">beebeeb pass</h1>
+<p align="center">The password and secrets manager for beebeeb. Logins, notes, cards, SSH keys and server secrets, end-to-end encrypted.</p>
+<p align="center"><strong>We can't read your vault. Not even if we wanted to.</strong> That's the point.</p>
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-555.svg" alt="License" /></a> &nbsp;
+  <a href="SECURITY.md"><img src="https://img.shields.io/badge/security-policy-555.svg" alt="Security" /></a>
+</p>
+<p align="center"><a href="https://beebeeb.io">Website</a> &nbsp;·&nbsp; <a href="docs/security-model.md">Security model</a> &nbsp;·&nbsp; <a href="SECURITY.md">Report a vulnerability</a></p>
+<p align="center"><sub>End-to-end encrypted, built in Europe. Operated by Initlabs B.V., Wijchen, Netherlands.</sub></p>
 
-Beebeeb Pass is the password and secrets manager: logins, notes, cards, SSH keys and server secrets, shared with the people who need them, and released to a CLI or an agent only after you approve it on your phone. It is end-to-end encrypted: keys stay on your devices, and Beebeeb can't read what you store. Made in Europe by Initlabs B.V.
+---
 
-This repository holds **every Pass client in one place** for now, so the clients are designed and built to match each other. The server side extends the existing Beebeeb server, and shared logic and crypto extend Beebeeb core; neither lives here.
+Beebeeb Pass keeps logins, notes, cards, SSH keys and server secrets, shares them with the people who need them, and
+releases a secret to a CLI or an agent only after you approve it on your phone. Encryption happens on your device,
+through [beebeeb core](https://github.com/beebeeb-io/core). Keys stay on your devices, and beebeeb can't read what you store.
 
-**Status:** design stage. No client code yet. Design boards cover every screen and state on every platform, plus a feature-parity matrix.
+This repository holds every Pass client, so they are built to match each other. The server and the shared crypto live
+elsewhere: the API server is **not public**, and shared logic and crypto are in [beebeeb-io/core](https://github.com/beebeeb-io/core).
+
+## What ships today
+
+| Client | Version | Where |
+|---|---|---|
+| iOS app (`ios/`) | 1.0.0 | In App Review, coming to the App Store |
+| macOS and Windows app (`desktop/`) | 0.1.3 | [GitHub releases](https://github.com/beebeeb-io/releases/releases), [macOS](https://beebeeb.io/download/pass-macos), [Windows](https://beebeeb.io/download/pass-windows) |
+| Browser extension (`extension/`) | 0.1.2 | [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/beebeeb-pass/); Chrome and Edge are not listed yet |
+| Web vault (`web/`) | 0.1.0 | [pass.beebeeb.io](https://pass.beebeeb.io) |
+
+Downloads: [beebeeb-io/releases](https://github.com/beebeeb-io/releases/releases), Firefox Add-ons, and
+[pass.beebeeb.io](https://pass.beebeeb.io).
 
 ## Layout
 
-| Directory | Platform | What it does |
-|---|---|---|
-| `mobile/` | iOS and Android | the vault, AutoFill, push approval of agent requests |
-| `desktop/` | macOS and Windows | the vault and approvals at the desk |
-| `ui/` | shared by `web/` and `extension/` | the vault app (screens, styles, i18n) and the TypeScript `Pass` API over the wasm crates; no chrome or web-only calls |
-| `web/` | pass.beebeeb.io | the web vault host: bundle, dev server, headers, e2e. See [web/README.md](web/README.md) |
-| `extension/` | Chrome and other Chromium browsers | fill, save and generate on every site; saves and signs in with passkeys; unlock with a passkey in the vault tab (see [docs/security-model.md](docs/security-model.md#passkeys)) |
-
-The directories appear as each client starts. The stack for each client is decided in its spec before any code (contract first), and reuses what the Drive clients already ship wherever it fits.
+| Path | What it is |
+|---|---|
+| `crates/` | Rust: the client library (`beebeeb-pass`), wasm bindings, UniFFI bindings for Apple, import, the browser link host (`-nm`), the Windows setup, and the e2e crate |
+| `desktop/` | macOS and Windows app (Rust, on the Rune UI stack) |
+| `ios/` | iOS app and AutoFill extension (SwiftUI; the Xcode project is generated from `ios/project.yml`) |
+| `ui/` | the vault app shared by `web/` and `extension/`: screens, styles, i18n, and the TypeScript `Pass` API over the wasm crate |
+| `web/` | the web vault host: bundle, dev server, headers, e2e. See [web/README.md](web/README.md) |
+| `extension/` | Chrome, Edge and Firefox extension: fill, save and generate on every site, passkeys |
+| `store/` | store listings and screenshots |
+| `scripts/` | build and release scripts |
+| `docs/` | [security model](docs/security-model.md), [building](docs/building.md), [releasing](docs/RELEASING.md) |
 
 ```mermaid
 flowchart LR
-    mobile["mobile/ · iOS and Android"]
-    desktop["desktop/ · macOS and Windows"]
+    ios["ios/"]
+    desktop["desktop/"]
     web["web/ · pass.beebeeb.io"]
-    extension["extension/ · Chrome and other Chromium browsers"]
+    extension["extension/"]
     core["beebeeb-io/core<br/>crypto, sync, shared logic"]
-    server["beebeeb-io/server<br/>API"]
-    mobile --> core
+    server["beebeeb server<br/>API (not public)"]
+    ios --> core
     desktop --> core
     web --> core
     extension --> core
     core --> server
 ```
 
-Security design (what is stored, what an attacker gets, what the server sees): [docs/security-model.md](docs/security-model.md).
+## Build from source
 
-## Local e2e
+Full commands are in [docs/building.md](docs/building.md). In short:
 
-The sync client and the extension's wasm are tested against a real server on localhost. Never against production. No
-Docker needed; no secret goes in a file or a commit.
+- **Rust crates and desktop:** `cargo build --locked --release`
+- **iOS:** `scripts/build-apple.sh` on a Mac with Xcode, then `xcodegen` in `ios/`
+- **Web vault:** `wasm-pack build crates/beebeeb-pass-wasm --target web`, then `bun run build` in `web/`
+- **Extension:** same wasm build, then `bun run build` in `extension/`
 
-1. **Server.** Build the server repo's `pass/integ` branch (`cargo build -p beebeeb-api --bin beebeeb-api`) and a
-   Postgres database for it (any local Postgres; the server migrates it on boot). Generate a throwaway OPAQUE setup with
-   `./target/debug/beebeeb-api --generate-opaque-setup` and export it as `OPAQUE_SERVER_SETUP`.
-2. **Start it** with these set (and nothing pointing at a real blob store or mail relay):
-   - `DATABASE_URL=<your local database>`, `BB_PORT=3001`, `BLOB_STORE=local`, `BLOB_STORE_PATH=<a temp dir>`
-   - `BB_SIGNUP_IN_APPS=1` (the e2e sign-up helper is not the web client; without this it gets `403 signup_web_only`)
-   - `BB_REQUIRE_PILOT_KEY=0` (no pilot key on a local server)
-   - `BB_PASS_FOR_ALL=1` (every local account has Pass; without it the Pass routes answer 403 `pass_not_enabled` and
-     every e2e stops at the "Pass isn't enabled" screen)
-   - `EXTENSION_ORIGINS=chrome-extension://<id>`, the id of the built extension (the manifest `key` pins it), so the
-     server's CSRF check accepts the extension's origin.
-3. **Run the e2e tests** (ignored by default; localhost only, they refuse any other host):
-   `cargo test -p beebeeb-pass-e2e --locked -- --ignored --test-threads=1`. Expect 3 passed.
-   `BB_E2E_API` overrides `http://localhost:3001`.
-4. **Wasm round trip** (no server): `wasm-pack build crates/beebeeb-pass-wasm --target nodejs --out-dir pkg-node && node crates/beebeeb-pass-wasm/tests/roundtrip.mjs`
-   prints `ok`.
-5. **Extension check:** `wasm-pack build crates/beebeeb-pass-wasm --target web`, then in `extension/`:
-   `bun install && bunx tsc --noEmit && bun test && bun run build` (`BB_DEV=1 BB_API_URL=http://localhost:3001/api bun run build`
-   for a build that talks to the local server). `~/.cargo/bin` must be first on `PATH` for `wasm-pack`.
+## Tests
 
-## Rules that apply here
-- Encryption happens on the device, through Beebeeb core. No client implements its own crypto.
-- No US systems in the data path.
-- Product copy says "Europe" or "the EU", and never names a hosting provider. A location that isn't live is never shown as live.
-- Every feature exists on every platform where it can, and matches across them. The design boards' parity matrix is the checklist.
+The unit tests of the crates, the `ui/` and `extension/` tests, and the wasm round trip run from a plain checkout.
+The server is not public, so the e2e crate (`beebeeb-pass-e2e`), the web e2e and the device tests need a beebeeb
+server you run yourself; they cannot be run from outside beebeeb.
 
-This repository is private.
+## Security
+
+How Pass protects your data, what an attacker gets and what the server sees: [docs/security-model.md](docs/security-model.md).
+To report a vulnerability, read [SECURITY.md](SECURITY.md); do not open a public issue.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+[AGPL-3.0-or-later](LICENSE). Copyright (C) 2025-2026 Initlabs B.V.

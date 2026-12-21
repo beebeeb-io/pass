@@ -1,7 +1,7 @@
 # Releasing Beebeeb Pass
 
 Every release route that works today, one section each. No secret values live in this file. JS commands (`bun`) run
-on the Mac or a build VM, never on the CI host. Desktop releases are tagged `pass-desktop-v<version>`.
+on the Mac or a build machine. Desktop releases are tagged `pass-desktop-v<version>`.
 
 1. [macOS](#macos)
 2. [Windows](#windows)
@@ -14,12 +14,12 @@ on the Mac or a build VM, never on the CI host. Desktop releases are tagged `pas
 
 Run `scripts/macos/release-macos.sh` on the Mac. It builds, signs, notarizes and staples the universal app, wraps it in a
 dmg (Applications symlink), signs, notarizes and staples the dmg, and writes `beebeeb-pass-macos-universal-<version>.dmg`
-and its `.sha256` in `target/macos-release/`. The last two lines it prints are `dmg <path>` and `sha256 <hex>`. Inputs (the script's header lists the exact variable names; values stay in the Mac's keychain
-and your shell, never in the repo):
+and its `.sha256` in `target/macos-release/`. The last two lines it prints are `dmg <path>` and `sha256 <hex>`. Inputs come from the environment and are all required; the script stops naming any that is missing (its header lists them). Values stay in the Mac's keychain
+and your shell, never in the repo:
 
-- Signing identity: Developer ID Application, Devidee B.V. (team `R8352WDJJR`).
-- Provisioning: the Developer ID provisioning profile, passed by path.
-- Notarization: the App Store Connect API key, referenced by key id and issuer id (names as in the script).
+- Signing identity: a Developer ID Application identity (`APPLE_SIGNING_IDENTITY`).
+- Provisioning: the Developer ID provisioning profile, passed by path (`MACOS_PASS_PROVISION_PROFILE`).
+- Notarization: the App Store Connect API key, by key id, issuer id and path (`BB_NOTARY_KEY_ID`, `BB_NOTARY_ISSUER`, `BB_NOTARY_KEY_PATH`).
 
 Then publish with `scripts/release/publish-desktop.sh` (see [Public download location](#public-download-location)).
 Release 0.1.0 was arm64-only and was made by hand, before the script existed.
@@ -35,34 +35,23 @@ Windows setup, signs it and gates it, then uploads the signed `beebeeb-pass-setu
 the artifact to the public name `beebeeb-pass-setup-windows-<version>.exe` and write its `.sha256` next to it
 (`sha256sum` format, public name inside; lowercase or uppercase hex both pass), then publish both with `scripts/release/publish-desktop.sh`.
 
-Three things must be true or the run fails:
+Two things must be true or the run fails:
 
-- Azure trusts the subject `repo:beebeeb-io@278807441/pass@1443423710:environment:pass-release`
-  (GitHub's new ID-based subject format). The old name-based subject (repository name instead of IDs)
-  fails with AADSTS700213. The federated credential on app registration `beebeeb-pass-release` carries the new
-  subject; adding or changing it is Guus's to do.
-- GitHub Actions billing is on for private repositories. It was off on 2026-12-07: runs then fail with 0 steps and no
-  log. Check billing first when a run dies that way.
+- The cloud signing service trusts the federated subject of the `pass-release` environment (GitHub's ID-based
+  subject format; the name-based format is refused). Changing that trust is a maintainer task.
 - The run starts from `main` (see Trust boundary).
 
 ### Windows Authenticode signing
 
-Same Azure Artifact Signing account and profile as Beebeeb Drive: public trust, publisher `CN=Initlabs B.V.`
-
-| Item | Value |
-|------|-------|
-| Account / endpoint | `beebeebsigning` / `https://weu.codesigning.azure.net/` |
-| Certificate profile | `beebeeb-publictrust` (3-day certificates, auto-rotating) |
-| CI identity | app registration `beebeeb-pass-release`, federated credential subject `repo:beebeeb-io@278807441/pass@1443423710:environment:pass-release` |
-| Role | `Artifact Signing Certificate Profile Signer`, scoped to the account |
-| GitHub environment | `pass-release` in `beebeeb-io/pass`; env secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` (identifiers, not credentials) |
+Signing uses Azure Trusted Signing through GitHub OIDC in the `pass-release` environment, from `main` only. The
+published publisher is `CN=Initlabs B.V.` (public trust). The environment holds identifiers only, no credentials.
 
 How a release signs:
 
 1. `cargo build --release --locked` for the app, the native-messaging host and the setup runs first.
 2. `azure/login` authenticates by OIDC federated credential. No client secret or certificate exists anywhere. The
    OIDC assertion is valid about 5 minutes, so the login comes **after** the compile and the first sign follows it
-   within about 2 minutes; do not move the login earlier (AADSTS700024).
+   within about 2 minutes; do not move the login earlier (token expiry error).
 3. `desktop/scripts/package.ps1 -Release -SignCommand scripts/windows/sign-artifact.ps1` signs `beebeeb-pass.exe`
    and `beebeeb-pass-nm.exe` before they are embedded in the setup, then signs the setup. `signtool` runs with the
    Artifact Signing dlib, every signature carries an RFC3161 timestamp (`http://timestamp.acs.microsoft.com`; required,
@@ -74,12 +63,11 @@ How a release signs:
 
 ### Trust boundary
 
-- Azure trusts one subject: `repo:beebeeb-io@278807441/pass@1443423710:environment:pass-release`. Only a job that names the environment
+- The signing service trusts one federated subject. Only a job that names the environment
   `pass-release` gets it (the `windows` job of `release.yml`, and `signing-login-check.yml`).
 - Signing runs only from `main`. This is enforced by the `pass-release` environment's deployment-branch policy
   (`main` only); any other branch, `release/*` included, is refused before the job starts.
-- Required reviewers are not set: a private repository on this plan cannot have them (Drive can, its repository is
-  public). The protection is the environment's deployment-branch policy (`main` only); signing does not depend on
+- The protection is the environment's deployment-branch policy (`main` only); signing does not depend on
   any `release/*` ruleset.
 - No signing secret is stored in the repository or the environment. The environment secrets are identifiers.
 
@@ -103,12 +91,11 @@ text is in `store/edge/`. Once the store gives the extension ID:
 
 1. Build desktop with `PASS_EXT_EDGE_ID` and `PASS_EXT_EDGE_URL` set (the Edge ID and store URL).
 2. Build web with the same two variables.
-3. Add `chrome-extension://<edge id>` to `EXTENSION_ORIGINS` in `/opt/beebeeb/.env` on node1 and node2. This is a
-   production env change: Guus's go first, then follow `docs/DEPLOYMENT.md`.
+3. Add `chrome-extension://<edge id>` to the server's allowed extension origins (the maintainers do this).
 
 ## Firefox (AMO)
 
-Add-on id `pass@beebeeb.io` (set in the Firefox manifest by `extension/build.ts`; minimum Firefox 128). Guus does the
+Add-on id `pass@beebeeb.io` (set in the Firefox manifest by `extension/build.ts`; minimum Firefox 128). A maintainer does the
 login and the clicks at https://addons.mozilla.org/developers/; everything else is prepared.
 
 1. Version: bump `version` in `extension/manifest.json` (and `extension/package.json`). AMO refuses a repeated version.
@@ -123,7 +110,7 @@ login and the clicks at https://addons.mozilla.org/developers/; everything else 
    source zip. Reviewers rebuild with `BUILD.md` and compare the sha256 to the add-on zip.
 6. Data collection: the manifest says `data_collection_permissions: { required: ["none"] }`, so answer that the add-on
    collects no data via the extension itself. (The user's encrypted vault goes only to their own Beebeeb account.)
-7. Listing text, permission reasons, reviewer notes and screenshots: `board/evidence/pass-ext-feel/90/amo-listing.md`.
+7. Listing text, permission reasons, reviewer notes and screenshots are kept with the maintainers.
    Put the review account credentials in the "Notes to reviewer" field of the upload form, never in a file in the repo.
 8. Review: automatic checks at once; a human review can take from a few hours to a few days (about a week at worst, longer
    with source code to rebuild). The add-on can be used by testers from the unlisted channel meanwhile.

@@ -6,7 +6,7 @@
 set -euo pipefail
 . "$(dirname "$0")/ios-lib.sh"
 EMAIL="$1" PASSWORD="$2" PHRASE="$3"
-EVIDENCE="${EVIDENCE:-$HOME/Development/Beebeeb/beebeeb.io/board/evidence/pass-apple/14}"
+EVIDENCE="${EVIDENCE:-./evidence}"
 mkdir -p "$EVIDENCE"
 ios_require_localhost
 ios_build

@@ -2,7 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 // po-i2: first run offline. Welcome (PI-O01), create (PI-K10..K14, PI-O60..O62c), local lock (PI-O04, O50..O52, O05..O05c).
-// Copy comes from board/briefs/master-key-copy.md: the 12 words are "Master key".
+// Copy: the 12 words are "Master key".
 
 // MARK: shared bits
 

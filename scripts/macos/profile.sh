@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# Register App ID io.beebeeb.pass (team R8352WDJJR) and create a macOS DEVELOPMENT provisioning profile for
-# THIS Mac via the App Store Connect API. Same key as Drive's release script (~/.private_keys/AuthKey_<id>.p8).
+# Register App ID io.beebeeb.pass and create a macOS DEVELOPMENT provisioning profile for
+# THIS Mac via the App Store Connect API. Same App Store Connect key as the release script.
 #   scripts/macos/profile.sh        writes ~/Library/MobileDevice/Provisioning Profiles/<uuid>.provisionprofile
 #                                   and ~/.beebeeb/pass-macos-dev.provisionprofile (what bundle-app.sh picks up)
-# Env: BB_NOTARY_KEY_ID [ASC_KEY_ID], BB_NOTARY_ISSUER [issuer id], BB_NOTARY_KEY_PATH. No App Store/Distribution
+# Env (required): BB_NOTARY_KEY_ID, BB_NOTARY_ISSUER, BB_NOTARY_KEY_PATH. No App Store/Distribution
 # profiles. The key is only read to sign a short-lived JWT; nothing is printed.
 set -euo pipefail
-export ASC_KEY_ID="${BB_NOTARY_KEY_ID:-ASC_KEY_ID}"
-export ASC_ISSUER="${BB_NOTARY_ISSUER:-00000000-0000-0000-0000-000000000000}"
-export ASC_KEY_PATH="${BB_NOTARY_KEY_PATH:-$HOME/.private_keys/AuthKey_${ASC_KEY_ID}.p8}"
+for v in BB_NOTARY_KEY_ID BB_NOTARY_ISSUER BB_NOTARY_KEY_PATH; do
+  [[ -n "${!v:-}" ]] || { echo "missing environment variable $v (see the header of this script)" >&2; exit 2; }
+done
+export ASC_KEY_ID="$BB_NOTARY_KEY_ID"
+export ASC_ISSUER="$BB_NOTARY_ISSUER"
+export ASC_KEY_PATH="$BB_NOTARY_KEY_PATH"
 export BUNDLE_ID="${PASS_BUNDLE_ID:-io.beebeeb.pass}"
 # Apple silicon: the dev profile must list the Provisioning UDID (00006021-...), not the Hardware UUID
 export HW_UUID="$(system_profiler SPHardwareDataType | awk '/Provisioning UDID/{print $3}')"

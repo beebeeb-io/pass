@@ -1,6 +1,6 @@
 import SwiftUI
 
-// The vault and item styling of the 1Password-style layer (board/briefs/pass-1pw/): vault colours and icons, the vault
+// The vault and item styling of the 1Password-style layer: vault colours and icons, the vault
 // badge (P1W-02), the item monogram and the rounded card (P1W-01). The only new tokens of the epic live here; the
 // frames' hex values map to Theme tokens (card, cardBorder, textSecondary).
 

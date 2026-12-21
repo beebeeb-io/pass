@@ -25,7 +25,7 @@ test('the ready row shows a short link; plurals read right', async () => {
   expect(shortLink('not a link')).toBe('not a link')
 })
 
-// The share dialog has no DOM in bun test; these pin the guards in the source. The built dialog is proven by the 390px shots (board/evidence/pass-web-fixes/w4/06).
+// The share dialog has no DOM in bun test; these pin the guards in the source. The built dialog is proven by the 390px shots.
 const src = async () => await Bun.file(new URL('../src/app/share.ts', import.meta.url)).text()
 
 test('switching tabs redraws the link options only while no link was made in this dialog', async () => {

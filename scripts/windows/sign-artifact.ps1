@@ -12,13 +12,11 @@
   azure/login runs LATE in the build (after the cargo pre-build step, see
   release.yml) and the first sign happens within ~2 minutes of that login:
   the GitHub OIDC client assertion azure/login relies on is only valid
-  ~5 minutes, so the login-to-first-sign window must stay inside it (runs
-  5-7 failed with AADSTS700024 when the 12-minute cargo compile sat between
-  login and the first sign; az caches the exchanged access token for ~1h,
-  so all later signs ride the cache). No signing credential exists in this
+  ~5 minutes, so the login-to-first-sign window must stay inside it (az
+  caches the exchanged access token for ~1h, so all later signs ride the cache). No signing credential exists in this
   repo, in env vars, or in CI secrets.
 
-  Identity validation id: 00000000-0000-0000-0000-000000000000 (shared with Drive).
+  The identity-validation id comes from the signing account settings (env).
   Service coordinates are non-secret defaults, overridable by env:
 
     AZURE_SIGNING_ENDPOINT  (default https://weu.codesigning.azure.net/)
