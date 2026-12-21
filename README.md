@@ -24,12 +24,12 @@ elsewhere: the API server is **not public**, and shared logic and crypto are in 
 
 | Client | Version | Where |
 |---|---|---|
-| iOS app (`ios/`) | 1.0.0 | App Store |
-| macOS and Windows app (`desktop/`) | 0.1.2 | [GitHub releases](https://github.com/beebeeb-io/releases/releases) |
-| Browser extension (`extension/`) | 0.1.2 | Chrome Web Store, Edge Add-ons, Firefox Add-ons |
+| iOS app (`ios/`) | 1.0.0 | In App Review, coming to the App Store |
+| macOS and Windows app (`desktop/`) | 0.1.3 | [GitHub releases](https://github.com/beebeeb-io/releases/releases), [macOS](https://beebeeb.io/download/pass-macos), [Windows](https://beebeeb.io/download/pass-windows) |
+| Browser extension (`extension/`) | 0.1.2 | [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/beebeeb-pass/); Chrome and Edge are not listed yet |
 | Web vault (`web/`) | 0.1.0 | [pass.beebeeb.io](https://pass.beebeeb.io) |
 
-Downloads: [beebeeb-io/releases](https://github.com/beebeeb-io/releases/releases), the stores above, and
+Downloads: [beebeeb-io/releases](https://github.com/beebeeb-io/releases/releases), Firefox Add-ons, and
 [pass.beebeeb.io](https://pass.beebeeb.io).
 
 ## Layout

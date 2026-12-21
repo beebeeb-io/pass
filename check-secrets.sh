@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Pre-commit guard: blocks staged secrets, private material and build artifacts.
 # Install: cp check-secrets.sh .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
-# CI scans the tree with gitleaks and .gitleaks.toml; this is the fast local check.
+# .gitleaks.toml holds the gitleaks rules for a full-tree scan run by hand; this is the fast local check.
 
 set -euo pipefail
 
