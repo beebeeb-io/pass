@@ -17,6 +17,9 @@ settings:
     BB_APP_ID_test: io.beebeeb.pass.ios.test
     BB_APP_GROUP_prod: group.io.beebeeb.pass
     BB_APP_GROUP_test: group.io.beebeeb.pass.test
+    # iCloud Documents container, the app only (never AutoFill). The four app entitlements files name it literally.
+    BB_ICLOUD_ID_prod: iCloud.io.beebeeb.pass.ios
+    BB_ICLOUD_ID_test: iCloud.io.beebeeb.pass.ios.test
     BB_DISPLAY_NAME_prod: Pass
     BB_DISPLAY_NAME_test: Pass Test
     BB_ENT_SUFFIX_prod: ""
@@ -24,6 +27,7 @@ settings:
     BB_APP_ID: $(BB_APP_ID_$(PASS_VARIANT))
     BB_APP_GROUP: $(BB_APP_GROUP_$(PASS_VARIANT))
     BB_DISPLAY_NAME: $(BB_DISPLAY_NAME_$(PASS_VARIANT))
+    BB_ICLOUD_ID: $(BB_ICLOUD_ID_$(PASS_VARIANT))
     BB_ENT_SUFFIX: $(BB_ENT_SUFFIX_$(PASS_VARIANT))
     # App Transport Security: plain http to the local stack is allowed in Debug and in the test variant only.
     # The Info.plists carry no ATS key; the post-build script of each target adds it when this is YES.
@@ -85,6 +89,18 @@ targets:
           if [ "$PLATFORM_NAME" = iphonesimulator ] && [ "$WRAPPER_EXTENSION" = app ]; then
             /usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes' "$P" | grep -qx ' *fetch' || /usr/libexec/PlistBuddy -c 'Add :UIBackgroundModes: string fetch' "$P"
           fi
+      # App only. NSUbiquitousContainers is keyed by the container id, and a plist key cannot hold a build variable.
+      - name: iCloud Drive folder "Pass" (NSUbiquitousContainers)
+        basedOnDependencyAnalysis: false
+        inputFiles: ["$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)"]
+        script: |
+          set -e
+          P="$TARGET_BUILD_DIR/$INFOPLIST_PATH"
+          [ -n "$BB_ICLOUD_ID" ] || { echo "error: no BB_ICLOUD_ID for PASS_VARIANT=$PASS_VARIANT" >&2; exit 1; }
+          C=":NSUbiquitousContainers:$BB_ICLOUD_ID"
+          /usr/libexec/PlistBuddy -c 'Delete :NSUbiquitousContainers' "$P" >/dev/null 2>&1 || true
+          /usr/libexec/PlistBuddy -c 'Add :NSUbiquitousContainers dict' -c "Add $C dict" \
+            -c "Add $C:NSUbiquitousContainerIsDocumentScopePublic bool true" -c "Add $C:NSUbiquitousContainerName string Pass" "$P"
     settings:
       base:
         CODE_SIGN_ENTITLEMENTS: BeebeebPass/BeebeebPass$(BB_ENT_SUFFIX).entitlements

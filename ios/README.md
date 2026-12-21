@@ -13,6 +13,14 @@ Two variants, picked by the `PASS_VARIANT` build setting (see `project.yml`):
 | API (Release) | production | local dev API |
 | Goes to | App Store Connect / TestFlight | a phone, as a development install beside the real app |
 
+## iCloud containers
+
+The app, not the AutoFill extension, has one iCloud Documents container per variant (`iCloud.io.beebeeb.pass.ios` and
+`iCloud.io.beebeeb.pass.ios.test`; `BB_ICLOUD_ID_*` in `project.yml` and the four app entitlements files). An Account
+Holder or Admin of the team makes them by hand in Certificates, Identifiers & Profiles and assigns each to its app id
+only; the App Store Connect API key cannot, and until it is done signed builds fail. A container can never be renamed or
+deleted. `scripts/ios-icloud-check.sh <.ipa|.app>` checks a signed build: signature and embedded profile.
+
 ## Release
 
 One script, three steps: `scripts/ios-release.sh archive|export|upload [--unsigned] [--variant prod|test]`.
