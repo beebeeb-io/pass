@@ -25,7 +25,7 @@ function read(): string {
   return withBox((box) => { box.focus(); return document.execCommand('paste') ? box.value : (() => { throw new Error('unreadable') })() })
 }
 
-chrome.runtime.onMessage.addListener((m: OffscreenClip, sender, send) => {
+chrome.runtime?.onMessage?.addListener((m: OffscreenClip, sender, send) => {
   if (sender.id !== chrome.runtime.id || sender.tab || !m || m.t !== 'offscreen-clip') return false
   try { send({ ok: true, text: m.op === 'write' ? (write(m.text ?? '') ? '' : (() => { throw new Error('copy failed') })()) : read() }) } catch { send({ ok: false }) }
   return false

@@ -1,7 +1,11 @@
 import { expect, test } from 'bun:test'
 import { CLIP_ALARM, CLIP_MS, createClipClear, createOffscreenOps } from '../src/clip-clear.ts'
-// offscreen.ts registers a chrome.runtime listener when loaded; a stub lets this file also run on its own.
-;(globalThis as { chrome?: unknown }).chrome ??= { runtime: { onMessage: { addListener() {} } } }
+// offscreen.ts registers a chrome.runtime listener when loaded. Another test file may already have set a chrome mock
+// without runtime.onMessage (bun shares globalThis across files), so add the missing part instead of assuming none.
+const g = globalThis as unknown as { chrome?: { runtime?: { onMessage?: unknown } } }
+g.chrome ??= {}
+g.chrome.runtime ??= {}
+g.chrome.runtime.onMessage ??= { addListener() {} }
 const { write: offscreenWrite } = await import('../src/offscreen.ts')
 
 function setup(clipText: string | Error, canRead = true) {
