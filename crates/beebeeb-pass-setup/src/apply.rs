@@ -334,8 +334,10 @@ fn move_away_and_delete_later(path: &str) -> std::io::Result<()> {
     };
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let _ = std::process::Command::new("cmd")
-        .args(["/c", "ping -n 4 127.0.0.1 >nul & del /f /q"])
-        .arg(format!("\"{}\"", dest.display()))
+        .raw_arg(format!(
+            "/c ping -n 4 127.0.0.1 >nul & del /f /q \"{}\"",
+            dest.display()
+        ))
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
     Ok(())
