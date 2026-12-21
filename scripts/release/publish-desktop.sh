@@ -87,12 +87,51 @@ if command -v security >/dev/null; then
   security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain >>"$CABUNDLE" 2>/dev/null || true
   security find-certificate -a -p /Library/Keychains/System.keychain >>"$CABUNDLE" 2>/dev/null || true
 fi
+# Microsoft Identity Verification Root Certificate Authority 2020 (public root, not in the macOS trust store; it
+# anchors the Artifact Signing chain). SHA-1 F40042E2E5F7E8EF8189FED15519AECE42C3BFA2, valid until 2045-04-16.
+cat >>"$CABUNDLE" <<'PEM'
+-----BEGIN CERTIFICATE-----
+MIIFzDCCA7SgAwIBAgIQVJjS0dRbGZVIE3nIEcCHmTANBgkqhkiG9w0BAQwFADB3
+MQswCQYDVQQGEwJVUzEeMBwGA1UEChMVTWljcm9zb2Z0IENvcnBvcmF0aW9uMUgw
+RgYDVQQDEz9NaWNyb3NvZnQgSWRlbnRpdHkgVmVyaWZpY2F0aW9uIFJvb3QgQ2Vy
+dGlmaWNhdGUgQXV0aG9yaXR5IDIwMjAwHhcNMjAwNDE2MTgzNjE2WhcNNDUwNDE2
+MTg0NDQwWjB3MQswCQYDVQQGEwJVUzEeMBwGA1UEChMVTWljcm9zb2Z0IENvcnBv
+cmF0aW9uMUgwRgYDVQQDEz9NaWNyb3NvZnQgSWRlbnRpdHkgVmVyaWZpY2F0aW9u
+IFJvb3QgQ2VydGlmaWNhdGUgQXV0aG9yaXR5IDIwMjAwggIiMA0GCSqGSIb3DQEB
+AQUAA4ICDwAwggIKAoICAQCzkSoHgwZn/Z6d4MfAt6TmQgR/D6bbX/vVWtdFoPt3
+C/CA86ZtWk15U9ighoRXRSDHolT7x6K/isduNfOiFcQvTuNKhZZJDf++mdgU9rwn
+B+5Cmyv1C5IG5P1pE2WokXLymITrgz0O5NdxEkghyw3t9kdJt5v5yccXtoRP/7is
+mtdzZ0mF44a9N0DQJYbU3rXCbWJq1al4vC1vSfnlbBQU/RTH02UWN97LbrxeKY39
+YpsVLNYF5rmJMjOjYsfX1lJnCMQu9FYrnguHzOyntKaq6wXNGVelOgsEJxyRZ54t
+Yi0vHr7awCDLBBnKM/uJvpjicqByNb554ZyDb+RtF2+Q8z0AhnU4jtDgSZq729P4
+MMrVV4hoTXLTv21/cdj9vQ2ukmRIt1tveSa1zZuVIYTR7w8yPXtXjPNFB0x84F4Y
+DjV2i22eyzZ0qwX44HNdMlaUZ5clCsY1PZSX58FEi4D9wfj0dBnlMPYG+yFXPgYc
+i2sVhidJe4KTylnodUfoPzj0x1N5oLa04lxR771fOMET5ngMlVouxUBZKMwPJMDs
+ugl3I5k4prYc2se6ILbXN9h/N68I4ztx225zG32ZcrDkhjNZdLUWAHtQbcaGE9r9
+xDmCPSQAmmDaupTABVEsNKxQmROHu7MFgLJNMAJcuCaDXbRjc++uI5VPYCi+N9Vb
+pQIDAQABo1QwUjAOBgNVHQ8BAf8EBAMCAYYwDwYDVR0TAQH/BAUwAwEB/zAdBgNV
+HQ4EFgQUyH7SaoUqG8oZmAQHJ89QEE9oqKIwEAYJKwYBBAGCNxUBBAMCAQAwDQYJ
+KoZIhvcNAQEMBQADggIBAK9q3eYZ5y2UQxlOy+lQlWSlA5ECi+I2gDsVolLCFhm2
+alpddEMw9Jv/YHQJsSEekBZtxSSPXGaIY/RPzH3yEkxAEIsBn9qpyK7ylRvPnQXr
+ST50oGhb5VYsZRyCflPaVtlGF3mSRcQQNghSKRfLL6byftRpJIoej7BzDcwcSquy
+qu2nkWMBZCKoMrh+MiizZ3MtkbTcMQEL90cKpvHXSu1WYMQsCKN7QLC8dCdSh9a+
+iN03ioluZ4gd9cldoP62qzqA1xqXPBc2IkEerE3Vg+Y8OL1PMOlUqdO2BMMydmG7
+sBjFKxizwIDVt5WwXlFNIvzsWKro2JS0pS7tkt7nGHwhV91VY/e/bc0f0qZ3KHDH
+4ls6WwjSW07IAJaz4YM2r4YKZVx09ursemp0oPBL7u+Uo6xQ8oft1zowg8n7fVe+
+5eP4QcrlZK6zo+xY7IWazO+56vNWGLlcc5qvxXcXg1nbNxoYclSlQdK2I3WjQ5rl
+d3yWebdBjb/s3ICgn9F3dVhfNRPgJRpnC33OJfoHCuRhIdjUHOUHxjaZ9JbQxhX+
+Ts3Xroud2xb9BMaSvdSI5qmjqrv3ZDg7X8wM0DW+dBkDpsWqTKJhNoI+HfMrvJdd
+20t4Oy31O+9gI+j17AsjNpWvmGa/U9N7uGlKKpZmacSUxvRfbqyYeIiABlyisu2i
+-----END CERTIFICATE-----
+PEM
 if [ -n "${BB_AUTHENTICODE_CAFILE:-}" ]; then
   [ -f "$BB_AUTHENTICODE_CAFILE" ] || fail "BB_AUTHENTICODE_CAFILE $BB_AUTHENTICODE_CAFILE not found"
   cat "$BB_AUTHENTICODE_CAFILE" >>"$CABUNDLE"
 fi
-sig_out="$(osslsigncode verify -CAfile "$CABUNDLE" -TSA-CAfile "$CABUNDLE" -in "$DIR/${ASSETS[2]}" 2>&1)" || true
-printf '%s' "$sig_out" | grep -Eq 'Signature verification: ok|Succeeded' \
+sig_rc=0
+sig_out="$(osslsigncode verify -CAfile "$CABUNDLE" -TSA-CAfile "$CABUNDLE" -in "$DIR/${ASSETS[2]}" 2>&1)" || sig_rc=$?
+# the overall verdict is the exit code and the final "Succeeded" line (a tampered file still prints "Signature verification: ok" for its signer)
+{ [ "$sig_rc" = 0 ] && printf '%s' "$sig_out" | tail -n 1 | grep -q '^Succeeded$'; } \
   || fail "exe has no valid Authenticode signature (osslsigncode; set BB_AUTHENTICODE_CAFILE to a PEM with the Microsoft roots if the chain is the problem): $(printf '%s' "$sig_out" | tail -n 5)"
 printf '%s' "$sig_out" | grep -Eq 'Subject:.*CN ?= ?Initlabs B\.V\.' \
   || fail "exe is signed, but not by CN=Initlabs B.V."
