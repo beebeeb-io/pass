@@ -109,10 +109,9 @@ pub fn run(args: &[String], _quiet: bool) -> R<String> {
             if let Some(dir) = std::env::current_exe()
                 .ok()
                 .and_then(|e| e.parent().map(Path::to_path_buf))
+                && dir.join(MANIFEST_FILE).is_file()
             {
-                if dir.join(MANIFEST_FILE).is_file() {
-                    paths.prefix = dir.to_string_lossy().into_owned();
-                }
+                paths.prefix = dir.to_string_lossy().into_owned();
             }
         }
         refuse_if_running(&paths.prefix)?;
