@@ -17,7 +17,7 @@ Install on Windows: run the setup. It installs for your user only and needs no a
 - macOS: signed with Developer ID (Devidee B.V.) and notarized by Apple.
 - Windows: signed with Authenticode (Initlabs B.V.).
 
-No automatic updates yet: to update, download the new version and install it over the old one.
+No automatic updates yet: to update, download the new version from beebeeb.io and install it over the old one.
 
 SHA-256: the .sha256 file attached to each download holds the expected value.
 - macOS: `shasum -a 256 beebeeb-pass-macos-universal-0.1.3.dmg`
