@@ -1,3 +1,4 @@
+import BeebeebAccountKit
 import Security
 import StoreKit
 import SwiftUI
@@ -115,12 +116,13 @@ struct PlanState: Equatable {
         }
     }
 
-    var period: String? { productID.flatMap(PassPlans.period(of:)) }
+    var period: String? { productID.flatMap { id in ["monthly", "yearly"].first { id.hasSuffix(".\($0)") } } }
 
     /// The other Pass plans of the same period: what "Change plan" offers inside the subscription group.
-    var otherProductIDs: [String] {
+    func otherProductIDs(in offers: Offers) -> [String] {
         guard source == .apple, let period else { return [] }
-        return PassPlans.plans.filter { $0 != plan }.map { "io.beebeeb.pass.\($0).\(period)" }
+        return offers.plans.filter { $0.id != plan }.sorted { $0.sortOrder < $1.sortOrder }
+            .compactMap { p in p.periods.first { $0.period == period }?.productID }
     }
 
     /// Plan row sub line: renewal for Apple, who manages it otherwise.
@@ -251,7 +253,7 @@ struct PendingAccountRows: View {
 /// plans: a line only; no purchase button and no link to the web. After a changed plan the server is asked again.
 private struct PlanSection: View {
     @EnvironmentObject var app: AppModel
-    @ObservedObject var store: StoreModel
+    @ObservedObject var store: StoreClient
     @Environment(\.theme) private var t
     @State private var state: PlanState?
     @State private var manage = false
@@ -265,11 +267,11 @@ private struct PlanSection: View {
                 if state.source == .apple {
                     Button { manage = true } label: { AcctRow(icon: "gearshape", title: "Manage subscription") }
                         .accessibilityIdentifier("account-plan-manage").listRowBackground(t.card)
-                    ForEach(upgrades(state), id: \.id) { p in
-                        Button { Task { await store.purchase(p) } } label: {
-                            AcctRow(icon: "arrow.up.circle", title: LocalizedStringResource(stringLiteral: String(localized: "Switch to \(PlanState(plan: PassPlans.plan(of: p.id) ?? "", source: .apple, productID: p.id, renews: true, expires: nil).planName)")),
-                                    value: p.displayPrice)
-                        }.disabled(store.buying != nil).accessibilityIdentifier("account-plan-\(PassPlans.plan(of: p.id) ?? "")").listRowBackground(t.card)
+                    ForEach(upgrades(state), id: \.productID) { u in
+                        Button { Task { await store.purchase(productID: u.productID) } } label: {
+                            AcctRow(icon: "arrow.up.circle", title: LocalizedStringResource(stringLiteral: String(localized: "Switch to \(u.name)")),
+                                    value: u.price)
+                        }.disabled(store.buying != nil).accessibilityIdentifier("account-plan-\(u.plan)").listRowBackground(t.card)
                     }
                 }
             }
@@ -284,13 +286,17 @@ private struct PlanSection: View {
             if let m = store.message { ErrorLine(text: m) }
         }
         .manageSubscriptionsSheet(isPresented: $manage)
-        .task { await reload(); if store.load == .idle { await store.loadProducts() } }
+        .task { await reload(); if store.load == .idle { await store.load() } }
         .onChange(of: store.delivered) { _, _ in Task { await reload() } }
         .onChange(of: manage) { _, open in if !open { Task { await reload() } } }
     }
 
-    private func upgrades(_ s: PlanState) -> [Product] {
-        s.otherProductIDs.compactMap { id in store.products.first { $0.id == id } }
+    /// The other plans of the same period that StoreKit priced.
+    private func upgrades(_ s: PlanState) -> [(productID: String, plan: String, name: String, price: String)] {
+        s.otherProductIDs(in: store.offers).compactMap { id in
+            for p in store.offers.plans { if let per = p.periods.first(where: { $0.productID == id }), let price = per.displayPrice { return (id, p.id, p.name, price) } }
+            return nil
+        }
     }
 
     private func reload() async {

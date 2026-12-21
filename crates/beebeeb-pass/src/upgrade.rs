@@ -486,7 +486,16 @@ pub async fn run_guarded<
         Target::Separate => false,
     };
     run_inner(
-        local, local_root, remote, account_root, target, rule, journal, save, progress, shared,
+        local,
+        local_root,
+        remote,
+        account_root,
+        target,
+        rule,
+        journal,
+        save,
+        progress,
+        shared,
     )
     .await
 }
@@ -506,7 +515,16 @@ pub async fn run<L: PassTransport, LC: PassCache, R: PassTransport, RC: PassCach
     progress: &mut dyn FnMut(Progress),
 ) -> Result<(), PassError> {
     run_inner(
-        local, local_root, remote, account_root, target, rule, journal, save, progress, false,
+        local,
+        local_root,
+        remote,
+        account_root,
+        target,
+        rule,
+        journal,
+        save,
+        progress,
+        false,
     )
     .await
 }
@@ -1083,42 +1101,15 @@ pub async fn create_account<D: crate::http::HttpDriver>(
     phrase: &str,
     master: &beebeeb_core::kdf::MasterKey,
 ) -> Result<NewAccount, PassError> {
-    use crate::account::{check_breach, load_policy, send, su_err};
-    use beebeeb_core::signup_flow::SignupFlow;
-    // Before any request: the words must be `master`, so a wrong key creates no account.
-    let from_words = crate::auth::master_from_phrase(phrase)?;
-    if *from_words.to_bytes() != *master.to_bytes() {
-        return Err(PassError::Auth("wrong_key".into()));
-    }
-    let policy = load_policy(driver).await?;
-    let terms_version = policy.terms_version.clone();
-    let mut flow = SignupFlow::new(policy);
-    // Only sets the address: the code was mailed before this call, the request is dropped unsent.
-    flow.send_code(email).map_err(su_err)?;
-    let req = flow.verify_code(email_code).map_err(su_err)?;
-    let resp = send(driver, &req).await?;
-    flow.on_code_verified(&resp).map_err(su_err)?;
-    // The master key comes first (core d16f88d): adopting the words counts as confirmed, then the password opens.
-    flow.adopt_phrase(phrase).map_err(su_err)?;
-    let req = flow.breach_request(password);
-    if let Some((status, body)) = check_breach(driver, req).await {
-        flow.on_breach_response(status, &body);
-    }
-    flow.set_password(password, password).map_err(su_err)?;
-    let req = flow.register_start().map_err(su_err)?;
-    let resp = send(driver, &req).await?;
-    let mut req = flow.on_register_start(&resp).map_err(su_err)?;
-    if let (Some(v), Some(serde_json::Value::Object(o))) = (terms_version, req.body.as_mut()) {
-        o.insert("terms_version".into(), serde_json::Value::String(v));
-    }
-    let resp = send(driver, &req).await?;
-    let created = flow.on_register_finish(&resp).map_err(su_err)?;
-    debug_assert_eq!(*created.master_key.to_bytes(), *master.to_bytes());
-    driver.set_session_token(Some(created.session_token.as_str()));
-    if let Some(req) = flow.terms_request() {
-        // The account exists already: a failed terms record must not undo the sign-up.
-        let _ = send(driver, &req).await;
-    }
+    let created = beebeeb_account::signup::create_with_words(
+        &crate::core_http::CoreHttp(driver),
+        email,
+        password,
+        email_code,
+        phrase,
+        master,
+    )
+    .await?;
     Ok(NewAccount {
         user_id: created.user_id,
         session_token: created.session_token,

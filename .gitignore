@@ -15,3 +15,5 @@ test-results/
 *.provisionprofile
 .env*
 !.env.example
+/board/
+/.claude/tasks/
