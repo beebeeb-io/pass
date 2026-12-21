@@ -109,10 +109,9 @@ pub fn run(args: &[String], _quiet: bool) -> R<String> {
             if let Some(dir) = std::env::current_exe()
                 .ok()
                 .and_then(|e| e.parent().map(Path::to_path_buf))
+                && dir.join(MANIFEST_FILE).is_file()
             {
-                if dir.join(MANIFEST_FILE).is_file() {
-                    paths.prefix = dir.to_string_lossy().into_owned();
-                }
+                paths.prefix = dir.to_string_lossy().into_owned();
             }
         }
         refuse_if_running(&paths.prefix)?;
@@ -305,9 +304,42 @@ fn remove_file(path: &str) -> R<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => {
             // The running setup exe: NTFS lets it be deleted with POSIX semantics (Windows 10 1709+).
-            posix_delete(path).map_err(|_| fail(1, format!("remove {path}: {e}")))
+            if posix_delete(path).is_ok() {
+                return Ok(());
+            }
+            // A running exe cannot be deleted (even with POSIX semantics) but can be renamed: move
+            // it out of the install folder, then let a detached helper delete it once we exit.
+            move_away_and_delete_later(path).map_err(|_| fail(1, format!("remove {path}: {e}")))
         }
     }
+}
+
+fn move_away_and_delete_later(path: &str) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let name = format!("beebeeb-pass-removed-{}.exe", std::process::id());
+    let dest = std::env::temp_dir().join(&name);
+    // TEMP on another drive: rename fails across volumes; fall back to the folder above the install.
+    let dest = match fs::rename(path, &dest) {
+        Ok(()) => dest,
+        Err(_) => {
+            let beside = Path::new(path)
+                .parent()
+                .and_then(Path::parent)
+                .map(|p| p.join(&name))
+                .ok_or_else(|| std::io::Error::other("no parent"))?;
+            fs::rename(path, &beside)?;
+            beside
+        }
+    };
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("cmd")
+        .raw_arg(format!(
+            "/c ping -n 4 127.0.0.1 >nul & del /f /q \"{}\"",
+            dest.display()
+        ))
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    Ok(())
 }
 
 fn posix_delete(path: &str) -> windows::core::Result<()> {
