@@ -44,6 +44,9 @@ settings:
       BB_LOCAL_NETWORKING: "YES"
       BB_API_BASE: "http://localhost:3001/api"
       BB_APS_ENV: development
+packages:
+  BeebeebAccountKit:
+    path: ../apple/BeebeebAccountKit
 targets:
   BeebeebPass:
     type: application
@@ -59,6 +62,7 @@ targets:
       - path: ../target/apple/swift/beebeeb_pass_uniffi.swift
         group: Generated
     dependencies:
+      - package: BeebeebAccountKit
       - framework: ../target/apple/BeebeebPassFFI.xcframework
         embed: false
         link: true
@@ -173,7 +177,35 @@ targets:
         BUNDLE_LOADER: "$(TEST_HOST)"
         DEVELOPMENT_TEAM: R8352WDJJR
         CODE_SIGN_STYLE: Automatic
+  # The real check (shared-account-plans 23): drives the app through its screens against a local stack; scripts/realcheck-ios.sh.
+  BeebeebPassUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: BeebeebPassUITests
+    dependencies:
+      - target: BeebeebPass
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: io.beebeeb.pass.ios.uitests
+        TEST_TARGET_NAME: BeebeebPass
+        DEVELOPMENT_TEAM: R8352WDJJR
+        CODE_SIGN_STYLE: Automatic
 schemes:
+  # The UI tests only, with the StoreKit configuration loaded: purchases go to the local StoreKit test session, no App Store.
+  BeebeebPass-UITests:
+    build:
+      targets:
+        BeebeebPass: all
+    run:
+      config: Debug
+      storeKitConfiguration: BeebeebPass/BeebeebPass.storekit
+    test:
+      config: Debug
+      storeKitConfiguration: BeebeebPass/BeebeebPass.storekit
+      targets:
+        - BeebeebPassUITests
   # The test scheme: the same app and tests with the StoreKit configuration (six Pass products, 14-day free trial).
   # The plain BeebeebPass scheme has none, so a run from it talks to the real App Store.
   BeebeebPass-StoreKit:

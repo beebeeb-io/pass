@@ -20,4 +20,14 @@ final class FreshSignUpTests: XCTestCase {
         XCTAssertEqual(UpgradeModel.freshAfterFailure(needsPlan: false, signedIn: false, wrongCode: true, faceDone: false), .createVerify)
         XCTAssertEqual(UpgradeModel.freshAfterFailure(needsPlan: false, signedIn: false, wrongCode: false, faceDone: false), .createPassword)
     }
+
+    /// The package's screens get a fixed code, never core's or the server's text (it can carry an address or a word).
+    func testThePackageSeesOnlyFixedCodes() {
+        XCTAssertEqual(PassAuthBackend.kitError(PassFfiError.MasterKeyMismatch).code, "wrong_words")
+        XCTAssertEqual(PassAuthBackend.code(raw: "invalid recovery phrase"), "wrong_words")
+        XCTAssertEqual(PassAuthBackend.code(raw: "email code invalid or expired"), "invalid_code")
+        XCTAssertEqual(PassAuthBackend.code(raw: "wrong_password"), "wrong_password")
+        XCTAssertEqual(PassAuthBackend.code(raw: "rate_limited"), "rate_limited")
+        XCTAssertEqual(PassAuthBackend.code(raw: "http 500: {\"detail\":\"anna@northwind.studio\"}"), "failed")
+    }
 }

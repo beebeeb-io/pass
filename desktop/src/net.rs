@@ -521,6 +521,10 @@ pub mod fake {
                     v.items.insert(item, (v.revision, None));
                     json(200, &serde_json::json!({ "revision": v.revision }))
                 }
+                // A vault with no one but its owner in it (the merge asks before it puts a key entry in).
+                ("GET", ["v1", "pass", "vaults", _, "members"]) => {
+                    json(200, &serde_json::json!({ "members": [], "invites": [] }))
+                }
                 _ => Ok((404, "{}".into())),
             }
         }

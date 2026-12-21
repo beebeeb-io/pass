@@ -2,6 +2,7 @@ import Foundation
 import os
 import LocalAuthentication
 import Security
+import BeebeebAccountKit
 import SwiftUI
 
 
@@ -91,8 +92,8 @@ final class AppModel: ObservableObject {
     var openedWithCard = false
     var appFetch: URLSessionFetch { fetch }
     /// StoreKit side of "sync needs a plan"; its Transaction.updates listener runs from launch (init).
-    lazy var plans: StoreModel = {
-        let m = StoreModel(server: { [unowned self] in SessionPlanServer(session: self.session) })
+    lazy var plans: StoreClient = {
+        let m = StoreClient(backend: PassPlanBackend(session: { [unowned self] in self.session }), app: "pass-ios")
         m.canDeliver = { [weak self] in guard let self else { return false }; return self.planGate || (self.stage == .unlocked && !self.localUnlocked) }
         return m
     }()
