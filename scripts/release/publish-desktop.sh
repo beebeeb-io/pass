@@ -77,11 +77,25 @@ fi
 
 command -v spctl >/dev/null || fail "spctl not found: run this on a Mac to check the dmg signature"
 spctl -a -t open --context context:primary-signature "$DIR/${ASSETS[0]}" || fail "dmg is not signed and notarized (spctl)"
-if command -v osslsigncode >/dev/null; then
-  osslsigncode verify -in "$DIR/${ASSETS[2]}" >/dev/null 2>&1 || fail "exe has no valid Authenticode signature (osslsigncode)"
-else
-  fail "osslsigncode not installed (brew install osslsigncode): cannot verify the exe's Authenticode signature"
+# Authenticode: osslsigncode needs a CA bundle that holds Microsoft's roots (and the timestamp CA), or it cannot
+# chain the signature. Bundle = this Mac's system roots + optional BB_AUTHENTICODE_CAFILE (PEM, e.g. the Microsoft
+# Identity Verification Root CA 2020 and the timestamp root). We require: chain verifies, signer CN=Initlabs B.V.
+command -v osslsigncode >/dev/null || fail "osslsigncode not installed (brew install osslsigncode): cannot verify the exe's Authenticode signature"
+CABUNDLE="$TMP/authenticode-ca.pem"
+: >"$CABUNDLE"
+if command -v security >/dev/null; then
+  security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain >>"$CABUNDLE" 2>/dev/null || true
+  security find-certificate -a -p /Library/Keychains/System.keychain >>"$CABUNDLE" 2>/dev/null || true
 fi
+if [ -n "${BB_AUTHENTICODE_CAFILE:-}" ]; then
+  [ -f "$BB_AUTHENTICODE_CAFILE" ] || fail "BB_AUTHENTICODE_CAFILE $BB_AUTHENTICODE_CAFILE not found"
+  cat "$BB_AUTHENTICODE_CAFILE" >>"$CABUNDLE"
+fi
+sig_out="$(osslsigncode verify -CAfile "$CABUNDLE" -TSA-CAfile "$CABUNDLE" -in "$DIR/${ASSETS[2]}" 2>&1)" || true
+printf '%s' "$sig_out" | grep -Eq 'Signature verification: ok|Succeeded' \
+  || fail "exe has no valid Authenticode signature (osslsigncode; set BB_AUTHENTICODE_CAFILE to a PEM with the Microsoft roots if the chain is the problem): $(printf '%s' "$sig_out" | tail -n 5)"
+printf '%s' "$sig_out" | grep -Eq 'Subject:.*CN ?= ?Initlabs B\.V\.' \
+  || fail "exe is signed, but not by CN=Initlabs B.V."
 
 [ -f "$NOTES" ] || fail "release notes file $NOTES not found"
 say "all checks passed"
