@@ -3,3 +3,5 @@ board/evidence/**/*.log
 
 board/
 store-dist/
+/board/
+/.claude/tasks/
