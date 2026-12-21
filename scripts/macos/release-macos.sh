@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# release-macos.sh: clean checkout -> notarized, stapled UNIVERSAL (arm64 + x86_64) "Beebeeb Pass.app" zip.
+# release-macos.sh: clean checkout -> notarized, stapled UNIVERSAL (arm64 + x86_64) dmg holding "Beebeeb Pass.app".
 # Local only, on the Mac that holds the Developer ID key. Fail-closed, in order:
 #   1 clean tree + version   2 both rustup targets   3 release build per target (deployment target = Info.plist)
-#   4 lipo universal, both archs checked   5 bundle + sign (bundle-app.sh)   6 notarize (must be Accepted)
-#   7 staple + validate + spctl   8 ditto zip + sha256 file.
-# The host beebeeb-pass-nm is built, lipo'd, signed inside the app and covered by the one notarisation zip.
-# Prints the zip path and sha256. Uploads nothing.
+#   4 lipo universal, both archs checked   5 bundle + sign (bundle-app.sh)   6 notarize the app (must be Accepted)
+#   7 staple + validate + spctl the app   8 make-dmg.sh (UDZO, Applications symlink)   9 codesign the dmg (timestamp)
+#   10 notarize the dmg (must be Accepted)   11 staple + validate + spctl -t open (Notarized Developer ID) the dmg.
+# The host beebeeb-pass-nm is built, lipo'd, signed inside the app and covered by the app notarisation.
+# Writes beebeeb-pass-macos-universal-<version>.dmg and .dmg.sha256 (no zip). Last two lines: "dmg <path>", "sha256 <hex>".
+# Uploads nothing.
 #   scripts/macos/release-macos.sh [--dry-run]     --dry-run: run the read-only gates, print every other command, run none
 # Env (no secret stored here):
 #   APPLE_SIGNING_IDENTITY       [Developer ID Application: Devidee B.V. (R8352WDJJR)]
@@ -35,7 +37,7 @@ TARGETS=(aarch64-apple-darwin x86_64-apple-darwin)
 PLIST="$ROOT/desktop/macos/Info.plist"
 
 step=0
-banner() { step=$((step + 1)); printf '\n==> [%s/8] %s\n' "$step" "$1"; }
+banner() { step=$((step + 1)); printf '\n==> [%s/11] %s\n' "$step" "$1"; }
 die() { printf 'FAILED at step %s: %s\n' "$step" "$1" >&2; exit 1; }
 # run <cmd...>: print, run unless --dry-run, stop on failure
 run() {
@@ -69,7 +71,8 @@ OUT="${PASS_RELEASE_OUT:-$ROOT/target/macos-release}"
 UNI="$OUT/beebeeb-pass-universal"
 UNI_HOST="$OUT/beebeeb-pass-nm-universal"
 APP="$OUT/Beebeeb Pass.app"
-ZIP="$OUT/beebeeb-pass-macos-universal-$VERSION.zip"
+DMG="$OUT/beebeeb-pass-macos-universal-$VERSION.dmg"
+VOLNAME="Beebeeb Pass $VERSION"
 NOTARY_ZIP="$OUT/notarize-$VERSION.zip"
 
 banner "release build per target"
@@ -95,13 +98,11 @@ banner "bundle and sign (app and beebeeb-pass-nm host: Developer ID, hardened ru
 run env PASS_BINARY="$UNI" PASS_HOST_BINARY="$UNI_HOST" APPLE_SIGNING_IDENTITY="$IDENTITY" MACOS_PASS_PROVISION_PROFILE="$PROFILE" \
   scripts/macos/bundle-app.sh "$OUT"
 
-banner "notarize"
-run rm -f "$NOTARY_ZIP"
-run ditto -c -k --keepParent "$APP" "$NOTARY_ZIP"
-notary_args=(--key "$KEY_PATH" --key-id "$KEY_ID" --issuer "$ISSUER")
-printf '    + xcrun notarytool submit %q --wait --timeout %s --output-format json (key args omitted)\n' "$NOTARY_ZIP" "$TIMEOUT"
-if ((! DRY)); then
-  res="$(xcrun notarytool submit "$NOTARY_ZIP" "${notary_args[@]}" --wait --timeout "$TIMEOUT" --output-format json)" ||
+notarize() {  # notarize <file>: submit, wait, require Accepted (else print the notary log)
+  local f="$1" res sub_id status
+  printf '    + xcrun notarytool submit %q --wait --timeout %s --output-format json (key args omitted)\n' "$f" "$TIMEOUT"
+  ((DRY)) && return 0
+  res="$(xcrun notarytool submit "$f" "${notary_args[@]}" --wait --timeout "$TIMEOUT" --output-format json)" ||
     die "notarytool submit failed"
   sub_id="$(plutil -extract id raw -o - - <<<"$res" 2>/dev/null || true)"
   status="$(plutil -extract status raw -o - - <<<"$res" 2>/dev/null || true)"
@@ -111,27 +112,49 @@ if ((! DRY)); then
     die "notarization was not Accepted"
   fi
   echo "    Accepted (submission $sub_id)"
-  rm -f "$NOTARY_ZIP"
-fi
+}
+notary_args=(--key "$KEY_PATH" --key-id "$KEY_ID" --issuer "$ISSUER")
 
-banner "staple and verify"
+banner "notarize the app"
+run rm -f "$NOTARY_ZIP"
+run ditto -c -k --keepParent "$APP" "$NOTARY_ZIP"
+notarize "$NOTARY_ZIP"
+((DRY)) || rm -f "$NOTARY_ZIP"
+
+banner "staple and verify the app"
 run xcrun stapler staple "$APP"
 run xcrun stapler validate "$APP"
 run spctl -a -vvv -t exec "$APP"
 if ((! DRY)); then
-  spctl -a -vvv -t exec "$APP" 2>&1 | grep -q "Notarized Developer ID" || die "spctl does not report Notarized Developer ID"
+  spctl -a -vvv -t exec "$APP" 2>&1 | grep -q "Notarized Developer ID" || die "spctl does not report Notarized Developer ID (app)"
 fi
 
-banner "zip and sha256"
-run rm -f "$ZIP" "$ZIP.sha256"
-run ditto -c -k --keepParent "$APP" "$ZIP"
+banner "build the dmg"
+run rm -f "$DMG" "$DMG.sha256"
+run scripts/macos/make-dmg.sh "$APP" "$DMG" "$VOLNAME"
+
+banner "sign the dmg (Developer ID, timestamp)"
+run codesign --force --sign "$IDENTITY" --timestamp "$DMG"
+run codesign --verify --verbose=2 "$DMG"
+
+banner "notarize the dmg"
+notarize "$DMG"
+
+banner "staple and verify the dmg"
+run xcrun stapler staple "$DMG"
+run xcrun stapler validate "$DMG"
+run spctl -a -t open --context context:primary-signature -vv "$DMG"
+if ((! DRY)); then
+  spctl -a -t open --context context:primary-signature -vv "$DMG" 2>&1 | grep -q "Notarized Developer ID" || die "spctl does not report Notarized Developer ID (dmg)"
+fi
+
+echo "    sha256 file"
 if ((DRY)); then
-  echo "    (dry-run) would write $ZIP and $ZIP.sha256"
+  echo "    (dry-run) would write $DMG and $DMG.sha256"
   echo "DRY RUN complete: no build, signature or upload was made."
 else
-  sha="$(shasum -a 256 "$ZIP" | awk '{print $1}')"
-  printf '%s  %s\n' "$sha" "$(basename "$ZIP")" >"$ZIP.sha256"
-  echo "DONE"
-  echo "zip     $ZIP"
+  sha="$(shasum -a 256 "$DMG" | awk '{print $1}')"
+  printf '%s  %s\n' "$sha" "$(basename "$DMG")" >"$DMG.sha256"
+  echo "dmg     $DMG"
   echo "sha256  $sha"
 fi
