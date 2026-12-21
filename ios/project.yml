@@ -7,7 +7,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.0.0"
+    MARKETING_VERSION: "1.0.1"
     CURRENT_PROJECT_VERSION: "1"
     # Variant: `prod` (the App Store app) or `test` (installs beside it: own bundle ids, app group and keychain group).
     # Pick on the command line: xcodebuild ... PASS_VARIANT=test. Every id below is looked up by $(PASS_VARIANT);

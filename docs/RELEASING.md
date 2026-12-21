@@ -1,7 +1,7 @@
 # Releasing Beebeeb Pass
 
 Every release route that works today, one section each. No secret values live in this file. JS commands (`bun`) run
-on the Mac or a build VM, never on the CI host. Desktop releases are tagged `desktop-v<version>`.
+on the Mac or a build VM, never on the CI host. Desktop releases are tagged `pass-desktop-v<version>`.
 
 1. [macOS](#macos)
 2. [Windows](#windows)
@@ -12,27 +12,28 @@ on the Mac or a build VM, never on the CI host. Desktop releases are tagged `des
 
 ## macOS
 
-Run `scripts/macos/release-macos.sh` on the Mac. It builds, signs, notarizes and staples the app, and prints the
-output zip (in `target/macos-release/`) and its sha256. Inputs (the script's header lists the exact variable names; values stay in the Mac's keychain
+Run `scripts/macos/release-macos.sh` on the Mac. It builds, signs, notarizes and staples the universal app, wraps it in a
+dmg (Applications symlink), signs, notarizes and staples the dmg, and writes `beebeeb-pass-macos-universal-<version>.dmg`
+and its `.sha256` in `target/macos-release/`. The last two lines it prints are `dmg <path>` and `sha256 <hex>`. Inputs (the script's header lists the exact variable names; values stay in the Mac's keychain
 and your shell, never in the repo):
 
 - Signing identity: Developer ID Application, Devidee B.V. (team `R8352WDJJR`).
 - Provisioning: the Developer ID provisioning profile, passed by path.
 - Notarization: the App Store Connect API key, referenced by key id and issuer id (names as in the script).
 
-Then publish by hand: `gh release upload desktop-v<version> <zip> --repo beebeeb-io/pass` (create the release first
-if it does not exist) and put the sha256 in the release notes. Release 0.1.0 was arm64-only and was made by hand the
-same way, before the script existed.
+Then publish with `scripts/release/publish-desktop.sh` (see [Public download location](#public-download-location)).
+Release 0.1.0 was arm64-only and was made by hand, before the script existed.
 
-Verify: extract with `ditto -x -k <zip> <dir>`, then run `spctl -a -vv <dir>/*.app`. Do not use plain `unzip`: it adds
-`._*` files and spctl then reports a sealed resource missing. The same goes for users: tell them to open the zip in
-Finder or run `ditto -x -k`, not `unzip`.
+Verify: `spctl -a -vv -t open --context context:primary-signature <dmg>` on the dmg (expect "Notarized Developer ID"),
+then mount it and run `spctl -a -vv -t exec "<mount>/Beebeeb Pass.app"` on the app. Users just open the dmg and drag the
+app to Applications; no zip handling is needed.
 
 ## Windows
 
 `release.yml` (manual dispatch, on `main`) runs through the GitHub environment `pass-release`. It builds the per-user
-Windows setup, signs it and gates it, then uploads the signed `beebeeb-pass-setup.exe` as a workflow artifact. Attach
-that artifact to the `desktop-v<version>` release by hand.
+Windows setup, signs it and gates it, then uploads the signed `beebeeb-pass-setup.exe` as a workflow artifact. Rename
+the artifact to the public name `beebeeb-pass-setup-windows-<version>.exe` and write its `.sha256` next to it
+(`sha256sum` format, public name inside; lowercase or uppercase hex both pass), then publish both with `scripts/release/publish-desktop.sh`.
 
 Three things must be true or the run fails:
 
@@ -130,5 +131,23 @@ login and the clicks at https://addons.mozilla.org/developers/; everything else 
 
 ## Public download location
 
-Open. Guus decides where public downloads live: the beebeeb.io site or a public repository. Until then the release
-assets sit on the private `beebeeb-io/pass` releases.
+Public downloads are GitHub releases on the PUBLIC repository `beebeeb-io/releases`, tag `pass-desktop-v<version>`. Binaries
+only: no Pass source goes on that repository. Four assets per release:
+
+- `beebeeb-pass-macos-universal-<version>.dmg` and `beebeeb-pass-macos-universal-<version>.dmg.sha256`
+- `beebeeb-pass-setup-windows-<version>.exe` and `beebeeb-pass-setup-windows-<version>.exe.sha256`
+
+Publish with `scripts/release/publish-desktop.sh`: it creates a DRAFT release with the four assets and the notes from
+`docs/release-notes/pass-desktop-<version>.md`, verifies the draft (assets present, sha256 files match), and only then
+publishes it. Read the script's header for its arguments and the `gh` login it needs. The notes are read from that repo path in the
+checkout you run it from. The checks also run `spctl -a -t open --context context:primary-signature` on the dmg and
+`osslsigncode verify` on the exe (`brew install osslsigncode`), so run it on a Mac.
+
+If a run fails after the draft was created, the rerun refuses with "already exists": delete the half-made draft first with
+`gh release delete pass-desktop-v<version> -R beebeeb-io/releases`, then rerun.
+
+The site (separate repo) serves stable links that redirect to the latest release: `/download/pass-macos` and
+`/download/pass-windows`.
+
+There is no auto-updater yet: users update by hand, by installing the new version over the old one. Say so in each
+release's notes.

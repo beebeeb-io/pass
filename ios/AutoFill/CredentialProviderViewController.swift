@@ -191,13 +191,29 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     /// The vault is locked every time the extension starts, so a save always needs the sheet.
     @available(iOS 26.2, *)
     override func performWithoutUserInteractionIfPossible(savePasswordRequest: ASSavePasswordRequest) {
+        // 130: the same sign-up was saved a moment ago (iOS sends a second request): done, no sheet, no Face ID.
+        if Self.isDuplicateSave(savePasswordRequest, entry: "silent") {
+            extensionContext.completeSavePasswordRequest(completionHandler: nil)
+            return
+        }
         extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain,
                                                           code: ASExtensionError.userInteractionRequired.rawValue))
     }
 
     @available(iOS 26.2, *)
+    private static func isDuplicateSave(_ r: ASSavePasswordRequest, entry: String) -> Bool {
+        let hit = SaveMarker.isRecent(origin: r.serviceIdentifier.identifier, password: r.credential.password)
+        AutoFillModel.textLog.notice("save request entry=\(entry) event=\(String(describing: r.event)) host=\(r.serviceIdentifier.identifier, privacy: .public) hasUser=\(!r.credential.user.isEmpty) markerMatched=\(hit)")
+        return hit
+    }
+
+    @available(iOS 26.2, *)
     override func prepareInterface(for savePasswordRequest: ASSavePasswordRequest) {
         Self.logIdentifiers("save", [savePasswordRequest.serviceIdentifier])
+        if Self.isDuplicateSave(savePasswordRequest, entry: "interface") {
+            extensionContext.completeSavePasswordRequest(completionHandler: nil)
+            return
+        }
         // A generated password filled into a form (ours below, or iOS's own suggestion): it is saved as a login right away, so it
         // is never lost if the form is not submitted. The later submit asks again and finds it saved (saveChoice).
         // An untrusted identifier (an App ID) is never stored as the login's website: the login is saved without one.
@@ -205,7 +221,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         let title = savePasswordRequest.title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let req = AFSaveRequest(user: savePasswordRequest.credential.user, password: savePasswordRequest.credential.password,
                                 title: title?.isEmpty == false ? title : nil,
-                                interactive: savePasswordRequest.event != .generatedPasswordFilled)
+                                interactive: savePasswordRequest.event != .generatedPasswordFilled,
+                                origin: savePasswordRequest.serviceIdentifier.identifier)
         presentList(page: page, recordIdentifier: nil, save: req, saved: { [weak self] in
             self?.extensionContext.completeSavePasswordRequest(completionHandler: nil)
         }, app: Self.app([savePasswordRequest.serviceIdentifier]))
@@ -464,6 +481,8 @@ struct AFSaveRequest {
     let title: String?
     /// False for iOS's `.generatedPasswordFilled` event: it must not ask the person anything (Apple's doc), so it saves at once.
     var interactive = true
+    /// The request's service identifier, for the just-saved marker (SaveMarker).
+    var origin = ""
 }
 
 @MainActor
@@ -490,7 +509,9 @@ final class AutoFillModel: ObservableObject {
     /// request: the sheet asks before it overwrites a saved password (PI-S09).
     var mode: Mode = .passwords { didSet { stale = true } }
 
-    enum SaveStep: Equatable { case pick, confirm, done, form }
+    enum SaveStep: Equatable { case pick, confirm, done, form, saved }
+    /// The login the "Saved" moment shows (title, user name, site); nil falls back to the request.
+    @Published var savedEntry: AFItem?
     /// The save request being handled (`.save` mode only).
     var saveRequest: AFSaveRequest?
     /// Ends the save request as saved (new login written, password updated and Done tapped, or nothing to change).
@@ -1151,7 +1172,11 @@ final class AutoFillModel: ObservableObject {
         }.value
         saving = false
         switch result {
-        case .success: s.lock(); openSession = nil; saveStep = .done
+        case .success:
+            s.lock(); openSession = nil
+            markSaved()
+            savedEntry = AFItem(id: target.id, title: target.title, user: target.user, password: "", urls: target.urls, vaultId: target.vaultId, hasCode: false)
+            saveStep = .saved
         case .failure(let e): failSave(e)
         }
     }
@@ -1159,7 +1184,28 @@ final class AutoFillModel: ObservableObject {
     /// PI-S09b Done, and every save that needs no question: lock, then end the request as saved.
     func endSave() {
         openSession?.lock(); openSession = nil
+        markSaved()
         completeSave?()
+    }
+
+    /// 130: a duplicate request for this sign-up completes without UI.
+    private func markSaved() {
+        if let r = saveRequest { SaveMarker.mark(origin: r.origin, password: r.password) }
+    }
+
+    /// A login was just written (new, or the user name added): the person sees "Saved" with the entry, and the sheet closes by
+    /// itself (AFSaveBody.saved). A request that must not ask (generated password filled) ends at once.
+    private func finishSaved(title: String? = nil, user: String? = nil) {
+        guard saveRequest?.interactive == true else { endSave(); return }
+        openSession?.lock(); openSession = nil
+        markSaved()
+        let h = saveForm
+        let name = title ?? (h?.savedTitle.isEmpty == false ? h?.savedTitle : nil) ?? saveRequest?.title
+            ?? (Site.registrableDomain(page.host) ?? page.host)
+        savedEntry = AFItem(id: "saved", title: name.isEmpty ? String(localized: "Login") : name,
+                            user: user ?? h?.savedUser ?? saveRequest?.user ?? "", password: "", urls: [], hasCode: false)
+        saveStep = .saved
+        phase = .ready
     }
 
     /// The saved generated login gets the submitted user name (and the page's website when it has none); the password stays.
@@ -1183,7 +1229,7 @@ final class AutoFillModel: ObservableObject {
             case .success(true):
                 GeneratedLedger.forget(page: pg, password: req.password)
                 await PasskeyIdentities.sync(session: s)
-                endSave()
+                finishSaved(title: target.title, user: req.user.isEmpty ? target.user : req.user)
             case .failure(let e): failSave(e)
             }
         }
@@ -1208,7 +1254,7 @@ final class AutoFillModel: ObservableObject {
                     return
                 }
                 let vault = LastSaveVault.pick(vaults, remembered: LastSaveVault.recall())
-                saveForm = AFEditorHost(session: s, vaults: vaults, selected: vault, onSaved: { [weak self] in self?.endSave() })
+                saveForm = AFEditorHost(session: s, vaults: vaults, selected: vault, onSaved: { [weak self] in self?.finishSaved() })
                 saveDraft = AFSaveDraft.draft(req: req, page: pg, app: app, vaultId: vault, now: Int64(Date().timeIntervalSince1970 * 1000))
                 saveStep = .form
                 phase = .ready
@@ -1227,7 +1273,7 @@ final class AutoFillModel: ObservableObject {
             switch result {
             case .success:
                 await PasskeyIdentities.sync(session: s)   // QuickType offers the new login
-                endSave()
+                finishSaved()
             case .failure(let e): failSave(e)
             }
         }
@@ -1881,7 +1927,7 @@ struct AutoFillSheet: View {
                 .toolbar {
                     // PI-S09b has no Cancel: the password is saved, Done ends the request.
                     // The item form (106) has its own Cancel and Save.
-                    if !(m.mode == .save && m.phase == .ready && (m.saveStep == .done || m.saveStep == .form)) {
+                    if !(m.mode == .save && m.phase == .ready && (m.saveStep == .done || m.saveStep == .form || m.saveStep == .saved)) {
                         ToolbarItem(placement: .cancellationAction) {
                             // PI-S08: Cancel is ink, not the amber tint (amber on the bar fails contrast).
                             Button("Cancel") { m.close() }.tint(t.text).accessibilityIdentifier("af-cancel")
@@ -2319,7 +2365,7 @@ struct AFSaveBody: View {
         switch m.saveStep {
         case .pick: pick
         case .confirm: confirm
-        case .done: done
+        case .done, .saved: saved
         case .form: if let h = m.saveForm, let d = m.saveDraft { AFSaveFormView(host: h, draft: d) }
         }
     }
@@ -2348,31 +2394,10 @@ struct AFSaveBody: View {
         }
     }
 
-    // PI-S09b
-    private var done: some View {
-        ScrollView {
-        VStack(spacing: 10) {
-            AFTile(side: 56, radius: Radius.xl) {
-                Image(systemName: "checkmark").font(.title2).foregroundStyle(t.green)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(t.green.opacity(0.16))
-            }
-            Text("Password updated").font(.title2.weight(.semibold)).multilineTextAlignment(.center).padding(.top, 8)
-                .accessibilityAddTraits(.isHeader).accessibilityIdentifier("af-updated")
-            if let r = m.saveTarget {
-                Group {
-                    if r.user.isEmpty { Text("\(r.title) now uses the new password. The old one is kept in its history.") }
-                    else { Text("\(r.title) \u{00B7} \(r.user) now uses the new password. The old one is kept in its history.") }
-                }
-                .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
-            }
-        }
-        .padding(.horizontal, 28).padding(.top, 32)
-        .frame(maxWidth: .infinity)
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .safeAreaInset(edge: .bottom) {
-            PrimaryButton(title: String(localized: "Done"), id: "af-update-done") { m.endSave() }.padding(.horizontal, 20).padding(.bottom, 8)
-        }
+    // PI-S09b / 130: the login is in the vault. The PI-S09 layout with the entry row; no button, the sheet closes by itself.
+    private var saved: some View {
+        let r = m.savedEntry ?? m.saveTarget
+        return AFSavedMoment(entry: r, host: m.host, onClose: { m.endSave() }, row: { e in loginRow(e, ticked: false) })
     }
 
     // PI-09l: the logins saved for the site; the ticked one is the one PI-S09 asks about
@@ -2451,6 +2476,49 @@ struct AFSaveBody: View {
             if ticked { Image(systemName: "checkmark").font(.body.weight(.medium)).accessibilityHidden(true) }
         }
         .contentShape(Rectangle())
+    }
+}
+
+/// The "Saved" moment: a green check, "Saved", the entry as the vault row looks, then the sheet closes after about 2 seconds with
+/// no button. A success haptic and a VoiceOver announcement when it appears; with Reduce Motion nothing slides or scales.
+struct AFSavedMoment<Row: View>: View {
+    @Environment(\.theme) private var t
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let entry: AFItem?
+    let host: String
+    let onClose: () -> Void
+    let row: (AFItem) -> Row
+    static var closeAfter: Duration { .seconds(2) }
+    @State private var shown = false
+
+    var body: some View {
+        VStack(spacing: 10) {
+            AFTile(side: 56, radius: Radius.xl) {
+                Image(systemName: "checkmark").font(.title2).foregroundStyle(t.green)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).background(t.green.opacity(0.16))
+            }
+            .scaleEffect(reduceMotion || shown ? 1 : 0.6)
+            Text("Saved").font(.title2.weight(.semibold)).multilineTextAlignment(.center).padding(.top, 8)
+                .accessibilityAddTraits(.isHeader).accessibilityIdentifier("af-saved")
+            if let e = entry {
+                row(e).padding(14)
+                    .background(t.tile.opacity(0.5), in: RoundedRectangle(cornerRadius: Radius.xl))
+                    .padding(.top, 14)
+                    .accessibilityElement(children: .combine).accessibilityIdentifier("af-saved-entry")
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 20).padding(.top, 32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .opacity(reduceMotion || shown ? 1 : 0)
+        .task {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            UIAccessibility.post(notification: .announcement, argument: String(localized: "Saved"))
+            if reduceMotion { shown = true } else { withAnimation(.easeOut(duration: 0.25)) { shown = true } }
+            try? await Task.sleep(for: Self.closeAfter)
+            guard !Task.isCancelled else { return }
+            onClose()
+        }
     }
 }
 

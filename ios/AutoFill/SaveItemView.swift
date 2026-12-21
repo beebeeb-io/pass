@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import CryptoKit
 
 // pass-ios-launch 106: the save request's sheet shows the app's whole new-item form (EditorForm, ItemEditorForm.swift),
 // prefilled from the request. Save writes the item into the chosen vault and returns to the page; Cancel writes nothing.
@@ -28,6 +29,45 @@ enum LastSaveVault {
     static func writable(_ vaults: [VaultInfo]) -> [VaultInfo] { vaults.filter { $0.role == "owner" } }
 }
 
+/// 130: iOS can send the same save request twice for one sign-up (the password sits in two fields), each to a fresh, locked
+/// extension. After a save the model leaves a marker here, so the duplicate completes without a sheet or a second Face ID.
+/// The user name is not part of the key (one request may carry none, the other a name). Only a salted SHA-256 of origin + password and a time are kept (app group UserDefaults, 2 minutes): never the password.
+enum SaveMarker {
+    nonisolated static let ttl: TimeInterval = 120
+    nonisolated static let key = "savemarker.v1"
+    nonisolated static let saltKey = "savemarker.salt.v1"
+    nonisolated private static func defaults() -> UserDefaults? { UserDefaults(suiteName: GroupStorage.groupId) }
+
+    nonisolated private static func salt(_ d: UserDefaults) -> String {
+        if let s = d.string(forKey: saltKey) { return s }
+        let s = UUID().uuidString
+        d.set(s, forKey: saltKey)
+        return s
+    }
+
+    nonisolated static func digest(salt: String, origin: String, password: String) -> String {
+        let text = [salt, origin.lowercased(), password].joined(separator: "\n")
+        return SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    nonisolated private static func live(_ d: UserDefaults, now: Date) -> [String: Double] {
+        let all = (d.dictionary(forKey: key) as? [String: Double]) ?? [:]
+        return all.filter { now.timeIntervalSince1970 - $0.value < ttl && $0.value <= now.timeIntervalSince1970 + 5 }
+    }
+
+    nonisolated static func mark(origin: String, password: String, now: Date = Date(), in d: UserDefaults? = defaults()) {
+        guard let d, !password.isEmpty else { return }
+        var e = live(d, now: now)
+        e[digest(salt: salt(d), origin: origin, password: password)] = now.timeIntervalSince1970
+        d.set(e, forKey: key)
+    }
+
+    nonisolated static func isRecent(origin: String, password: String, now: Date = Date(), in d: UserDefaults? = defaults()) -> Bool {
+        guard let d, !password.isEmpty else { return false }
+        return live(d, now: now)[digest(salt: salt(d), origin: origin, password: password)] != nil
+    }
+}
+
 enum AFSaveDraft {
     /// The new-login form as the request prefills it: title (the request's, else the site), user name, password, website
     /// (the page; none for an untrusted identifier) and, for an app with no website, its App ID in `apps`.
@@ -51,6 +91,8 @@ final class AFEditorHost: ObservableObject, EditorBackend {
     private let onSaved: () -> Void
     /// True once the item is written: the form's own close afterwards must not cancel the request.
     private(set) var saved = false
+    /// What the "Saved" moment shows: the title and user name as saved (never the password).
+    private(set) var savedTitle = "", savedUser = ""
 
     init(session: PassSession, vaults: [VaultInfo], selected: String?, onSaved: @escaping () -> Void) {
         editorSession = session; editorVaults = vaults; editorSelectedVaultId = selected; self.onSaved = onSaved
@@ -85,6 +127,8 @@ final class AFEditorHost: ObservableObject, EditorBackend {
             LastSaveVault.remember(vault)
             await PasskeyIdentities.sync(session: s)   // QuickType offers the new login
             saved = true
+            savedTitle = d.title
+            savedUser = d.fields.first { $0.name.lowercased() == "username" }?.value ?? ""
             onSaved()
             return true
         }
