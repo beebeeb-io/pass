@@ -715,16 +715,12 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                     merged = true;
                     match self.cache.get_item(vault_id, item_id)? {
                         Some(remote) => {
-                            to_write = merge_items(
-                                base_item.as_ref(),
-                                &to_write,
-                                &remote.item,
-                                policy,
-                            )
-                            .map_err(|fields| PassError::Conflict {
-                                item_id: *item_id,
-                                fields,
-                            })?;
+                            to_write =
+                                merge_items(base_item.as_ref(), &to_write, &remote.item, policy)
+                                    .map_err(|fields| PassError::Conflict {
+                                        item_id: *item_id,
+                                        fields,
+                                    })?;
                             base_rev = remote.revision;
                         }
                         None => {

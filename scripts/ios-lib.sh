@@ -1,7 +1,27 @@
 #!/usr/bin/env bash
 # Shared bits for the ios-*.sh scripts. Source it; do not run it.
 # Only ever drives the one simulator below; never `killall`/`pkill` by name.
-IOS_SIM_UDID="${IOS_SIM_UDID:-E5687133-5645-48E3-86D0-1546B3DFBD33}"   # iPhone 16 Pro
+# The simulator: an iPhone 16 Pro on iOS 26.5 (IOS_SIM_OS, IOS_SIM_NAME to change), made when this Mac has none. The old default
+# was an iOS 18 simulator; StoreKit, the keyboard and the sheets behave differently there. IOS_SIM_UDID still wins.
+IOS_SIM_OS="${IOS_SIM_OS:-26.5}"
+IOS_SIM_NAME="${IOS_SIM_NAME:-iPhone 16 Pro}"
+ios_find_sim() {
+  local rt="com.apple.CoreSimulator.SimRuntime.iOS-${IOS_SIM_OS//./-}" u
+  u="$(xcrun simctl list devices available -j | python3 -I -c '
+import json, sys
+rt, name = sys.argv[1:3]
+for x in json.load(sys.stdin)["devices"].get(rt, []):
+    if x["name"] == name and x.get("isAvailable", True): print(x["udid"]); break
+' "$rt" "$IOS_SIM_NAME")"
+  if [ -z "$u" ]; then
+    u="$(xcrun simctl create "$IOS_SIM_NAME" "com.apple.CoreSimulator.SimDeviceType.${IOS_SIM_NAME// /-}" "$rt" 2>/dev/null)" \
+      || { echo "no $IOS_SIM_NAME on iOS $IOS_SIM_OS and simctl create failed (is the iOS $IOS_SIM_OS runtime installed?)" >&2; return 1; }
+    echo "made $IOS_SIM_NAME on iOS $IOS_SIM_OS: $u" >&2
+  fi
+  echo "$u"
+}
+# A failure leaves it empty (the device scripts do not need a simulator); ios_pick_sim then falls back to any iPhone.
+if [ -z "${IOS_SIM_UDID:-}" ]; then IOS_SIM_UDID="$(ios_find_sim)" || IOS_SIM_UDID=""; fi
 _IOS_LIB_SRC="${BASH_SOURCE[0]:-${(%):-%x}}"   # bash, or zsh when sourced
 ROOT="$(cd "$(dirname "$_IOS_LIB_SRC")/.." && pwd -P)"   # absolute, independent of the caller's cwd
 # Build variant (ios/project.yml): prod = io.beebeeb.pass.ios, test = io.beebeeb.pass.ios.test with its own app group
@@ -36,7 +56,7 @@ ios_boot() {
 
 # Picks an existing iPhone simulator when the default UDID is gone (Xcode updates delete them).
 ios_pick_sim() {
-  xcrun simctl list devices available | grep -q "$IOS_SIM_UDID" && return 0
+  [ -z "$IOS_SIM_UDID" ] || ! xcrun simctl list devices available | grep -q "$IOS_SIM_UDID" || return 0
   local u; u="$(xcrun simctl list devices available | grep -E '^ +iPhone ' | head -1 | grep -oE '[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}')"
   [ -n "$u" ] || { echo "no iPhone simulator available" >&2; return 1; }
   echo "simulator $IOS_SIM_UDID is gone; using $u" >&2; IOS_SIM_UDID="$u"

@@ -10,6 +10,7 @@ pub mod auth;
 pub mod backup;
 pub mod billing;
 pub mod cache;
+mod core_http;
 pub mod devices;
 pub mod downgrade;
 pub mod duplicates;

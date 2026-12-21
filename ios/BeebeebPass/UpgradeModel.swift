@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import BeebeebAccountKit
 
 enum UpgradeStep: Equatable { case intro, signIn, secondFactor, prove, createEmail, createVerify, createTerms, createPassword, preview, choose, duplicates, progress, done, failed, words, faceId }
 
@@ -49,7 +50,8 @@ final class UpgradeModel: ObservableObject {
     var refusedWrite = false
     private var signUp: PassSignUp?
     private var emailCode = ""
-    private var generatedPassword = false
+    /// Always false now: the person types their own master password (no generated one, so Face ID can unlock it).
+    private let generatedPassword = false
 
     private unowned let app: AppModel
     private var session: PassSession
@@ -190,11 +192,13 @@ final class UpgradeModel: ObservableObject {
     /// The first-run path (the Welcome or sign-in screen's "Create a Beebeeb account"): no vault exists yet.
     func startFresh() { error = nil; fresh = true; creating = true; step = .createEmail }
 
-    /// Steps the create bar counts: Email, Verify, Terms, Password, then Master key and Face ID on the fresh path.
-    var stepTotal: Int { fresh ? 6 : 5 }
+    /// Steps the create bar counts: the package's sign-up counts Email, Verify, Terms, Password "of 5"; the fresh path's
+    /// master key (and the Face ID offer with it) is the fifth.
+    var stepTotal: Int { 5 }
 
     /// Back on the email step: the intro of Turn on sync, or the first screen on the fresh path (nothing was made yet).
     func backFromEmail() {
+        guard !busy else { return }   // a running sign-up call would carry on and seal an account whose words were never shown
         error = nil
         if fresh { app.cancelSignUp(); return }
         creating = false; step = .intro
@@ -210,26 +214,6 @@ final class UpgradeModel: ObservableObject {
     /// The vault made for a fresh sign-up is erased only while no account holds it (the next try makes a new one with the
     /// password then typed, so the vault and the account never get two passwords). Never a vault this model did not make.
     nonisolated static func shouldDropFreshVault(fresh: Bool, localMade: Bool, signedIn: Bool) -> Bool { fresh && localMade && !signedIn }
-
-    /// Fresh path, the password step is done: make the vault with this one password, then create the account on its key
-    /// (core's sign-up with the vault's words adopted; the crate writes the words and the account into the Beebeeb Pass entry).
-    private func createFresh() async {
-        let pw = password, f = app.appFetch
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
-        step = .progress
-        if !localMade {
-            guard let made = await work({ () -> (PassSession, String) in
-                let c = try LocalCreate.begin()
-                let words = try c.words()
-                try c.acknowledgeSaved()   // the words are shown on the step right after the account exists
-                let s = try c.finish(storage: GroupStorage.shared, fetch: f, password: pw, nowMs: now)
-                return (s, words)
-            }) else { step = .createPassword; return }
-            session = made.0; localMade = true
-            app.adoptFreshVault(made.0, words: made.1)
-        }
-        await createRun()
-    }
 
     /// Fresh path: the words were shown and the saved tick set.
     func wordsSaved() { error = nil; app.localWords = []; step = .faceId }
@@ -259,42 +243,111 @@ final class UpgradeModel: ObservableObject {
         app.cancelSignUp()
     }
 
-    /// Asks for the email code. The code is only checked by `createAccount`, with the password.
-    func createSendCode(email: String) async {
+    // MARK: the package's sign-up screens (PassAuthBackend; PI-L02..L05)
+
+    /// Where the flow goes once the package's password step is done, when the account was made and the upload failed.
+    private var kitNext: UpgradeStep?
+
+    /// Like `work`, but throws (the package's screen shows the message) and never changes the step.
+    private func kitWork<T>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
+        busy = true; error = nil
+        defer { busy = false }
+        do { return try await Task.detached(priority: .userInitiated, operation: body).value }
+        catch {
+            if "\(error)".contains("pass_not_enabled") { needsPlan = true }
+            throw error
+        }
+    }
+
+    /// Asks for the email code; returns its length and the password minimum. The code is only checked by
+    /// `createAccount`, with the password.
+    func kitSendCode(_ address: String) async throws -> (Int, Int) {
         let f = app.appFetch
-        let e = email.trimmingCharacters(in: .whitespaces)
-        guard let su = await work({ try signUpStart(fetch: f, email: e) }) else { return }
-        signUp = su; self.email = e
+        let e = address.trimmingCharacters(in: .whitespaces)
+        let su: PassSignUp
+        do { su = try await kitWork { try signUpStart(fetch: f, email: e) } } catch { throw PassAuthBackend.kitError(error) }
+        signUp = su; email = e; emailCode = ""
         codeLength = Int((try? su.codeLength()) ?? 8)
         minPassword = Int((try? su.minLength()) ?? 12)
         resent = false
         step = .createVerify
+        return (codeLength, minPassword)
     }
 
-    func createResend() async {
-        guard let su = signUp else { return }
-        resent = await work({ try su.resendCode() }) != nil
+    func kitResend() async throws {
+        guard let su = signUp else { throw AccountKitError(code: "failed") }
+        do { try await kitWork { try su.resendCode() } } catch { throw PassAuthBackend.kitError(error) }
+        resent = true
     }
 
-    func createCodeEntered(_ code: String) {
+    /// The code is kept for `createAccount`; a new code after a refused one clears the line the host showed for it.
+    func kitCodeEntered(_ code: String) {
         emailCode = code.trimmingCharacters(in: .whitespaces); error = nil
-        // Fresh path after a wrong code: the terms and the password were given already; the same password goes on.
-        if fresh && !password.isEmpty { Task { await createFresh() }; return }
         step = .createTerms
     }
 
-    func createTermsAccepted() { error = nil; step = .createPassword }
+    func kitTermsAccepted() { error = nil; step = .createPassword }
 
-    /// The password step is done: read the local vault's counts for the preview. `generated` is true only when the
-    /// password is the one Pass suggested, unedited; the account entry then keeps it.
-    func createPasswordSet(_ pw: String, generated: Bool) async {
-        password = pw; generatedPassword = generated
-        if fresh { await createFresh(); return }
-        let s = session
-        guard let p = await work({ try Self.localPlan(s) }) else { return }
-        plan = p
+    /// The password step. Fresh path: the vault is made with this one password and the account at once on its key (a
+    /// failure before the account exists throws for the screen and erases that vault). Turn on sync: the local vault's
+    /// counts are read for the preview. `kitCreated` follows when this returns.
+    func kitSetPassword(_ pw: String) async throws {
+        password = pw; kitNext = nil
+        do {
+            if fresh { try await kitCreateFresh(); return }
+            let s = session
+            plan = try await kitWork { try Self.localPlan(s) }
+        } catch {
+            throw PassAuthBackend.kitError(error)
+        }
+    }
+
+    /// The package's flow ended: the preview (Turn on sync), or the upload and seal (fresh path), or where a failed upload
+    /// of a made account goes on.
+    func kitCreated() {
+        if let next = kitNext { kitNext = nil; step = next; return }   // keeps the failed step's line
         error = nil
-        step = .preview
+        if fresh { Task { await createRun() } } else { step = .preview }
+    }
+
+    private func kitCreateFresh() async throws {
+        let pw = password, f = app.appFetch
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        if !localMade {
+            let made = try await kitWork { () -> (PassSession, String) in
+                let c = try LocalCreate.begin()
+                let words = try c.words()
+                try c.acknowledgeSaved()   // the words are shown on the step right after the account exists
+                let s = try c.finish(storage: GroupStorage.shared, fetch: f, password: pw, nowMs: now)
+                return (s, words)
+            }
+            session = made.0; localMade = true
+            app.adoptFreshVault(made.0, words: made.1)
+        }
+        let s = session, em = email, code = emailCode, base = AppModel.apiBase
+        touched = true
+        if !accountMade && s.isSignedIn() { accountMade = true; needsUpload = true }
+        guard !accountMade else { return }
+        do {
+            try await kitWork { try s.createAccount(email: em, password: pw, emailCode: code, apiBase: base) }
+            accountMade = true
+        } catch {
+            let signedIn = s.isSignedIn()
+            if signedIn {
+                // The account exists (only the upload failed): the flow goes on, to the words before a paywall, or the failed step.
+                accountMade = true; needsUpload = true
+                kitNext = Self.freshAfterFailure(needsPlan: needsPlan, signedIn: true, wrongCode: false, faceDone: faceDone)
+                if kitNext == .failed { self.error = Self.calm(error) }
+                return
+            }
+            if Self.shouldDropFreshVault(fresh: fresh, localMade: localMade, signedIn: signedIn) {
+                localMade = false
+                await app.dropFreshVault()
+            }
+            // A refused code shows nothing on the password step of the package's flow: the line above it says so.
+            if PassAuthBackend.kitError(error).code == "invalid_code" { self.error = AppModel.message(error) }
+            throw error
+        }
     }
 
     /// What the local vaults hold, in the shape of the upgrade plan (no account vaults, no duplicates).
