@@ -33,7 +33,7 @@ app to Applications; no zip handling is needed.
 `release.yml` (manual dispatch, on `main`) runs through the GitHub environment `pass-release`. It builds the per-user
 Windows setup, signs it and gates it, then uploads the signed `beebeeb-pass-setup.exe` as a workflow artifact. Rename
 the artifact to the public name `beebeeb-pass-setup-windows-<version>.exe` and write its `.sha256` next to it
-(`sha256sum` format, public name inside), then publish both with `scripts/release/publish-desktop.sh`.
+(`sha256sum` format, public name inside; lowercase or uppercase hex both pass), then publish both with `scripts/release/publish-desktop.sh`.
 
 Three things must be true or the run fails:
 
@@ -139,7 +139,12 @@ only: no Pass source goes on that repository. Four assets per release:
 
 Publish with `scripts/release/publish-desktop.sh`: it creates a DRAFT release with the four assets and the notes from
 `docs/release-notes/pass-desktop-<version>.md`, verifies the draft (assets present, sha256 files match), and only then
-publishes it. Read the script's header for its arguments and the `gh` login it needs.
+publishes it. Read the script's header for its arguments and the `gh` login it needs. The notes are read from that repo path in the
+checkout you run it from. The checks also run `spctl -a -t open --context context:primary-signature` on the dmg and
+`osslsigncode verify` on the exe (`brew install osslsigncode`), so run it on a Mac.
+
+If a run fails after the draft was created, the rerun refuses with "already exists": delete the half-made draft first with
+`gh release delete pass-desktop-v<version> -R beebeeb-io/releases`, then rerun.
 
 The site (separate repo) serves stable links that redirect to the latest release: `/download/pass-macos` and
 `/download/pass-windows`.

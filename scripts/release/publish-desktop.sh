@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
-# publish-desktop.sh [--dry-run] <version> <dir>
+# publish-desktop.sh [--dry-run] <version> [<dir>]   (<dir> holds the four assets; default: current directory)
 # Publishes the desktop release assets in <dir> as a PUBLIC release pass-desktop-v<version> on
 # beebeeb-io/releases (never beebeeb-io/pass). Uses gh and the caller's gh login only.
 #
 # Order: refusal checks (all read-only) -> draft release -> upload the four assets -> download them
 # back into a temp dir and re-verify sha256 -> publish -> print the four public URLs.
 # --dry-run runs every read-only check and prints the gh commands instead of running them.
-# Run it from the root of a checkout of beebeeb-io/pass.
+# Run it from the root of a checkout of beebeeb-io/pass. Release notes come from
+# docs/release-notes/pass-desktop-<version>.md in that checkout, not from <dir>.
 set -euo pipefail
 
 REPO="beebeeb-io/releases"
 DRY=0
 if [ "${1:-}" = "--dry-run" ]; then DRY=1; shift; fi
-[ $# -eq 2 ] || { echo "usage: $0 [--dry-run] <version> <dir>" >&2; exit 2; }
-VERSION="$1"; DIR="$2"
+[ $# -eq 1 ] || [ $# -eq 2 ] || { echo "usage: $0 [--dry-run] <version> [<dir>]" >&2; exit 2; }
+VERSION="$1"; DIR="${2:-.}"
 
 fail() { echo "FAILED: $*" >&2; exit 1; }
 say() { echo "==> $*"; }
@@ -30,7 +31,8 @@ ASSETS=(
   "beebeeb-pass-setup-windows-$VERSION.exe"
   "beebeeb-pass-setup-windows-$VERSION.exe.sha256"
 )
-NOTES="$DIR/pass-desktop-$VERSION.md"
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || fail "not inside a git checkout of beebeeb-io/pass"
+NOTES="$ROOT/docs/release-notes/pass-desktop-$VERSION.md"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -40,8 +42,12 @@ sha_of() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -
 # Compare a file with the hash in its .sha256 sidecar ("<hex>  <name>").
 check_sha() { # <file> <sidecar>
   local want got
-  want="$(awk 'NR==1{print $1}' "$2")"
+  local line name
+  line="$(head -n1 "$2" | tr -d '\r')"
+  want="$(printf '%s' "$line" | awk '{print tolower($1)}')"
+  name="$(printf '%s' "$line" | awk '{sub(/^[^ \t]+[ \t]+\*?/,""); print}')"
   [[ "$want" =~ ^[0-9a-f]{64}$ ]] || fail "$(basename "$2") does not start with a sha256"
+  [ "$name" = "$(basename "$1")" ] || fail "$(basename "$2") names '$name', expected '$(basename "$1")'"
   got="$(sha_of "$1")"
   [ "$want" = "$got" ] || fail "sha256 mismatch for $(basename "$1"): file $got, $(basename "$2") $want"
 }
@@ -62,8 +68,19 @@ done
 check_sha "$DIR/${ASSETS[0]}" "$DIR/${ASSETS[1]}"
 check_sha "$DIR/${ASSETS[2]}" "$DIR/${ASSETS[3]}"
 
-if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
-  fail "release $TAG already exists on $REPO"
+rv_out="$(gh release view "$TAG" -R "$REPO" 2>&1)" && rv=0 || rv=$?
+if [ "$rv" = 0 ]; then
+  fail "release $TAG already exists on $REPO (half-made draft? gh release delete $TAG -R $REPO, then rerun)"
+elif ! printf '%s' "$rv_out" | grep -qi "release not found"; then
+  fail "gh release view failed (auth or network?): $rv_out"
+fi
+
+command -v spctl >/dev/null || fail "spctl not found: run this on a Mac to check the dmg signature"
+spctl -a -t open --context context:primary-signature "$DIR/${ASSETS[0]}" || fail "dmg is not signed and notarized (spctl)"
+if command -v osslsigncode >/dev/null; then
+  osslsigncode verify -in "$DIR/${ASSETS[2]}" >/dev/null 2>&1 || fail "exe has no valid Authenticode signature (osslsigncode)"
+else
+  fail "osslsigncode not installed (brew install osslsigncode): cannot verify the exe's Authenticode signature"
 fi
 
 [ -f "$NOTES" ] || fail "release notes file $NOTES not found"
