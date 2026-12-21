@@ -189,7 +189,7 @@ fn breach_lookups_run_six_at_once_survive_a_lock_and_stop_on_429() {
     assert_eq!(r6.old.len(), 5, "the local lists stay");
 }
 
-/// Time to the first report and to the full one: 250 new prefixes, 85 ms a lookup (the server time measured on node2).
+/// Time to the first report and to the full one: 250 new prefixes, 85 ms a lookup (the server time measured on a production node).
 #[test]
 #[ignore]
 fn bench_250_prefixes_at_85_ms() {

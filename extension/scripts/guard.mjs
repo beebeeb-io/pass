@@ -4,7 +4,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const PROD_API = 'https://api.beebeeb.io/api'
-/** localhost / 127.0.0.1 / ::1, plus BB_LOCAL_HOSTS (comma list: the the CI host stack host). */
+/** localhost / 127.0.0.1 / ::1, plus BB_LOCAL_HOSTS (comma list: the test-rig stack host). */
 export function isLocalHost(host) {
   const extra = (process.env.BB_LOCAL_HOSTS ?? '').split(',').map((s) => s.trim()).filter(Boolean)
   return ['localhost', '127.0.0.1', '[::1]', ...extra].includes(host)

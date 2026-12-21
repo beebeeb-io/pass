@@ -168,7 +168,7 @@ final class KeyStoreSealTests: XCTestCase {
         XCTAssertFalse(KeyStore.isWrongFormat(PassFfiError.Failed(message: "wrong_secret")))
     }
 
-    // MARK: simulator proof helpers (skipped unless TEST_RUNNER_BB_PROOF is set; the driver in board/evidence/.../37 runs them)
+    // MARK: simulator proof helpers (skipped unless TEST_RUNNER_BB_PROOF is set)
 
     /// Not a check: turns the signed-in account's Face ID seal into a password-format blob (the account's own `sealed`
     /// blob, 76 bytes), as an enrolment made before the secret seal holds. The extension must hand over, never ask.

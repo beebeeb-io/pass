@@ -1,4 +1,4 @@
-// Frame map for the extension capture: state id (capture.ts) -> nearest design frame in board/briefs/pass-board/ (PM-*, light and
+// Frame map for the extension capture: state id (capture.ts) -> nearest design frame in the frames folder (--frames) (PM-*, light and
 // <id>-dark.png). The board draws no browser-extension frame: board.html has only the `.kit-p-ext` size rules (13 px body, 36 px
 // rows, 360 wide popup), so the popup, the inline menu and the prompts are all "undrawn" and carry the nearest macOS frame and
 // why. The vault tab is the full Pass app in a tab, so it maps to the same frames as the web app (../frames.ts).

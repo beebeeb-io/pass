@@ -1,4 +1,4 @@
-// Frame map: inventory state id (screens.ts) -> macOS design frame ids in board/briefs/pass-board/ (PM-*, light and
+// Frame map: inventory state id (screens.ts) -> macOS design frame ids in the frames folder (--frames) (PM-*, light and
 // <id>-dark.png). Source of truth for 00c. First frame is the main one; extra ids are frames showing other aspects.
 // A state with no frame is "undrawn": give the nearest frame instead, and compare.ts lists it in UNDRAWN.md.
 // Mobile shots (390 wide) are compared against the iOS twin of the same frame (PI-<same suffix>) when that PNG exists.
