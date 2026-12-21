@@ -3,3 +3,15 @@ board/evidence/**/*.log
 
 board/
 store-dist/
+
+# Private material never goes in the public tree.
+.claude/
+**/evidence/
+private/
+test-results/
+*.p8
+*.p12
+*.mobileprovision
+*.provisionprofile
+.env*
+!.env.example
