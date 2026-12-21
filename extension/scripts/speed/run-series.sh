@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The full speed series, as the epic's real check runs it (local stack up; see board/epics/pass-ext-feel.md):
-#   WB_LOCK_WAIT_SEC=3000 scripts/coord/with-lock.sh pass-local-stack -- extension/scripts/speed/run-series.sh <outdir> chrome firefox
+# The full speed series (local stack up):
+#   extension/scripts/speed/run-series.sh <outdir> chrome firefox
 # Seeds pf-big (1243 items, 3 vaults) when missing (needs the web vault on PASS_WEB_URL, default :5181), starts the 50 ms delay proxy
 # (:3101 -> :3001) and stops it again, runs measure.mjs per browser into <outdir>/<browser>.json|log. Dev builds with BB_E2E=1 and
 # BB_API_URL=http://localhost:3101/api must exist (extension: bun run build, bun run build:firefox). Env: SELENIUM_MODULE, FIREFOX_BIN, CHROME_BIN, GECKODRIVER.

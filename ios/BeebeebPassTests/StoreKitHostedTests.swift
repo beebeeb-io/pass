@@ -7,7 +7,7 @@ import XCTest
 
 /// shared-account-plans 26: what the XCUITest of task 23 could not prove, because the .storekit configuration does not reach
 /// the app that XCUIApplication launches. These tests run inside the app (hosted), in the same process as StoreKit, with an
-/// SKTestSession on ios/BeebeebPass/BeebeebPass.storekit, against the local stack scripts/realcheck-ios.sh starts (the plan
+/// SKTestSession on ios/BeebeebPass/BeebeebPass.storekit, against the local test stack (the plan
 /// gate on, Xcode-signed transactions accepted). The accounts are made through core, as the app's sign-up does; nothing is
 /// mocked: StoreClient, PassPlanBackend, the uniffi session and the server are the shipped ones.
 ///   test1  18.2  six products load with prices; buy basic yearly -> Plan active; a second StoreClient restores -> active
@@ -26,9 +26,9 @@ final class StoreKitHostedTests: XCTestCase {
     private func note(_ s: String) { notes.append(s); NSLog("HOSTED %@", s) }
 
 
-    /// A plain BeebeebPassTests run has no stack: only realcheck-ios.sh sets BBT_API_LOG (as TEST_RUNNER_BBT_API_LOG).
+    /// A plain BeebeebPassTests run has no stack: only the stack driver sets BBT_API_LOG (as TEST_RUNNER_BBT_API_LOG).
     override func setUpWithError() throws {
-        try XCTSkipUnless(env("API_LOG") != nil, "needs the local stack that scripts/realcheck-ios.sh starts (BBT_API_LOG unset)")
+        try XCTSkipUnless(env("API_LOG") != nil, "needs the local test stack (BBT_API_LOG unset)")
     }
 
     override func tearDown() async throws {

@@ -1,7 +1,5 @@
 target/
-board/evidence/**/*.log
 
-board/
 store-dist/
 
 # Private material never goes in the public tree.
@@ -15,5 +13,4 @@ test-results/
 *.provisionprofile
 .env*
 !.env.example
-/board/
 /.claude/tasks/

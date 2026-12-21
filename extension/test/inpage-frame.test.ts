@@ -138,7 +138,7 @@ test('page DOM holds no card: content.ts makes no input and no vault list, and t
   for (const f of ['frame', 'suggest', 'locked', 'prompt', 'otp-card', 'kit']) expect(readFileSync(new URL(`../src/inpage/${f}.ts`, import.meta.url), 'utf8')).not.toContain('innerHTML')
 })
 
-// board/evidence/pass-ext-feel/review/extension.md #1: a frame the page embedded itself (it can read the extension base URL) must get nothing.
+// A frame the page embedded itself (it can read the extension base URL) must get nothing.
 test('a page-made inpage.html iframe is not bound: no init, no search, no fill, no unlock', async () => {
   const { host, sent } = setup()
   const b = createBroker(await unlockedPass(), host, undefined, { healthQuietMs: 0 })

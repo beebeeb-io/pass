@@ -1,7 +1,7 @@
 import SwiftUI
 import StoreKit
 
-/// The plans sheet, design F of board/briefs/pass-ios-launch/lead-12-19-paywall-v4: one plan for every Beebeeb app. The
+/// The plans sheet, design F: one plan for every Beebeeb app. The
 /// yellow ticket names the plan and its storage, with the plan switch inside it; two tiles pick the period; the pinned
 /// footer buys. Every plan, amount, unit, name, price, trial and saving comes from `StoreClient.offers`.
 public struct PaywallView: View {

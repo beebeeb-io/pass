@@ -57,7 +57,7 @@ struct Theme {
                      field: .solid(light: 0xE1E1E6, dark: 0x2C2C2E),
                      text: Color(.label),
                      // The board's ink scale (desktop/src/tokens.rs). Text tokens reach 4.5:1 on bg, surface and card, light and dark
-                     // (ratios in board/evidence/pass-ios-launch/24/results.md). Dark tertiary is lifted from the board's 0.62 to 0.68
+                     // (contrast ratios checked). Dark tertiary is lifted from the board's 0.62 to 0.68
                      // so it also holds on the elevated sheet card (#2C2C2E).
                      textSecondary: dark ? .oklch(0.78, 0.008, 82) : .oklch(0.38, 0.010, 72),
                      textTertiary: dark ? .oklch(0.68, 0.008, 80) : .oklch(0.52, 0.010, 78),

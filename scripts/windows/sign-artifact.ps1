@@ -18,7 +18,7 @@
   so all later signs ride the cache). No signing credential exists in this
   repo, in env vars, or in CI secrets.
 
-  Identity validation id: 00000000-0000-0000-0000-000000000000 (shared with Drive).
+  The identity-validation id comes from the signing account settings (env).
   Service coordinates are non-secret defaults, overridable by env:
 
     AZURE_SIGNING_ENDPOINT  (default https://weu.codesigning.azure.net/)
