@@ -45,6 +45,8 @@ pub struct Keybag {
 }
 
 /// The data folder: `BEEBEEB_PASS_DIR`, else the OS data folder (`platform::data_dir`).
+/// A sandboxed release build (the macOS app container) can only reach its own container, so there
+/// `BEEBEEB_PASS_DIR` cannot point outside it; the variable is for dev builds and tests.
 pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("BEEBEEB_PASS_DIR") {
         return PathBuf::from(d);

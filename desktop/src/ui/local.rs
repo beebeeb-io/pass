@@ -83,7 +83,7 @@ pub(super) fn lock_icon(t: &Theme) -> El {
 }
 
 /// An eye drawn from boxes; `off` strikes it through.
-fn eye_icon(off: bool, t: &Theme) -> El {
+pub(super) fn eye_icon(off: bool, t: &Theme) -> El {
     let c = if off { t.text } else { t.text_secondary };
     row()
         .w(16.0)
@@ -123,6 +123,7 @@ pub(super) fn icon_field(
                 .single_line()
                 .color(t.text)
                 .placeholder(hint.to_string(), t.text_tertiary)
+                .w(0.0)
                 .grow(1.0),
         );
     if let Some(x) = trailing {
@@ -142,11 +143,11 @@ pub(super) fn icon_field(
 /// Whether the two password fields show their characters. Read by the password step only.
 static SHOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn shown_now() -> bool {
+pub(super) fn shown_now() -> bool {
     SHOW.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-fn set_shown(on: bool) {
+pub(super) fn set_shown(on: bool) {
     SHOW.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 

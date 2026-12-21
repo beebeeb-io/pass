@@ -264,6 +264,29 @@ pub(super) fn recovery(s: &State, t: &Theme) -> El {
             crate::platform::device_name()
         )
     };
+    // Masked like a password; the reveal is the view's alone (the state's edit is not changed).
+    let shown = local::shown_now();
+    let mut key_view = s.phrase.clone().secure();
+    key_view.set_revealed(shown);
+    let key_eye = row()
+        .key("recovery-eye")
+        .role("button")
+        .label(
+            if shown {
+                "Hide master key"
+            } else {
+                "Show master key"
+            }
+            .to_string(),
+        )
+        .w(24.0)
+        .h(24.0)
+        .center()
+        .radius(4.0)
+        .hover(t.hover)
+        .focusable(true)
+        .child(local::eye_icon(shown, t))
+        .on_press(|_: &mut State| local::set_shown(!local::shown_now()));
     auth_card(
         t,
         col()
@@ -276,7 +299,17 @@ pub(super) fn recovery(s: &State, t: &Theme) -> El {
                 t.text_secondary,
             ).wrap())
             .child(
-                input_submit("recovery-input", "Master key", "twelve words separated by spaces", &s.phrase, t, |s: &mut State| &mut s.phrase, |s: &mut State, _| s.submit_recovery()),
+                local::icon_field(
+                    ("recovery-input", "Master key", "twelve words separated by spaces"),
+                    &key_view,
+                    t,
+                    |s: &mut State| &mut s.phrase,
+                    |s: &mut State, _| {
+                        local::set_shown(false);
+                        s.submit_recovery()
+                    },
+                    Some(key_eye),
+                ),
             )
             .child(label("recovery-hello", &hello_line, type_::BODY, t.text_secondary).wrap())
             .child(problem(s, t))
