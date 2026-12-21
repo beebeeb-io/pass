@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file, one entry p
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each client is versioned on its own: the desktop app and the extension share the workspace number, the iOS app and the web vault have their own.
 
-## iOS 1.0.0 - 2026-12
+## iOS 1.0.0 - in App Review
 
 ### Added
 - First release of the iOS app: vault, AutoFill, approval of CLI and agent requests on your phone, attachments, find duplicates, sign-up and sign-in with a two-step code, Dynamic Type.
@@ -16,6 +16,11 @@ Each client is versioned on its own: the desktop app and the extension share the
 - New icons, matching the iOS app icon.
 - Every in-page card now lives in an extension-owned frame, and the extension asks for no permission while idle.
 - One search ranking in the vault: title, host and username first, then URL path, then notes.
+
+## Desktop 0.1.3 - 2026-12-21
+
+### Changed
+- Public downloads: macOS and Windows builds are published in [beebeeb-io/releases](https://github.com/beebeeb-io/releases/releases) and at beebeeb.io/download/pass-macos and /download/pass-windows.
 
 ## Desktop 0.1.2 - 2026-12-10
 

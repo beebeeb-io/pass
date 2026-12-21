@@ -11,8 +11,8 @@ Everything runs on localhost. Never point it at production. No secret goes in a 
 1. **Build the wasm package** (once, and after any crate change; `~/.cargo/bin` first on `PATH`):
    `wasm-pack build crates/beebeeb-pass-wasm --target web` from the repo root. It writes the gitignored
    `crates/beebeeb-pass-wasm/pkg/`, which `web/src/wasm.ts` imports.
-2. **Local API.** Run the Beebeeb server from its `main` branch (the root [README](../README.md#local-e2e)
-   covers building it and the throwaway OPAQUE setup). Besides the variables listed there, a web-vault run needs:
+2. **Local API.** Run a Beebeeb server you build and set up yourself (it is not public; see
+   [docs/building.md](../docs/building.md#web-vault) for the web side). Besides the variables listed there, a web-vault run needs:
    - `PASS_ORIGINS=http://localhost:5175`: the pass origin gets CORS and passes CSRF on the Pass, sign-in and device
      paths only.
    - `BB_DEVICE_LINK=1`: sign in on a new browser with a QR or code from a signed-in device.

@@ -14,3 +14,7 @@ test-results/
 .env*
 !.env.example
 /.claude/tasks/
+
+# Workspace board: evidence, logs and briefs live in the workspace, never here.
+board/
+/board/
