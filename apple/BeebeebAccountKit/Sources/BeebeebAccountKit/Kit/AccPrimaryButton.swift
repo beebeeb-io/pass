@@ -13,6 +13,8 @@ struct AccPrimaryButton: View {
     var id: String
     let action: () -> Void
     private var live: Bool { enabled || busy }
+    /// Dark disabled: #141100 on #7c5b00, drawn here because the plain style dims the whole label (fill included) to ~0.3.
+    private var label: Color { t.dark && !live && !outlined ? Color(hex: 0x141100) : t.accentTextOn }
     var body: some View {
         Button(action: action) {
             Group {
@@ -24,12 +26,12 @@ struct AccPrimaryButton: View {
                 } else if let systemImage { Label(title, systemImage: systemImage) } else { Text(title) }
             }
             .font(.headline)
-            .foregroundStyle(outlined ? t.text.opacity(live ? 1 : 0.55) : t.accentTextOn)
+            .foregroundStyle(outlined ? t.text.opacity(live ? 1 : 0.55) : label)
             .frame(maxWidth: .infinity, minHeight: outlined ? 44 : 50)
-            .background(outlined ? t.card : (live ? t.accent : t.accentDim), in: RoundedRectangle(cornerRadius: Radius.xl))
+            .background(outlined ? t.card : (live ? t.accent : (t.dark ? Color(hex: 0x7c5b00) : t.accentDim)), in: RoundedRectangle(cornerRadius: Radius.xl))
             .overlay { if outlined { RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5) } }
             .contentShape(RoundedRectangle(cornerRadius: Radius.xl))
         }
-        .buttonStyle(.plain).accessibilityIdentifier(id)
+        .modifier(AmberButton.ButtonLook(dark: t.dark)).accessibilityIdentifier(id)
     }
 }
