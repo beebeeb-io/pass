@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file, one entry p
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each client is versioned on its own: the desktop app and the extension share the workspace number, the iOS app and the web vault have their own.
 
-## iOS 1.0.0 - in App Review
+## iOS 1.0.0 - 2026-12-21, App Store
 
 ### Added
 - First release of the iOS app: vault, AutoFill, approval of CLI and agent requests on your phone, attachments, find duplicates, sign-up and sign-in with a two-step code, Dynamic Type.
