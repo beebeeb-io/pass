@@ -161,6 +161,14 @@ impl LocalRootFile {
         f.seals.retain(|k, _| k == PASSWORD_CREDENTIAL);
         f
     }
+    /// A copy for a words-only backup: no device seals, no password seal and no password salt. Only the 12 words
+    /// open it; `LocalRoot::set_password` gives it a password again.
+    pub fn without_password(&self) -> Self {
+        let mut f = self.clone();
+        f.seals.clear();
+        f.password_salt = Blob(Vec::new());
+        f
+    }
 }
 
 /// How many words the confirm step asks for (core's sign-up floor).

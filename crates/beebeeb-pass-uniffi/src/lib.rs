@@ -13,6 +13,7 @@ mod account;
 mod attach;
 mod billing;
 mod autofill;
+mod backup;
 mod devices;
 mod drive_signin;
 mod driver;
@@ -41,6 +42,10 @@ mod vault_delete;
 
 pub use account::{PassSignUp, recover_finish, recover_start, sign_up_start};
 pub use attach::AttachProgress;
+pub use backup::{
+    BackupInfoFfi, BackupSecretFfi, local_backup_check_file, local_backup_peek_file,
+    local_backup_restore_file, local_backup_write_file, local_store_fingerprint,
+};
 pub use devices::revoke_with_secret;
 pub use duplicates::{
     DuplicateGroupFfi, DuplicateItemFfi, DuplicateMergeOutcome, DuplicateTrashed, DuplicateUndoOutcome,
