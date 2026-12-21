@@ -13,7 +13,8 @@ $repo = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 Set-Location $repo
 $profileDir = if ($Release) { 'release' } else { 'debug' }
 $flags = @(if ($Release) { '--release' })
-if (-not $OutDir) { $OutDir = Join-Path $repo 'target\package' }
+$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'target' }
+if (-not $OutDir) { $OutDir = Join-Path $targetDir 'package' }
 
 function Invoke-Checked([string]$what, [scriptblock]$cmd) {
   & $cmd
@@ -34,7 +35,7 @@ $payload = Join-Path $OutDir 'payload'
 if (Test-Path $payload) { Remove-Item -Recurse -Force $payload }
 New-Item -ItemType Directory -Force $payload | Out-Null
 foreach ($exe in 'beebeeb-pass.exe', 'beebeeb-pass-nm.exe') {
-  Copy-Item (Join-Path $repo "target\$profileDir\$exe") $payload
+  Copy-Item (Join-Path $targetDir "$profileDir\$exe") $payload
   Sign-File (Join-Path $payload $exe)
 }
 
@@ -45,6 +46,6 @@ try {
   Remove-Item Env:\BB_PASS_PAYLOAD_DIR -ErrorAction SilentlyContinue
 }
 $setup = Join-Path $OutDir 'beebeeb-pass-setup.exe'
-Copy-Item (Join-Path $repo "target\$profileDir\beebeeb-pass-setup.exe") $setup -Force
+Copy-Item (Join-Path $targetDir "$profileDir\beebeeb-pass-setup.exe") $setup -Force
 Sign-File $setup
 Write-Output "packaged: $setup"
