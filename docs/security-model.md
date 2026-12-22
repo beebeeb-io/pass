@@ -170,7 +170,7 @@ Two separate features: Pass stores passkeys for other sites, and Pass can unlock
 - **Passkey sign-in to a Beebeeb account.** The wasm `passkeySignIn` is a stub (`not_implemented`) and the button is
   hidden. Unlock needs a password sign-in on the device first.
 - **Firefox extension unlock** with a passkey.
-- Passkey providers on desktop and iOS.
+- Passkey providers on desktop. (iOS saves and fills passkeys through AutoFill since 1.0.)
 
 ## Envelopes
 - **Item:** a random item key per item, wrapped by the vault key; the item JSON is AEAD-encrypted with the item key,

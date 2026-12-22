@@ -13,9 +13,8 @@
 
 ---
 
-Beebeeb Pass keeps logins, notes, cards, SSH keys and server secrets, shares them with the people who need them, and
-releases a secret to a CLI or an agent only after you approve it on your phone. Encryption happens on your device,
-through [beebeeb core](https://github.com/beebeeb-io/core). Keys stay on your devices, and beebeeb can't read what you store.
+Beebeeb Pass keeps logins, notes, cards, SSH keys and server secrets, and shares them with the people who need them.
+Encryption happens on your device, through [beebeeb core](https://github.com/beebeeb-io/core). Keys stay on your devices, and beebeeb can't read what you store.
 
 This repository holds every Pass client, so they are built to match each other. The server and the shared crypto live
 elsewhere: the API server is **not public**, and shared logic and crypto are in [beebeeb-io/core](https://github.com/beebeeb-io/core).

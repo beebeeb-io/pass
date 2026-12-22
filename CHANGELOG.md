@@ -8,7 +8,7 @@ Each client is versioned on its own: the desktop app and the extension share the
 ## iOS 1.0.0 - 2026-12-21, App Store
 
 ### Added
-- First release of the iOS app: vault, AutoFill, approval of CLI and agent requests on your phone, attachments, find duplicates, sign-up and sign-in with a two-step code, Dynamic Type.
+- First release of the iOS app: vault, AutoFill, attachments, find duplicates, sign-up and sign-in with a two-step code, Dynamic Type.
 
 ## Extension 0.1.2 - 2026-12-17
 
