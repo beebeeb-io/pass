@@ -3,9 +3,9 @@ Beebeeb Pass is a password manager that works the moment you open it. No account
 WHY BEEBEEB PASS
 
 Offline first, no account needed
-Your vault lives on your iPhone and is encrypted there. It works on a plane, in a basement and without any server.
+Your vault lives on your iPhone and is encrypted there. It works on a plane, in a basement and without any server. If you want, Pass backs it up to your own iCloud, encrypted first, so a lost iPhone does not mean a lost vault. Only your 12 words open that backup.
 
-The smartest AutoFill
+AutoFill that finds the right login
 Beebeeb Pass ranks suggestions the way you would pick them. A login saved for the exact page comes first, then the exact host, then subdomains, then the wider domain. "Recently used here" is remembered and synced across your devices, so the login you picked last time is on top this time. Fill from the keyboard suggestion bar or from the AutoFill sheet, with Face ID.
 
 Passkeys and one-time codes
@@ -22,13 +22,13 @@ Send an item with a Send link. Set up emergency access so someone you trust can 
 
 ZERO KNOWLEDGE
 
-Your master key is 12 words. Your password only unlocks it on this device. Anyone with these words can open your vault; without them, a forgotten password means the data is gone. Beebeeb can't recover it. That is the point: we cannot read your vault, reset your master key or hand your data to anyone, because we never have it in readable form.
+Your master key is 12 words. Your password unlocks your vault on this device, and a backup file you export from an offline vault with Export a backup. Anyone with these words can open your vault; without them, a forgotten password means the data is gone. Beebeeb can't recover it. That is the point: we cannot read your vault, reset your master key or hand your data to anyone, because we never have it in readable form.
 
 No ads. No trackers. No analytics. No third-party SDKs.
 
 MADE IN EUROPE
 
-Beebeeb is built by Initlabs B.V. in the Netherlands, under European privacy law, on European servers. Your vault data never touches a US cloud: it is encrypted on your iPhone and stored on our European servers. Plans are bought through Apple.
+Beebeeb is built by Initlabs B.V. in the Netherlands. Your vault is encrypted on your iPhone. If you sync, the encrypted copy is stored on our servers in Europe. Plans are bought through Apple.
 
 ONE ACCOUNT FOR BEEBEEB
 

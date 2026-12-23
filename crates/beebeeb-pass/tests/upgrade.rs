@@ -107,11 +107,23 @@ struct VaultState {
     meta: String,
     revision: u64,
     items: BTreeMap<Uuid, (u64, Option<String>)>,
+    /// (item, revision, ciphertext) of every version that was replaced or deleted.
+    history: Vec<(Uuid, u64, String)>,
+}
+impl VaultState {
+    fn set(&mut self, item: Uuid, ct: Option<String>) -> u64 {
+        self.revision += 1;
+        if let Some((rev, Some(old))) = self.items.insert(item, (self.revision, ct)) {
+            self.history.push((item, rev, old));
+        }
+        self.revision
+    }
 }
 #[derive(Default)]
 struct Att {
     /// (vault, item) the attachment was created in; ids are global, a delete only reaches its own slot.
     slot: (Uuid, Uuid),
+    want: u32,
     complete: bool,
     chunks: BTreeMap<u32, Vec<u8>>,
 }
@@ -154,16 +166,26 @@ impl Fake {
     fn att_count(&self) -> usize {
         self.0.borrow().atts.len()
     }
+    /// A file is found only under its own vault and item, as on the server.
+    fn slot<'a>(
+        s: &'a mut Server,
+        at: (&Uuid, &Uuid),
+        a: &str,
+    ) -> Result<&'a mut Att, TransportError> {
+        s.atts
+            .get_mut(a)
+            .filter(|x| x.slot == (*at.0, *at.1))
+            .ok_or(TransportError::Http {
+                status: 404,
+                body: "{}".into(),
+            })
+    }
     fn corrupt(&self, v: &Uuid, item: &Uuid) {
         let mut s = self.0.borrow_mut();
         let e = s.vaults.get_mut(v).unwrap().items.get_mut(item).unwrap();
         let ct = e.1.as_mut().unwrap();
         let last = ct.pop().unwrap();
         ct.push(if last == 'A' { 'B' } else { 'A' });
-    }
-    fn row(&self, v: &Uuid) -> (String, String) {
-        let s = self.0.borrow();
-        (s.vaults[v].wrapped_key.clone(), s.vaults[v].meta.clone())
     }
 }
 
@@ -199,7 +221,7 @@ impl PassTransport for Fake {
                 wrapped_key: b.wrapped_key.clone(),
                 meta: b.encrypted_meta.clone(),
                 revision: 1,
-                items: BTreeMap::new(),
+                ..Default::default()
             },
         );
         Ok(1)
@@ -236,20 +258,32 @@ impl PassTransport for Fake {
                 current_revision: v.revision,
             });
         }
-        v.revision += 1;
-        v.items
-            .insert(*item, (v.revision, Some(b.ciphertext.clone())));
+        let rev = v.set(*item, Some(b.ciphertext.clone()));
         if lose {
             return Err(net());
         }
-        Ok(v.revision)
+        Ok(rev)
     }
     async fn delete_item(&self, id: &Uuid, item: &Uuid, _: u64) -> Result<u64, TransportError> {
         let mut s = self.0.borrow_mut();
-        let v = s.vaults.get_mut(id).unwrap();
-        v.revision += 1;
-        v.items.insert(*item, (v.revision, None));
-        Ok(v.revision)
+        Ok(s.vaults.get_mut(id).unwrap().set(*item, None))
+    }
+    async fn item_history(
+        &self,
+        id: &Uuid,
+        item: &Uuid,
+    ) -> Result<HistoryResponse, TransportError> {
+        let s = self.0.borrow();
+        let rows = s.vaults[id].history.iter().filter(|h| h.0 == *item);
+        Ok(HistoryResponse {
+            revisions: rows
+                .map(|(_, revision, ct)| HistoryRow {
+                    revision: *revision,
+                    ciphertext: ct.clone(),
+                    created_at: 0,
+                })
+                .collect(),
+        })
     }
     async fn delete_vault(&self, id: &Uuid, _: u64) -> Result<(), TransportError> {
         self.0.borrow_mut().vaults.remove(id);
@@ -261,7 +295,7 @@ impl PassTransport for Fake {
         i: &Uuid,
         a: &str,
         _: u64,
-        _: u32,
+        want: u32,
     ) -> Result<(), TransportError> {
         let mut s = self.0.borrow_mut();
         spend(&mut s)?;
@@ -275,6 +309,7 @@ impl PassTransport for Fake {
             a.into(),
             Att {
                 slot: (*v, *i),
+                want,
                 ..Att::default()
             },
         );
@@ -282,39 +317,50 @@ impl PassTransport for Fake {
     }
     async fn attachment_put_chunk(
         &self,
-        _: &Uuid,
-        _: &Uuid,
+        v: &Uuid,
+        it: &Uuid,
         a: &str,
         i: u32,
         f: &[u8],
     ) -> Result<(), TransportError> {
         let mut s = self.0.borrow_mut();
         spend(&mut s)?;
-        s.atts.get_mut(a).unwrap().chunks.insert(i, f.to_vec());
+        let att = Fake::slot(&mut s, (v, it), a)?;
+        if att.complete {
+            return Err(TransportError::Http {
+                status: 400,
+                body: "attachment is already complete".into(),
+            });
+        }
+        att.chunks.insert(i, f.to_vec());
         Ok(())
     }
-    async fn attachment_complete(&self, _: &Uuid, _: &Uuid, a: &str) -> Result<(), TransportError> {
+    async fn attachment_complete(&self, v: &Uuid, i: &Uuid, a: &str) -> Result<(), TransportError> {
         let mut s = self.0.borrow_mut();
         spend(&mut s)?;
-        s.atts.get_mut(a).unwrap().complete = true;
+        let att = Fake::slot(&mut s, (v, i), a)?;
+        if (0..att.want).any(|n| !att.chunks.contains_key(&n)) {
+            return Err(TransportError::Http {
+                status: 400,
+                body: "a chunk is missing".into(),
+            });
+        }
+        att.complete = true;
         Ok(())
     }
     async fn attachment_get_chunk(
         &self,
-        _: &Uuid,
-        _: &Uuid,
+        v: &Uuid,
+        it: &Uuid,
         a: &str,
         i: u32,
     ) -> Result<Vec<u8>, TransportError> {
-        let s = self.0.borrow();
-        s.atts
-            .get(a)
-            .and_then(|b| b.chunks.get(&i))
-            .cloned()
-            .ok_or(TransportError::Http {
-                status: 404,
-                body: "{}".into(),
-            })
+        let mut s = self.0.borrow_mut();
+        let att = Fake::slot(&mut s, (v, it), a)?;
+        att.chunks.get(&i).cloned().ok_or(TransportError::Http {
+            status: 404,
+            body: "{}".into(),
+        })
     }
     async fn attachment_delete(&self, v: &Uuid, i: &Uuid, a: &str) -> Result<(), TransportError> {
         let mut s = self.0.borrow_mut();
@@ -503,7 +549,7 @@ async fn check(
     l.list_vaults(lroot).await.unwrap();
     let mut r = rc(fake);
     r.list_vaults(aroot).await.unwrap();
-    let rep = upgrade::verify(&mut l, &mut r, aroot, &mut j)
+    let rep = upgrade::verify(&mut l, lroot, &mut r, aroot, &mut j)
         .await
         .unwrap();
     (rep, j)
@@ -523,8 +569,20 @@ async fn account_vault(fake: &Fake, aroot: &ProductKey, items: Vec<(Uuid, Item)>
     v
 }
 
-async fn dl(r: &mut Remote, v: &Uuid, item: &Uuid, aid: &str) -> Vec<u8> {
-    attach::download(r, v, item, aid).await.unwrap()
+/// The first file of an item, opened. The client has the item in its cache.
+async fn dl(r: &mut Remote, v: &Uuid, item: &Uuid) -> Vec<u8> {
+    let it = r.cache().get_item(v, item).unwrap().unwrap().item;
+    attach::download(r, v, item, &it.attachments[0].id)
+        .await
+        .unwrap()
+}
+
+/// An item without the ids of its files: a file gets an id of its own in the account.
+fn no_ids(mut it: Item) -> Item {
+    for a in &mut it.attachments {
+        a.id.clear();
+    }
+    it
 }
 
 /// Every local item and attachment is on the remote (separate copy), opened with the account root.
@@ -545,32 +603,16 @@ async fn assert_separate_complete(
     assert_eq!(lm.len(), rm.len());
     assert_eq!(fake.live(&seed.vault), lm.len());
     for (id, c) in &lm {
-        assert_eq!(
-            r.cache().get_item(&seed.vault, id).unwrap().unwrap().item,
-            c.item
-        );
+        let theirs = r.cache().get_item(&seed.vault, id).unwrap().unwrap().item;
+        assert_eq!(no_ids(theirs), no_ids(c.item.clone()));
     }
     let (note, card) = seed.att_items;
-    let a = &l
-        .cache()
-        .get_item(&seed.vault, &note)
-        .unwrap()
-        .unwrap()
-        .item
-        .attachments[0];
-    assert_eq!(dl(&mut r, &seed.vault, &note, &a.id).await, big());
-    let a = &l
-        .cache()
-        .get_item(&seed.vault, &card)
-        .unwrap()
-        .unwrap()
-        .item
-        .attachments[0];
-    assert_eq!(dl(&mut r, &seed.vault, &card, &a.id).await, b"small file");
+    assert_eq!(dl(&mut r, &seed.vault, &note).await, big());
+    assert_eq!(dl(&mut r, &seed.vault, &card).await, b"small file");
 }
 
 #[test]
-fn separate_same_root_is_byte_equal() {
+fn separate_same_root_copies_everything() {
     block_on(async {
         let lroot = root(1);
         let seed = seed_local(&lroot, false).await;
@@ -602,21 +644,6 @@ fn separate_same_root_is_byte_equal() {
         )
         .await
         .unwrap();
-        // the vault row is byte-equal
-        let lrow = seed.shared.0.list_vaults().await.unwrap().vaults[0].clone();
-        assert_eq!(
-            fake.row(&seed.vault),
-            (lrow.wrapped_key, lrow.encrypted_meta)
-        );
-        // every item's stored ciphertext is byte-equal
-        for (_, id) in &seed.items {
-            let mine = seed.shared.0.stored_ciphertext(&seed.vault, id).unwrap();
-            let theirs = fake.0.borrow().vaults[&seed.vault].items[id]
-                .1
-                .clone()
-                .unwrap();
-            assert_eq!(b64(&mine), theirs);
-        }
         assert_separate_complete(&seed, &fake, &lroot, &lroot).await;
         let (rep, j) = check(&seed, &fake, &lroot, &lroot, &saved).await;
         assert!(rep.mismatches.is_empty());
@@ -627,7 +654,7 @@ fn separate_same_root_is_byte_equal() {
 }
 
 #[test]
-fn separate_different_root_rewraps_the_key() {
+fn separate_different_root_copies_everything() {
     block_on(async {
         let (lroot, aroot) = (root(1), root(2));
         let seed = seed_local(&lroot, false).await;
@@ -651,17 +678,10 @@ fn separate_different_root_rewraps_the_key() {
         .await
         .unwrap();
         let lrow = seed.shared.0.list_vaults().await.unwrap().vaults[0].clone();
-        let (wk, meta_b) = fake.row(&seed.vault);
-        assert_ne!(wk, lrow.wrapped_key, "wrapped under another root");
-        assert_eq!(meta_b, lrow.encrypted_meta);
-        for (_, id) in &seed.items {
-            let mine = seed.shared.0.stored_ciphertext(&seed.vault, id).unwrap();
-            let theirs = fake.0.borrow().vaults[&seed.vault].items[id]
-                .1
-                .clone()
-                .unwrap();
-            assert_eq!(b64(&mine), theirs);
-        }
+        assert_ne!(
+            fake.0.borrow().vaults[&seed.vault].wrapped_key,
+            lrow.wrapped_key
+        );
         assert_separate_complete(&seed, &fake, &lroot, &aroot).await;
         let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
         assert!(rep.mismatches.is_empty() && j.verified);
@@ -777,19 +797,7 @@ fn merge_keep_both_adds_every_local_item() {
         }
         // attachments live under the target path
         let (note, _) = seed.att_items;
-        let mut l = lc(&seed.shared);
-        l.list_vaults(&lroot).await.unwrap();
-        l.pull(&seed.vault).await.unwrap();
-        let a = l
-            .cache()
-            .get_item(&seed.vault, &note)
-            .unwrap()
-            .unwrap()
-            .item
-            .attachments[0]
-            .id
-            .clone();
-        assert_eq!(dl(&mut r, &into, &note, &a).await, big());
+        assert_eq!(dl(&mut r, &into, &note).await, big());
         let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
         assert!(
             rep.mismatches.is_empty() && j.verified,
@@ -805,7 +813,7 @@ fn merge_keep_newer_local_wins_or_account_wins() {
     block_on(async {
         let (seed, fake, into, acc, lroot, aroot, saved) =
             merge_fixture(DuplicateRule::KeepNewer).await;
-        // L1 (200) is newer than A1 (100): it replaces A1. L2 (100) is older than A2 (500): skipped.
+        // L1 (200) is newer than A1 (100): it replaces A1. L2 (100) is older than A2 (500), which has all it holds.
         // 3 account + 13 typed; no extra items for the duplicates.
         assert_eq!(fake.live(&into), 3 + TYPED);
         let mut r = rc(&fake);
@@ -831,11 +839,7 @@ fn merge_keep_newer_local_wins_or_account_wins() {
             "{:?}",
             rep.mismatches
         );
-        assert_eq!(
-            rep.items_total,
-            TYPED + 1,
-            "the skipped local duplicate is not counted"
-        );
+        assert_eq!(rep.items_total, TYPED + 2);
     });
 }
 
@@ -845,12 +849,6 @@ fn merge_keep_newer_vault_holds_account_items_plus_local_minus_duplicates() {
         let (seed, fake, into, acc, lroot, aroot, saved) =
             merge_fixture(DuplicateRule::KeepNewer).await;
         let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
-        // 3 account items (1 replaced by L1, 1 kept, 1 untouched) + TYPED local items; 2 local attachments
-        assert_eq!(
-            (rep.vault_items, rep.expected_items),
-            (3 + TYPED, 3 + TYPED)
-        );
-        assert_eq!((rep.vault_attachments, rep.expected_attachments), (2, 2));
         assert!(rep.mismatches.is_empty() && j.verified);
         // none of the account's items is lost
         let mut r = rc(&fake);
@@ -859,17 +857,6 @@ fn merge_keep_newer_vault_holds_account_items_plus_local_minus_duplicates() {
         for a in &acc {
             assert!(r.cache().get_item(&into, a).unwrap().is_some());
         }
-        // an item lost from the vault after the merge is caught by the count
-        let mut k = rc(&fake);
-        k.list_vaults(&aroot).await.unwrap();
-        k.pull(&into).await.unwrap();
-        k.delete_item(&into, &acc[2]).await.unwrap();
-        let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
-        assert_eq!(
-            (rep.vault_items, rep.expected_items),
-            (TYPED + 2, TYPED + 3)
-        );
-        assert!(!rep.mismatches.is_empty() && !j.verified);
     });
 }
 
@@ -879,8 +866,14 @@ fn merge_id_collision_gets_a_new_id_and_new_attachment_ids() {
         let (lroot, aroot) = (root(1), root(2));
         let seed = seed_local(&lroot, false).await;
         let (note, _) = seed.att_items;
+        // the phone holds the "note" id in a second vault too: copies of their own, neither is the account's item
+        let mut c = lc(&seed.shared);
+        let (second, _) = c.create_new_vault(&lroot, &meta("Second")).await.unwrap();
+        c.save_item(&second, &note, Item::new(ItemType::Note, "second", 1))
+            .await
+            .unwrap();
         let fake = Fake::default();
-        // the account already has an unrelated item under the local "note" id
+        // the account already has another item under that id
         let into = account_vault(
             &fake,
             &aroot,
@@ -899,10 +892,7 @@ fn merge_id_collision_gets_a_new_id_and_new_attachment_ids() {
         )
         .await
         .unwrap();
-        let j: Journal = serde_json::from_str(&saved.borrow()).unwrap();
-        let new_id: Uuid = j.ids[&format!("{}:{}", seed.vault, note)].parse().unwrap();
-        assert_ne!(new_id, note);
-        assert_eq!(fake.live(&into), 1 + TYPED);
+        assert_eq!(fake.live(&into), 2 + TYPED);
         let mut r = rc(&fake);
         r.list_vaults(&aroot).await.unwrap();
         r.pull(&into).await.unwrap();
@@ -915,7 +905,13 @@ fn merge_id_collision_gets_a_new_id_and_new_attachment_ids() {
                 .title,
             "other"
         );
-        let moved = r.cache().get_item(&into, &new_id).unwrap().unwrap().item;
+        let items = r.cache().list_items(&into).unwrap();
+        let (new_id, moved) = items
+            .iter()
+            .find(|(_, c)| c.item.attachments.iter().any(|a| a.name == "big.bin"))
+            .map(|(id, c)| (*id, c.item.clone()))
+            .unwrap();
+        assert_ne!(new_id, note);
         assert_eq!(moved.attachments.len(), 1);
         let mut l = lc(&seed.shared);
         l.list_vaults(&lroot).await.unwrap();
@@ -929,10 +925,7 @@ fn merge_id_collision_gets_a_new_id_and_new_attachment_ids() {
             .attachments[0]
             .clone();
         assert_ne!(moved.attachments[0].id, old.id, "new attachment id");
-        assert_eq!(
-            dl(&mut r, &into, &new_id, &moved.attachments[0].id).await,
-            big()
-        );
+        assert_eq!(dl(&mut r, &into, &new_id).await, big());
         let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
         assert!(
             rep.mismatches.is_empty() && j.verified,
@@ -966,7 +959,7 @@ fn network_error_after_five_steps_resumes_from_the_journal() {
             "{e}"
         );
         let partial: Journal = serde_json::from_str(&saved.borrow()).unwrap();
-        assert!(!partial.done.is_empty() && !partial.verified);
+        assert!(!partial.verified);
         let mid = fake.live(&seed.vault);
         assert!(mid < TYPED);
         // restart with fresh clients and the saved journal
@@ -991,46 +984,30 @@ fn network_error_after_five_steps_resumes_from_the_journal() {
 }
 
 #[test]
-fn interrupted_attachment_is_deleted_and_copied_again() {
+fn interrupted_attachment_goes_on_in_the_same_slot() {
     block_on(async {
         let (lroot, aroot) = (root(1), root(2));
         let seed = seed_local(&lroot, false).await;
         let fake = Fake::default();
         let saved = st();
-        // A crash left both attachments half-written (id known, one stray chunk, not complete).
-        let mut l = lc(&seed.shared);
-        l.list_vaults(&lroot).await.unwrap();
-        l.pull(&seed.vault).await.unwrap();
-        for id in [seed.att_items.0, seed.att_items.1] {
-            let a = l
-                .cache()
-                .get_item(&seed.vault, &id)
-                .unwrap()
-                .unwrap()
-                .item
-                .attachments[0]
-                .clone();
-            let mut s = fake.0.borrow_mut();
-            let e = s.atts.entry(a.id).or_default();
-            e.slot = (seed.vault, id);
-            e.chunks.insert(0, b"stale".to_vec());
+        separate_run(&seed, &fake, &lroot, &aroot, &saved)
+            .await
+            .unwrap();
+        // The connection dropped in both files: a place is there, with one chunk that is no good.
+        for a in fake.0.borrow_mut().atts.values_mut() {
+            a.complete = false;
+            a.chunks.clear();
+            a.chunks.insert(7, b"stale".to_vec());
         }
-        go(
-            &seed,
-            &fake,
-            &lroot,
-            &aroot,
-            &Target::Separate,
-            DuplicateRule::KeepBoth,
-            &saved,
-        )
-        .await
-        .unwrap();
+        separate_run(&seed, &fake, &lroot, &aroot, &saved)
+            .await
+            .unwrap();
+        assert_eq!(fake.att_count(), 2);
+        let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
+        assert!(rep.mismatches.is_empty() && j.verified, "{:?}", rep.mismatches);
         assert_eq!(fake.att_count(), 2);
         assert!(fake.0.borrow().atts.values().all(|a| a.complete));
         assert_separate_complete(&seed, &fake, &lroot, &aroot).await;
-        let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
-        assert!(rep.mismatches.is_empty() && j.verified);
     });
 }
 
@@ -1058,11 +1035,6 @@ fn lost_put_response_counts_as_done() {
             PassError::Transport(TransportError::Network(_))
         ));
         assert_eq!(fake.live(&seed.vault), 1, "the server applied the lost PUT");
-        let j: Journal = serde_json::from_str(&saved.borrow()).unwrap();
-        assert!(
-            !j.done.iter().any(|s| s.starts_with("i:")),
-            "the journal never saw it"
-        );
         go(
             &seed,
             &fake,
@@ -1126,7 +1098,7 @@ fn lost_put_in_merge_is_resumed_as_done() {
 }
 
 #[test]
-fn verify_mismatch_leaves_verified_false() {
+fn an_item_that_no_longer_opens_in_the_account_is_put_in_again() {
     block_on(async {
         let (lroot, aroot) = (root(1), root(2));
         let seed = seed_local(&lroot, false).await;
@@ -1146,14 +1118,14 @@ fn verify_mismatch_leaves_verified_false() {
         let victim = seed.items[3].1;
         fake.corrupt(&seed.vault, &victim);
         let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
-        assert_eq!(rep.mismatches, vec![victim]);
-        assert_eq!(rep.items_ok, TYPED - 1);
-        assert!(!j.verified);
+        assert!(rep.mismatches.is_empty() && j.verified, "{rep:?}");
+        assert_eq!(rep.items_ok, TYPED);
+        assert_eq!(fake.live(&seed.vault), TYPED + 1, "nothing is replaced");
     });
 }
 
 #[test]
-fn an_empty_only_account_vault_is_removed_after_a_passing_verify() {
+fn an_empty_account_vault_stays() {
     block_on(async {
         let (lroot, aroot) = (root(1), root(2));
         let seed = seed_local(&lroot, false).await;
@@ -1171,11 +1143,9 @@ fn an_empty_only_account_vault_is_removed_after_a_passing_verify() {
         )
         .await
         .unwrap();
-        let j: Journal = serde_json::from_str(&saved.borrow()).unwrap();
-        assert_eq!(j.placeholder, Some(empty));
         let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
         assert!(rep.mismatches.is_empty() && j.verified);
-        assert!(!fake.0.borrow().vaults.contains_key(&empty));
+        assert!(fake.0.borrow().vaults.contains_key(&empty));
         assert!(fake.0.borrow().vaults.contains_key(&seed.vault));
     });
 }
@@ -1266,34 +1236,17 @@ fn merge_over_a_kept_account_copy_reseals_under_fresh_attachment_ids() {
         let (rep, j) = check(&seed, &fake, &lroot, &lroot, &saved).await;
         assert!(rep.mismatches.is_empty() && j.verified, "{rep:?}");
         assert_eq!(rep.attachments_ok, 2);
-        let jr: Journal = serde_json::from_str(&saved.borrow()).unwrap();
-        assert_eq!(jr.ids.keys().filter(|k| k.starts_with("att:")).count(), 2);
         assert_eq!(
             fake.att_count(),
             4,
             "the kept copy's attachments are untouched"
         );
-        // the merged note opens with its new attachment id, the kept copy with the old one
-        let mut l = lc(&seed.shared);
-        l.list_vaults(&lroot).await.unwrap();
-        l.pull(&seed.vault).await.unwrap();
-        let old = l
-            .cache()
-            .get_item(&seed.vault, &seed.att_items.0)
-            .unwrap()
-            .unwrap()
-            .item
-            .attachments[0]
-            .id
-            .clone();
-        let new = jr.ids[&format!("att:{old}")].clone();
         let mut r = rc(&fake);
         r.list_vaults(&lroot).await.unwrap();
-        assert_eq!(dl(&mut r, &into, &seed.att_items.0, &new).await, big());
-        assert_eq!(
-            dl(&mut r, &seed.vault, &seed.att_items.0, &old).await,
-            big()
-        );
+        for v in [into, seed.vault] {
+            r.pull(&v).await.unwrap();
+            assert_eq!(dl(&mut r, &v, &seed.att_items.0).await, big());
+        }
     });
 }
 
@@ -1308,14 +1261,11 @@ fn an_item_edited_between_a_failed_run_and_its_resume_is_copied_again() {
         separate_run(&seed, &fake, &lroot, &aroot, &saved)
             .await
             .unwrap_err();
-        let partial: Journal = serde_json::from_str(&saved.borrow()).unwrap();
-        let done_item = partial
-            .done
-            .iter()
-            .find_map(|s| s.strip_prefix(&format!("i:{}:", seed.vault)))
-            .expect("an item was copied")
-            .parse::<Uuid>()
-            .unwrap();
+        let done_item = *fake.0.borrow().vaults[&seed.vault]
+            .items
+            .keys()
+            .next()
+            .expect("an item was copied");
         edit_local(&seed, &lroot, &done_item).await;
         separate_run(&seed, &fake, &lroot, &aroot, &saved)
             .await
@@ -1347,7 +1297,7 @@ fn a_journal_from_another_account_starts_over() {
 }
 
 #[test]
-fn abort_deletes_an_unverified_journal_only() {
+fn abort_deletes_the_journal() {
     block_on(async {
         use beebeeb_pass::store::LocalBackend;
         let b = MemoryBackend::default();
@@ -1362,8 +1312,8 @@ fn abort_deletes_an_unverified_journal_only() {
         b.write(upgrade::JOURNAL_FILE, &serde_json::to_vec(&j).unwrap())
             .await
             .unwrap();
-        assert!(upgrade::abort(&b).await.is_err());
-        assert!(b.read(upgrade::JOURNAL_FILE).await.unwrap().is_some());
+        assert!(upgrade::abort(&b).await.unwrap(), "a verified one too");
+        assert!(b.read(upgrade::JOURNAL_FILE).await.unwrap().is_none());
     });
 }
 
@@ -1389,9 +1339,7 @@ fn verify_fails_when_the_account_vault_key_does_not_open_with_the_account_root()
         let mut l = lc(&seed.shared);
         l.list_vaults(&lroot).await.unwrap();
         let mut r = rc(&fake);
-        let rep = upgrade::verify(&mut l, &mut r, &aroot, &mut j)
-            .await
-            .unwrap();
-        assert!(rep.mismatches.contains(&seed.vault) && !j.verified);
+        let rep = upgrade::verify(&mut l, &lroot, &mut r, &aroot, &mut j).await;
+        assert!(rep.is_err() && !j.verified);
     });
 }

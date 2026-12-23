@@ -112,6 +112,7 @@ struct ActivityView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @StateObject private var model = ActivityModel()
+    @ObservedObject private var backup = BackupEngine.shared
     @State private var chip = "All"
     @ScaledMetric(relativeTo: .title2) private var emptyTile: CGFloat = 52
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -195,7 +196,7 @@ struct ActivityView: View {
         return VStack(spacing: 0) {
             line {
                 OfflinePill()
-                Text("On this iPhone only").font(.body).foregroundStyle(t.textSecondary)
+                Text(BackupCopy.placeNow(backup)).font(.body).foregroundStyle(t.textSecondary)
                     .accessibilityIdentifier("local-only-label")
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Space.lg).padding(.top, Space.sm)

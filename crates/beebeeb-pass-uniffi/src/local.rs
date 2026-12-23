@@ -1,14 +1,16 @@
 //! Local-store session constructors and calls: a `PassSession` with no account, on host storage.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use beebeeb_pass::PassError;
 use beebeeb_pass::local::{
-    LocalCreate as CoreLocalCreate, LocalRoot, LocalRootFile, PASSWORD_CREDENTIAL,
+    LocalCreate as CoreLocalCreate, LocalRoot, LocalRootFile, PASSWORD_CREDENTIAL, ROOT_FILE,
     master_key_word_suggestions,
 };
 use beebeeb_pass::model::VaultMeta;
-use beebeeb_pass::store::{LocalBackend, LocalTransport};
+use beebeeb_pass::store::{LocalBackend, LocalTransport, StoreLock, file_stamp, lock_folder};
+use zeroize::Zeroizing;
 
 use crate::driver::{HttpFetch, NativeDriver};
 use crate::session::{Inner, PassSession, new_local_client};
@@ -24,6 +26,9 @@ pub trait LocalStorage: Send + Sync {
     fn write(&self, name: String, bytes: Vec<u8>) -> Result<(), PassFfiError>;
     fn remove(&self, name: String) -> Result<(), PassFfiError>;
     fn list(&self, prefix: String) -> Result<Vec<String>, PassFfiError>;
+    /// The folder on disk that holds the files, when other processes may open the same store (the AutoFill
+    /// extension). Writers then take turns through a lock file beside it. `None`: only this process opens it.
+    fn folder(&self) -> Option<String>;
 }
 
 #[derive(uniffi::Record)]
@@ -53,6 +58,15 @@ impl LocalBackend for StorageBackend {
     }
     async fn list(&self, prefix: &str) -> Result<Vec<String>, PassError> {
         self.0.list(prefix.to_string()).map_err(pe)
+    }
+    async fn lock(&self) -> Result<StoreLock, PassError> {
+        match self.0.folder() {
+            Some(f) => lock_folder(Path::new(&f)),
+            None => Ok(StoreLock::default()),
+        }
+    }
+    async fn stamp(&self, name: &str) -> Option<String> {
+        file_stamp(&Path::new(&self.0.folder()?).join(name))
     }
 }
 
@@ -99,12 +113,21 @@ pub fn local_word_suggestions(prefix: String, limit: u32) -> Vec<String> {
     master_key_word_suggestions(&prefix, limit as usize)
 }
 
+/// A vault file that is there but cannot be read now (the iPhone was not unlocked since it started) counts as a vault.
 #[uniffi::export]
 pub fn local_exists(storage: Arc<dyn LocalStorage>) -> bool {
     matches!(
         block_on(LocalRootFile::load(&StorageBackend(storage))),
-        Ok(Some(_))
+        Ok(Some(_)) | Err(PassError::Cache(_))
     )
+}
+
+/// Whether the vault file has a device secret under `credential` (Face ID). No vault: false. Fails when the file
+/// cannot be read, so the host keeps its secret then.
+#[uniffi::export]
+pub fn local_has_secret(storage: Arc<dyn LocalStorage>, credential: String) -> R<bool> {
+    let file = block_on(LocalRootFile::load(&StorageBackend(storage)))?;
+    Ok(file.is_some_and(|f| f.has_secret(&credential)))
 }
 
 fn secret32(secret: Vec<u8>) -> R<zeroize::Zeroizing<[u8; 32]>> {
@@ -118,6 +141,32 @@ fn secret32(secret: Vec<u8>) -> R<zeroize::Zeroizing<[u8; 32]>> {
 
 fn load_file(b: &StorageBackend) -> R<LocalRootFile> {
     block_on(LocalRootFile::load(b))?.ok_or_else(|| PassFfiError::msg("no_local_vault"))
+}
+
+/// Makes the storage empty for a new vault: files without a root file are a copy that was cut off, and no key opens
+/// them. Fails `already_exists` on a root file, and touches nothing when that cannot be read. `_held`: the store lock.
+fn clear_unfinished(b: &StorageBackend, _held: &StoreLock) -> R<()> {
+    if block_on(b.read(ROOT_FILE))?.is_some() {
+        return Err(PassFfiError::msg("already_exists"));
+    }
+    for name in block_on(b.list(""))? {
+        block_on(b.remove(&name))?;
+    }
+    Ok(())
+}
+
+/// Opens the empty store a new vault is copied into, before its root file exists. Fails `already_exists`.
+pub(crate) fn open_new_store(b: &StorageBackend) -> R<LocalTransport<StorageBackend>> {
+    let lock = block_on(b.lock())?;
+    clear_unfinished(b, &lock)?;
+    Ok(block_on(LocalTransport::open(b.clone()))?)
+}
+
+/// Saves the root of a new vault, unless another process made one meanwhile.
+fn save_new_root(b: &StorageBackend, file: &LocalRootFile) -> R<()> {
+    let lock = block_on(b.lock())?;
+    clear_unfinished(b, &lock)?;
+    Ok(block_on(file.save(b))?)
 }
 
 /// A session over the opened local store, unlocked with `root`.
@@ -136,10 +185,18 @@ fn open_session(
 }
 
 impl PassSession {
-    fn require_unlocked_local(&self) -> R<()> {
+    /// Changes the root file as it is on disk now, under the store lock.
+    fn edit_root(&self, f: impl FnOnce(&LocalRoot, &mut LocalRootFile) -> R<()>) -> R<()> {
+        // The session first, then the store lock: the order of every other call.
         let g = self.g();
-        g.local.as_ref().ok_or(PassError::Locked)?;
-        Ok(())
+        let Some(st) = g.storage.clone() else {
+            return Err(PassFfiError::msg("not_local"));
+        };
+        let b = StorageBackend(st);
+        let _lock = block_on(b.lock())?;
+        let mut file = load_file(&b)?;
+        f(g.local.as_ref().ok_or(PassError::Locked)?, &mut file)?;
+        Ok(block_on(file.save(&b))?)
     }
 
     /// The local root file, or `needs_account`-free `no_local_vault` outside local mode.
@@ -152,6 +209,30 @@ impl PassSession {
         let b = StorageBackend(st);
         let f = load_file(&b)?;
         Ok((b, f))
+    }
+}
+
+/// Writes a new vault: the root file, then the "Personal" vault. When either fails, nothing stays behind, so the
+/// create can be tried again.
+fn save_new_vault(
+    storage: Arc<dyn LocalStorage>,
+    fetch: Arc<dyn HttpFetch>,
+    root: LocalRoot,
+    file: &LocalRootFile,
+) -> R<Arc<PassSession>> {
+    let b = StorageBackend(storage.clone());
+    save_new_root(&b, file)
+        .and_then(|()| new_local_session(storage, fetch, root))
+        .inspect_err(|_| {
+            let _ = remove_half_made(&b, file);
+        })
+}
+
+/// Removes what a failed create of `file` left on the disk. A vault with another root is never touched.
+fn remove_half_made(b: &StorageBackend, file: &LocalRootFile) -> R<()> {
+    match block_on(LocalRootFile::load(b))? {
+        Some(f) if f.store_id == file.store_id => Ok(block_on(LocalRoot::erase_from_device(b))?),
+        _ => Ok(()),
     }
 }
 
@@ -179,14 +260,47 @@ fn new_local_session(
 }
 
 /// A local create in progress, master key first: `words`, `confirm_words`, then `finish` with the
-/// password. Errors: `wrong_words`, `phrase_not_confirmed`, `wrong_state` (spent).
+/// password. A `finish` that could not save may be called again: the words stay the same.
+/// Errors: `wrong_words`, `phrase_not_confirmed`, `wrong_state` (spent).
 #[derive(uniffi::Object)]
 pub struct LocalCreate {
-    inner: std::sync::Mutex<Option<CoreLocalCreate>>,
+    inner: std::sync::Mutex<Option<Draft>>,
+}
+
+struct Draft {
+    core: CoreLocalCreate,
+    /// Set by the first `finish`, which takes the words out of `core`: the words and the root file made from them.
+    sealed: Option<(Zeroizing<String>, LocalRootFile)>,
+}
+
+impl Draft {
+    fn words(&self) -> Zeroizing<String> {
+        match &self.sealed {
+            Some((words, _)) => words.clone(),
+            None => {
+                let w = self.core.words();
+                let w: Vec<&str> = w.iter().map(|w| w.as_str()).collect();
+                Zeroizing::new(w.join(" "))
+            }
+        }
+    }
+
+    /// The root and its file under `password`; a later call keeps the words and changes only the password.
+    fn seal(&mut self, password: &str, now_ms: i64) -> R<(LocalRoot, LocalRootFile)> {
+        if let Some((words, file)) = &mut self.sealed {
+            let root = LocalRoot::open_phrase(file, words)?;
+            root.set_password(file, password)?;
+            return Ok((root, file.clone()));
+        }
+        let words = self.words();
+        let (root, file) = self.core.finish(password, now_ms)?;
+        self.sealed = Some((words, file.clone()));
+        Ok((root, file))
+    }
 }
 
 impl LocalCreate {
-    fn with<T>(&self, f: impl FnOnce(&mut CoreLocalCreate) -> R<T>) -> R<T> {
+    fn with<T>(&self, f: impl FnOnce(&mut Draft) -> R<T>) -> R<T> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         f(g.as_mut().ok_or_else(|| PassFfiError::msg("wrong_state"))?)
     }
@@ -198,22 +312,23 @@ impl LocalCreate {
     #[uniffi::constructor]
     pub fn begin() -> R<Arc<Self>> {
         Ok(Arc::new(Self {
-            inner: std::sync::Mutex::new(Some(CoreLocalCreate::begin()?)),
+            inner: std::sync::Mutex::new(Some(Draft {
+                core: CoreLocalCreate::begin()?,
+                sealed: None,
+            })),
         }))
     }
 
     /// The 12 recovery words, space separated; shown once.
     pub fn words(&self) -> R<String> {
-        self.with(|c| {
-            let w: Vec<_> = c.words().iter().map(|w| w.to_string()).collect();
-            Ok(zeroize::Zeroizing::new(w.join(" ")).to_string())
-        })
+        self.with(|d| Ok(d.words().to_string()))
     }
 
     /// The 1-based word positions `confirm_words` asks for.
     pub fn challenge_positions(&self) -> R<Vec<u32>> {
-        self.with(|c| {
-            Ok(c.challenge_positions()
+        self.with(|d| {
+            Ok(d.core
+                .challenge_positions()
                 .into_iter()
                 .map(|p| p as u32)
                 .collect())
@@ -222,17 +337,38 @@ impl LocalCreate {
 
     /// `answers` are in the order of `challenge_positions()`. Fails `wrong_words`.
     pub fn confirm_words(&self, answers: Vec<String>) -> R<()> {
-        self.with(|c| Ok(c.confirm_words(&answers)?))
+        self.with(|d| {
+            let Some((words, _)) = &d.sealed else {
+                return Ok(d.core.confirm_words(&answers)?);
+            };
+            // Already confirmed; the answers are still checked, against the words kept here.
+            let words: Vec<&str> = words.split(' ').collect();
+            let asked = d.core.challenge_positions();
+            let right = answers.len() == asked.len()
+                && asked
+                    .iter()
+                    .zip(&answers)
+                    .all(|(p, a)| words[p - 1].eq_ignore_ascii_case(a.trim()));
+            if right {
+                Ok(())
+            } else {
+                Err(PassError::Auth("wrong_words".into()).into())
+            }
+        })
     }
 
     /// The "I saved it" tick: replaces `confirm_words` (which stays for older callers).
     pub fn acknowledge_saved(&self) -> R<()> {
-        self.with(|c| Ok(c.acknowledge_saved()?))
+        self.with(|d| match d.sealed {
+            Some(_) => Ok(()),
+            None => Ok(d.core.acknowledge_saved()?),
+        })
     }
 
     /// Seals the root under `password`, saves it and opens the unlocked session with a "Personal"
     /// vault. Fails `phrase_not_confirmed` before the words are confirmed, `already_exists` if the
-    /// storage holds a vault. Spent after a successful call.
+    /// storage holds a vault. Spent after a successful call; after a failed one nothing is stored, and the next call may
+    /// bring another password.
     pub fn finish(
         &self,
         storage: Arc<dyn LocalStorage>,
@@ -241,19 +377,21 @@ impl LocalCreate {
         now_ms: i64,
     ) -> R<Arc<PassSession>> {
         let b = StorageBackend(storage.clone());
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let d = g.as_mut().ok_or_else(|| PassFfiError::msg("wrong_state"))?;
+        if let Some((_, file)) = &d.sealed {
+            remove_half_made(&b, file)?;
+        }
         if block_on(LocalRootFile::load(&b))?.is_some() {
             return Err(PassFfiError::msg("already_exists"));
         }
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let mut c = g.take().ok_or_else(|| PassFfiError::msg("wrong_state"))?;
-        if !c.can_finish() {
-            *g = Some(c);
+        if !d.core.can_finish() {
             return Err(PassError::Auth("phrase_not_confirmed".into()).into());
         }
-        drop(g);
-        let (root, file) = c.finish(&password, now_ms)?;
-        block_on(file.save(&b))?;
-        new_local_session(storage, fetch, root)
+        let (root, file) = d.seal(&password, now_ms)?;
+        let s = save_new_vault(storage, fetch, root, &file)?;
+        *g = None;
+        Ok(s)
     }
 }
 
@@ -273,8 +411,7 @@ impl PassSession {
             return Err(PassFfiError::msg("already_exists"));
         }
         let (root, file) = LocalRoot::create(&password, now_ms)?;
-        block_on(file.save(&b))?;
-        new_local_session(storage, fetch, root)
+        save_new_vault(storage, fetch, root, &file)
     }
 
     /// Opens with the password. Fails `wrong_password`.
@@ -312,10 +449,14 @@ impl PassSession {
         new_password: String,
     ) -> R<Arc<Self>> {
         let b = StorageBackend(storage.clone());
-        let mut file = load_file(&b)?;
-        let root = LocalRoot::open_phrase(&file, &phrase)?;
-        root.set_password(&mut file, &new_password)?;
-        block_on(file.save(&b))?;
+        let root = {
+            let _lock = block_on(b.lock())?;
+            let mut file = load_file(&b)?;
+            let root = LocalRoot::open_phrase(&file, &phrase)?;
+            root.set_password(&mut file, &new_password)?;
+            block_on(file.save(&b))?;
+            root
+        };
         open_session(storage, fetch, root)
     }
 
@@ -328,23 +469,17 @@ impl PassSession {
             return Err(PassFfiError::msg("reserved credential name"));
         }
         let secret = secret32(secret)?;
-        let (b, mut file) = self.local_file()?;
-        {
-            let g = self.g();
-            let root = g.local.as_ref().ok_or(PassError::Locked)?;
-            root.add_secret(&mut file, &credential, &secret)?;
-        }
-        Ok(block_on(file.save(&b))?)
+        self.edit_root(|root, file| Ok(root.add_secret(file, &credential, &secret)?))
     }
 
     pub fn local_remove_secret(&self, credential: String) -> R<()> {
         if credential == PASSWORD_CREDENTIAL {
             return Err(PassFfiError::msg("reserved credential name"));
         }
-        let (b, mut file) = self.local_file()?;
-        self.require_unlocked_local()?;
-        file.remove_secret(&credential);
-        Ok(block_on(file.save(&b))?)
+        self.edit_root(|_, file| {
+            file.remove_secret(&credential);
+            Ok(())
+        })
     }
 
     /// The recovery phrase as words (unlocked only).
@@ -357,10 +492,10 @@ impl PassSession {
     }
 
     pub fn local_mark_phrase_saved(&self) -> R<()> {
-        let (b, mut file) = self.local_file()?;
-        self.require_unlocked_local()?;
-        file.phrase_saved = true;
-        Ok(block_on(file.save(&b))?)
+        self.edit_root(|_, file| {
+            file.phrase_saved = true;
+            Ok(())
+        })
     }
 
     pub fn local_phrase_saved(&self) -> bool {
@@ -401,6 +536,9 @@ mod tests {
                 .filter(|k| k.starts_with(&prefix))
                 .cloned()
                 .collect())
+        }
+        fn folder(&self) -> Option<String> {
+            None
         }
     }
 
@@ -622,6 +760,174 @@ mod tests {
         assert!(st.list(String::new()).unwrap().is_empty());
         assert!(!local_exists(st.clone()));
         local_erase_from_device(st).unwrap();
+    }
+
+    /// Storage whose writes to one file fail, as on a full disk.
+    #[derive(Default)]
+    struct Full {
+        mem: Mem,
+        fail_write: Mutex<Option<String>>,
+        fail_remove: Mutex<bool>,
+        fail_read: Mutex<bool>,
+    }
+
+    impl Full {
+        fn fail(&self, name: Option<&str>) {
+            *self.fail_write.lock().unwrap() = name.map(str::to_string);
+        }
+        fn full() -> PassFfiError {
+            // What uniffi does with a Swift error that is not a PassFfiError.
+            let e = uniffi::UnexpectedUniFFICallbackError::new(
+                "Error Domain=NSCocoaErrorDomain Code=640 \"no space\"",
+            );
+            <PassFfiError as uniffi::ConvertError<crate::UniFfiTag>>::try_convert_unexpected_callback_error(e)
+                .unwrap_or_else(|e| panic!("{e}"))
+        }
+    }
+
+    impl LocalStorage for Full {
+        fn read(&self, name: String) -> Result<Option<Vec<u8>>, PassFfiError> {
+            if *self.fail_read.lock().unwrap() {
+                return Err(Self::full());
+            }
+            self.mem.read(name)
+        }
+        fn write(&self, name: String, bytes: Vec<u8>) -> Result<(), PassFfiError> {
+            if self.fail_write.lock().unwrap().as_deref() == Some(name.as_str()) {
+                return Err(Self::full());
+            }
+            self.mem.write(name, bytes)
+        }
+        fn remove(&self, name: String) -> Result<(), PassFfiError> {
+            if *self.fail_remove.lock().unwrap() {
+                return Err(Self::full());
+            }
+            self.mem.remove(name)
+        }
+        fn list(&self, prefix: String) -> Result<Vec<String>, PassFfiError> {
+            self.mem.list(prefix)
+        }
+        fn folder(&self) -> Option<String> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_session_as_the_disk() {
+        let full = Arc::new(Full::default());
+        let st: Arc<dyn LocalStorage> = full.clone();
+        let s = PassSession::local_create(st.clone(), fetch(), PW.into(), 1).unwrap();
+        let vid = first_vault(&s);
+        let id = new_id();
+        let rev = s
+            .save_item(vid.clone(), id.clone(), item("old"), 0)
+            .unwrap();
+        full.fail(Some("store.json"));
+        for _ in 0..2 {
+            let e = msg(s
+                .save_item(vid.clone(), id.clone(), item("new"), rev)
+                .unwrap_err());
+            assert!(e.contains("no space"), "a normal error, no panic: {e}");
+            assert_eq!(titles(&s, &vid), ["old"]);
+        }
+        full.fail(None);
+        s.save_item(vid.clone(), id, item("new"), rev).unwrap();
+        drop(s);
+        let s = PassSession::local_open_password(st, fetch(), PW.into()).unwrap();
+        let vid = first_vault(&s);
+        assert_eq!(titles(&s, &vid), ["new"]);
+    }
+
+    /// Fails at each file of a new vault; the same words then make it, with another password.
+    #[test]
+    fn a_failed_create_is_retried_with_the_same_words() {
+        for file in ["root.json", "store.json"] {
+            let full = Arc::new(Full::default());
+            let st: Arc<dyn LocalStorage> = full.clone();
+            let c = LocalCreate::begin().unwrap();
+            let words = c.words().unwrap();
+            c.acknowledge_saved().unwrap();
+            full.fail(Some(file));
+            for _ in 0..2 {
+                let e = msg(c
+                    .finish(st.clone(), fetch(), PW.into(), 1)
+                    .err()
+                    .expect("no space"));
+                assert!(e.contains("no space"), "{file}: {e}");
+                assert!(!local_exists(st.clone()), "{file}: nothing stays behind");
+                assert!(st.list(String::new()).unwrap().is_empty());
+            }
+            // Back on the words step: the same words, and the tick still counts.
+            assert!(c.words().unwrap() == words, "{file}: the words changed");
+            c.acknowledge_saved().unwrap();
+            let list: Vec<&str> = words.split(' ').collect();
+            let right = c.challenge_positions().unwrap();
+            let right = right.iter().map(|p| list[*p as usize - 1].to_string());
+            c.confirm_words(right.collect()).unwrap();
+            assert_eq!(
+                msg(c.confirm_words(vec!["x".into(); 3]).unwrap_err()),
+                "auth: wrong_words"
+            );
+            full.fail(None);
+            let new = "another long passphrase 42";
+            assert!(c.finish(st.clone(), fetch(), "short".into(), 1).is_err());
+            let s = c.finish(st.clone(), fetch(), new.into(), 1).unwrap();
+            first_vault(&s);
+            assert!(s.local_phrase_words().unwrap().join(" ") == words);
+            drop(s);
+            local_check_master_key(st.clone(), words).unwrap();
+            assert!(PassSession::local_open_password(st.clone(), fetch(), PW.into()).is_err());
+            assert!(PassSession::local_open_password(st.clone(), fetch(), new.into()).is_ok());
+            assert_eq!(
+                msg(c.finish(st, fetch(), new.into(), 1).err().unwrap()),
+                "wrong_state",
+                "spent after success"
+            );
+        }
+    }
+
+    /// The half-made vault could not be removed either: the retry replaces it, and only its own.
+    #[test]
+    fn a_half_made_vault_is_replaced_by_its_own_retry_only() {
+        let full = Arc::new(Full::default());
+        let st: Arc<dyn LocalStorage> = full.clone();
+        let c = LocalCreate::begin().unwrap();
+        c.acknowledge_saved().unwrap();
+        full.fail(Some("store.json"));
+        *full.fail_remove.lock().unwrap() = true;
+        assert!(c.finish(st.clone(), fetch(), PW.into(), 1).is_err());
+        assert!(local_exists(st.clone()));
+        full.fail(None);
+        *full.fail_remove.lock().unwrap() = false;
+        let other = LocalCreate::begin().unwrap();
+        other.acknowledge_saved().unwrap();
+        let e = other.finish(st.clone(), fetch(), PW.into(), 1).err();
+        assert_eq!(msg(e.unwrap()), "already_exists");
+        first_vault(&c.finish(st, fetch(), PW.into(), 1).unwrap());
+    }
+
+    #[test]
+    fn a_vault_file_that_cannot_be_read_still_exists() {
+        let full = Arc::new(Full::default());
+        let st: Arc<dyn LocalStorage> = full.clone();
+        assert!(!local_exists(st.clone()));
+        PassSession::local_create(st.clone(), fetch(), PW.into(), 1).unwrap();
+        *full.fail_read.lock().unwrap() = true;
+        assert!(local_exists(st.clone()));
+        assert!(local_has_secret(st, "face-id".into()).is_err());
+    }
+
+    #[test]
+    fn has_secret_reads_the_vault_file() {
+        let st: Arc<dyn LocalStorage> = Arc::new(Mem::default());
+        let has = || local_has_secret(st.clone(), "face-id".into()).unwrap();
+        assert!(!has());
+        let s = PassSession::local_create(st.clone(), fetch(), PW.into(), 1).unwrap();
+        assert!(!has());
+        s.local_add_secret("face-id".into(), vec![7; 32]).unwrap();
+        assert!(has());
+        s.local_remove_secret("face-id".into()).unwrap();
+        assert!(!has());
     }
 
     #[test]

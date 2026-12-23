@@ -15,8 +15,11 @@ struct PaywallStep: View {
     /// "Sign in with that account" on the other-account card. Nil: the host's default.
     var onSignInElsewhere: (() -> Void)? = nil
     @EnvironmentObject private var app: AppModel
+    @Environment(\.scenePhase) private var phase
     /// The server took a purchase while this sheet was open: the package's close button then means "Done".
     @State private var activated = false
+    /// The app was in the background: the App Store may have another Apple Account since.
+    @State private var wasAway = false
 
     init(m: UpgradeModel, store: StoreClient, close: @escaping () -> Void, onContinue: (() async -> Void)? = nil,
          onSignInElsewhere: (() -> Void)? = nil) {
@@ -25,22 +28,33 @@ struct PaywallStep: View {
 
     var body: some View {
         AccountKitThemed {
-            PaywallView(store: store, onClose: finish, onSignInElsewhere: signInElsewhere)
+            PaywallView(store: store, onClose: finish, onSignInElsewhere: signInElsewhere, onContinue: proceed)
         }
         .onChange(of: store.outcome) { _, o in if case .active = o { activated = true } }
-        .task { await store.load() }
+        .task { store.held = nil; await store.load(); await store.deliverUnfinished() }   // an approval that came while no paywall was open
+        // Back from Apple's page under "Manage subscription": the payment may be fixed, or the plan ended.
+        // The other-account card may be about an Apple Account that is signed out by now; the next tap asks the server again.
+        .onChange(of: phase) { _, p in
+            if p == .background { wasAway = true }
+            guard p == .active else { return }
+            let other = wasAway && store.outcome == .otherAccount
+            wasAway = false
+            if other { store.clearOutcome() }
+            if other || store.held != nil { Task { await store.load() } }
+        }
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(true)
     }
 
     /// Close ("Not now", the x) or Done.
     private func finish() {
-        if activated {
-            PendingAccount.clear()
-            Task { if let onContinue { await onContinue() } else { await m.planActivated() } }
-        } else {
-            leave()
-        }
+        if activated { proceed() } else { leave() }
+    }
+
+    /// The account has its plan, bought here just now or held from elsewhere already: carry on.
+    private func proceed() {
+        PendingAccount.clear()
+        Task { if let onContinue { await onContinue() } else { await m.planActivated() } }
     }
 
     /// "Not now" / close. On the create path the account exists already: Settings then shows it with "Finish setup".

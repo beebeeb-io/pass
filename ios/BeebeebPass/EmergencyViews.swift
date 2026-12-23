@@ -189,7 +189,8 @@ final class EmergencyModel: ObservableObject {
             Result {
                 try JSONDecoder().decode([OpenedVault].self, from: Data(try s.emergencyOpen(id: id).utf8)).map { v in
                     EmergencyVault(id: v.vaultId, name: v.name,
-                                   items: v.items.filter { $0.item.trashed == nil }
+                                   // Without the account entry (Beebeeb Pass): it is not a login to use for the owner.
+                                   items: v.items.filter { $0.item.trashed == nil && $0.item.type != "account" }
                                        .map { VaultItem(id: $0.id, vaultId: v.vaultId, item: $0.item) }
                                        .sorted { $0.item.title.localizedCaseInsensitiveCompare($1.item.title) == .orderedAscending })
                 }
@@ -781,7 +782,9 @@ struct EmergencyVaultView: View {
 struct EmergencyItemView: View {
     @Environment(\.theme) private var t
     let row: VaultItem
+    /// Ids of the fields shown in clear.
     @State private var revealed: Set<String> = []
+    @State private var copied = false
 
     private var item: PassItem { row.item }
 
@@ -801,16 +804,67 @@ struct EmergencyItemView: View {
                     ForEach(item.fields.filter { !$0.value.isEmpty }) { f in fieldRow(f) }
                 }
             }
+            if let secret = item.totp, !secret.isEmpty { Section { codeRow(secret) } }
             if !item.urls.isEmpty {
                 Section { ForEach(item.urls, id: \.self) { u in Text(u).textSelection(.enabled) } } header: { Text("Websites") }
             }
             if !item.notes.isEmpty {
                 Section { Text(item.notes).textSelection(.enabled) } header: { Text("Notes") }
             }
+            if let missing = Self.missing(item) {
+                Section {} footer: { Text(verbatim: missing).sectionText().accessibilityIdentifier("emergency-missing") }
+            }
         }
         .bbList(t)
         .navigationTitle("Emergency access").navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("emergency-item-screen")
+        .remaskOnBackground { revealed = [] }
+    }
+
+    /// The one-time code of a stored secret at a moment, from the crate; nil when the secret does not read.
+    static func code(_ secret: String, at now: Date) -> TotpState? {
+        try? totpState(secretOrUri: secret, unixSecs: UInt64(max(now.timeIntervalSince1970, 0)))
+    }
+
+    /// What this item also holds and emergency access cannot give.
+    static func missing(_ item: PassItem) -> String? {
+        switch (item.passkeys.isEmpty, item.attachments.isEmpty) {
+        case (true, true): return nil
+        case (false, true): return String(localized: "This item also has a passkey. A passkey can't be used through emergency access.", comment: "Emergency access: an item with a passkey")
+        case (true, false): return String(localized: "This item also has files. Files can't be opened through emergency access.", comment: "Emergency access: an item with files")
+        case (false, false): return String(localized: "This item also has a passkey and files. They can't be used or opened through emergency access.", comment: "Emergency access: an item with a passkey and files")
+        }
+    }
+
+    /// The current code with the seconds it has left; the setup key, masked, when no code can be made from it.
+    private func codeRow(_ secret: String) -> some View {
+        TimelineView(.periodic(from: .now, by: 1)) { tick in
+            if let st = Self.code(secret, at: tick.date) {
+                HStack(spacing: Space.md) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("One-time code").font(.footnote).foregroundStyle(t.textSecondary)
+                        Text(verbatim: st.code.count == 6 ? "\(st.code.prefix(3)) \(st.code.suffix(3))" : st.code).font(.bbMono)
+                            .accessibilityLabel(Text(verbatim: st.code.map(String.init).joined(separator: " ")))
+                            .accessibilityIdentifier("emergency-code")
+                    }
+                    Spacer(minLength: 4)
+                    Text(verbatim: "\(st.remaining)").font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(st.remaining <= 3 ? t.redText : t.textSecondary)
+                        .accessibilityLabel(Text("^[\(st.remaining) second](inflect: true) left", comment: "VoiceOver: time before the one-time code changes"))
+                    IconButton(systemName: copied ? "checkmark" : "doc.on.doc", label: copied ? Text("Copied") : Text("Copy one-time code"), id: "emergency-code-copy") { copy(st.code) }
+                        .foregroundStyle(t.textSecondary)
+                }
+            } else {
+                fieldRow(ItemField(id: "totp", name: String(localized: "One-time code setup key"), kind: "otp", value: secret))
+            }
+        }
+    }
+
+    private func copy(_ code: String) {
+        UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: code]], options: [.expirationDate: Date().addingTimeInterval(60), .localOnly: true])
+        copied = true
+        UIAccessibility.post(notification: .announcement, argument: String(localized: "Copied"))
+        Task { try? await Task.sleep(for: .seconds(2)); copied = false }
     }
 
     private func isSecret(_ f: ItemField) -> Bool {
@@ -818,7 +872,7 @@ struct EmergencyItemView: View {
     }
 
     private func fieldRow(_ f: ItemField) -> some View {
-        let secret = isSecret(f), shown = !secret || revealed.contains(f.name)
+        let secret = isSecret(f), shown = !secret || revealed.contains(f.id)
         return HStack(spacing: Space.md) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(f.name.capitalized).font(.footnote).foregroundStyle(t.textSecondary)
@@ -831,7 +885,7 @@ struct EmergencyItemView: View {
             Spacer(minLength: 4)
             if secret {
                 Button {
-                    if shown { revealed.remove(f.name) } else { revealed.insert(f.name) }
+                    if shown { revealed.remove(f.id) } else { revealed.insert(f.id) }
                 } label: { Image(systemName: shown ? "eye.slash" : "eye") }
                     .buttonStyle(.borderless)
                     .accessibilityLabel(shown ? Text("Hide \(f.name)") : Text("Show \(f.name)"))

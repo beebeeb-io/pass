@@ -7,6 +7,10 @@ import SwiftUI
 struct RemoveVaultView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
+    @ObservedObject private var backup = BackupEngine.shared
+    @State private var askCopies = false
+    /// Confirmed with Face ID or the password, so the words come from the session.
+    @State private var confirmedByGate = false
     @State private var words = Array(repeating: "", count: 12)
     @State private var wrong = false
     @State private var failure: String?
@@ -31,7 +35,7 @@ struct RemoveVaultView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
-                Text("This deletes the only copy of this vault on this device. There is no account behind it, so nothing can bring it back.")
+                warning
                     .font(.body).foregroundStyle(t.textSecondary).accessibilityIdentifier("remove-vault-warning")
                 if wrong { wrongBanner } else {
                     Text("Enter your master key to confirm. Paste all 12 into any box.").font(.subheadline).foregroundStyle(t.textSecondary)
@@ -75,12 +79,30 @@ struct RemoveVaultView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .identityGate($gate)
+        .deleteCopiesAsk(isPresented: $askCopies) { delete in
+            Task { if confirmedByGate { await removeWithSession(deleteCopies: delete) } else { await removeWithWords(deleteCopies: delete) } }
+        }
         .sheet(isPresented: $phraseSheet) { LocalPhraseSheet() }
         .background(t.surface).navigationTitle("Remove this vault").navigationBarTitleDisplayMode(.large)
         .onAppear { if focus == nil { focus = 0 } }
+        .task { await backup.check() }
         #if DEBUG
         .task { await debugFill() }
         #endif
+    }
+
+    /// "The only copy" is said only while no backup of this vault is kept anywhere by Pass.
+    private var warning: Text {
+        switch backup.inCloud {
+        case .current:
+            return Text("This deletes the vault on this iPhone. Its backup in iCloud opens with your 12 words. You can keep that backup or delete it too.")
+        case .outdated(let date):
+            return Text("This deletes the vault on this iPhone. \(BackupCopy.outdated(date)) You can keep that backup or delete it too.")
+        case .waiting:
+            return Text("This deletes the vault on this iPhone. \(BackupCopy.waiting)")
+        case .nothing:
+            return Text("This deletes the only copy of this vault on this device. There is no account behind it, so nothing can bring it back.")
+        }
     }
 
     /// Where the 12 words are kept, with a link to the entry (Settings > Master key while there is none).
@@ -151,21 +173,29 @@ struct RemoveVaultView: View {
         focus = 11
     }
 
+    /// Confirms, then asks about the iCloud copies (when there are any), then removes.
     private func remove() async {
-        guard !working else { return }
+        guard !working, !askCopies else { return }
         if !complete {
             guard typedOK else { return }
             focus = nil
             gate = .destructive("reauth-remove-vault", title: String(localized: "Remove this vault"),
-                                reason: String(localized: "Remove this vault from this iPhone", comment: "Face ID prompt reason")) { _ in await removeWithSession() }
+                                reason: String(localized: "Remove this vault from this iPhone", comment: "Face ID prompt reason")) { _ in
+                confirmedByGate = true; askCopies = true
+            }
             return
         }
+        focus = nil; confirmedByGate = false; askCopies = true
+    }
+
+    private func removeWithWords(deleteCopies: Bool) async {
+        guard !working else { return }
         working = true; failure = nil; focus = nil
         defer { working = false }
         let w = phrase
         let result = await Task.detached(priority: .userInitiated) { RemoveVault.run(words: w) }.value
         switch result {
-        case .removed: words = Array(repeating: "", count: 12); app.didRemoveLocalVault()
+        case .removed: words = Array(repeating: "", count: 12); didRemove(deleteCopies: deleteCopies)
         case .wrongWords: wrong = true
         case .failed: failure = String(localized: "The vault could not be removed. Nothing was changed. Try again.")
         }
@@ -174,7 +204,7 @@ struct RemoveVaultView: View {
 
 extension RemoveVaultView {
     /// After the gate: the words come from the unlocked session, into the unchanged core call; never shown or kept.
-    fileprivate func removeWithSession() async {
+    fileprivate func removeWithSession(deleteCopies: Bool) async {
         working = true; failure = nil
         defer { working = false }
         guard var w = try? app.session.localPhraseWords() else {
@@ -183,8 +213,20 @@ extension RemoveVaultView {
         let joined = w.joined(separator: " "); w = []
         let result = await Task.detached(priority: .userInitiated) { RemoveVault.run(words: joined) }.value
         switch result {
-        case .removed: typed = ""; app.didRemoveLocalVault()
+        case .removed: typed = ""; didRemove(deleteCopies: deleteCopies)
         case .wrongWords, .failed: failure = String(localized: "The vault could not be removed. Nothing was changed. Try again.")
+        }
+    }
+}
+
+extension RemoveVaultView {
+    /// The vault is gone: the backup stops, and only now do its copies go when that was chosen.
+    fileprivate func didRemove(deleteCopies: Bool) {
+        app.didRemoveLocalVault()
+        Task {
+            let backup = BackupEngine.shared
+            await backup.vaultGone(deleteCopies: deleteCopies)
+            if deleteCopies, backup.hasCopies { backup.deleteFailed = true }
         }
     }
 }

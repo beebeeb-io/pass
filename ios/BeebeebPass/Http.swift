@@ -7,6 +7,7 @@ final class URLSessionFetch: HttpFetch {
     private let session: URLSession
     private let lock = NSLock()
     private var lastToken: String?
+    private var retired: String?   // taken for sign-out: a late request with it must not become `lastToken` again
 
     init(base: String) {
         self.base = base
@@ -18,7 +19,7 @@ final class URLSessionFetch: HttpFetch {
 
     private func send(_ method: String, _ path: String, body: Data?, contentType: String?, token: String?,
                       headers: [String: String]) throws -> (UInt16, Data) {
-        if let token { lock.lock(); lastToken = token; lock.unlock() }
+        if let token { lock.lock(); if token != retired { lastToken = token }; lock.unlock() }
         guard let url = URL(string: base + path) else { throw FetchError.Network(message: "bad url") }
         var req = URLRequest(url: url)
         req.httpMethod = method
@@ -62,9 +63,17 @@ final class URLSessionFetch: HttpFetch {
 
     /// Best-effort server-side revoke (POST /v1/auth/logout) with the last token the session used. The
     /// uniffi session has no remote sign-out, so the host does it; blocking, call off the main thread.
-    func revoke() {
-        lock.lock(); let t = lastToken; lastToken = nil; lock.unlock()
-        guard let t else { return }
+    func revoke() { if let t = takeToken() { revoke(token: t) } }
+
+    /// Takes the token out for a sign-out that has to wait first: a sign-in meanwhile sets its own, which stays.
+    func takeToken() -> String? {
+        lock.lock(); defer { lock.unlock() }
+        guard let t = lastToken else { return nil }
+        lastToken = nil; retired = t
+        return t
+    }
+
+    func revoke(token t: String) {
         _ = try? send("POST", "/v1/auth/logout", body: nil, contentType: nil, token: t, headers: [:])
     }
 }

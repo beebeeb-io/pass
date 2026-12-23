@@ -203,10 +203,13 @@ struct ShareSheet: View {
     private var verifiedPin: PeerPin? { pins.first { $0.compared && $0.email == typed } }
     /// Share stays off while a compare is open and not confirmed.
     private var canShare: Bool { valid && !working && (wholeVault || compare == nil || phase == .matched) }
-    private var vaultName: String { app.selected?.name ?? String(localized: "the vault", comment: "Stands in for a vault's name inside a sentence") }
+    private var vaultName: String { (app.vaults + [app.selected].compactMap { $0 }).first { $0.id == row.vaultId }?.name ?? String(localized: "the vault", comment: "Stands in for a vault's name inside a sentence") }
 
     var body: some View {
-        if app.localUnlocked { NavigationStack { NeedsSyncCard(area: LocalizedStringResource("Share", comment: "The area that needs sync: sharing an item")) } } else { accountBody }
+        ZStack {
+            if app.localUnlocked { NavigationStack { NeedsSyncCard(area: LocalizedStringResource("Share", comment: "The area that needs sync: sharing an item")) } } else { accountBody }
+        }
+        .modifier(SyncSheetHost(onDismiss: { if !app.localUnlocked { dismiss() } }))   // sync is on: `row` is of the offline vault that is gone
     }
 
     private var accountBody: some View {

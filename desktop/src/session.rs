@@ -5,6 +5,7 @@
 //! server's own vault rows and re-sealed item envelopes, readable again with the master key and nothing else.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use beebeeb_core::kdf::MasterKey;
 use beebeeb_core::product_keys::ProductKey;
@@ -17,6 +18,7 @@ use beebeeb_pass::http::HttpTransport;
 use beebeeb_pass::local::LocalRoot;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Item, VaultMeta};
+use beebeeb_pass::patient::{Patient, Waiting};
 use beebeeb_pass::snapshot::{last_synced, snapshot_export, snapshot_load};
 use beebeeb_pass::store::LocalTransport;
 use beebeeb_pass::sync::SyncClient;
@@ -88,6 +90,8 @@ pub struct Session {
     local: Option<LocalRoot>,
     /// The `online` of the last load, for `view_vault`.
     online: std::cell::Cell<bool>,
+    /// The wait of a running "Turn on sync".
+    pub waiting: Arc<Waiting>,
 }
 
 fn new_client(net: &Net) -> Client {
@@ -126,6 +130,7 @@ impl Session {
             rows: Vec::new(),
             local: None,
             online: std::cell::Cell::new(true),
+            waiting: Arc::default(),
         }
     }
 
@@ -287,6 +292,15 @@ impl Session {
     /// A fresh account client over this `Net`.
     pub fn account_client(&self) -> Client {
         new_client(&self.net)
+    }
+
+    /// One for "Turn on sync": it waits out the server's write limit.
+    pub fn patient_client(&self) -> SyncClient<HttpTransport<Patient<Net>>, MemoryCache> {
+        SyncClient::new(
+            HttpTransport(Patient::new(self.net.clone(), self.waiting.clone())),
+            MemoryCache::new(),
+            MergePolicy::LastWriterWins,
+        )
     }
 
     /// Leave local mode: drop the local client and root, then load the account (the upgrade unlocked the auth).

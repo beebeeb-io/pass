@@ -264,15 +264,6 @@ pub mod fake {
             self.inner.lock().unwrap().offline_after_puts = Some(n);
         }
 
-        /// Every attachment frame the server holds.
-        pub fn attachment_frames(&self) -> Vec<Vec<u8>> {
-            let g = self.inner.lock().unwrap();
-            g.atts
-                .values()
-                .flat_map(|a| a.frames.values().cloned())
-                .collect()
-        }
-
         /// Live item rows across every vault.
         pub fn item_rows(&self) -> usize {
             let g = self.inner.lock().unwrap();
@@ -431,6 +422,9 @@ pub mod fake {
                         return Ok((404, "{}".into()));
                     }
                     Ok((204, String::new()))
+                }
+                ("GET", ["v1", "pass", "settings"]) => {
+                    json(200, &serde_json::json!({"travel_mode": false}))
                 }
                 ("GET", ["v1", "pass", "vaults"]) => {
                     let vaults = g

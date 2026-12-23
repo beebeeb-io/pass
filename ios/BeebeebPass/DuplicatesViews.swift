@@ -151,7 +151,8 @@ struct DuplicatesView: View {
                     Label { Text(verbatim: sum.text) } icon: { Image(systemName: "checkmark.circle").foregroundStyle(t.green) }
                         .accessibilityIdentifier("dup-summary")
                     Button("Undo") { Task { await m.undo(app) } }.disabled(m.busy).accessibilityIdentifier("dup-undo")
-                } footer: { Text("Merged items are in Trash. Undo restores them and puts the kept items back as they were.").sectionText() }
+                    OpenTrashLink()
+                } footer: { Text("Merged items are in Trash. Undo restores them and puts the kept items back as they were. After you leave this screen, restore them from Vaults, then Trash.").sectionText() }
             }
             if let u = m.undone {
                 Section { Text(verbatim: u).accessibilityIdentifier("dup-undone") }
@@ -245,7 +246,7 @@ struct DuplicateGroupView: View {
                 }.disabled(model.busy || blockedByFiles).accessibilityIdentifier("dup-merge")
             } footer: {
                 if blockedByFiles { Text("An item with attachments can only be the one you keep.").sectionText() }
-                else { Text("The others go to Trash, so you can restore them.").sectionText() }
+                else { Text("The others go to Trash. You can restore them there: Vaults, then Trash.").sectionText() }
             }
             if model.error != nil { Section { ErrorLine(text: model.error) } }
         }

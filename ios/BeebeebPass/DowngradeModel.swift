@@ -43,17 +43,29 @@ final class DowngradeModel: ObservableObject {
 
     /// Password step Continue: runs the copy with progress, then shows the verified report.
     func run(password pw: String, app: AppModel) async {
-        guard let p = plan else { return }
+        // A second tap can land before the button leaves the screen. Its run would fail on the vault the first one made
+        // and bring back this step, over the new master key.
+        guard step == .password, let p = plan else { return }
         error = nil; step = .running; done = 0; total = UInt64(itemsPlanned)
         let ids = p.vaults.map(\.id), s = session
         let sink = Progress { [weak self] d, t in Task { @MainActor in self?.done = d; self?.total = max(t, 1) } }
+        app.offlineCopyBegan()
         do {
             let r = try await Task.detached {
-                try s.downgradeRun(storage: GroupStorage.shared, password: pw, vaultIds: ids, progress: sink)
+                // Passwords AutoFill could not save in a vault that is not copied (a shared one) go to the first own vault, all of them.
+                // `handOffToLocal` writes it there with the others.
+                let left = UnsavedLogins.outside(ids, session: s)
+                let r = try s.downgradeRun(storage: GroupStorage.shared, password: pw, vaultIds: ids, progress: sink)
+                // The copied entry "Beebeeb Pass" gets this copy's own 12 words at once, before anything else can stop the app. The
+                // session is the local vault by now, so nothing goes to the account. A failure is made good by the next unlock.
+                _ = try? s.ensureKeyEntry(words: nil, accountPassword: nil)
+                if let vault = ids.first, !left.isEmpty, (try? s.listVaults()) != nil { UnsavedLogins.move(left, to: vault, asNew: true, session: s) }
+                return r
             }.value
             report = r; copiedIds = ids
             // The session is the new local vault: the account sign-out happens now, not at the end of the flow.
             await app.handOffToLocal()
+            guard app.localUnlocked else { return }   // locked meanwhile: this flow is gone, Settings shows the words later
             // The session is the new local vault now: its 12 words are the NEW master key.
             words = (try? s.localPhraseWords()) ?? []
             step = .report
@@ -66,6 +78,7 @@ final class DowngradeModel: ObservableObject {
             self.error = code.contains("already_exists") ? String(localized: "This iPhone already has an offline vault.")
                 : code.contains("verify") ? note : shown
             step = .password
+            app.offlineCopyEnded()
         }
     }
 

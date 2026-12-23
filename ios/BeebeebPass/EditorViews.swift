@@ -85,7 +85,7 @@ extension AppModel {
         busy = true; error = nil
         defer { busy = false }
         do { return try await Task.detached(priority: .userInitiated, operation: work).value }
-        catch { self.error = Self.message(error); return nil }
+        catch { failed(error); return nil }
     }
 }
 
@@ -157,6 +157,7 @@ struct NewItemFlow: View {
             .navigationDestination(for: NewKind.self) { NewEditor(initial: $0) }
         }
         .environment(\.closeEditor) { dismiss() }
+        .paywallAboveSheet()
     }
 }
 
@@ -177,8 +178,10 @@ extension AppModel: EditorBackend {
     func editorTotp(_ secret: String) -> TotpState? { totp(secret) }
     func editorSave(_ d: Draft) async -> Bool { await save(d) }
     var editorCanScan: Bool { true }
+    var editorSyncs: Bool { !localUnlocked }
     func editorScanner(_ onCode: @escaping (String) -> Void) -> AnyView? { AnyView(ScanView(onCode: onCode)) }
     nonisolated static var editorConflictCopy: String { conflictCopy }
+    var editorSignedOutCopy: String? { readOnly || !localUnlocked && store.sessionEnded ? Self.sessionEndedCopy : nil }
 }
 
 /// PI-07 / 07f / 07k / 07l / 07m: the editor for a new or an existing item. The form itself is `EditorForm` (ItemEditorForm.swift,

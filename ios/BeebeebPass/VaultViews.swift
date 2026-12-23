@@ -12,6 +12,7 @@ struct VaultListView: View {
     @State private var movingRow: VaultItem?
     @State private var deleting: VaultItem?
     @ObservedObject private var undo = UndoToast.shared
+    @ObservedObject private var backup = BackupEngine.shared
     @State private var adding = false
     @StateObject private var shares = ShareModel()
     @State private var sharedOpen = false
@@ -85,7 +86,7 @@ struct VaultListView: View {
     }
     private var subtitle: String {
         if allScope { return String(AttributedString(localized: "^[\(view.typed.count) item](inflect: true)", comment: "Line under the title of an all-vaults list: how many items it shows").characters) }
-        let place = app.localUnlocked ? String(localized: "On this iPhone only") : app.selected?.name ?? String(localized: "Personal", comment: "Name of the default vault")
+        let place = app.localUnlocked ? BackupCopy.placeNow(backup) : app.selected?.name ?? String(localized: "Personal", comment: "Name of the default vault")
         if loading { return place }
         // AttributedString applies the plural agreement; String(localized:) alone leaves the markup in.
         return String(AttributedString(localized: "\(place) · ^[\(view.typed.count) item](inflect: true)", comment: "Line under the Vault title: the vault's name, then how many items it shows").characters)
@@ -306,7 +307,7 @@ struct VaultListView: View {
         .confirmationDialog("Delete this item?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible) {
             Button("Delete", role: .destructive) { if let r = deleting { Task { _ = await app.trash(r) } }; deleting = nil }
-        } message: { Text(TrashCopy.confirm) }
+        } message: { Text(TrashCopy.confirm(local: app.localUnlocked)) }
         // PI-03h: the sheet stops under the title and the "<vault> · n items" line; it can be pulled to full height.
         .sheet(isPresented: $vaultsOpen) { VaultsSheet().presentationDetents([.fraction(0.86), .large]) }
         .sheet(isPresented: $adding) { NewItemFlow().presentationDetents([.medium, .large]).presentationBackground(t.bg) }
@@ -462,10 +463,12 @@ struct FocusedItemView: View {
     @EnvironmentObject var app: AppModel
     let row: VaultItem
     @State private var ready = false
+    /// The item its edit was saved as, when `row` itself turned out to be deleted on another device.
+    @State private var savedAs: VaultItem?
     init(row: VaultItem) { self.row = row }   // "item-open" begins at the tap (Home, Search rows), not here: a NavigationLink builds this view when its row renders
     var body: some View {
         Group {
-            if ready { ItemView(row: row) } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+            if ready { ItemView(row: savedAs ?? row, onSavedAsNew: { savedAs = $0 }).id((savedAs ?? row).id) } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
         // The item shows at once from `row`; making its vault the selected one and reloading that vault never blocks it (measured: 250 ms of
         // spinner on 1000 items offline, a network pull more when synced).
@@ -565,6 +568,7 @@ struct MoveToVaultSheet: View {
                 Button("Cancel", role: .cancel) { target = nil }
             }
         }
+        .paywallAboveSheet(unsaved: false)
         .presentationDetents([.medium, .large])
     }
 
@@ -583,7 +587,10 @@ struct ItemView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     let row: VaultItem
+    /// Shows the item an edit was saved as (`row` is deleted or in Trash by then); nil: back to the list.
+    var onSavedAsNew: ((VaultItem) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+    @State private var savedAsNew: String?
     @State private var reveal = false
     @State private var revealed: Set<String> = []
     @State private var editing: Draft?
@@ -785,10 +792,14 @@ struct ItemView: View {
         .sheet(isPresented: $sharing) { ShareSheet(row: row).environmentObject(app).environmentObject(shares) }
         .sheet(isPresented: $moving) { MoveToVaultSheet(row: row) { dismiss() }.environmentObject(app) }
         // NUI-Sheets: the editor is a large sheet with its own NavigationStack (Cancel, Save); a dirty one asks before it goes.
-        .sheet(item: $editing.asIdentified) { box in NavigationStack { ItemEditor(draft: box.draft) }.environmentObject(app).presentationDetents([.large]) }
+        .sheet(item: $editing.asIdentified, onDismiss: showSavedAsNew) { box in
+            NavigationStack { ItemEditor(draft: box.draft) }.paywallAboveSheet()
+                .environment(\.savedAsNew) { savedAsNew = $0 }
+                .environmentObject(app).presentationDetents([.large])
+        }
         .sheet(isPresented: $confirmDelete) {
             DeleteSheet(title: String(localized: "Delete \(item.title)?", comment: "Title of the delete sheet; the item's title"),
-                        message: TrashCopy.confirm,
+                        message: TrashCopy.confirm(local: app.localUnlocked),
                         action: String(localized: "Delete item"), id: "confirm-delete") {
                 confirmDelete = false
                 Task { if await app.trash(row) { dismiss() } }
@@ -811,6 +822,13 @@ struct ItemView: View {
         EditorOpenClock.tap()
         editing = EditorDraft.make(item: item, itemId: row.id, vaultId: row.vaultId)
         EditorOpenClock.mark("draft-made")
+    }
+
+    /// "Save as new item" in the editor: this screen's item is gone, so on to the new one, else back to the list.
+    private func showSavedAsNew() {
+        guard let id = savedAsNew else { return }
+        savedAsNew = nil
+        if let show = onSavedAsNew, let new = (app.items + index.all).first(where: { $0.id == id }) { show(new) } else { dismiss() }
     }
 
     /// EditorWarmUp: the editor of this item, laid out full size, invisible, untouchable and out of the accessibility tree.
@@ -889,8 +907,7 @@ struct ItemView: View {
 }
 
 extension ItemView {
-    /// PI-18: a saved passkey. Website, user, created, and whether it is backed up. The offline vault is on this iPhone
-    /// only, so it is "Not backed up"; an account vault syncs, so it is "Backed up".
+    /// PI-18: a saved passkey. Website, user, created, and and how it is stored.
     func passkeyBlock(_ p: PassPasskey) -> some View {
         Group {
             fieldRow(String(localized: "Website"), p.rpId, mono: true, id: "passkey-rp", copy: p.rpId) {

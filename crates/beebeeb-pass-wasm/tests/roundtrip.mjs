@@ -27,8 +27,9 @@ const fetchDriver = async (method, path, body) => {
   return json(404, {});
 };
 
-const item = { type: "login", title: "Example", fields: [{ id: crypto.randomUUID(), name: "pw", kind: "hidden", value: "hunter2" }],
-  urls: ["https://example.com"], notes: "n", created: 1, updated: 1 };
+const item = { v: 2, type: "login", title: "Example", fields: [{ id: crypto.randomUUID(), name: "pw", kind: "hidden", value: "hunter2" }],
+  urls: ["https://example.com"], notes: "n", created: 1, updated: 1,
+  tags: [], favorite: false, pinned: false, passkeys: [], attachments: [], sections: [] };
 
 const s = new PassSession(master, fetchDriver);
 const { id: vid } = await s.createVault("Personal", "key");
@@ -36,7 +37,7 @@ const iid = PassSession.newId();
 
 // Pure envelope round trip, wrong ids fail (AAD binding).
 const env = s.sealItem(vid, iid, item);
-assert.equal(env[0], 1);
+assert.equal(env[0], 2);
 assert.deepEqual(s.openItem(vid, iid, env), item);
 assert.throws(() => s.openItem(vid, PassSession.newId(), env));
 

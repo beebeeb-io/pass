@@ -7,14 +7,20 @@ use std::sync::{Arc, MutexGuard};
 
 use beebeeb_core::kdf::MasterKey;
 use beebeeb_pass::auth::SignInOutcome;
+use beebeeb_pass::cache::MemoryCache;
+use beebeeb_pass::http::HttpTransport;
 use beebeeb_pass::local::{LocalRoot, LocalRootFile, ROOT_FILE};
+use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{AccountEntry, KeyEntryUpdate};
+use beebeeb_pass::patient::{Patient, Waiting};
 use beebeeb_pass::store::{LocalBackend, LocalTransport};
+use beebeeb_pass::sync::SyncClient;
 use beebeeb_pass::upgrade::{self as up, DuplicateRule, Journal, Target};
-use beebeeb_pass::{backup, downgrade, link, PassError};
+use beebeeb_pass::{backup, downgrade, link, share, PassError};
 use uuid::Uuid;
 
-use crate::local::{LocalStorage, StorageBackend};
+use crate::driver::NativeDriver;
+use crate::local::{open_new_store, LocalStorage, StorageBackend};
 use crate::session::{new_client, new_local_client, uuid, Inner, PassSession, SignInResult};
 use crate::{block_on, now_ms, PassFfiError};
 
@@ -48,7 +54,12 @@ pub struct PlanVaultFfi {
 pub struct AccountVaultFfi {
     pub id: String,
     pub name: String,
+    /// Only an `owner` vault may be merged into; the run refuses any other (`not_your_vault`).
     pub role: String,
+    /// An owned vault with members or open invites: they can read what goes into it.
+    pub shared: bool,
+    /// Items of an owned vault, without the trash and the "Beebeeb Pass" entry (0 for a vault of someone else).
+    pub items: u64,
 }
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -66,6 +77,10 @@ pub struct UpgradePlanFfi {
     pub account_vaults: Vec<AccountVaultFfi>,
     pub same_root: bool,
     pub duplicates: Vec<DuplicateFfi>,
+    /// The account's vaults that `vaults` came from (Go offline): "Keep separate" puts the items back into those.
+    pub already_in_account: Vec<String>,
+    /// The name each of `vaults` gets in the account when kept separate, in the same order.
+    pub separate_names: Vec<String>,
 }
 
 #[derive(uniffi::Record, Clone, Debug, PartialEq)]
@@ -91,6 +106,13 @@ pub struct VerifyReportFfi {
 #[uniffi::export(with_foreign)]
 pub trait ProgressSink: Send + Sync {
     fn on_progress(&self, done: u64, total: u64);
+}
+
+/// The host's last word before `upgrade_finalize` erases the offline vault. Asked while the session is busy and the store
+/// is locked, so it must not call either: `false` when something for this vault still waits outside it.
+#[uniffi::export(with_foreign)]
+pub trait EraseGuard: Send + Sync {
+    fn may_erase(&self) -> bool;
 }
 
 fn target_in(t: &UpgradeTargetFfi) -> R<Target> {
@@ -122,7 +144,10 @@ fn plan_vault(v: up::PlanVault) -> PlanVaultFfi {
     }
 }
 
-fn plan_out(p: up::UpgradePlan) -> UpgradePlanFfi {
+/// The only host that turns sync on through this crate is the iPhone app.
+const DEVICE: &str = "iPhone";
+
+fn plan_out(p: up::UpgradePlan, separate_names: Vec<String>) -> UpgradePlanFfi {
     UpgradePlanFfi {
         vaults: p.vaults.into_iter().map(plan_vault).collect(),
         account_vaults: p
@@ -135,6 +160,8 @@ fn plan_out(p: up::UpgradePlan) -> UpgradePlanFfi {
                     .ok()
                     .and_then(|r| r.as_str().map(str::to_string))
                     .unwrap_or_default(),
+                shared: false,
+                items: 0,
             })
             .collect(),
         same_root: p.same_root,
@@ -149,6 +176,12 @@ fn plan_out(p: up::UpgradePlan) -> UpgradePlanFfi {
                 account_modified: d.account_modified,
             })
             .collect(),
+        already_in_account: p
+            .already_in_account
+            .iter()
+            .map(|id| id.to_string())
+            .collect(),
+        separate_names,
     }
 }
 
@@ -183,14 +216,6 @@ fn verify_failed() -> PassFfiError {
     PassFfiError::msg("verify_failed")
 }
 
-/// Whether a journal (any shape) says it was verified: the field `verified` is `true`.
-fn journal_verified(j: &Journal) -> bool {
-    serde_json::to_value(j)
-        .ok()
-        .and_then(|v| v.get("verified").and_then(|b| b.as_bool()))
-        .unwrap_or(false)
-}
-
 fn load_journal(b: &StorageBackend) -> R<Option<Journal>> {
     match block_on(b.read(up::JOURNAL_FILE))? {
         None => Ok(None),
@@ -205,16 +230,32 @@ fn save_journal(b: &StorageBackend, j: &Journal) -> Result<(), PassError> {
     block_on(b.write(up::JOURNAL_FILE, &bytes))
 }
 
+/// An account client that waits out the server's write limit.
+fn patient_client(
+    driver: &NativeDriver,
+    waiting: &Arc<Waiting>,
+) -> SyncClient<HttpTransport<Patient<NativeDriver>>, MemoryCache> {
+    SyncClient::new(
+        HttpTransport(Patient::new(driver.clone(), waiting.clone())),
+        MemoryCache::new(),
+        MergePolicy::LastWriterWins,
+    )
+}
+
 impl PassSession {
+    /// `generated`: Pass made the password itself, so the key entry keeps it. A typed one is never written.
     fn create_account_inner(
         &self,
         email: String,
         password: String,
         email_code: String,
         api_base: String,
+        generated: bool,
     ) -> R<()> {
         let (mut g, b) = self.gl()?;
         let g = &mut *g;
+        // A sign-in left from another account ends here: signed in after a failure means this account was made.
+        g.auth.sign_out();
         let local = g.local.as_ref().ok_or(PassError::Locked)?;
         let file =
             block_on(LocalRootFile::load(&b))?.ok_or_else(|| PassFfiError::msg("no_root"))?;
@@ -243,7 +284,7 @@ impl PassSession {
             api_base,
             user_id: made.user_id,
             created_ms: now,
-            password: Some(password.clone()),
+            password: generated.then(|| password.clone()),
         };
         // Before the upload, so the entry travels with the vault: the local vault's one key entry gets the adopted
         // words and the account fields (a c2 entry is retitled, never doubled), and the upload copies that one entry.
@@ -259,7 +300,7 @@ impl PassSession {
         .map_err(code)?;
         let local_root = g.local.as_ref().ok_or(PassError::Locked)?.pass_root();
         let account_root = g.auth.pass_root().map_err(|_| not_proven())?;
-        let mut remote = new_client(&g.driver);
+        let mut remote = patient_client(&g.driver, &self.waiting);
         let mut journal = up::Journal::default();
         block_on(up::run(
             &mut g.client,
@@ -275,6 +316,7 @@ impl PassSession {
         .map_err(code)?;
         let report = block_on(up::verify(
             &mut g.client,
+            local_root,
             &mut remote,
             account_root,
             &mut journal,
@@ -370,7 +412,19 @@ impl PassSession {
             target.as_ref(),
         ))
         .map_err(code)?;
-        Ok(plan_out(plan))
+        let names = up::separate_names(&plan, account_root, DEVICE);
+        let mut out = plan_out(plan, names);
+        for v in out.account_vaults.iter_mut().filter(|v| v.role == "owner") {
+            let id = uuid(&v.id)?;
+            v.shared = block_on(share::has_others(&g.auth, &id)).map_err(code)?;
+            let (_, rows) = block_on(remote.fetch_since(&id, 0)).map_err(code)?;
+            v.items = rows
+                .iter()
+                .filter_map(|r| r.item.as_ref())
+                .filter(|i| i.trashed.is_none() && !i.is_key_entry())
+                .count() as u64;
+        }
+        Ok(out)
     }
 
     /// Copies the local vaults into the account, journalled in the storage (resumable), then verifies.
@@ -386,8 +440,9 @@ impl PassSession {
         let target = target_in(&target)?;
         let local_root = g.local.as_ref().ok_or(PassError::Locked)?.pass_root();
         let account_root = g.auth.pass_root().map_err(|_| not_proven())?;
-        let mut remote = new_client(&g.driver);
+        let mut remote = patient_client(&g.driver, &self.waiting);
         let mut journal = load_journal(&b)?.unwrap_or_default();
+        journal.device = Some(DEVICE.into());
         let jb = b.clone();
         block_on(up::run_guarded(
             &g.auth,
@@ -404,43 +459,73 @@ impl PassSession {
         .map_err(code)?;
         let report = block_on(up::verify(
             &mut g.client,
+            local_root,
             &mut remote,
             account_root,
             &mut journal,
-        ))
-        .map_err(code)?;
+        ));
+        // Also after a stop: the next try knows which files were read back.
         save_journal(&b, &journal)?;
+        let report = report.map_err(code)?;
         if !verified(&report) {
             return Err(verify_failed());
         }
         Ok(report_out(&report))
     }
 
-    /// An upgrade was started and not finalized (a journal is in the storage).
+    /// Seconds a running "Turn on sync" waits because the server asked it to slow down; 0 when it does not wait. Never
+    /// blocks on the run.
+    pub fn upgrade_waiting(&self) -> u64 {
+        self.waiting.left()
+    }
+
+    /// The person ends that wait: the run fails, nothing is erased, and a later run goes on where it stopped.
+    pub fn upgrade_stop_waiting(&self) {
+        self.waiting.stop();
+    }
+
+    /// An upgrade was started and not finalized (its journal is in the storage).
     pub fn upgrade_pending(&self) -> bool {
         let Ok(b) = self.local_backend() else {
             return false;
         };
-        matches!(block_on(b.read(up::JOURNAL_FILE)), Ok(Some(_)))
+        match load_journal(&b) {
+            Ok(j) => j.is_some_and(|j| !j.is_idle()),
+            Err(_) => matches!(block_on(b.read(up::JOURNAL_FILE)), Ok(Some(_))),
+        }
     }
 
-    /// Only after a verified journal: the session becomes the account session (unlocked, remote client,
-    /// no local root) and the local store, attachments, root and journal are wiped.
-    pub fn upgrade_finalize(&self) -> R<()> {
+    /// After a run that verified. The crate proves once more that the account has everything ([`up::finish`]), and
+    /// only then wipes the local store, attachments, root and journal; the session becomes the account session
+    /// (unlocked, remote client, no local root). Not proven, or refused by `check`, is `verify_failed`: nothing is
+    /// wiped, the session stays.
+    pub fn upgrade_finalize(&self, check: Arc<dyn EraseGuard>) -> R<()> {
         let (mut g, b) = self.gl()?;
         let g = &mut *g;
-        match load_journal(&b)? {
-            Some(j) if journal_verified(&j) => {}
+        let mut journal = match load_journal(&b)? {
+            Some(j) if j.verified => j,
             _ => return Err(verify_failed()),
-        }
+        };
         if !g.auth.is_unlocked() {
             return Err(not_proven());
         }
-        // Root first: a crash later leaves no root (the account has the data), never a root over an empty store.
+        let local_root = g.local.as_ref().ok_or(PassError::Locked)?.pass_root();
+        let account_root = g.auth.pass_root().map_err(|_| not_proven())?;
+        let mut remote = patient_client(&g.driver, &self.waiting);
         let store = block_on(LocalTransport::open(b.clone()))?;
-        block_on(b.remove(ROOT_FILE))?;
-        block_on(b.remove(up::JOURNAL_FILE))?;
-        block_on(store.wipe())?;
+        // Root first: a crash later leaves no root (the account has the data), never a root over an empty store.
+        block_on(up::finish(
+            &mut g.client,
+            local_root,
+            &mut remote,
+            account_root,
+            &mut journal,
+            &mut |j| save_journal(&b, j),
+            &store,
+            &[ROOT_FILE, up::JOURNAL_FILE],
+            &|| check.may_erase(),
+        ))
+        .map_err(code)?;
         g.client = new_client(&g.driver);
         g.local = None;
         g.storage = None;
@@ -450,8 +535,8 @@ impl PassSession {
     /// Creates the account on the local master key (the vault's own words are adopted, so there is no prove
     /// step), writes the words and the account fields into the key entry ("Beebeeb Pass", one per root), then
     /// uploads the local vaults and verifies. The session stays local and is also signed in and unlocked for the
-    /// account. `api_base` is only recorded in the entry (this crate does not know the host's base URL). The key
-    /// entry keeps the account password (Guus 12-13, epic Decisions).
+    /// account. `api_base` is only recorded in the entry (this crate does not know the host's base URL). The person
+    /// typed `password`, so it is not written into the key entry.
     pub fn create_account(
         &self,
         email: String,
@@ -459,10 +544,10 @@ impl PassSession {
         email_code: String,
         api_base: String,
     ) -> R<()> {
-        self.create_account_inner(email, password, email_code, api_base)
+        self.create_account_inner(email, password, email_code, api_base, false)
     }
 
-    /// Same as `create_account` (kept for hosts that call it for a password Pass generated).
+    /// `create_account` with a password Pass generated: nobody typed it, so the key entry keeps it.
     pub fn create_account_generated(
         &self,
         email: String,
@@ -470,11 +555,11 @@ impl PassSession {
         email_code: String,
         api_base: String,
     ) -> R<()> {
-        self.create_account_inner(email, password, email_code, api_base)
+        self.create_account_inner(email, password, email_code, api_base, true)
     }
 
-    /// Deletes an upgrade journal that is not verified, so the upgrade can start over (another account or choice).
-    /// `true` when one was removed; a verified journal is refused. Local data is never touched.
+    /// Stops an upgrade, so it can start over (another account or choice). What was copied stays in the account, and a
+    /// later run finds it there. `true` when one was stopped. Local data is never touched.
     pub fn upgrade_abort(&self) -> R<bool> {
         let (_g, b) = self.gl()?;
         Ok(block_on(up::abort(&b))?)
@@ -500,8 +585,8 @@ impl PassSession {
     }
 
     /// Creates the local vault set (`password`) in `storage`, copies `vault_ids`, verifies. On success the
-    /// session is in local mode, unlocked; the host then signs out. On a failed verify the store is wiped
-    /// and no root is written.
+    /// session is in local mode, unlocked, and signed out of the account here; the host still ends that session on
+    /// the server. On any failure the store is wiped and there is no root. What an earlier, cut-off run left is removed first.
     pub fn downgrade_run(
         &self,
         storage: Arc<dyn LocalStorage>,
@@ -521,7 +606,7 @@ impl PassSession {
             .collect::<R<Vec<Uuid>>>()?;
         let account_root = g.auth.pass_root().map_err(code)?;
         let (root, file) = LocalRoot::create(&password, now_ms()).map_err(code)?;
-        let store = block_on(LocalTransport::open(b.clone()))?;
+        let store = open_new_store(&b)?;
         let report = block_on(downgrade::run(
             &mut g.client,
             account_root,
@@ -541,10 +626,15 @@ impl PassSession {
                 return Err(code(e));
             }
         };
-        block_on(file.save(&b))?;
+        if let Err(e) = block_on(file.save(&b)) {
+            let _ = block_on(store.wipe());
+            return Err(e.into());
+        }
         g.client = new_local_client(store);
         g.local = Some(root);
         g.storage = Some(storage);
+        // The old account's token and keys go now: a later "Turn on sync" must never upload into it.
+        g.auth.sign_out();
         Ok(report_out(&report))
     }
 
@@ -587,12 +677,19 @@ mod tests {
                 .cloned()
                 .collect())
         }
+        fn folder(&self) -> Option<String> {
+            None
+        }
     }
 
     /// A fake account server over `HttpFetch`: key proof (optionally refusing `finish`), vaults and items.
     #[derive(Default)]
     struct Server {
         refuse_finish: bool,
+        /// Vaults with a member besides the owner.
+        shared: Mutex<Vec<String>>,
+        /// PUTs of an item still answered before every later one fails.
+        puts_left: Mutex<Option<usize>>,
         log: Mutex<Vec<(String, String)>>,
         vaults: Mutex<BTreeMap<String, serde_json::Value>>,
         items: Mutex<BTreeMap<(String, String), (u64, String)>>,
@@ -642,6 +739,9 @@ mod tests {
                 ("POST", ["v1", "devices", "link", "lookup-by-session" | "lookup-by-code"]) => {
                     json(serde_json::json!({"id": "link-1", "device_name": "New phone"}))
                 }
+                ("GET", ["v1", "pass", "settings"]) => {
+                    json(serde_json::json!({"travel_mode": false}))
+                }
                 ("GET", ["v1", "pass", "vaults"]) => json(serde_json::json!({
                     "vaults": self.vaults.lock().unwrap().values().cloned().collect::<Vec<_>>()
                 })),
@@ -660,6 +760,14 @@ mod tests {
                     let rev = v["revision"].as_u64().unwrap() + 1;
                     v["revision"] = rev.into();
                     json(serde_json::json!({"revision": rev}))
+                }
+                ("GET", ["v1", "pass", "vaults", vid, "members"]) => {
+                    let role = if self.shared.lock().unwrap().iter().any(|s| s == vid) {
+                        "viewer"
+                    } else {
+                        "owner"
+                    };
+                    json(serde_json::json!({"members": [{"role": role}], "invites": []}))
                 }
                 ("GET", ["v1", "pass", "vaults", vid, "items"]) => {
                     let since: u64 = q.trim_start_matches("since=").parse().unwrap_or(0);
@@ -680,6 +788,12 @@ mod tests {
                     json(serde_json::json!({"items": rows, "revision": rev}))
                 }
                 ("PUT", ["v1", "pass", "vaults", vid, "items", iid]) => {
+                    if let Some(n) = self.puts_left.lock().unwrap().as_mut() {
+                        if *n == 0 {
+                            return (503, "{}".into());
+                        }
+                        *n -= 1;
+                    }
                     let mut items = self.items.lock().unwrap();
                     let rev = items.values().map(|(r, _)| *r).max().unwrap_or(0) + 1;
                     items.insert(
@@ -738,6 +852,13 @@ mod tests {
         fn on_progress(&self, _: u64, _: u64) {}
     }
 
+    struct Erase;
+    impl EraseGuard for Erase {
+        fn may_erase(&self) -> bool {
+            true
+        }
+    }
+
     const PW: &str = "correct horse battery staple";
 
     fn item(title: &str) -> String {
@@ -760,27 +881,29 @@ mod tests {
     fn upgrade_finalize_refuses_an_unverified_journal() {
         let (s, st) = local_session(Arc::default());
         let msg = |r: R<()>| r.unwrap_err().to_string();
-        assert_eq!(msg(s.upgrade_finalize()), "verify_failed");
+        assert_eq!(msg(s.upgrade_finalize(Arc::new(Erase))), "verify_failed");
         // A journal that exists but was never verified is refused too, and nothing is wiped.
-        st.write(
-            up::JOURNAL_FILE.into(),
-            serde_json::to_vec(&Journal::default()).unwrap(),
-        )
-        .unwrap();
+        let j = Journal {
+            target: Some(Target::Separate),
+            ..Default::default()
+        };
+        st.write(up::JOURNAL_FILE.into(), serde_json::to_vec(&j).unwrap())
+            .unwrap();
         assert!(s.upgrade_pending());
-        assert_eq!(msg(s.upgrade_finalize()), "verify_failed");
+        assert_eq!(msg(s.upgrade_finalize(Arc::new(Erase))), "verify_failed");
         assert!(s.is_local() && s.is_unlocked() && local_exists(st));
     }
 
     #[test]
-    fn upgrade_abort_removes_an_unverified_journal_only() {
+    fn upgrade_abort_removes_the_journal() {
         let (s, st) = local_session(Arc::default());
         assert!(!s.upgrade_abort().unwrap(), "nothing to abort");
-        st.write(
-            up::JOURNAL_FILE.into(),
-            serde_json::to_vec(&Journal::default()).unwrap(),
-        )
-        .unwrap();
+        let j = Journal {
+            target: Some(Target::Separate),
+            ..Default::default()
+        };
+        st.write(up::JOURNAL_FILE.into(), serde_json::to_vec(&j).unwrap())
+            .unwrap();
         assert!(s.upgrade_pending());
         assert!(s.upgrade_abort().unwrap());
         assert!(!s.upgrade_pending());
@@ -791,8 +914,83 @@ mod tests {
         };
         st.write(up::JOURNAL_FILE.into(), serde_json::to_vec(&j).unwrap())
             .unwrap();
-        assert!(s.upgrade_abort().is_err());
+        assert!(s.upgrade_abort().unwrap(), "a verified one too");
+        assert!(!s.upgrade_pending());
+        assert!(s.is_local());
+    }
+
+    /// A second session on the account: makes vault `name` there and returns its id.
+    fn account_vault(server: &Arc<Server>, s: &PassSession, name: &str, role: &str) -> String {
+        let id = {
+            let g = s.g();
+            let mut c = new_client(&g.driver);
+            let meta = beebeeb_pass::model::VaultMeta {
+                name: name.into(),
+                icon: String::new(),
+                color: String::new(),
+            };
+            let root = g.auth.pass_root().unwrap();
+            block_on(c.create_new_vault(root, &meta)).unwrap().0
+        };
+        let id = id.to_string();
+        server.vaults.lock().unwrap().get_mut(&id).unwrap()["role"] = role.into();
+        id
+    }
+
+    #[test]
+    fn the_plan_says_who_owns_a_vault_and_whether_others_are_in_it() {
+        let server = Arc::new(Server::default());
+        let (s, _) = local_session(server.clone());
+        assert!(s.upgrade_prove(None).unwrap());
+        let mine = account_vault(&server, &s, "Personal", "owner");
+        let team = account_vault(&server, &s, "Studio team", "owner");
+        let theirs = account_vault(&server, &s, "Personal", "editor");
+        server.shared.lock().unwrap().push(team.clone());
+        let plan = s.upgrade_plan(None).unwrap();
+        let of = |id: &str| {
+            let v = plan.account_vaults.iter().find(|v| v.id == id).unwrap();
+            (v.role.as_str(), v.shared)
+        };
+        assert_eq!(of(&mine), ("owner", false));
+        assert_eq!(of(&team), ("owner", true));
+        assert_eq!(of(&theirs), ("editor", false));
+        assert_eq!(plan.separate_names, ["Personal (iPhone)"]);
+        let into = || UpgradeTargetFfi::Merge {
+            into_vault_id: theirs.clone(),
+        };
+        let e = s.upgrade_plan(Some(into())).unwrap_err().to_string();
+        assert_eq!(e, "not_your_vault");
+        let run = s.upgrade_run(into(), DuplicateRuleFfi::KeepBoth, Arc::new(Sink));
+        assert_eq!(run.unwrap_err().to_string(), "not_your_vault");
+        assert!(server.items.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_stopped_merge_is_not_pending_and_copies_nothing_twice_later() {
+        let server = Arc::new(Server::default());
+        let (s, _) = local_session(server.clone());
+        let vid = first_vault(&s);
+        for i in 0..4 {
+            s.save_item(vid.clone(), new_id(), item(&format!("i{i}")), 0)
+                .unwrap();
+        }
+        assert!(s.upgrade_prove(None).unwrap());
+        let into = account_vault(&server, &s, "Work", "owner");
+        let target = || UpgradeTargetFfi::Merge {
+            into_vault_id: into.clone(),
+        };
+        let run = || s.upgrade_run(target(), DuplicateRuleFfi::KeepBoth, Arc::new(Sink));
+        *server.puts_left.lock().unwrap() = Some(2);
+        run().unwrap_err();
         assert!(s.upgrade_pending());
+        assert!(s.upgrade_abort().unwrap());
+        assert!(!s.upgrade_pending(), "Not now: no Resume at the next open");
+        *server.puts_left.lock().unwrap() = None;
+        assert_eq!(s.upgrade_plan(None).unwrap().account_vaults[0].items, 2);
+        run().unwrap();
+        assert_eq!(server.items.lock().unwrap().len(), 4);
+        s.upgrade_finalize(Arc::new(Erase)).unwrap();
+        assert!(!s.is_local());
     }
 
     #[test]
@@ -938,28 +1136,33 @@ mod tests {
             }
         );
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-        let p = plan_out(up::UpgradePlan {
-            vaults: vec![],
-            already_in_account: vec![],
-            account_vaults: vec![beebeeb_pass::sync::VaultInfo {
-                id,
-                role: beebeeb_pass::api::Role::Editor,
-                revision: 2,
-                name: "Work".into(),
-                icon: String::new(),
-                color: String::new(),
-            }],
-            same_root: true,
-            duplicates: vec![up::Duplicate {
-                local_item: a,
-                account_item: b,
-                title: "x".into(),
-                local_modified: 7,
-                account_modified: 8,
-            }],
-        });
+        let p = plan_out(
+            up::UpgradePlan {
+                vaults: vec![],
+                already_in_account: vec![a],
+                account_vaults: vec![beebeeb_pass::sync::VaultInfo {
+                    id,
+                    role: beebeeb_pass::api::Role::Editor,
+                    revision: 2,
+                    name: "Work".into(),
+                    icon: String::new(),
+                    color: String::new(),
+                }],
+                same_root: true,
+                duplicates: vec![up::Duplicate {
+                    local_item: a,
+                    account_item: b,
+                    title: "x".into(),
+                    local_modified: 7,
+                    account_modified: 8,
+                }],
+            },
+            vec!["Personal (iPhone)".into()],
+        );
         assert!(p.same_root);
         assert_eq!(p.account_vaults[0].role, "editor");
+        assert_eq!(p.already_in_account, [a.to_string()]);
+        assert_eq!(p.separate_names, ["Personal (iPhone)"]);
         assert_eq!(p.duplicates[0].local_item_id, a.to_string());
         assert_eq!(p.duplicates[0].account_item_id, b.to_string());
         assert_eq!(
@@ -976,7 +1179,6 @@ mod tests {
             attachments_ok: 1,
             attachments_total: 1,
             mismatches: vec![a],
-            ..Default::default()
         };
         assert_eq!(
             report_out(&r),
@@ -994,7 +1196,6 @@ mod tests {
             attachments_ok: 1,
             attachments_total: 1,
             mismatches: vec![],
-            ..Default::default()
         }));
         assert_eq!(
             code(PassError::Auth("wrong_password".into())).to_string(),
@@ -1035,6 +1236,41 @@ mod tests {
         s.attach_delete(vid, iid, aid).unwrap();
     }
 
+    /// 144: AutoFill saves a login between the copy and the finalize. It is not in the account yet: the
+    /// finalize puts it in before the vault goes.
+    #[test]
+    fn finalize_copies_a_login_saved_after_the_copy_before_it_wipes() {
+        let server = Arc::new(Server::default());
+        let (s, st) = local_session(server.clone());
+        let vid = first_vault(&s);
+        s.save_item(vid.clone(), new_id(), item("app"), 0).unwrap();
+        assert!(s.upgrade_prove(None).unwrap());
+        let run = s.upgrade_run(
+            UpgradeTargetFfi::Separate,
+            DuplicateRuleFfi::KeepBoth,
+            Arc::new(Sink),
+        );
+        assert_eq!(run.unwrap().items_ok, 1);
+
+        let autofill =
+            PassSession::local_open_password(st.clone(), Arc::new(Host(server.clone())), PW.into())
+                .unwrap();
+        first_vault(&autofill);
+        autofill
+            .save_item(vid.clone(), new_id(), item("autofill"), 0)
+            .unwrap();
+
+        s.upgrade_finalize(Arc::new(Erase)).unwrap();
+        assert!(!s.is_local() && !local_exists(st));
+        // The other process still holds the old vault open: its save fails, and brings no file back.
+        assert!(autofill
+            .save_item(vid.clone(), new_id(), item("late"), 0)
+            .is_err());
+        s.list_vaults().unwrap();
+        let p: serde_json::Value = serde_json::from_str(&s.pull_items(vid, 0).unwrap()).unwrap();
+        assert_eq!(p["items"].as_array().unwrap().len(), 2);
+    }
+
     /// Run by the lead after L3: `cargo test -p beebeeb-pass-uniffi --locked -- --ignored upgrade_roundtrip_ffi`.
     #[test]
     #[ignore]
@@ -1059,7 +1295,7 @@ mod tests {
             .unwrap();
         assert_eq!((r.items_ok, r.items_total), (5, 5));
         assert!(s.upgrade_pending());
-        s.upgrade_finalize().unwrap();
+        s.upgrade_finalize(Arc::new(Erase)).unwrap();
         assert!(!s.is_local() && !local_exists(st.clone()) && !s.upgrade_pending());
         let vaults: serde_json::Value = serde_json::from_str(&s.list_vaults().unwrap()).unwrap();
         let total: usize = vaults

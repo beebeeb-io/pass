@@ -43,8 +43,10 @@ final class PassAuthBackend: AuthBackend, @unchecked Sendable {
         try await needApp().kitSignIn(email: email, password: password)
     }
 
+    /// The sign-in's code has its own stage; without it the code belongs to the recovery on the sign-in screen.
     func verifySecondFactor(code: String) async throws {
-        try await needApp().kitVerifySecondFactor(code)
+        let app = try needApp()
+        if await app.stage == .secondFactor { try await app.kitVerifySecondFactor(code) } else { try await app.kitRecoverCode(code) }
     }
 
     // MARK: Trouble signing in
@@ -57,6 +59,10 @@ final class PassAuthBackend: AuthBackend, @unchecked Sendable {
     func recoverFinish(newPassword: String) async throws {
         try await needApp().kitRecoverFinish(newPassword)
     }
+
+    func recoverOpen() async { await app?.kitRecoverOpen() }
+
+    func recoverCancel() async { await app?.kitRecoverCancel() }
 
     // MARK: create an account
 
@@ -97,6 +103,15 @@ final class PassAuthBackend: AuthBackend, @unchecked Sendable {
 
     nonisolated static func code(raw: String) -> String {
         let r = raw.lowercased()
+        let core = r.hasPrefix("auth: ") ? String(r.dropFirst(6)) : r
+        switch core {
+        case "password_changed", "recovery_unsure", "second_factor_required", "password_breached": return core
+        case "password_too_short": return "weak_password"
+        case "breach_check_blocked", "breach_check_missing": return "breach_check_failed"
+        case "phrase_not_accepted", "invalid_phrase": return "wrong_words"
+        case _ where core.hasPrefix("wrong_words:"): return core   // the position of the word that is not on the list
+        default: break
+        }
         if AppModel.isWrongWords(PassFfiError.Failed(message: raw)) { return "wrong_words" }
         if r.contains("rate_limited") || r.contains("too many") || r.contains("429") { return "rate_limited" }
         if r.contains("network") || r.contains("offline") || r.contains("internet") || r.contains("connect") { return "network" }
@@ -109,5 +124,45 @@ final class PassAuthBackend: AuthBackend, @unchecked Sendable {
         if r.contains("weak") || r.contains("too short") { return "weak_password" }
         if r.contains("pass_not_enabled") { return "pass_not_enabled" }
         return "failed"
+    }
+}
+
+// MARK: forgot password with the 12 words (PI-K55..K57, A50)
+
+extension AppModel {
+    /// Sets the new password. Signed in: kept on this iPhone at once, while the screen still says "Password updated". A two-step
+    /// account throws `second_factor_required`; the password waits for the code, as at sign-in.
+    func kitRecoverFinish(_ pw: String) async throws {
+        do { try await keepRecovered(pw) { try recoverFinish(newPassword: pw) } }
+        catch let e as AccountKitError where e.code == "second_factor_required" { password = pw; throw e }
+    }
+
+    func kitRecoverCode(_ code: String) async throws {
+        try await keepRecovered(password) { try recoverSecondFactor(code: code) }
+    }
+
+    private func keepRecovered(_ pw: String, _ recovered: @escaping @Sendable () throws -> PassSession) async throws {
+        let device = store.deviceId
+        let (s, sealed, sealedSession) = try await kitRun { () -> (PassSession, Data, Data) in
+            let s = try recovered()
+            // The password is changed by now: a failure here must not read as "not changed".
+            do { return (s, try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device)) }
+            catch { throw AccountKitError(code: "password_changed") }
+        }
+        session = s
+        store.save(sealed: sealed, session: sealedSession, email: email)
+        password = ""
+    }
+
+    /// "Continue to Pass": the Face ID offer, as after a sign-in.
+    func kitRecoverOpen() {
+        showSignIn = false
+        biometryAvailable = KeyStore.biometryAvailable
+        stage = .faceIdOffer
+    }
+
+    func kitRecoverCancel() async {
+        password = ""; typedWords = nil
+        await Task.detached { recoverCancel() }.value
     }
 }

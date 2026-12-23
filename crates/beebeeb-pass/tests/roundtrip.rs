@@ -445,6 +445,15 @@ async fn seed_local(
     (shared, vault, pk_key, atts)
 }
 
+/// An item without the ids of its files: a file gets an id of its own in the account.
+fn no_ids(it: &Item) -> Item {
+    let mut it = it.clone();
+    for a in &mut it.attachments {
+        a.id.clear();
+    }
+    it
+}
+
 /// Upgrade, then downgrade every account vault into a new local root; check the whole trip.
 async fn trip(same_root: bool, merge: bool) {
     let lr = LocalRoot::create(PW, 1).unwrap().0;
@@ -509,7 +518,7 @@ async fn trip(same_root: bool, merge: bool) {
         l.list_vaults(&lroot).await.unwrap();
         let mut r = rc(&fake);
         r.list_vaults(&aroot).await.unwrap();
-        let rep = upgrade::verify(&mut l, &mut r, &aroot, &mut j)
+        let rep = upgrade::verify(&mut l, &lroot, &mut r, &aroot, &mut j)
             .await
             .unwrap();
         assert!(rep.mismatches.is_empty() && j.verified);
@@ -561,7 +570,7 @@ async fn trip(same_root: bool, merge: bool) {
     for (id, (_, item)) in local_view.1.iter_mut() {
         let (v, got) = &final_view.1[id];
         assert_eq!(*v, acct_vault);
-        assert_eq!(got, item, "item {id}");
+        assert_eq!(no_ids(got), no_ids(item), "item {id}");
     }
     for (id, item) in &account_items {
         assert_eq!(&final_view.1[id].1, item);
@@ -579,7 +588,8 @@ async fn trip(same_root: bool, merge: bool) {
     assert_eq!(pk.len(), 1);
     assert_eq!(pk[0].key, pk_key);
     // attachment bytes
-    for (item, aid, data) in &atts {
+    for (item, _, data) in &atts {
+        let aid = &final_view.1[item].1.attachments[0].id;
         let got = attach::download(&mut fc, &acct_vault, item, aid)
             .await
             .unwrap();

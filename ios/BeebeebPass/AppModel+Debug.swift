@@ -63,6 +63,8 @@ extension AppModel {
         case _ where n.hasPrefix("drive-") || n.hasPrefix("continue-") || n.hasPrefix("linked-"):
             applyDriveDebugStage(n)
         case _ where n.hasPrefix("lock-"): stage = .localLocked
+        case "session-ended": stage = .locked; sessionEnded = true   // PI-02d
+        case "session-ended-open": stage = .unlocked; askSignIn = true
         default: break
         }
     }

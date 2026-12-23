@@ -51,8 +51,8 @@ impl PassSession {
         Ok(block_on(billing::account_token(&g.driver))?)
     }
 
-    /// The plan and who bills it (`GET /v1/account/plan`) as JSON: plan, billing_source (apple | web | none),
-    /// apple_product_id, renews, expires_at.
+    /// The plan and who bills it (`GET /v1/account/plan`) as JSON: plan, billing_source (the server's value: apple, web, none, or one added later),
+    /// apple_product_id, renews, expires_at, billing_retry (Apple could not collect and still tries).
     pub fn apple_plan_state(&self) -> R<String> {
         let g = self.g();
         Ok(block_on(beebeeb_pass::account::plan_state(&g.driver))?)

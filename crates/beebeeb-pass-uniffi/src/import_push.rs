@@ -37,9 +37,6 @@ pub(crate) const PACE_WRITES: usize = 270;
 pub(crate) const PACE_WINDOW: Duration = Duration::from_secs(60);
 /// The server refused this many times in a row: stop and report the rest as pending.
 pub(crate) const MAX_REFUSALS: u32 = 6;
-/// Wait when a 429 names no `retry_after`, and the longest wait honoured.
-const DEFAULT_RETRY: u64 = 60;
-const MAX_RETRY: u64 = 300;
 
 pub(crate) type Job = (Uuid, Item, bool);
 
@@ -228,11 +225,7 @@ fn push_bulk(client: &mut Client, vid: &Uuid, chunk: Vec<Job>) -> Result<ChunkRe
 pub(crate) fn rate_limited(e: &PassError) -> Option<u64> {
     match e {
         PassError::Transport(TransportError::Http { status: 429, body }) => {
-            let secs = serde_json::from_str::<serde_json::Value>(body)
-                .ok()
-                .and_then(|v| v.get("retry_after").and_then(serde_json::Value::as_u64))
-                .unwrap_or(DEFAULT_RETRY);
-            Some(secs.clamp(1, MAX_RETRY))
+            Some(beebeeb_pass::patient::retry_after(body))
         }
         _ => None,
     }
@@ -451,7 +444,10 @@ mod tests {
         };
         let body = r#"{"error":"rate_limited","message":"Too many requests. Try again in 60 seconds.","retry_after":60,"scope":"pass_write"}"#;
         assert_eq!(rate_limited(&e(429, body)), Some(60));
-        assert_eq!(rate_limited(&e(429, "not json")), Some(DEFAULT_RETRY));
+        assert_eq!(
+            rate_limited(&e(429, "not json")),
+            Some(beebeeb_pass::patient::DEFAULT_RETRY)
+        );
         assert_eq!(rate_limited(&e(429, r#"{"retry_after":0}"#)), Some(1));
         assert_eq!(rate_limited(&e(500, body)), None);
     }

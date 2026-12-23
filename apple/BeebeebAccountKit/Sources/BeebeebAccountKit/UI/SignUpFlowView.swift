@@ -11,6 +11,7 @@ public struct SignUpFlowView: View {
         var email = ""
         var code = ""
         var codeError = false
+        var error: String?
         var secondsLeft = 0
         var password: String?
         var again = ""
@@ -21,8 +22,14 @@ public struct SignUpFlowView: View {
 
     let backend: any AuthBackend
     let onCreated: () -> Void
+    /// The account is made on the key of a vault that is already on this device: the first step says that no new words come.
+    let keepsMasterKey: Bool
     /// Tells the host the password step is working (the host disables its own back item meanwhile).
     public var onBusy: ((Bool) -> Void)?
+    /// Leaves the flow from the first step. With it Back is the item in the host's navigation bar on every step, named
+    /// `leaveTitle` on the first (PI-L02); without it Back stands above the steps and the first step has none.
+    public var onLeave: (() -> Void)?
+    public var leaveTitle = "Back"
 
     @Environment(\.theme) private var t
     @State private var step: Step
@@ -40,17 +47,32 @@ public struct SignUpFlowView: View {
     @State private var reveal: Bool
     private let autoFocus: Bool
     @FocusState private var focus: Field?
-    private enum Field { case email, password, again }
+    @State private var codeFocused = false
+    /// The text fields, and with `code` and `error` the places a step that scrolls brings into sight.
+    private enum Field { case email, password, again, code, error }
+    /// Height of what the step shows and of the room for it: only a step that does not fit scrolls.
+    @State private var contentHeight: CGFloat = 0
+    @State private var roomHeight: CGFloat = 0
+    /// What a step that scrolls keeps in sight: the field or the error that came last.
+    @State private var target: Field?
+    @ScaledMetric(relativeTo: .callout) private var iconSize: CGFloat = 16
 
-    public init(backend: any AuthBackend, onCreated: @escaping () -> Void) {
-        self.init(backend: backend, onCreated: onCreated, start: Start())
+    /// `passwordFor`: the host comes back for another password; the flow opens on that step, for this email with the terms accepted
+    /// and `passwordError`, what was wrong with the last one, under the fields.
+    /// `codeRefusedFor`: the host comes back because the email code was refused after these steps; the flow opens on the code step
+    /// with its error line, the terms accepted and the password still typed.
+    public init(backend: any AuthBackend, onCreated: @escaping () -> Void, passwordFor email: String? = nil, passwordError: String? = nil,
+                codeRefusedFor refused: (email: String, password: String)? = nil, keepsMasterKey: Bool = false) {
+        let start = refused.map { Start(step: .code, email: $0.email, codeError: true, password: $0.password, again: $0.password, agreed: true, understood: true) }
+            ?? email.map { Start(step: .password, email: $0, error: passwordError, agreed: true, understood: true) } ?? Start()
+        self.init(backend: backend, onCreated: onCreated, start: start, keepsMasterKey: keepsMasterKey)
     }
 
-    init(backend: any AuthBackend, onCreated: @escaping () -> Void, start s: Start) {
-        self.backend = backend; self.onCreated = onCreated
+    init(backend: any AuthBackend, onCreated: @escaping () -> Void, start s: Start, keepsMasterKey: Bool = false) {
+        self.backend = backend; self.onCreated = onCreated; self.keepsMasterKey = keepsMasterKey
         _step = State(initialValue: s.step); _email = State(initialValue: s.email); _code = State(initialValue: s.code)
         _codeError = State(initialValue: s.codeError)
-        _error = State(initialValue: s.codeError ? Self.wrongCode : nil)
+        _error = State(initialValue: s.codeError ? Self.wrongCode : s.error)
         _secondsLeft = State(initialValue: s.secondsLeft)
         _agreed = State(initialValue: s.agreed); _understood = State(initialValue: s.understood)
         _password = State(initialValue: s.password ?? "")
@@ -62,40 +84,87 @@ public struct SignUpFlowView: View {
     static let wrongCode = "That code is not right, or it has expired."
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: Space.lg) {
-            header
-            switch step {
-            case .email: emailStep
-            case .code: codeStep
-            case .terms: termsStep
-            case .password: passwordStep
+        // The button stays above the keyboard; what is over it scrolls once it does not fit (large text, a small iPhone).
+        VStack(spacing: 0) {
+            if onLeave == nil, step != .email { backButton }
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.lg) {
+                        header
+                        switch step {
+                        case .email: emailStep
+                        case .code: codeStep
+                        case .terms: termsStep
+                        case .password: passwordStep
+                        }
+                    }
+                    .padding(.horizontal, Space.xl).padding(.top, Space.md).padding(.bottom, Space.lg)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0; show(scroll) }   // a line that appears
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { roomHeight = $0; show(scroll) }
+                .id(step)   // each step starts at its top
+                // An error that is there when the keyboard comes up (the host came back with it) stays in sight; typing moves on to the field.
+                .onChange(of: focused) { old, f in target = shownError != nil && (old == nil || f == nil) ? .error : f; show(scroll) }
+                .onChange(of: [password, again]) { target = focused; show(scroll) }
+                .onChange(of: shownError) { _, e in
+                    target = e == nil ? focused : .error
+                    if e != nil { show(scroll) }
+                }
             }
+            stepButton.padding(.horizontal, Space.xl).padding(.bottom, Space.lg)
         }
-        .padding(.horizontal, Space.xl).padding(.top, Space.md).padding(.bottom, Space.lg)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(t.bg)
-        .task(id: step) { await countdown() }
+        .toolbar {
+            if onLeave != nil {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { back() } label: { Label(step == .email ? leaveTitle : "Back", systemImage: "chevron.left").labelStyle(.titleAndIcon) }
+                        .disabled(busy).accessibilityIdentifier("signup-back")
+                }
+            }
+        }
+        .task(id: secondsLeft > 0) { await countdown() }   // each new wait starts it again
         .onChange(of: busy) { _, b in onBusy?(b) }
+    }
+
+    /// The field that has the keyboard.
+    private var focused: Field? { step == .code ? (codeFocused ? .code : nil) : focus }
+
+    /// The error line of this step.
+    private var shownError: String? { step == .code && codeError ? Self.wrongCode : error }
+
+    /// Brings `target` into sight, a turn later so the new layout and the last target are there; a step that fits stays as it is.
+    /// It scrolls no further than needed, so the title stays in view as long as there is room for it.
+    private func show(_ scroll: ScrollViewProxy) {
+        Task { @MainActor in
+            guard let target, contentHeight > roomHeight else { return }
+            withAnimation { scroll.scrollTo(target) }
+        }
     }
 
     // MARK: pieces
 
+    /// Back stays in place while the step scrolls. Its size is limited so the field keeps its room.
+    private var backButton: some View {
+        Button { back() } label: { Label("Back", systemImage: "chevron.left").labelStyle(.titleAndIcon).font(.body) }
+            .disabled(busy).foregroundStyle(t.text).accessibilityIdentifier("signup-back")
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            .padding(.horizontal, Space.xl).padding(.top, Space.md).padding(.bottom, Space.lg - Space.md)   // with the top of the step: one gap
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private var header: some View {
-        VStack(alignment: .leading, spacing: Space.lg) {
-            if step != .email {
-                Button { back() } label: { Label("Back", systemImage: "chevron.left").labelStyle(.titleAndIcon).font(.body) }
-                    .disabled(busy).foregroundStyle(t.text).accessibilityIdentifier("signup-back")
-            }
+        HStack(spacing: Space.sm) {
             HStack(spacing: Space.sm) {
-                HStack(spacing: Space.sm) {
-                    ForEach(1...5, id: \.self) { i in
-                        Capsule().fill(i <= step.rawValue ? t.text : t.separatorStrong).frame(height: 3)
-                    }
+                ForEach(1...5, id: \.self) { i in
+                    Capsule().fill(i <= step.rawValue ? t.text : t.separatorStrong).frame(height: 3)
                 }
-                Text("\(step.rawValue) of 5").font(.system(.footnote, design: .monospaced)).foregroundStyle(t.textTertiary)
-                    .accessibilityIdentifier("signup-step")
-                Text(stepName).font(.system(.footnote, design: .monospaced)).foregroundStyle(t.textTertiary)
             }
+            Text("\(step.rawValue) of 5").font(.system(.footnote, design: .monospaced)).foregroundStyle(t.textTertiary)
+                .accessibilityIdentifier("signup-step")
+            Text(stepName).font(.system(.footnote, design: .monospaced)).foregroundStyle(t.textTertiary)
         }
     }
 
@@ -111,24 +180,54 @@ public struct SignUpFlowView: View {
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func fieldBox<C: View>(failed: Bool = false, focused: Bool = false, @ViewBuilder _ c: () -> C) -> some View {
-        c().padding(.horizontal, Space.lg).frame(minHeight: 48)
-            .background(t.surface, in: RoundedRectangle(cornerRadius: Radius.xl))
-            .overlay(RoundedRectangle(cornerRadius: Radius.xl)
-                .stroke(failed ? t.red : (focused ? t.accent : t.cardBorder), lineWidth: failed || focused ? 2 : 0.5))
+    /// From a label to its field and from the field to the line under it.
+    private static let fieldGap: CGFloat = 6
+
+    /// A field with its icon (PI-L02, PI-L05b).
+    private func fieldBox<C: View>(_ icon: String, failed: Bool = false, focused: Bool, @ViewBuilder _ c: () -> C) -> some View {
+        box(failed: failed, focused: focused) {
+            HStack(spacing: 10) {
+                Image(systemName: icon).resizable().scaledToFit().frame(width: iconSize, height: iconSize)
+                    .foregroundStyle(t.textTertiary).accessibilityHidden(true)
+                c()
+            }.padding(.horizontal, 13).tint(t.accentDeep)
+        }
+    }
+
+    private func box<C: View>(failed: Bool, focused: Bool, @ViewBuilder _ c: () -> C) -> some View {
+        FieldBox(failed: failed, focused: focused, content: c())
+    }
+
+    /// A field and the line under it: a step that scrolls brings them into sight together, a little free of the button.
+    private func inSight<C: View>(_ field: Field, @ViewBuilder _ c: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: Self.fieldGap) { c() }
+            .padding(.top, FieldRing.width).padding(.bottom, Space.sm).id(field)
+            .padding(.top, -FieldRing.width).padding(.bottom, -Space.sm)
     }
 
     private func label(_ s: String) -> some View {
-        Text(s).font(.subheadline.weight(.medium)).foregroundStyle(t.textSecondary).padding(.leading, Space.xs)
+        Text(s).font(.footnote.weight(.medium)).foregroundStyle(t.textTertiary).padding(.leading, Space.xs)
     }
 
     private func errorLine(_ s: String?) -> some View {
         Group { if let s { Text(s).font(.footnote).foregroundStyle(t.redText).fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("signup-error") } }
+            .accessibilityIdentifier("signup-error").id(Field.error) } }
     }
 
     private func primary(_ title: String, id: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         AmberButton(title: title, sub: nil, busy: busy, shape: .rounded, id: id, action: action).disabled(!enabled || busy)
+    }
+
+    @ViewBuilder private var stepButton: some View {
+        switch step {
+        case .email: primary("Send the code", id: "signup-send", enabled: emailOK, action: sendCode)
+        case .code: primary("Verify", id: "signup-verify", enabled: code.count == backend.codeLength) { verify(code) }
+        case .terms:
+            primary("Continue", id: "signup-terms", enabled: agreed && understood) {
+                run { try await backend.acceptTerms() } done: { step = .password }
+            }
+        case .password: primary("Continue", id: "signup-set-password", enabled: ready, action: setPassword)
+        }
     }
 
     // MARK: step 1, email (PI-L02)
@@ -137,24 +236,19 @@ public struct SignUpFlowView: View {
 
     private var emailStep: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
-            title("Create your Beebeeb account", "Sync needs an account. This vault keeps its master key: no new words to write down.")
-            VStack(alignment: .leading, spacing: Space.sm) {
+            title("Create your Beebeeb account", keepsMasterKey ? "Sync needs an account. This vault keeps its master key: no new words to write down." : "Sync needs an account.")
+            VStack(alignment: .leading, spacing: Self.fieldGap) {
                 label("Email")
-                fieldBox(focused: autoFocus) {
-                    HStack(spacing: Space.md) {
-                        Image(systemName: "envelope").foregroundStyle(t.textTertiary).accessibilityHidden(true)
-                        TextField("", text: $email).keyboardType(.emailAddress).textContentType(.emailAddress)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .focused($focus, equals: .email).submitLabel(.next).onSubmit(sendCode)
-                            .accessibilityIdentifier("signup-email")
-                    }
-                }
-                Text("We'll send a \(backend.codeLength)-digit code to this address.").font(.footnote).foregroundStyle(t.textTertiary)
+                fieldBox("envelope", focused: focus == .email) {
+                    TextField("", text: $email).keyboardType(.emailAddress).textContentType(.emailAddress)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .focused($focus, equals: .email).submitLabel(.next).onSubmit(sendCode)
+                        .accessibilityIdentifier("signup-email").padding(.vertical, Space.sm)
+                }.padding(.vertical, FieldRing.width).id(Field.email).padding(.vertical, -FieldRing.width)
+                Text("We'll send \(Self.article(backend.codeLength)) \(backend.codeLength)-digit code to this address.").font(.footnote).foregroundStyle(t.textTertiary)
                     .padding(.leading, Space.xs)
             }
-            errorLine(error)
-            Spacer(minLength: 0)
-            primary("Send the code", id: "signup-send", enabled: emailOK, action: sendCode)
+            errorLine(shownError)
         }
         .onAppear { if autoFocus { focus = .email } }
     }
@@ -163,7 +257,7 @@ public struct SignUpFlowView: View {
         guard emailOK, !busy else { return }
         let e = email.trimmingCharacters(in: .whitespaces)
         run { try await backend.signUpStart(email: e) } done: {
-            email = e; code = ""; codeError = false; resent = false; secondsLeft = Self.resendWait; step = .code
+            email = e; code = ""; resent = false; secondsLeft = Self.resendWait; step = .code
         }
     }
 
@@ -172,39 +266,41 @@ public struct SignUpFlowView: View {
     private var codeStep: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
             title("Check your email", "If this address can be used, we sent an email. Open it to continue. If you already have an account, the email says so and links to sign-in.")
-            VStack(alignment: .leading, spacing: Space.sm) {
-                label("\(backend.codeLength)-digit code")
-                CodeBoxes(code: $code, length: backend.codeLength, failed: codeError, id: "signup-code", autoFocus: autoFocus) { c in verify(c) }
-                    .onChange(of: code) { _, _ in if codeError { codeError = false; error = nil } }
-                if codeError { Text(Self.wrongCode).font(.footnote).foregroundStyle(t.redText).padding(.leading, Space.xs)
-                    .accessibilityIdentifier("signup-error") }
-                else if let error { Text(error).font(.footnote).foregroundStyle(t.redText).padding(.leading, Space.xs)
-                    .accessibilityIdentifier("signup-error") }
-            }
-            VStack(spacing: Space.sm) {
-                if secondsLeft > 0 {
-                    Text("You can ask for a new code in \(Text(Self.clock(secondsLeft)).font(.system(.body, design: .monospaced)))")
-                        .foregroundStyle(t.textTertiary).accessibilityIdentifier("signup-resend-wait")
-                } else {
-                    Button("Send a new code") { resend() }.foregroundStyle(t.text).accessibilityIdentifier("signup-resend")
+            VStack(spacing: Space.md) {
+                VStack(alignment: .leading, spacing: Self.fieldGap) {
+                    label("\(backend.codeLength)-digit code")
+                    inSight(.code) {
+                        box(failed: codeError, focused: codeFocused) {
+                            CodeField(code: $code, focused: $codeFocused, length: backend.codeLength, id: "signup-code", autoFocus: autoFocus) { c in verify(c) }
+                        }
+                        .onChange(of: code) { _, _ in if codeError { codeError = false; error = nil } }
+                        errorLine(shownError).padding(.leading, Space.xs)
+                    }
                 }
-                if resent { Text("If this address can be used, a new email is on its way.").font(.footnote).foregroundStyle(t.textTertiary) }
-                Button("Use a different email") { error = nil; codeError = false; step = .email }.underline().foregroundStyle(t.text)
-                    .accessibilityIdentifier("signup-different-email")
-            }.font(.body).frame(maxWidth: .infinity)
-            Spacer(minLength: 0)
-            primary("Verify", id: "signup-verify", enabled: code.count == backend.codeLength) { verify(code) }
+                VStack(spacing: Space.sm) {
+                    if secondsLeft > 0 {
+                        Text("You can ask for a new code in \(Text(Self.clock(secondsLeft)).font(.system(.body, design: .monospaced)))")
+                            .foregroundStyle(t.textTertiary).accessibilityIdentifier("signup-resend-wait")
+                    } else {
+                        Button("Send a new code") { resend() }.foregroundStyle(t.text).accessibilityIdentifier("signup-resend")
+                    }
+                    if resent { Text("If this address can be used, a new email is on its way.").font(.footnote).foregroundStyle(t.textTertiary) }
+                    Button("Use a different email") { error = nil; codeError = false; step = .email }.underline().foregroundStyle(t.text)
+                        .accessibilityIdentifier("signup-different-email")
+                }.font(.body).frame(maxWidth: .infinity)
+            }
         }
     }
 
     private func verify(_ c: String) {
         guard c.count == backend.codeLength, !busy else { return }
-        run({ try await backend.verifyEmail(code: c) }, wrongCode: true) { error = nil; codeError = false; step = .terms }
+        run({ try await backend.verifyEmail(code: c) }, wrongCode: true) { step = .terms }
     }
 
     private func resend() {
         guard !busy else { return }
-        run { try await backend.resendCode() } done: { resent = true; secondsLeft = Self.resendWait }
+        // The old code no longer counts: an empty field takes the new one at once.
+        run { try await backend.resendCode() } done: { code = ""; resent = true; secondsLeft = Self.resendWait }
     }
 
     // MARK: step 3, terms (PI-L04)
@@ -225,11 +321,7 @@ public struct SignUpFlowView: View {
                     check($understood, "I understand that Beebeeb can't recover my account if I forget my password and lose my master key.", id: "signup-understand")
                 }.padding(14)
             }
-            errorLine(error)
-            Spacer(minLength: 0)
-            primary("Continue", id: "signup-terms", enabled: agreed && understood) {
-                run { try await backend.acceptTerms() } done: { step = .password }
-            }
+            errorLine(shownError)
         }
     }
 
@@ -281,64 +373,70 @@ public struct SignUpFlowView: View {
     private var passwordStep: some View {
         VStack(alignment: .leading, spacing: Space.md) {
             title("Choose your master password", "You sign in with it on your other devices and on beebeeb.io, and it unlocks your vault.")
-            VStack(alignment: .leading, spacing: Space.sm) {
+            VStack(alignment: .leading, spacing: Self.fieldGap) {
                 label("Password")
-                fieldBox(focused: autoFocus) {
-                    HStack(spacing: Space.md) {
-                        Image(systemName: "lock").foregroundStyle(t.textTertiary).accessibilityHidden(true)
+                inSight(.password) {
+                    fieldBox("lock", focused: focus == .password) {
                         Group {
                             if reveal { TextField("", text: $password).textInputAutocapitalization(.never).autocorrectionDisabled() }
                             else { SecureField("", text: $password) }
                         }
                         .textContentType(.newPassword).focused($focus, equals: .password).accessibilityIdentifier("signup-password")
-                        Spacer(minLength: 0)
-                        Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary)
+                        .padding(.vertical, Space.sm)
+                        Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").font(.callout).foregroundStyle(t.textTertiary)
                             .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
                             .accessibilityLabel(reveal ? Text("Hide password") : Text("Show password"))
+                            .padding(.trailing, -7)   // the icon sits as drawn, its tap area stays 44 pt
                     }
+                    strength
                 }
-                strength
             }
-            VStack(alignment: .leading, spacing: Space.sm) {
+            VStack(alignment: .leading, spacing: Self.fieldGap) {
                 label("Confirm password")
-                fieldBox(failed: !again.isEmpty && again != password) {
-                    HStack(spacing: Space.md) {
-                        Image(systemName: "lock").foregroundStyle(t.textTertiary).accessibilityHidden(true)
+                inSight(.again) {
+                    fieldBox("lock", failed: !again.isEmpty && again != password, focused: focus == .again) {
                         Group { if reveal { TextField("", text: $again).textInputAutocapitalization(.never).autocorrectionDisabled() }
                                 else { SecureField("", text: $again) } }
                             .textContentType(.newPassword).focused($focus, equals: .again).submitLabel(.go).onSubmit(setPassword)
-                            .accessibilityIdentifier("signup-password-again")
+                            .accessibilityIdentifier("signup-password-again").padding(.vertical, Space.sm)
                     }
-                }
-                if !again.isEmpty && again != password {
-                    Text("The two passwords differ.").font(.footnote).foregroundStyle(t.redText).padding(.leading, Space.xs)
-                        .accessibilityIdentifier("password-differ")
+                    if !again.isEmpty && again != password {
+                        Text("The two passwords differ.").font(.footnote).foregroundStyle(t.redText).padding(.leading, Space.xs)
+                            .accessibilityIdentifier("password-differ")
+                    }
                 }
             }
             Text("Mix upper and lowercase, and add a number or symbol.").font(.footnote).foregroundStyle(t.textTertiary)
-            errorLine(error)
-            Spacer(minLength: 0)
-            primary("Continue", id: "signup-set-password", enabled: ready, action: setPassword)
+            errorLine(shownError)
         }
         .onAppear { if autoFocus { focus = .password } }
     }
 
     private var level: Int { Self.strength(password, min: min) }
 
+    /// The bars with their line beside them; with large text the line goes under them, or it would push the step off the screen.
     private var strength: some View {
-        HStack(spacing: Space.sm) {
-            HStack(spacing: Space.sm) {
-                ForEach(0..<4, id: \.self) { i in
-                    Capsule().fill(i < level ? (level <= 1 ? t.red : level == 2 ? t.accent : t.green) : t.separatorStrong).frame(height: 3)
-                }
-            }
-            if !password.isEmpty {
-                Text(password.count < min ? "Needs at least \(min) characters, \(min - password.count) more."
-                     : ["", "Weak.", "Fair.", "Good.", "Strong."][level])
-                    .font(.footnote).foregroundStyle(t.textTertiary).fixedSize()
-                    .accessibilityIdentifier(password.count < min ? "password-short" : "password-strength")
-            }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.sm) { strengthBars; strengthLine.fixedSize() }
+            VStack(alignment: .leading, spacing: Space.sm) { strengthBars; strengthLine.fixedSize(horizontal: false, vertical: true) }
         }.padding(.horizontal, Space.xs)
+    }
+
+    private var strengthBars: some View {
+        HStack(spacing: Space.sm) {
+            ForEach(0..<4, id: \.self) { i in
+                Capsule().fill(i < level ? (level <= 1 ? t.red : level == 2 ? t.accent : t.green) : t.separatorStrong).frame(height: 3)
+            }
+        }
+    }
+
+    @ViewBuilder private var strengthLine: some View {
+        if !password.isEmpty {
+            Text(password.count < min ? "Needs at least \(min) characters, \(min - password.count) more."
+                 : ["", "Weak.", "Fair.", "Good.", "Strong."][level])
+                .font(.footnote).foregroundStyle(t.textTertiary)
+                .accessibilityIdentifier(password.count < min ? "password-short" : "password-strength")
+        }
     }
 
     private func setPassword() {
@@ -352,7 +450,7 @@ public struct SignUpFlowView: View {
     private func back() {
         error = nil; codeError = false
         switch step {
-        case .email: break
+        case .email: onLeave?()
         case .code: step = .email
         case .terms: step = .code
         case .password: step = .terms
@@ -361,13 +459,17 @@ public struct SignUpFlowView: View {
 
     /// One backend call: busy while it runs, its error shown calmly, `done` on success.
     private func run(_ call: @escaping () async throws -> Void, wrongCode: Bool = false, done: @escaping () -> Void) {
-        busy = true; error = nil
+        busy = true; error = nil; codeError = false
         Task { @MainActor in
             defer { busy = false }
             do { try await call(); done() }
             catch {
                 let msg = Self.message(error)
-                if msg == Self.wrongCode { codeError = true; self.error = nil } else { self.error = msg }
+                if msg == Self.wrongCode {
+                    codeError = true; self.error = nil
+                    // A backend that checks the code with the password: back to the code step, empty for the next one. The rest stays.
+                    if step == .password { code = ""; step = .code }
+                } else { self.error = msg }
             }
         }
     }
@@ -381,14 +483,18 @@ public struct SignUpFlowView: View {
     }
 
     static let resendWait = 60
+    /// "an 8-digit code", "a 6-digit code".
+    static func article(_ n: Int) -> String { [8, 11, 18].contains(n) ? "an" : "a" }
     static func clock(_ s: Int) -> String { String(format: "%d:%02d", s / 60, s % 60) }
 
     /// Core's error codes to calm copy; raw server text never reaches the person.
-    static func message(_ e: Error) -> String {
+    public static func message(_ e: Error) -> String {
         let c = ((e as? AccountKitError)?.code ?? "\(e)").lowercased()
         if c.contains("code") && (c.contains("invalid") || c.contains("expired") || c.contains("wrong")) { return wrongCode }
         if c.contains("rate") { return "Too many tries. Wait a moment and try again." }
         if c.contains("network") || c.contains("offline") { return "You're offline. Check your connection and try again." }
+        if c.contains("password_breached") { return "This password is in a data breach. Choose another one." }
+        if c.contains("breach_check_failed") { return "We couldn't check this password. Try again in a moment." }
         if c.contains("weak") || c.contains("short") { return "That password is too weak. Make it longer." }
         return "That didn't work. Try again in a moment."
     }
@@ -400,5 +506,30 @@ public struct SignUpFlowView: View {
         let classes = [p.contains { $0.isLowercase }, p.contains { $0.isUppercase }, p.contains { $0.isNumber },
                        p.contains { !$0.isLetter && !$0.isNumber }].filter { $0 }.count
         return Swift.min(4, Swift.max(2, classes + (p.count >= min + 6 ? 1 : 0)))
+    }
+}
+
+/// The soft ring outside a `FieldBox`.
+enum FieldRing { static let width: CGFloat = 3.5 }
+
+/// The box of a field as drawn (PI-L02 to PI-L05b, PI-K57): 44 pt, and with the keyboard or an error a 1 pt line with a soft
+/// ring outside it. No padding: the code field insets its own text, so the whole box takes the tap and the hold.
+struct FieldBox<C: View>: View {
+    @Environment(\.theme) private var t
+    let failed: Bool
+    let focused: Bool
+    let content: C
+
+    init(failed: Bool, focused: Bool, content: C) { self.failed = failed; self.focused = focused; self.content = content }
+
+    var body: some View {
+        content.frame(minHeight: 44)
+            .background(focused ? t.card : t.field, in: RoundedRectangle(cornerRadius: Radius.lg))
+            .overlay(RoundedRectangle(cornerRadius: Radius.lg)
+                .strokeBorder(failed ? t.errorOutline : (focused ? t.accentDeep : t.cardBorder), lineWidth: failed || focused ? 1 : 0.5)
+                .allowsHitTesting(false))
+            .overlay(RoundedRectangle(cornerRadius: Radius.lg + FieldRing.width)
+                .strokeBorder(failed ? t.errorOutline.opacity(0.16) : (focused ? t.accent.opacity(0.3) : .clear), lineWidth: FieldRing.width)
+                .padding(-FieldRing.width).allowsHitTesting(false))
     }
 }

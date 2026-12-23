@@ -65,7 +65,16 @@ final class SignInSnapshots: XCTestCase {
         snapPhone(v(.options), name: "recover-options")
         snapPhone(v(.words, some), name: "recover-words")
         snapPhone(v(.words, all, .wrongWords(3)), name: "recover-wrong-words")
-        snapPhone(v(.password), name: "recover-new-password")
+        func p(_ stage: RecoverWordsView.Stage, _ trouble: PasswordTrouble? = nil) -> RecoverWordsView {
+            RecoverWordsView(backend: backend, onDone: {}, email: "", onBack: {}, onOtherDevice: nil, stage: stage, words: some, issue: nil,
+                             trouble: trouble, password: stage == .password ? "Correcthorse1!" : "")
+        }
+        snapPhone(p(.password), name: "recover-new-password")
+        snapPhone(p(.password, .offline), name: "recover-password-offline")
+        snapPhone(p(.password, .breached), name: "recover-password-breached")
+        snapPhone(p(.password, .unsure), name: "recover-password-unsure")
+        snapPhone(p(.done), name: "recover-updated")
+        snapPhone(p(.changed), name: "recover-updated-sign-in")
     }
 
     func testIssueMapping() {

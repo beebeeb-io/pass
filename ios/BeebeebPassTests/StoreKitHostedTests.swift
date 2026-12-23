@@ -249,10 +249,9 @@ final class StoreKitHostedTests: XCTestCase {
 
     func test3_catalogKeptWhenTheStackIsStopped() async throws {
         _ = try await storeKit()
-        let fetch = URLSessionFetch(base: apiBase)
-        let signedOut = PassSession.signedOut(fetch: fetch)   // the catalog is public
+        let d = try await account("d").session   // `load` also asks who holds the plan, which needs a sign-in
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("sap26-catalog-offline-\(Self.stamp).json")
-        let first = StoreClient(backend: PassPlanBackend(session: { signedOut }), app: "pass-ios", cacheURL: url)
+        let first = StoreClient(backend: PassPlanBackend(session: { d }), app: "pass-ios", cacheURL: url)
         await first.load()
         let seen = first.offers
         note("online: source \(seen.source), load \(first.load), default \(seen.defaultPlan), \(seen.plans.map { "\($0.name) \($0.storageAmount) \($0.storageUnit) \($0.periods.compactMap(\.displayPrice))" })")
@@ -262,7 +261,7 @@ final class StoreKitHostedTests: XCTestCase {
         XCTAssertTrue(seen.plans.allSatisfy { $0.periods.allSatisfy { $0.displayPrice != nil } })
 
         XCTAssertEqual(sidecar("stopstack"), "ok", "the sidecar could not stop the stack")
-        let reachable = (try? await PassPlanBackend(session: { signedOut }).catalog()) != nil
+        let reachable = (try? await PassPlanBackend(session: { d }).catalog()) != nil
         note("catalog reachable after the stop: \(reachable)")
         XCTAssertFalse(reachable, "the stack is still answering")
 
@@ -270,10 +269,10 @@ final class StoreKitHostedTests: XCTestCase {
         await first.load()
         note("reloaded offline: source \(first.offers.source), load \(first.load)")
         XCTAssertEqual(first.offers, seen, "the reload lost the last values")
-        XCTAssertEqual(first.load, .ready)
+        XCTAssertEqual(first.load, .failed, "nothing is sold while it is not known who holds the plan")
 
         // A new model (the app opened again) paints the cached catalog before any fetch, and keeps it after a failed one.
-        let reopened = StoreClient(backend: PassPlanBackend(session: { signedOut }), app: "pass-ios", cacheURL: url)
+        let reopened = StoreClient(backend: PassPlanBackend(session: { d }), app: "pass-ios", cacheURL: url)
         func shape(_ o: Offers) -> [String] { o.plans.map { "\($0.id)|\($0.name)|\($0.storageBytes)|\($0.storageAmount) \($0.storageUnit)|\($0.periods.map(\.productID))" } + [o.defaultPlan] }
         XCTAssertEqual(shape(reopened.offers), shape(seen), "a reopened app lost the catalog")
         XCTAssertEqual(reopened.offers.source, "cache")

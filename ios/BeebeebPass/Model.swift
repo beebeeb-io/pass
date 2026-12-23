@@ -143,7 +143,8 @@ struct PassItem: Codable, Hashable {
         CredentialFields.passwordIndex(names: fields.map(\.name), kinds: fields.map(\.kind), type: type).map { fields[$0] }
     }
     var username: String? { userField.flatMap { $0.value.isEmpty ? nil : $0.value } }
-    var password: String? { passwordField.flatMap { $0.value.isEmpty ? nil : $0.value } }
+    /// Nil for the Beebeeb Pass entry: rows copy this without a question, and only the entry's own screen asks first.
+    var password: String? { type == "account" ? nil : passwordField.flatMap { $0.value.isEmpty ? nil : $0.value } }
     /// What QuickType and the AutoFill sheet show: the username, else the title.
     var identityLabel: String { username ?? title }
     /// AutoFill candidates and password identities use exactly this.

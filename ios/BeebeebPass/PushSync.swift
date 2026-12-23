@@ -68,13 +68,12 @@ final class PushSync {
     }
 
     /// Sign-out, before the bearer is revoked: removes this device's row. Best effort.
-    func signingOut(fetch: URLSessionFetch) async {
+    func signingOut(fetch: URLSessionFetch, bearer: String?) async {
         let t = token
         uploaded = nil
-        guard let t else { return }
+        guard let t, let bearer else { return }
         let ok = await Task.detached { () -> Bool in
-            guard let bearer = fetch.currentToken,
-                  let r = try? fetch.request(method: "DELETE", path: "/v1/pass/push-device", body: Self.body(t, withEnv: false), token: bearer)
+            guard let r = try? fetch.request(method: "DELETE", path: "/v1/pass/push-device", body: Self.body(t, withEnv: false), token: bearer)
             else { return false }
             return (200..<300).contains(Int(r.status))
         }.value

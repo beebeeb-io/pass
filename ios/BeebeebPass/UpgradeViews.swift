@@ -19,6 +19,32 @@ struct TurnOnSyncSheet: View {
 extension View {
     /// Attach once at the app root: offers Resume when an unfinished upgrade is found in the offline vault.
     func upgradeResumeHost() -> some View { modifier(UpgradeResumeHost()) }
+
+    /// Attach to the content of a sheet that writes to the vault: a refused write (the plan ended) shows the paywall on top of
+    /// the sheet, which stays as it was. `up` is true until the paywall is gone from the screen. `unsaved`: the sheet holds what the
+    /// person typed or scanned, so the paywall asks before a sign-out.
+    func paywallAboveSheet(up: Binding<Bool> = .constant(false), unsaved: Bool = true) -> some View { modifier(PaywallAboveSheet(up: up, unsaved: unsaved)) }
+}
+
+private struct PaywallAboveSheet: ViewModifier {
+    @EnvironmentObject var app: AppModel
+    @Binding var up: Bool
+    let unsaved: Bool
+    @State private var id = UUID()
+    func body(content: Content) -> some View {
+        content
+            .onAppear { if !app.paywallSheets.contains(id) { app.paywallSheets.append(id) } }
+            .onDisappear {
+                app.paywallSheets.removeAll { $0 == id }
+                // The sheet itself went, not only covered by the paywall: its refused write is over. Kept while there is no vault, as below.
+                if app.paywallSheet != id, app.error == AppModel.planExpiredCopy, !app.vaults.isEmpty { app.error = nil }
+            }
+            .onChange(of: app.paywallSheet) { _, s in if s == id { up = true } }
+            .fullScreenCover(isPresented: Binding(get: { app.paywallSheet == id }, set: { if !$0 { close() } }), onDismiss: { up = false }) {
+                Themed { AccountPaywall(app: app, unsaved: unsaved, close: close) }.environmentObject(app)
+            }
+    }
+    private func close() { if app.paywallSheet == id { app.paywallSheet = nil } }
 }
 
 private struct UpgradeResumeHost: ViewModifier {
@@ -27,27 +53,43 @@ private struct UpgradeResumeHost: ViewModifier {
         content
         #if DEBUG
         .task { await UpgradeDebugSeed.runIfRequested() }
+        .fullScreenCover(isPresented: .constant(UpgradeModel.debugFrame != nil)) { Themed { UpgradeFlow(app: app, resuming: false) }.environmentObject(app) }
         #endif
-        .fullScreenCover(isPresented: $app.planRefused) { Themed { RefusedWritePaywall(app: app) }.environmentObject(app) }
+        // Only the editor and Add verification code show the text of a refused write: behind this paywall it would stay set and stop the
+        // refresh. Kept while there is no vault: the refused write was then Pass making one, and a refresh would try that again.
+        .fullScreenCover(isPresented: $app.planRefused, onDismiss: { if app.error == AppModel.planExpiredCopy, !app.vaults.isEmpty { app.error = nil } }) { Themed { AccountPaywall(app: app, close: { app.planRefused = false }) }.environmentObject(app) }
         .fullScreenCover(isPresented: $app.upgradeResume) { Themed { TurnOnSyncSheet(resuming: app.session.upgradePending()) }.environmentObject(app) }
     }
 }
 
-/// A write or sync of a signed-in account was refused with pass_not_enabled: the same paywall, no Turn-on-sync flow.
-private struct RefusedWritePaywall: View {
+/// The paywall of a signed-in account, no Turn-on-sync flow: a write or sync was refused with pass_not_enabled, or
+/// "Choose a plan" in Settings > Account.
+struct AccountPaywall: View {
     @EnvironmentObject var app: AppModel
     @StateObject private var m: UpgradeModel
-    init(app: AppModel) {
+    @State private var confirmDiscard = false
+    /// The paywall is above a sheet with something that is not saved.
+    let unsaved: Bool
+    let close: () -> Void
+    init(app: AppModel, unsaved: Bool = false, close: @escaping () -> Void) {
         let model = UpgradeModel(app: app)
         model.refusedWrite = true
         _m = StateObject(wrappedValue: model)
+        self.unsaved = unsaved
+        self.close = close
     }
     var body: some View {
         NavigationStack {
-            PaywallStep(m: m, store: app.plans, close: { app.planRefused = false })
+            PaywallStep(m: m, store: app.plans, close: close, onContinue: { app.error = nil; close() },
+                        onSignInElsewhere: { if unsaved { confirmDiscard = true } else { signOut() } })
                 .padding(.horizontal, 20).padding(.bottom, 12)
         }
+        .confirmationDialog("Discard your changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {   // the editor's own question
+            Button("Discard changes", role: .destructive) { signOut() }.accessibilityIdentifier("paywall-discard-changes")
+            Button("Keep editing", role: .cancel) { close() }.accessibilityIdentifier("paywall-keep-editing")
+        }
     }
+    private func signOut() { close(); Task { await app.signOut() } }
 }
 
 private struct UpgradeFlow: View {
@@ -55,12 +97,13 @@ private struct UpgradeFlow: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
-    /// The package's own busy (any sign-up call): with the model's, it keeps the toolbar back off while an account is being made.
-    @State private var flowBusy = false
 
     init(app: AppModel, resuming: Bool, createFirst: Bool = false, fresh: Bool = false, signInEmail: String? = nil) {
         let model = UpgradeModel(app: app, resuming: resuming)
         if let e = signInEmail, !e.isEmpty { model.prefillEmail = e; model.start() } else if fresh { model.startFresh() } else if createFirst { model.startCreate() }
+        #if DEBUG
+        if let frame = UpgradeModel.debugFrame { model.showDebugFrame(frame) }
+        #endif
         _m = StateObject(wrappedValue: model)
     }
 
@@ -92,6 +135,13 @@ private struct UpgradeFlow: View {
                 .background(t.surface.ignoresSafeArea())
                 .navigationBarTitleDisplayMode(.inline)
         }
+        // Not drawn: the system alert, on the choice and on a resume, before anything is copied into a vault others can read.
+        .alert("'\(m.askShared ?? "")' is shared", isPresented: Binding(get: { m.askShared != nil }, set: { if !$0 { m.askShared = nil } })) {
+            Button("Cancel", role: .cancel) { Task { await m.sharedDeclined() } }
+            Button("Continue") { Task { await m.afterShared() } }
+        } message: {
+            Text("Everyone in this vault, and anyone you invited to it, can see the items you add.")
+        }
     }
 
     @ViewBuilder private var stepView: some View {
@@ -111,24 +161,21 @@ private struct UpgradeFlow: View {
             }
     }
 
-    /// The package's create-account steps (`SignUpFlowView` over `PassAuthBackend`): its own bar ("n of 5") and Back
-    /// between its steps; the toolbar's back leaves the flow (Turn on sync's intro, or the first screen on the fresh path).
-    /// The line above it is a refused email code, which the package's password step does not show.
+    /// The package's create-account steps (`SignUpFlowView` over `PassAuthBackend`): its own bar ("n of 5") and the one Back
+    /// in the toolbar: a step back, and on the email step out of the flow (Turn on sync's intro, or the first screen on the fresh path).
     private var createFlow: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 0) {
-                if let e = m.error { ErrorLine(text: e).padding(.horizontal, 24).padding(.top, Space.sm) }
-                AccountKitThemed { signUpFlow }
-            }
-            .background(Color(.systemGroupedBackground).ignoresSafeArea())
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { BackItem(title: m.fresh ? String(localized: "Welcome") : String(localized: "Turn on sync"), disabled: m.busy || flowBusy) { m.backFromEmail() } }
+            AccountKitThemed { signUpFlow }
+                .background(Color(.systemGroupedBackground).ignoresSafeArea())
+                .navigationBarTitleDisplayMode(.inline)
         }
     }
 
     private var signUpFlow: some View {
-        var v = SignUpFlowView(backend: PassAuthBackend(upgrade: m), onCreated: { m.kitCreated() })
-        v.onBusy = { flowBusy = $0 }
+        var v = SignUpFlowView(backend: PassAuthBackend(upgrade: m), onCreated: { m.kitCreated() }, passwordFor: m.step == .createPassword ? m.email : nil,
+                               passwordError: m.error, codeRefusedFor: m.codeRefused, keepsMasterKey: !m.fresh)
+        v.leaveTitle = m.fresh ? String(localized: "Welcome") : String(localized: "Turn on sync")
+        v.onLeave = { m.backFromEmail() }
         return v
     }
 
@@ -510,7 +557,7 @@ private struct PreviewStep: View {
     }
 }
 
-/// PI-O14. Two cards; Merge opens the account's vaults to pick one. Neither is preselected.
+/// PI-O14, PI-O14b. Two cards; Merge opens the account's own vaults to pick one. Neither is preselected.
 private struct ChooseStep: View {
     @ObservedObject var m: UpgradeModel
     let close: () -> Void
@@ -518,49 +565,62 @@ private struct ChooseStep: View {
     @State private var mergeOpen = false
 
     private var merging: Bool { if case .merge = m.choice { return true } else { return false } }
+    private var targets: [AccountVaultFfi] { UpgradeModel.mergeTargets(m.plan) }
 
-    private func card(_ icon: String, _ title: String, _ detail: String, selected: Bool, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: Space.sm) {
-                HStack(spacing: Space.md) {
-                    Image(systemName: icon).font(.body)
-                    Text(title).font(.headline)
-                    Spacer()
-                    Image(systemName: selected ? "checkmark.square.fill" : "square")
-                        .foregroundStyle(selected ? t.accentDeep : t.textTertiary).imageScale(.large)
+    private func card<Rows: View>(_ icon: String, _ title: String, _ detail: String, selected: Bool, id: String, action: @escaping () -> Void,
+                                  @ViewBuilder rows: () -> Rows = { EmptyView() }) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button(action: action) {
+                VStack(alignment: .leading, spacing: Space.sm) {
+                    HStack(spacing: Space.md) {
+                        Image(systemName: icon).font(.body)
+                        Text(title).font(.headline)
+                        Spacer()
+                        Image(systemName: selected ? "checkmark.square.fill" : "square").symbolRenderingMode(.palette)
+                            .foregroundStyle(selected ? .white : t.textTertiary, t.accent)
+                            .overlay { if selected { Image(systemName: "square").foregroundStyle(t.accentDeep) } }
+                            .imageScale(.large)
+                    }
+                    Text(detail).font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.leading)
                 }
-                Text(detail).font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.leading)
+                .padding(Space.lg).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }
-            .padding(Space.lg).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            .foregroundStyle(t.text).buttonStyle(.plain)
+            .accessibilityIdentifier(id).accessibilityValue(selected ? "selected" : "not selected")
+            rows()
         }
-        .foregroundStyle(t.text).buttonStyle(.plain)
         .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(selected ? t.accentDeep : t.cardBorder, lineWidth: selected ? 2 : 0.5))
-        .accessibilityIdentifier(id).accessibilityValue(selected ? "selected" : "not selected")
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             StepProgress(step: 3, total: 3, name: "Where").padding(.top, Space.md).padding(.bottom, Space.lg)
-            Title("Your account has vaults", "Choose where this vault goes.")
-            Spacer().frame(height: Space.lg)
-            VStack(spacing: Space.md) {
-                card("lock", "Keep separate", "Adds it as its own vault, 'Personal (iPhone)', next to the account's vaults.",
-                     selected: m.choice == .separate, id: "upgrade-choice-separate") { mergeOpen = false; m.choice = .separate }
-                card("building.2", "Merge into a vault", "Moves every item into a vault you pick. Duplicates are checked next.",
-                     selected: merging, id: "upgrade-choice-merge") { mergeOpen = true; if m.choice == .separate { m.choice = nil } }
-                if mergeOpen || merging {
-                    VStack(spacing: 0) {
-                        ForEach(m.plan?.accountVaults ?? [], id: \.id) { v in
-                            ChoiceRowPlain(title: v.name, selected: m.choice == .merge(v.id), id: "upgrade-choice-merge-\(v.name)") { m.choice = .merge(v.id) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Title("Your account has vaults", "Choose where this vault goes.")
+                    Spacer().frame(height: Space.lg)
+                    VStack(spacing: Space.md) {
+                        card("lock", "Keep separate", UpgradeModel.separateDetail(m.plan),
+                             selected: m.choice == .separate, id: "upgrade-choice-separate") { mergeOpen = false; m.choice = .separate }
+                        card("building.2", "Merge into a vault", "Moves every item into a vault you pick. Duplicates are checked next.",
+                             selected: merging, id: "upgrade-choice-merge") { mergeOpen = true; if m.choice == .separate { m.choice = nil } } rows: {
+                            if mergeOpen || merging {
+                                VStack(spacing: 0) {
+                                    ForEach(targets, id: \.id) { v in
+                                        if v.id != targets.first?.id { Divider().padding(.leading, 36) }
+                                        MergeTargetRow(vault: v, selected: m.choice == .merge(v.id)) { m.choice = .merge(v.id) }
+                                    }
+                                }
+                                .padding(.leading, 36).padding(.trailing, Space.lg).padding(.bottom, Space.md)
+                            }
                         }
                     }
-                    .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+                    ErrorLine(text: m.error).padding(.top, Space.md)
                 }
+                .padding(.horizontal, 2).padding(.bottom, Space.md)   // room for the 2 pt selected border inside the scroll clip
             }
-            ErrorLine(text: m.error).padding(.top, Space.md)
-            Spacer(minLength: 0)
+            .scrollBounceBehavior(.basedOnSize).padding(.horizontal, -2)
             PrimaryButton(title: "Continue", busy: m.busy, id: "upgrade-choice-continue") { Task { await m.afterChoice() } }.disabled(m.choice == nil)
         }
         .toolbar { BackItem(title: "Back") { m.choice = nil; m.step = .preview } }
@@ -568,17 +628,29 @@ private struct ChooseStep: View {
     }
 }
 
-private struct ChoiceRowPlain: View {
-    let title: String, selected: Bool, id: String
+/// One of the account's own vaults inside the Merge card (PI-O14b): people instead of a lock when others are in it.
+private struct MergeTargetRow: View {
+    let vault: AccountVaultFfi, selected: Bool
     let action: () -> Void
     @Environment(\.theme) private var t
     var body: some View {
         Button(action: action) {
-            HStack { Text(title).font(.body); Spacer()
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle").foregroundStyle(selected ? t.accentDeep : t.textTertiary) }
-                .padding(.horizontal, Space.lg).frame(minHeight: 48).contentShape(Rectangle())
+            HStack(spacing: Space.md) {
+                Image(systemName: vault.shared ? "person.2" : "lock").foregroundStyle(t.textSecondary).frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(vault.name).font(.body)
+                    Text(countLine(Int(vault.items), "item", "items")).font(.subheadline).foregroundStyle(t.textSecondary)
+                }
+                Spacer()
+                if selected { Image(systemName: "checkmark") }
+            }
+            .frame(minHeight: 60).contentShape(Rectangle())
         }
-        .foregroundStyle(t.text).buttonStyle(.plain).accessibilityIdentifier(id).accessibilityValue(selected ? "selected" : "not selected")
+        .foregroundStyle(t.text).buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(vault.name), \(countLine(Int(vault.items), "item", "items"))\(vault.shared ? ", shared with others" : "")")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("upgrade-choice-merge-\(vault.name)").accessibilityValue(selected ? "selected" : "not selected")
     }
 }
 
@@ -596,7 +668,7 @@ private struct DuplicatesStep: View {
             Spacer().frame(height: Space.sm)
             ChoiceList {
                 ChoiceRow(title: "Keep both", detail: "Both copies end up in the vault.", selected: m.rule == .keepBoth, id: "upgrade-rule-both") { m.rule = .keepBoth }
-                ChoiceRow(title: "Keep the newer one", detail: "The most recently changed copy wins; the older is not copied.", selected: m.rule == .keepNewer, id: "upgrade-rule-newer") { m.rule = .keepNewer }
+                ChoiceRow(title: "Keep the newer one", detail: "The most recently changed copy wins. An older copy that holds something else is kept too.", selected: m.rule == .keepNewer, id: "upgrade-rule-newer") { m.rule = .keepNewer }
             }
             ErrorLine(text: m.error).padding(.top, Space.md)
             Spacer()
@@ -630,6 +702,19 @@ private struct ProgressStep: View {
                 Text("Your vault stays on this iPhone until the upload is checked.").font(.footnote).foregroundStyle(t.textTertiary)
                     .multilineTextAlignment(.center).padding(.top, Space.md)
             }
+            // Not drawn: the server asked to slow down. How long that takes, and a way out.
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let secs = m.waitingSecs
+                if secs > 0 {
+                    VStack(spacing: Space.lg) {
+                        Text("The server asked Pass to slow down. The rest follows in about \(secs) seconds.")
+                            .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                            .accessibilityIdentifier("upgrade-waiting")
+                        GlassButton(title: "Stop", id: "upgrade-stop-waiting") { m.stopWaiting() }
+                    }
+                    .padding(.top, Space.lg)
+                }
+            }
             Spacer(); Spacer()
         }
         .frame(maxWidth: .infinity)
@@ -642,7 +727,23 @@ private struct DoneStep: View {
     @ObservedObject var m: UpgradeModel
     let dismiss: () -> Void
     @Environment(\.theme) private var t
-    private var vaultName: String { (m.plan?.vaults.count ?? 0) == 1 ? (m.plan?.vaults.first?.name ?? "Personal") : "your account" }
+    private var vaultName: String { UpgradeModel.doneVault(m.choice, m.plan) }
+    @State private var askCopies = false
+    @State private var deleting = false
+    @State private var deleteFailed = false
+
+    private func open() { Task { await m.openVault(); dismiss() } }
+
+    /// Deletes this vault's backup, then opens Pass. A backup that stays is said first.
+    private func deleteBackup() {
+        deleting = true
+        Task {
+            await BackupEngine.shared.vaultGone(deleteCopies: true)
+            deleting = false
+            if BackupEngine.shared.hasCopies { deleteFailed = true } else { open() }
+        }
+    }
+
     var body: some View {
         let n = m.itemsUploaded
         VStack(alignment: .leading, spacing: 0) {
@@ -663,9 +764,17 @@ private struct DoneStep: View {
             .padding(Space.lg).background(t.accent.opacity(0.2), in: RoundedRectangle(cornerRadius: Radius.xl))
             .padding(.top, Space.lg).accessibilityElement(children: .combine).accessibilityIdentifier("upgrade-masterkey-callout")
             Spacer()
-            PrimaryButton(title: "Open Pass", id: "upgrade-open") { Task { await m.openVault(); dismiss() } }
+            PrimaryButton(title: "Open Pass", busy: deleting, id: "upgrade-open") { askCopies = true }.disabled(deleting)
         }
         .navigationBarBackButtonHidden(true)
+        // Only here: the account holds the vault now, so the backup stops. A failed or unfinished sync changes nothing.
+        .task { await BackupEngine.shared.vaultGone(deleteCopies: false) }
+        .deleteCopiesAsk(isPresented: $askCopies) { delete in if delete { deleteBackup() } else { open() } }
+        .alert("Couldn't delete the backup", isPresented: $deleteFailed) {
+            Button("OK", action: open)
+        } message: {
+            Text("It is still in iCloud. You can delete it in the Files app, in iCloud Drive, folder Pass.")
+        }
     }
 }
 

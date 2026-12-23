@@ -5,12 +5,17 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use beebeeb_core::kdf::MasterKey;
 use beebeeb_core::product_keys::ProductKey;
-use beebeeb_pass::auth::{AuthSession, SignInOutcome};
+use beebeeb_pass::PassError;
+use beebeeb_pass::api::{VaultList, unb64};
+use beebeeb_pass::auth::{AuthSession, KEY_BINDING_MISSING, SignInOutcome, prove_account_key};
 use beebeeb_pass::cache::MemoryCache;
+use beebeeb_pass::envelope::unwrap_vault_key;
 use beebeeb_pass::http::HttpTransport;
 use beebeeb_pass::local::LocalRoot;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Item, ItemType, VaultMeta};
+use beebeeb_pass::patient::Waiting;
+use beebeeb_pass::persist;
 use beebeeb_pass::store::LocalTransport;
 use beebeeb_pass::sync::SyncClient;
 use beebeeb_pass::transport::AnyTransport;
@@ -18,11 +23,11 @@ use uuid::Uuid;
 
 use crate::driver::{HttpFetch, NativeDriver};
 use crate::import_push::{
-    push_all, ImportClock, ImportProgress, Job, NoProgress, Pacer, Pushed, RealClock,
+    ImportClock, ImportProgress, Job, NoProgress, Pacer, Pushed, RealClock, push_all,
 };
 use crate::local::{LocalStorage, StorageBackend};
-use crate::tools::{parse_import, preview_of, ImportPreview};
-use crate::{block_on, now_ms, PassFfiError};
+use crate::tools::{ImportPreview, parse_import, preview_of};
+use crate::{PassFfiError, block_on, now_ms};
 
 pub(crate) type Client = SyncClient<
     AnyTransport<HttpTransport<NativeDriver>, LocalTransport<StorageBackend>>,
@@ -52,6 +57,13 @@ pub(crate) fn uuid(s: &str) -> R<Uuid> {
 }
 pub(crate) fn json<T: serde::Serialize>(v: &T) -> R<String> {
     serde_json::to_string(v).map_err(|_| PassFfiError::msg("json encode failed"))
+}
+/// An auth failure as its bare code (`wrong_password`), like the lock calls.
+fn code(e: PassError) -> PassFfiError {
+    match e {
+        PassError::Auth(c) => PassFfiError::msg(c),
+        e => e.into(),
+    }
 }
 fn item_from(json: &str) -> R<Item> {
     serde_json::from_str(json).map_err(|_| PassFfiError::msg("bad item json"))
@@ -160,6 +172,8 @@ pub struct PassSession {
     /// Writes sent to the server in the last window, kept across imports so a second import right after
     /// the first one still stays under the server's limit.
     pacer: Mutex<Pacer>,
+    /// The wait of a running "Turn on sync", outside the lock that run holds.
+    pub(crate) waiting: Arc<Waiting>,
 }
 
 impl PassSession {
@@ -169,6 +183,7 @@ impl PassSession {
             inner: Mutex::new(Inner::new(auth, driver)),
             clock: Mutex::new(Arc::new(RealClock::new())),
             pacer: Mutex::new(Pacer::new()),
+            waiting: Arc::default(),
         })
     }
 
@@ -177,6 +192,7 @@ impl PassSession {
             inner: Mutex::new(inner),
             clock: Mutex::new(Arc::new(RealClock::new())),
             pacer: Mutex::new(Pacer::new()),
+            waiting: Arc::default(),
         })
     }
 
@@ -207,6 +223,20 @@ impl PassSession {
         let with = |f: &mut dyn FnMut(&mut Client)| f(&mut self.g().client);
         let mut pacer = self.pacer.lock().unwrap_or_else(|e| e.into_inner());
         push_all(&with, vid, jobs, &*clock, &mut pacer, progress)
+    }
+
+    /// Installs a master key this device kept on the signed-in session, once the account proves it is its key.
+    /// `address_known`: the host kept the address the key was sealed for, and it is the one signed in to.
+    fn unlock_kept(&self, master: MasterKey, address_known: bool) -> R<()> {
+        let mut g = self.ga()?;
+        match block_on(prove_account_key(&g.driver, &master)) {
+            Ok(()) => {}
+            // The oldest accounts have nothing to prove against. The same address is enough then; without it the key could be
+            // another account's.
+            Err(PassError::Auth(c)) if c == KEY_BINDING_MISSING && address_known => {}
+            Err(e) => return Err(code(e)),
+        }
+        Ok(g.auth.unlock(&master)?)
     }
 
     /// Runs the erase's deletes on this session's client, paced with the same window as imports.
@@ -274,6 +304,28 @@ impl PassSession {
         )?)
     }
 
+    /// After a new sign-in on a device that still holds the account's sealed master key: opens it with the password, so the
+    /// 12 words are not asked. The key is proved against the account first; another account's is `wrong_words` and
+    /// nothing is installed. A blob under another password (it was changed elsewhere) is `wrong_password`.
+    /// `address_known` false: the host does not know whose key it kept, so an account the server cannot check a key for is
+    /// `key_binding_missing` (ask for the 12 words).
+    pub fn unlock_sealed(&self, sealed: Vec<u8>, password: String, address_known: bool) -> R<()> {
+        let master = persist::open_master(&sealed, &password).map_err(code)?;
+        self.unlock_kept(master, address_known)
+    }
+
+    /// `unlock_sealed` for a `seal_master_key_secret` blob and its 32-byte device secret.
+    pub fn unlock_sealed_secret(
+        &self,
+        sealed: Vec<u8>,
+        secret: Vec<u8>,
+        address_known: bool,
+    ) -> R<()> {
+        let secret = zeroize::Zeroizing::new(secret);
+        let master = persist::open_master_secret(&sealed, &secret).map_err(code)?;
+        self.unlock_kept(master, address_known)
+    }
+
     /// Drops `pass_root`, every vault key and the decrypted cache. The sign-in stays.
     pub fn lock(&self) {
         self.g().lock();
@@ -322,6 +374,44 @@ impl PassSession {
         let g = &mut *g;
         let root = Inner::root_in(&g.auth, &g.local)?;
         json(&block_on(g.client.list_vaults(root))?)
+    }
+
+    /// The vault list as the server sends it (wrapped keys, sealed names, roles; no plaintext), for the host to keep:
+    /// `vault_rows_load` puts it back after an unlock with no network. `None` when the last list did not come from the
+    /// server, so a host never replaces its copy with itself.
+    pub fn vault_rows_export(&self) -> R<Option<Vec<u8>>> {
+        let g = self.ga()?;
+        if !g.client.vault_rows_live() {
+            return Ok(None);
+        }
+        let list = VaultList {
+            vaults: g.client.vault_rows().to_vec(),
+        };
+        Ok(Some(json(&list)?.into_bytes()))
+    }
+
+    /// Gives an unlocked session that has listed no vault yet the kept rows, so `list_vaults` answers offline. Nothing is
+    /// taken over when one key does not open (another account's copy). A session that has rows keeps its own.
+    pub fn vault_rows_load(&self, bytes: Vec<u8>) -> R<()> {
+        let mut g = self.ga()?;
+        if !g.client.vault_rows().is_empty() {
+            return Ok(());
+        }
+        let list: VaultList =
+            serde_json::from_slice(&bytes).map_err(|_| PassFfiError::msg("bad vault rows"))?;
+        let root = g.auth.pass_root()?;
+        let mut keys = Vec::with_capacity(list.vaults.len());
+        for r in &list.vaults {
+            keys.push((
+                r.id,
+                unwrap_vault_key(root, &r.id, &unb64(&r.wrapped_key)?)?,
+            ));
+        }
+        for (id, key) in keys {
+            g.client.add_vault_key(id, key);
+        }
+        g.client.set_vault_rows(list.vaults);
+        Ok(())
     }
 
     /// Creates a vault with a fresh key, wrapped under `pass_root`.
@@ -411,6 +501,19 @@ impl PassSession {
     pub fn pull_items(&self, vault_id: String, since: u64) -> R<String> {
         let g = self.g();
         let (revision, items) = block_on(g.client.fetch_since(&uuid(&vault_id)?, since))?;
+        // Every vault of the server has a revision: 0 is the offline answer for one this device never pulled. Not "empty".
+        if since == 0 && revision == 0 && items.is_empty() && !g.is_local() {
+            return Err(PassFfiError::msg(
+                "network: this vault has no copy on this device",
+            ));
+        }
+        json(&serde_json::json!({"revision": revision, "items": items}))
+    }
+
+    /// `pull_items` with only the server's own answer: no network fails, where `pull_items` says "nothing new".
+    pub fn pull_items_live(&self, vault_id: String, since: u64) -> R<String> {
+        let g = self.g();
+        let (revision, items) = block_on(g.client.fetch_live(&uuid(&vault_id)?, since))?;
         json(&serde_json::json!({"revision": revision, "items": items}))
     }
 
@@ -514,8 +617,9 @@ impl PassSession {
     /// The editor's save of an existing item: `base_json` / `base_revision` are the stored copy the user started
     /// from. If the item changed on another device meanwhile, it pulls and merges field by field against that
     /// base (different fields: both kept, `merged` true); the same field changed on both sides is
-    /// `PassFfiError::Conflict`, nothing written, so the caller keeps the draft. Independent of the client's
-    /// own policy (delete and autofill keep last-writer-wins).
+    /// `PassFfiError::Conflict`, nothing written, so the caller keeps the draft. So is an item that was moved to
+    /// the trash since the base. Independent of the client's own policy (delete and autofill keep
+    /// last-writer-wins).
     pub fn save_item_edit(
         &self,
         vault_id: String,
@@ -720,6 +824,64 @@ impl PassSession {
                 .client
                 .open_item(&uuid(&vault_id)?, &uuid(&item_id)?, &envelope)?,
         )
+    }
+
+    // ---- One item, for a host that fills one credential ----
+
+    /// One live item of an offline vault as JSON, read from the store this session opened: no other item is
+    /// decrypted. `None` when the store has no such live item. `not_local` on an account session.
+    pub fn stored_item(&self, vault_id: String, item_id: String) -> R<Option<String>> {
+        let (vid, iid) = (uuid(&vault_id)?, uuid(&item_id)?);
+        let mut g = self.g();
+        let g = &mut *g;
+        let root = Inner::root_in(&g.auth, &g.local)?;
+        if !g.client.transport().is_local() {
+            return Err(PassFfiError::msg("not_local"));
+        }
+        if g.client.vault_key(&vid).is_none() {
+            block_on(g.client.list_vaults(root))?; // the local store's own list, no network
+        }
+        let sealed = g
+            .client
+            .transport()
+            .local()
+            .and_then(|l| l.stored_ciphertext(&vid, &iid));
+        match sealed {
+            Some(ct) => Ok(Some(json(&g.client.open_item(&vid, &iid, &ct)?)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// The vault's key as the server lists it (wrapped under the account root, base64), from the last
+    /// `list_vaults`. Ciphertext: the host keeps it beside its sealed items for `open_item_with_key`.
+    pub fn wrapped_vault_key(&self, vault_id: String) -> R<Option<String>> {
+        let vid = uuid(&vault_id)?;
+        let g = self.g();
+        let row = g.client.vault_rows().iter().find(|r| r.id == vid);
+        Ok(row.map(|r| r.wrapped_key.clone()))
+    }
+
+    /// `open_item` without `list_vaults` first (no network): `wrapped_key` comes from `wrapped_vault_key`. The
+    /// unwrapped key is remembered as after `list_vaults`, so `pull_items` can follow; `lock` drops it. A key the session
+    /// already has stays: an item sealed before "Turn on sync" brings the old key of a vault that has another one now.
+    pub fn open_item_with_key(
+        &self,
+        vault_id: String,
+        wrapped_key: String,
+        item_id: String,
+        envelope: Vec<u8>,
+    ) -> R<String> {
+        let (vid, iid) = (uuid(&vault_id)?, uuid(&item_id)?);
+        let mut g = self.g();
+        let g = &mut *g;
+        let root = Inner::root_in(&g.auth, &g.local)?;
+        let wrapped = beebeeb_pass::api::unb64(&wrapped_key)?;
+        let key = beebeeb_pass::envelope::unwrap_vault_key(root, &vid, &wrapped)?;
+        let item = beebeeb_pass::envelope::decrypt_item_keyed(&key, &vid, &iid, &envelope)?.0;
+        if g.client.vault_key(&vid).is_none() {
+            g.client.add_vault_key(vid, key);
+        }
+        json(&item)
     }
 
     /// Creates a vault key locally (no network) and registers it; returns the wrapped key bytes.

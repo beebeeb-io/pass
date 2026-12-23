@@ -12,6 +12,13 @@ private final class ProgressBridge: ProgressSink, @unchecked Sendable {
     func onProgress(done: UInt64, total: UInt64) { report(done, total) }
 }
 
+/// Asked right before the offline vault is erased, with its store locked: an entry AutoFill kept after `settle` stops it.
+private final class NothingWaits: EraseGuard, @unchecked Sendable {
+    private let left: Set<String>
+    init(_ left: Set<String>) { self.left = left }
+    func mayErase() -> Bool { UnsavedLogins.ids().isSubset(of: left) }
+}
+
 /// "Turn on sync": sign in on the offline vault's own session, prove the account key, preview, choose, copy, verify, finalize.
 /// The session is the app's local PassSession; after `upgradeFinalize` it is the account session and the account master
 /// is sealed into the KeyStore as at sign-in.
@@ -56,6 +63,8 @@ final class UpgradeModel: ObservableObject {
     private unowned let app: AppModel
     private var session: PassSession
     private var password = ""
+    /// The account's 12 words as typed at the prove step, kept only until the entry Beebeeb Pass has them (`finalize`).
+    private var provedWords: String?
     private var finalized = false
     private var sealed = false
     private var accountMade = false
@@ -108,8 +117,8 @@ final class UpgradeModel: ObservableObject {
         defaults.removeObject(forKey: note)
         try? FileManager.default.removeItem(at: file ?? noteFile())
     }
-    /// Cancel aborts the journal only before a verified run (the crate refuses a verified one) and never after finalize.
-    nonisolated static func shouldAbortOnCancel(touched: Bool, finalized: Bool, verified: Bool) -> Bool { touched && !finalized && !verified }
+    /// Cancel stops a started upgrade, never one that is finalized.
+    nonisolated static func shouldAbortOnCancel(touched: Bool, finalized: Bool) -> Bool { touched && !finalized }
 
     init(app: AppModel, resuming: Bool = false) {
         self.app = app; self.session = app.session; self.resuming = resuming
@@ -118,17 +127,71 @@ final class UpgradeModel: ObservableObject {
     // MARK: derived
 
     var localItems: Int { Int(plan?.vaults.reduce(0) { $0 + $1.items } ?? 0) }
-    var hasAccountVaults: Bool { !(plan?.accountVaults.isEmpty ?? true) }
+    /// The account has a vault of its own to merge into. Someone else's vault is no reason to ask.
+    var hasAccountVaults: Bool { !Self.mergeTargets(plan).isEmpty }
+    /// Set when the choice puts items into an own vault that others are in: its name, for the question before the copy.
+    @Published var askShared: String?
+
+    /// The vaults a merge may go into: the account's own. One that someone else shared is never offered.
+    nonisolated static func mergeTargets(_ plan: UpgradePlanFfi?) -> [AccountVaultFfi] {
+        (plan?.accountVaults ?? []).filter { $0.role == "owner" }
+    }
+
+    /// The own vault with members or open invites that `choice` writes to, if any: the target of a merge, or a kept
+    /// account copy that Keep separate goes back into.
+    nonisolated static func sharedVault(_ choice: UpgradeChoice, _ plan: UpgradePlanFfi?) -> String? {
+        mergeTargets(plan).first { v in
+            guard v.shared else { return false }
+            switch choice {
+            case .merge(let id): return v.id == id
+            case .separate: return plan?.alreadyInAccount.contains(v.id) ?? false
+            }
+        }?.name
+    }
+
+    /// What Keep separate does, as the card says it: its own vault under the name it gets, or, when the account still has
+    /// this vault (Go offline keeps it), back into that one.
+    nonisolated static func separateDetail(_ plan: UpgradePlanFfi?) -> String {
+        guard let plan, !plan.vaults.isEmpty else { return "Adds it as its own vault, next to the account's vaults." }
+        let one = plan.vaults.count == 1, name = plan.separateNames.first ?? plan.vaults[0].name
+        if !plan.alreadyInAccount.isEmpty {
+            return (one ? "'\(name)' is already in your account." : "Vaults your account already has are updated, not added again.")
+                + " Nothing there is removed. An item changed in both places appears twice, and one you deleted there comes back if it is still on this iPhone."
+        }
+        return one ? "Adds it as its own vault, '\(name)', next to the account's vaults." : "Adds each as its own vault, next to the account's vaults."
+    }
+
+    /// The vault the done step names: the one the items went into.
+    nonisolated static func doneVault(_ choice: UpgradeChoice?, _ plan: UpgradePlanFfi?) -> String {
+        if case .merge(let id) = choice, let v = plan?.accountVaults.first(where: { $0.id == id }) { return v.name }
+        guard let plan, plan.vaults.count == 1 else { return plan?.vaults.isEmpty ?? true ? "Personal" : "your account" }
+        return plan.separateNames.first ?? plan.vaults[0].name
+    }
+
     var canCancel: Bool { step != .progress && step != .done }
-    /// The item count the done step names: the verified run's, or the preview's on the create path.
-    var itemsUploaded: Int { report.map { Int($0.itemsOk) } ?? localItems }
+    /// The item count the done step names: the verified run's, or the preview's on the create path. The run proves the vault's
+    /// own entry too; it is no item of the person's, so it is not in the number.
+    var itemsUploaded: Int { report.map { Int($0.itemsOk) - keyEntries } ?? localItems }
+    /// How many "Beebeeb Pass" entries `report` counts.
+    private var keyEntries = 0
     /// The run's `total` counts steps: one per new vault (Keep separate), one per item, one per attachment. The
     /// progress line counts items, so the vault steps (they come first) are taken off: 5 items read "of 5", not "of 6".
     private var vaultSteps: UInt64 { choice == .separate ? UInt64(plan?.vaults.count ?? 0) : 0 }
     var itemsTotal: UInt64 { localItems > 0 ? UInt64(localItems) : (total > vaultSteps ? total - vaultSteps : total) }
     var itemsDone: UInt64 { min(itemsTotal, done > vaultSteps ? done - vaultSteps : 0) }
 
+    /// Seconds the run waits because the server asked it to slow down; 0 when it does not wait.
+    var waitingSecs: UInt64 { session.upgradeWaiting() }
+    private var stopped = false
+    /// The person ends that wait: the run stops at the failed step, where Try again goes on.
+    func stopWaiting() { stopped = true; session.upgradeStopWaiting() }
+
+    /// The last call was refused for the password: its line, for the password step.
+    private var passwordRefused = false
+
     private func fail(_ e: Error) {
+        if stopped { error = nil; return }   // the person's own stop is no error
+        if case PassFfiError.Failed(let m) = e { passwordRefused = Self.passwordLine(m) != nil }
         error = Self.calm(e)
         if "\(e)".contains("pass_not_enabled") { needsPlan = true; error = nil; step = .failed }
         #if DEBUG
@@ -150,19 +213,29 @@ final class UpgradeModel: ObservableObject {
         return calm(code: raw) ?? AppModel.message(e)
     }
 
+    /// The sign-up screen's own sentence for a password that is leaked, too short or could not be checked.
+    nonisolated static func passwordLine(_ raw: String) -> String? {
+        let e = AccountKitError(code: PassAuthBackend.code(raw: raw))
+        return ["password_breached", "weak_password", "breach_check_failed"].contains(e.code) ? SignUpFlowView.message(e) : nil
+    }
+
     nonisolated static func calm(code raw: String) -> String? {
+        if let line = passwordLine(raw) { return line }
         let table: [(String, String)] = [
             ("needs_account", "Sign-in for sync isn't available yet. Your local vault is untouched."),
             ("not_local", "This vault is already using an account."),
             ("not_proven", "Confirm your master key first, then try again."),
             ("wrong_key", "That master key doesn't match this account."),
-            ("verify_failed", "The copy didn't check out. Nothing was removed. Try again."),
+            ("verify_failed", "Your vault stays on this iPhone, because not everything in it was found in your account."),
             ("sign_in_required", "Your sign-in ended. Sign in again to continue."),
             ("no_session_token", "Your sign-in ended. Sign in again to continue."),
             ("locked", "Unlock your vault and try again."),
             ("unauthorized", "Your sign-in ended. Sign in again to continue."),
+            ("device_revoked", "This iPhone was signed out from another device. Sign in again to continue. Nothing was removed."),
             ("pass_not_enabled", AppModel.syncNeedsPlanCopy),
             ("key_binding_missing", "Sign in with your password once on this device, then try again."),
+            ("not_your_vault", "That vault belongs to someone else. Your items stay on this iPhone. Choose a vault of your own."),
+            ("travel_mode_on", "Travel mode is on in your account. Turn it off, then try again."),
             ("quota", "Your account is out of storage. Free some space and try again."),
             ("account_vault_empty", "That vault has nothing to merge into. Choose Separate instead."),
         ]
@@ -175,7 +248,7 @@ final class UpgradeModel: ObservableObject {
     }
 
     private func work<T>(_ body: @escaping @Sendable () throws -> T) async -> T? {
-        busy = true; error = nil
+        busy = true; error = nil; stopped = false; passwordRefused = false
         defer { busy = false }
         do { return try await Task.detached(priority: .userInitiated, operation: body).value }
         catch { fail(error); return nil }
@@ -286,6 +359,10 @@ final class UpgradeModel: ObservableObject {
         step = .createTerms
     }
 
+    /// The code was refused by `createRun`, after the package's steps: what its screen opens the code step with. It reads this only
+    /// when it is made anew; on the way in the screen is there already and the password is empty.
+    var codeRefused: (email: String, password: String)? { step == .createVerify ? (email, password) : nil }
+
     func kitTermsAccepted() { error = nil; step = .createPassword }
 
     /// The password step. Fresh path: the vault is made with this one password and the account at once on its key (a
@@ -326,7 +403,6 @@ final class UpgradeModel: ObservableObject {
         }
         let s = session, em = email, code = emailCode, base = AppModel.apiBase
         touched = true
-        if !accountMade && s.isSignedIn() { accountMade = true; needsUpload = true }
         guard !accountMade else { return }
         do {
             try await kitWork { try s.createAccount(email: em, password: pw, emailCode: code, apiBase: base) }
@@ -344,45 +420,84 @@ final class UpgradeModel: ObservableObject {
                 localMade = false
                 await app.dropFreshVault()
             }
-            // A refused code shows nothing on the password step of the package's flow: the line above it says so.
-            if PassAuthBackend.kitError(error).code == "invalid_code" { self.error = AppModel.message(error) }
+            // A refused code: the package's flow goes back to its code step by itself, with its own line there.
+            if PassAuthBackend.kitError(error).code == "invalid_code" { emailCode = ""; step = .createVerify }
             throw error
         }
+    }
+
+    /// Every item of a vault, the trash included, as the crate's `load_local` reads it: all of it goes up.
+    private nonisolated static func allItems(_ s: PassSession, _ vaultId: String) throws -> [(id: String, item: PassItem)] {
+        struct Rows: Decodable { struct Row: Decodable { let id: String; let deleted: Bool; let item: PassItem? }; let items: [Row] }
+        return try JSONDecoder().decode(Rows.self, from: Data(try s.pullItems(vaultId: vaultId, since: 0).utf8)).items
+            .compactMap { r in r.deleted ? nil : r.item.map { (r.id, $0) } }
+    }
+
+    /// The older versions of these items, which do not go up. One that cannot be read counts as none, as in the crate's plan.
+    private nonisolated static func olderVersions(_ s: PassSession, _ vaultId: String, _ ids: [String]) -> UInt64 {
+        ids.reduce(0) { n, id in
+            let list = (try? s.itemHistory(vaultId: vaultId, itemId: id)).flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [Any] }
+            return n + UInt64(list?.count ?? 0)
+        }
+    }
+
+    /// The ids of the vault's own "Beebeeb Pass" entries. None when they cannot be read: only numbers on the screen depend on it.
+    private nonisolated static func keyEntries(_ s: PassSession, _ vaultId: String) -> [String] {
+        ((try? allItems(s, vaultId)) ?? []).filter { $0.item.type == "account" }.map(\.id)
+    }
+
+    private nonisolated static func keyEntries(_ s: PassSession) -> Int {
+        ((try? Decode.vaults(try s.listVaults())) ?? []).reduce(0) { $0 + keyEntries(s, $1.id).count }
+    }
+
+    /// The crate's plan as the preview shows it: without the vault's own entry, as `localPlan`. The run and its proof do not read this.
+    private nonisolated static func shown(_ plan: UpgradePlanFfi, _ s: PassSession) -> UpgradePlanFfi {
+        var p = plan
+        for i in p.vaults.indices {
+            let v = p.vaults[i], own = keyEntries(s, v.id)
+            p.vaults[i].items -= min(v.items, UInt64(own.count))
+            p.vaults[i].historyDropped -= min(v.historyDropped, olderVersions(s, v.id, own))
+        }
+        return p
     }
 
     /// What the local vaults hold, in the shape of the upgrade plan (no account vaults, no duplicates).
     nonisolated static func localPlan(_ s: PassSession) throws -> UpgradePlanFfi {
         var out: [PlanVaultFfi] = []
         for v in try Decode.vaults(try s.listVaults()) {
-            let items = try Decode.items(try s.pullItems(vaultId: v.id, since: 0), vault: v.id).filter { $0.item.type != "account" }
+            let rows = try allItems(s, v.id).filter { $0.item.type != "account" }, items = rows.map(\.item)
+            let files = items.flatMap(\.attachments)
             out.append(PlanVaultFfi(id: v.id, name: v.name, items: UInt64(items.count),
-                                    passkeys: UInt64(items.reduce(0) { $0 + $1.item.passkeys.count }),
-                                    totp: UInt64(items.filter { $0.item.totp != nil }.count),
-                                    attachments: 0, attachmentBytes: 0, historyDropped: 0))
+                                    passkeys: UInt64(items.reduce(0) { $0 + $1.passkeys.count }),
+                                    totp: UInt64(items.filter { $0.totp != nil }.count),
+                                    attachments: UInt64(files.count), attachmentBytes: files.reduce(0) { $0 + UInt64(max(0, $1.size)) },
+                                    historyDropped: olderVersions(s, v.id, rows.map(\.id))))
         }
-        return UpgradePlanFfi(vaults: out, accountVaults: [], sameRoot: true, duplicates: [])
+        return UpgradePlanFfi(vaults: out, accountVaults: [], sameRoot: true, duplicates: [], alreadyInAccount: [], separateNames: out.map(\.name))
     }
 
     /// Creates the account on this iPhone's own key (c2), uploads and verifies, then finalizes and seals as at sign-in.
     func createRun() async {
+        guard step != .progress else { return }   // a second tap: another createAccount would end the first one's sign-in
         let s = session, em = email, pw = password, code = emailCode, base = AppModel.apiBase
         let keep = generatedPassword
         done = 0; total = 0; step = .progress; error = nil
         touched = true
-        // A first try may have made the account and then failed in the upload: the session is signed in then, so
-        // Try again resumes at the upload and never asks for the account a second time.
-        if !accountMade && s.isSignedIn() { accountMade = true; needsUpload = true }
         if !accountMade {
             let ok: Bool? = await work({
+                UnsavedLogins.flush(session: s)   // they go up with the vault
                 if keep { try s.createAccountGenerated(email: em, password: pw, emailCode: code, apiBase: base) }
                 else { try s.createAccount(email: em, password: pw, emailCode: code, apiBase: base) }
                 return true
             })
             guard ok != nil else {
-                let wrongCode = error == String(localized: "That code is wrong or expired. Check it or ask for a new one.")
+                // Signed in after this call = it made the account and then failed in the upload: Try again resumes at the
+                // upload. Asked only here: a sign-in from before this call can be another account's.
+                let signedIn = s.isSignedIn()
+                if signedIn { accountMade = true; needsUpload = true }
+                let wrongCode = !signedIn && error == String(localized: "That code is wrong or expired. Check it or ask for a new one.")
+                if wrongCode { emailCode = ""; error = nil }   // the code step says it, under its field
                 if fresh {
-                    let signedIn = s.isSignedIn()
-                    if signedIn { accountMade = true; needsUpload = true }
                     if Self.shouldDropFreshVault(fresh: fresh, localMade: localMade, signedIn: signedIn) {
                         localMade = false
                         await app.dropFreshVault()
@@ -390,16 +505,16 @@ final class UpgradeModel: ObservableObject {
                     step = Self.freshAfterFailure(needsPlan: needsPlan, signedIn: signedIn, wrongCode: wrongCode, faceDone: faceDone)
                     return
                 }
-                // A wrong or expired code goes back to its step; anything else stays on the failed screen.
-                if wrongCode { step = .createVerify } else { step = .failed }
+                // A wrong or expired code and a refused password go back to their step; anything else stays on the failed screen.
+                step = wrongCode ? .createVerify : passwordRefused ? .createPassword : .failed
                 return
             }
             accountMade = true
         }
         if needsUpload {
             let bridge = ProgressBridge { [weak self] d, t in Task { @MainActor in self?.done = d; self?.total = t } }
-            guard let rep = await work({ try s.upgradeRun(target: .separate, rule: .keepBoth, progress: bridge) }) else { step = .failed; return }
-            report = rep; needsUpload = false
+            guard let (rep, own) = await work({ UnsavedLogins.flush(session: s); return (try s.upgradeRun(target: .separate, rule: .keepBoth, progress: bridge), Self.keyEntries(s)) }) else { step = .failed; return }
+            report = rep; keyEntries = own; needsUpload = false
         }
         await finalize()
     }
@@ -425,13 +540,19 @@ final class UpgradeModel: ObservableObject {
         let p = phrase?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard let ok = await work({ try s.upgradeProve(accountPhrase: p) }) else { return }
         guard ok else { wrongPhrase = true; return }
-        guard let pl = await work({ try s.upgradePlan(target: nil) }) else { return }
+        provedWords = p?.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        // A copy that was left half done (the sheet was closed) is stopped first: this is a new choice, and what is
+        // already in the account is not copied twice.
+        if !resuming { guard await work({ try s.upgradeAbort() }) != nil else { return } }
+        guard let pl = await work({ Self.shown(try s.upgradePlan(target: nil), s) }) else { return }
         plan = pl
         if resuming, let saved = Self.savedChoice() {
             // The journal fixes the target and the rule: run again with the same ones.
             let parts = saved.split(separator: "|").map(String.init)
             choice = parts[0] == "separate" ? .separate : .merge(String(parts[0].dropFirst(6)))
             rule = parts.count > 1 ? .keepNewer : .keepBoth
+            // The vault may have been shared since the choice was made.
+            if let choice, let name = Self.sharedVault(choice, plan) { askShared = name; return }
             await run()
             return
         }
@@ -448,11 +569,29 @@ final class UpgradeModel: ObservableObject {
         guard let c = choice else { return }
         if case .merge(let id) = c {
             let s = session
-            guard let pl = await work({ try s.upgradePlan(target: .merge(intoVaultId: id)) }) else { return }
+            guard let pl = await work({ Self.shown(try s.upgradePlan(target: .merge(intoVaultId: id)), s) }) else { return }
             plan = pl
-            if !pl.duplicates.isEmpty { rule = nil; step = .duplicates; return }
         }
+        if let name = Self.sharedVault(c, plan) { askShared = name; return }
+        await afterShared()
+    }
+
+    /// The choice stands (nobody else is in the vault, or the person said yes): the duplicates, then the copy.
+    func afterShared() async {
+        askShared = nil
+        if case .merge = choice, !(plan?.duplicates.isEmpty ?? true) { rule = nil; step = .duplicates; return }
         await run()
+    }
+
+    /// The answer is no: back to the choice. A resumed run already had one, which is dropped first; what it copied stays in
+    /// the account and is found there.
+    func sharedDeclined() async {
+        askShared = nil
+        guard step == .prove else { return }
+        let s = session
+        guard await work({ try s.upgradeAbort() }) != nil else { return }
+        Self.clearChoice()
+        choice = nil; rule = nil; step = .preview
     }
 
     func run() async {
@@ -474,9 +613,13 @@ final class UpgradeModel: ObservableObject {
                 if t > 0 { Self.saveResumeNote(ResumeNote(email: self.email, done: self.itemsDone, total: self.itemsTotal)) }
             }
         }
-        guard let rep = await work({ try s.upgradeRun(target: target, rule: r, progress: bridge) }) else { step = .failed; return }
-        report = rep
+        guard let (rep, own) = await work({ UnsavedLogins.flush(session: s); return (try s.upgradeRun(target: target, rule: r, progress: bridge), Self.keyEntries(s)) }) else { step = .failed; return }
+        report = rep; keyEntries = own
         await finalize()
+    }
+
+    nonisolated static var stillWaiting: String {
+        String(localized: "A password AutoFill kept is not in your vault yet. Check that this iPhone has free space.")
     }
 
     /// Whether the offline vault had Face ID when the upgrade began (carried over to the account seal).
@@ -491,7 +634,13 @@ final class UpgradeModel: ObservableObject {
             // The seal calls need the account side of the session, which exists only after `upgradeFinalize` (in local mode
             // core answers `needs_account`): sealing runs right after it, and a failed seal is retried from the failed
             // step (`finalized` stays true, the account is signed in and holds the data).
-            guard await work({ try s.upgradeFinalize() }) != nil else { step = .failed; return }
+            // Proves once more that the account has everything; refused when it does not (AutoFill saved a login after
+            // the copy, 144): Try again copies it, then finalizes.
+            // A password AutoFill kept for this vault goes into it first; while one waits nothing is erased.
+            guard await work({ () -> Void in
+                guard let left = UnsavedLogins.settle(session: s) else { throw PassFfiError.Failed(message: Self.stillWaiting) }
+                try s.upgradeFinalize(check: NothingWaits(left))
+            }) != nil else { report = nil; needsUpload = creating; step = .failed; return }
             finalized = true
             app.handOffToAccount()   // the offline vault file is gone: a lock from here is the account lock
         }
@@ -500,9 +649,9 @@ final class UpgradeModel: ObservableObject {
             sealed = true
         }
         // The crate wrote the entry before the upload (create path, words from the vault's seal); this completes or adds
-        // it for the sign-in path, with the account password.
-        app.ensureKeyEntryLater(s, password: password)
-        password = ""
+        // it for the sign-in path. The account password was typed, so it is not in the entry.
+        app.ensureKeyEntryLater(s, words: provedWords)
+        password = ""; provedWords = nil
         Self.clearChoice()
         // Fresh path: the words come next (the account was made at the password step), or, after the paywall, the vault.
         if fresh { if faceDone { await app.finishUpgrade() } else { step = .words }; return }
@@ -530,15 +679,37 @@ extension UpgradeModel {
     /// Before the run: the local vault stays as it was. A sign-in locked the session, so the app goes back to its lock screen.
     func cancel() {
         guard canCancel else { return }
-        if Self.shouldAbortOnCancel(touched: touched, finalized: finalized, verified: report != nil) {
-            _ = try? session.upgradeAbort()   // a relaunch must not offer Resume for a run the user cancelled
-            Self.clearChoice()
+        if Self.shouldAbortOnCancel(touched: touched, finalized: finalized) {
+            // A relaunch must not offer Resume for a run the user cancelled.
+            do { _ = try session.upgradeAbort(); Self.clearChoice() } catch {}
         }
         if touched && !finalized { app.lock() }
+        // The offline vault is gone and its lists with it: the account's vaults open.
+        if finalized { let app = app; Task { await app.finishUpgrade() } }
     }
 }
 
 #if DEBUG
+extension UpgradeModel {
+    /// DEBUG only: BB_DEBUG_UPGRADE shows the choose step with made-up vaults and no account, for captures:
+    /// "separate" (PI-O14), "merge" (PI-O14b), "kept" (the account still has this vault), "shared" (the question).
+    nonisolated static var debugFrame: String? { ProcessInfo.processInfo.environment["BB_DEBUG_UPGRADE"] }
+
+    func showDebugFrame(_ frame: String) {
+        let kept = frame == "kept"
+        email = "ann@beebeeb.io"
+        plan = UpgradePlanFfi(
+            vaults: [PlanVaultFfi(id: "v1", name: "Personal", items: 12, passkeys: 1, totp: 2, attachments: 0, attachmentBytes: 0, historyDropped: 0)],
+            accountVaults: [AccountVaultFfi(id: kept ? "v1" : "v2", name: "Personal", role: "owner", shared: false, items: 214),
+                            AccountVaultFfi(id: "v3", name: "Studio team", role: "owner", shared: true, items: 41),
+                            AccountVaultFfi(id: "v4", name: "Someone else's", role: "editor", shared: false, items: 0)],
+            sameRoot: false, duplicates: [], alreadyInAccount: kept ? ["v1"] : [], separateNames: [kept ? "Personal" : "Personal (iPhone)"])
+        choice = frame == "merge" ? .merge("v2") : frame == "shared" ? .merge("v3") : kept ? .separate : nil
+        step = .choose
+        if frame == "shared" { askShared = "Studio team" }
+    }
+}
+
 /// DEBUG only, compiled out of Release: makes an offline vault with sample logins from the environment and exits.
 /// BB_SEED_LOCAL_OUT (file for the words), BB_SEED_LOCAL_PASSWORD, BB_SEED_LOCAL_TITLES ("a|b|c"; "title~url~username" makes
 /// a login that duplicates an account item with the same first URL and username). Localhost only.

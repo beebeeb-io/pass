@@ -80,6 +80,8 @@ pub struct SyncClient<T: PassTransport, C: PassCache> {
     tombstones: HashMap<(Uuid, Uuid), u64>,
     /// Vault rows (wrapped key, encrypted meta) as last listed, for the offline snapshot.
     rows: Vec<VaultRow>,
+    /// `rows` is the server's own answer, not a copy the host loaded.
+    rows_live: bool,
     /// Unix ms of the last successful sync, set by the host (no clock here: wasm has none); 0 = never.
     last_synced: u64,
     /// Last-use maps as last merged, per vault (see `usage`). Kept so an offline use is not lost.
@@ -96,6 +98,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             item_keys: HashMap::new(),
             tombstones: HashMap::new(),
             rows: Vec::new(),
+            rows_live: false,
             last_synced: 0,
             usage: HashMap::new(),
         }
@@ -168,6 +171,11 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     }
     pub fn set_vault_rows(&mut self, rows: Vec<VaultRow>) {
         self.rows = rows;
+        self.rows_live = false;
+    }
+    /// True when the last listing came from the server (false: offline, or rows from a loaded copy).
+    pub fn vault_rows_live(&self) -> bool {
+        self.rows_live
     }
     pub fn last_synced(&self) -> u64 {
         self.last_synced
@@ -337,12 +345,21 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         &mut self,
         pass_root: &ProductKey,
     ) -> Result<Vec<VaultInfo>, PassError> {
-        let list = match self.transport.list_vaults().await {
-            Ok(l) => l,
-            // Offline with a loaded snapshot: serve the vault rows it brought (their keys are already unwrapped).
-            Err(TransportError::Network(_)) if !self.rows.is_empty() => crate::api::VaultList {
-                vaults: self.rows.clone(),
-            },
+        let (list, live) = match self.transport.list_vaults().await {
+            Ok(l) => (l, true),
+            // Offline, or the server is down (5xx), with a loaded snapshot: serve the vault rows it brought (their keys
+            // are already unwrapped).
+            Err(
+                TransportError::Network(_)
+                | TransportError::Http {
+                    status: 500..=599, ..
+                },
+            ) if !self.rows.is_empty() => (
+                crate::api::VaultList {
+                    vaults: self.rows.clone(),
+                },
+                false,
+            ),
             Err(e) => return Err(e.into()),
         };
         let mut out = Vec::with_capacity(list.vaults.len());
@@ -357,6 +374,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             self.drop_vault(&id)?;
         }
         self.rows = list.vaults.clone();
+        self.rows_live = live;
         for row in list.vaults {
             let key = envelope::unwrap_vault_key(pass_root, &row.id, &unb64(&row.wrapped_key)?)?;
             let meta = decrypt_vault_meta(&key, &row.id, &unb64(&row.encrypted_meta)?)?;
@@ -423,12 +441,16 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         vault_id: &Uuid,
         since: u64,
     ) -> Result<(u64, Vec<RemoteItem>), PassError> {
-        let resp = match self.transport.list_items(vault_id, since).await {
-            Ok(r) => r,
-            // Offline with a loaded snapshot: the cached items (all of them, whatever `since` was).
-            Err(TransportError::Network(_))
+        match self.fetch_live(vault_id, since).await {
+            // Offline: the cached items for a caller that has seen nothing yet. One that is at a revision already gets
+            // "nothing new" there: the cache can be older than what it saw (it keeps no tombstones either), so its rows
+            // would put old values and deleted items back.
+            Err(PassError::Transport(TransportError::Network(_)))
                 if self.keys.contains_key(vault_id) && !self.rows.is_empty() =>
             {
+                if since > 0 {
+                    return Ok((since, Vec::new()));
+                }
                 let mut rows = Vec::new();
                 for (id, c) in self.cache.list_items(vault_id)? {
                     rows.push(RemoteItem {
@@ -438,10 +460,19 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                         item: Some(c.item),
                     });
                 }
-                return Ok((self.cache.vault_revision(vault_id)?, rows));
+                Ok((self.cache.vault_revision(vault_id)?, rows))
             }
-            Err(e) => return Err(e.into()),
-        };
+            r => r,
+        }
+    }
+
+    /// `fetch_since` with only the server's own answer: no network is an error, never "nothing new".
+    pub async fn fetch_live(
+        &self,
+        vault_id: &Uuid,
+        since: u64,
+    ) -> Result<(u64, Vec<RemoteItem>), PassError> {
+        let resp = self.transport.list_items(vault_id, since).await?;
         let mut rows = Vec::with_capacity(resp.items.len());
         for row in &resp.items {
             let item = match (&row.ciphertext, row.deleted) {
@@ -715,6 +746,16 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                     merged = true;
                     match self.cache.get_item(vault_id, item_id)? {
                         Some(remote) => {
+                            // Moved to the trash since the editor's base: merging would hide the edit there.
+                            if policy == MergePolicy::Surface
+                                && base_item.as_ref().is_some_and(|b| b.trashed.is_none())
+                                && remote.item.trashed.is_some()
+                            {
+                                return Err(PassError::Conflict {
+                                    item_id: *item_id,
+                                    fields: vec!["trashed".into()],
+                                });
+                            }
                             to_write =
                                 merge_items(base_item.as_ref(), &to_write, &remote.item, policy)
                                     .map_err(|fields| PassError::Conflict {
@@ -1136,3 +1177,138 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
 }
 
 pub use envelope::MAX_CIPHERTEXT;
+
+#[cfg(test)]
+mod offline_tests {
+    use super::*;
+    use crate::api::{ItemRow, ItemsResponse, VaultList};
+    use crate::cache::MemoryCache;
+    use beebeeb_core::kdf::MasterKey;
+    use beebeeb_core::product_keys::{Product, derive_product_key};
+    use std::cell::{Cell, RefCell};
+    use std::collections::BTreeMap;
+    use std::rc::Rc;
+
+    type Items = BTreeMap<Uuid, (u64, Option<String>)>;
+
+    /// One vault on a fake server that can lose the network.
+    #[derive(Clone, Default)]
+    struct Net {
+        down: Rc<Cell<bool>>,
+        rows: Rc<RefCell<Vec<VaultRow>>>,
+        items: Rc<RefCell<Items>>,
+        rev: Rc<Cell<u64>>,
+    }
+
+    impl Net {
+        fn up(&self) -> Result<(), TransportError> {
+            if self.down.get() {
+                return Err(TransportError::Network("offline".into()));
+            }
+            Ok(())
+        }
+        fn bump(&self) -> u64 {
+            self.rev.set(self.rev.get() + 1);
+            self.rev.get()
+        }
+    }
+
+    impl PassTransport for Net {
+        async fn list_vaults(&self) -> Result<VaultList, TransportError> {
+            self.up()?;
+            Ok(VaultList {
+                vaults: self.rows.borrow().clone(),
+            })
+        }
+        async fn create_vault(&self, b: &CreateVault) -> Result<u64, TransportError> {
+            self.up()?;
+            let revision = self.bump();
+            self.rows.borrow_mut().push(VaultRow {
+                id: b.id,
+                role: Role::Owner,
+                wrapped_key: b.wrapped_key.clone(),
+                encrypted_meta: b.encrypted_meta.clone(),
+                revision,
+            });
+            Ok(revision)
+        }
+        async fn update_vault(&self, _: &Uuid, _: &UpdateVault) -> Result<u64, TransportError> {
+            unreachable!()
+        }
+        async fn list_items(&self, _: &Uuid, since: u64) -> Result<ItemsResponse, TransportError> {
+            self.up()?;
+            Ok(ItemsResponse {
+                items: self
+                    .items
+                    .borrow()
+                    .iter()
+                    .filter(|(_, (r, _))| *r > since)
+                    .map(|(id, (r, ct))| ItemRow {
+                        id: *id,
+                        revision: *r,
+                        deleted: ct.is_none(),
+                        ciphertext: ct.clone(),
+                    })
+                    .collect(),
+                revision: self.rev.get(),
+            })
+        }
+        async fn put_item(&self, _: &Uuid, i: &Uuid, b: &PutItem) -> Result<u64, TransportError> {
+            self.up()?;
+            let r = self.bump();
+            self.items
+                .borrow_mut()
+                .insert(*i, (r, Some(b.ciphertext.clone())));
+            Ok(r)
+        }
+        async fn delete_item(&self, _: &Uuid, i: &Uuid, _: u64) -> Result<u64, TransportError> {
+            self.up()?;
+            let r = self.bump();
+            self.items.borrow_mut().insert(*i, (r, None));
+            Ok(r)
+        }
+    }
+
+    fn run<F: std::future::Future>(f: F) -> F::Output {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut f = std::pin::pin!(f);
+        loop {
+            if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+                return v;
+            }
+        }
+    }
+
+    /// The cache holds the vault at revision R (a health report pulled it); another device then changes one item and
+    /// deletes another. A caller that already saw that must not get the old rows back when the network goes away.
+    #[test]
+    fn offline_delta_never_answers_older_rows_or_a_lower_revision() {
+        let root = derive_product_key(&MasterKey::from_bytes([7; 32]), Product::Pass).unwrap();
+        let net = Net::default();
+        let mut c = SyncClient::new(net.clone(), MemoryCache::new(), MergePolicy::LastWriterWins);
+        let meta = VaultMeta {
+            name: "Personal".into(),
+            icon: String::new(),
+            color: String::new(),
+        };
+        let (v, _) = run(c.create_new_vault(&root, &meta)).unwrap();
+        run(c.list_vaults(&root)).unwrap();
+        let (login, gone) = (Uuid::new_v4(), Uuid::new_v4());
+        let old = Item::new(ItemType::Login, "old", 1);
+        run(c.put_at(&v, &login, &old, 0)).unwrap();
+        run(c.put_at(&v, &gone, &old, 0)).unwrap();
+        let r = run(c.pull(&v)).unwrap().revision;
+
+        let newer = run(c.put_at(&v, &login, &Item::new(ItemType::Login, "new", 2), 0)).unwrap();
+        assert!(newer > r);
+        let deleted = run(c.delete_at(&v, &gone, 0)).unwrap();
+        let (seen, rows) = run(c.fetch_since(&v, r)).unwrap();
+        assert_eq!((seen, rows.len()), (deleted, 2));
+
+        net.down.set(true);
+        assert_eq!(run(c.fetch_since(&v, seen)).unwrap(), (seen, vec![]));
+        // With nothing seen yet (a fresh page over a loaded snapshot) the cached items still come.
+        let (at, all) = run(c.fetch_since(&v, 0)).unwrap();
+        assert_eq!((at, all.len()), (r, 2));
+    }
+}

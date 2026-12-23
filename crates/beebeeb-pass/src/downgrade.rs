@@ -191,7 +191,6 @@ pub async fn run_with_revisions<R: PassTransport, RC: PassCache, B: LocalBackend
         attachments_ok: 0,
         attachments_total: 0,
         mismatches: vec![],
-        ..Default::default()
     };
     for (id, _, _, items) in &work {
         let back = local.list_items(id, 0).await?;

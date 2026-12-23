@@ -251,13 +251,21 @@ fn read_error_during_reload_keeps_vaults_and_file() {
         assert!(t.create_vault(&new_vault(Uuid::new_v4())).await.is_err());
         assert!(t.vault_ids().contains(&v), "vaults must stay in memory");
 
-        // Even once the disk recovers, writes keep failing until reopened: no write can drop the vault.
+        assert_eq!(b.inner.read(STORE_FILE).await.unwrap().unwrap(), on_disk);
+
+        // The write works but the file cannot be read first: still refused, nothing written.
         b.fail_write.store(false, Ordering::SeqCst);
-        b.fail_read.store(false, Ordering::SeqCst);
         assert!(t.create_vault(&new_vault(Uuid::new_v4())).await.is_err());
         assert_eq!(b.inner.read(STORE_FILE).await.unwrap().unwrap(), on_disk);
+
+        // Once the disk recovers a write reads the file again and goes on top of it: no write can drop the vault.
+        b.fail_read.store(false, Ordering::SeqCst);
+        let v2 = Uuid::new_v4();
+        t.create_vault(&new_vault(v2)).await.unwrap();
         let t2 = LocalTransport::open(b.clone()).await.unwrap();
-        assert_eq!(t2.vault_ids(), vec![v]);
+        let mut want = vec![v, v2];
+        want.sort();
+        assert_eq!(t2.vault_ids(), want);
     });
 }
 

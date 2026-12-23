@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// PI-01d (Turn on Face ID, account step 2 of the 3) and PI-01e (biometrics unavailable); `local` is the offline
-/// create's step 3 of the 5 (PI-K13 / PI-K13b), which turns the Face ID secret on for the local vault. The AutoFill
+/// create's step 3 of the 6 (PI-K13 / PI-K13b), which turns the Face ID secret on for the local vault. The AutoFill
 /// offer is next on both paths (the S frames set the totals).
 /// A full-screen step (content, Spacer, buttons at the bottom) that keeps its layout when it fits and scrolls when
 /// the text size makes it taller than the screen, so nothing is cut off and the buttons stay reachable.
@@ -34,10 +34,10 @@ struct FaceIdOfferView: View {
                 StepProgress(step: step.0, total: step.1, name: String(localized: "Face ID", comment: "Offline setup: name of step 3"))
                     .accessibilityIdentifier("step-bar").frame(minHeight: 44).padding(.top, Space.xl)
             } else if local {
-                // The vault exists now, so there is no step back; the bar shows step 3 of the 5.
-                StepProgress(step: 3, total: 5, name: String(localized: "Face ID", comment: "Offline setup: name of step 3"))
+                // The vault exists now, so there is no step back; the bar shows step 3 of the 6.
+                StepProgress(step: 3, total: 6, name: String(localized: "Face ID", comment: "Offline setup: name of step 3"))
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Text("Step 3 of 5: Face ID", comment: "VoiceOver: the progress bar of the offline setup"))
+                    .accessibilityLabel(Text("Step 3 of 6: Face ID", comment: "VoiceOver: the progress bar of the offline setup"))
                     .accessibilityIdentifier("step-bar").frame(minHeight: 44).contentShape(Rectangle())
                     .padding(.top, Space.xl)
             } else {

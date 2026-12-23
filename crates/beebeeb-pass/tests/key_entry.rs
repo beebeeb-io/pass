@@ -230,7 +230,14 @@ fn run_and_verify(
         &mut |_| {},
     ))
     .unwrap();
-    let rep = block_on(upgrade::verify(local, remote, account_root, &mut j)).unwrap();
+    let rep = block_on(upgrade::verify(
+        local,
+        local_root,
+        remote,
+        account_root,
+        &mut j,
+    ))
+    .unwrap();
     assert!(rep.mismatches.is_empty() && j.verified, "{rep:?}");
     assert_eq!(rep.items_ok, rep.items_total);
 }

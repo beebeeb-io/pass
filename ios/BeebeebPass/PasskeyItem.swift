@@ -41,7 +41,7 @@ extension AppModel {
         let ok: Bool = await Task.detached {
             do {
                 let reqJson = String(data: try JSONSerialization.data(withJSONObject: req), encoding: .utf8) ?? "{}"
-                let out = try passkeyCreate(requestJson: reqJson, origin: "https://wiki.northwind.studio", nowMs: now, userVerified: true, backedUp: false)
+                let out = try passkeyCreate(requestJson: reqJson, origin: "https://wiki.northwind.studio", nowMs: now, userVerified: true, backedUp: true)
                 guard let o = try JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any], let record = o["record"] as? [String: Any] else { return false }
                 let item: [String: Any] = [
                     "v": 2, "type": "login", "title": "Studio Wiki",

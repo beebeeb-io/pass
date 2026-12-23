@@ -1,35 +1,97 @@
 import SwiftUI
 
-/// Trouble signing in (PI-K53), the 12 words (PI-K50, wrong words K51), then the new password.
+/// Why the new password was not accepted. Every line says whether the password changed; `unsure` is the one case nobody knows yet.
+enum PasswordTrouble: Equatable, CaseIterable {
+    case offline, breached, short, unchecked, rateLimited, unsure, other
+
+    init(_ error: Error) {
+        let c = ((error as? AccountKitError)?.code ?? "").lowercased()
+        self = switch c {
+        case "network": .offline
+        case "password_breached": .breached
+        case "weak_password": .short
+        case "breach_check_failed": .unchecked
+        case "rate_limited": .rateLimited
+        case "recovery_unsure": .unsure
+        default: .other
+        }
+    }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .offline: "You're offline"
+        case .breached: "This password is in a data breach"
+        case .short: "This password is too short"
+        case .unchecked: "We couldn't check this password"
+        case .rateLimited: "Too many tries"
+        case .unsure: "We lost the connection"
+        case .other: "Something went wrong"
+        }
+    }
+
+    var text: LocalizedStringKey {
+        switch self {
+        case .offline: "Your password was not changed. Connect and try again."
+        case .breached: "Choose another one. Your password was not changed."
+        case .short: "Make it longer. Your password was not changed."
+        case .unchecked: "Your password was not changed. Try again in a moment."
+        case .rateLimited: "Your password was not changed. Wait an hour, then try again."
+        case .unsure: "Your password may have changed already. Connect and check again to find out."
+        case .other: "Your password was not changed. Try again."
+        }
+    }
+}
+
+/// Trouble signing in (PI-K53), the email and 12 words (PI-K55, wrong words K56), the new password (PI-K57), the two-step code
+/// when the account has one (PI-A26), then "Password updated" (PI-A50).
 /// One box per word; pasting the whole phrase into any box spreads it. Words and passwords are cleared as each step ends
 /// and are never logged.
 public struct RecoverWordsView: View {
-    enum Stage: Equatable { case options, words, password, lost }
+    /// `changed`: the new password works but this recovery could not open the vault with it.
+    enum Stage: Equatable { case options, words, password, code, done, changed, lost }
+
+    /// Where Back goes. `nil`: this step has no Back of its own (the first one leaves the screen, the ending ones have a button).
+    static func before(_ s: Stage) -> Stage? {
+        switch s {
+        case .words, .lost: .options
+        case .password: .words
+        case .code: .changed
+        case .options, .done, .changed: nil
+        }
+    }
 
     let backend: any AuthBackend
     let onDone: () -> Void
     var onBack: (() -> Void)?
     var onOtherDevice: (() -> Void)?
+    /// The app these screens are in, named in the last step.
+    let appName: String
 
     @Environment(\.theme) private var t
     @State private var stage: Stage
     @State private var email: String
     @State private var words: [String]
     @State private var password = ""
+    @State private var again = ""
     @State private var busy = false
     @State private var issue: AuthIssue?
+    @State private var trouble: PasswordTrouble?
+    /// Boxes 0...11, then the two password fields.
     @FocusState private var focus: Int?
+    private static let newField = 12, againField = 13
 
     public init(backend: any AuthBackend, onDone: @escaping () -> Void, email: String = "", onBack: (() -> Void)? = nil,
-                onOtherDevice: (() -> Void)? = nil) {
+                onOtherDevice: (() -> Void)? = nil, appName: String = "Pass") {
         self.init(backend: backend, onDone: onDone, email: email, onBack: onBack, onOtherDevice: onOtherDevice,
-                  stage: .options, words: Array(repeating: "", count: 12), issue: nil)
+                  stage: .options, words: Array(repeating: "", count: 12), issue: nil, trouble: nil, password: "", appName: appName)
     }
 
     init(backend: any AuthBackend, onDone: @escaping () -> Void, email: String, onBack: (() -> Void)?, onOtherDevice: (() -> Void)?,
-         stage: Stage, words: [String], issue: AuthIssue?) {
-        self.backend = backend; self.onDone = onDone; self.onBack = onBack; self.onOtherDevice = onOtherDevice
+         stage: Stage, words: [String], issue: AuthIssue?, trouble: PasswordTrouble? = nil, password: String = "",
+         appName: String = "Pass") {
+        self.backend = backend; self.onDone = onDone; self.onBack = onBack; self.onOtherDevice = onOtherDevice; self.appName = appName
         _email = State(initialValue: email); _stage = State(initialValue: stage); _words = State(initialValue: words); _issue = State(initialValue: issue)
+        _trouble = State(initialValue: trouble); _password = State(initialValue: password); _again = State(initialValue: password)
     }
 
     private var phrase: [String] { words.map { $0.trimmingCharacters(in: .whitespaces) } }
@@ -39,7 +101,7 @@ public struct RecoverWordsView: View {
 
     private func restore() {
         guard complete, !busy else { return }
-        busy = true; issue = nil
+        busy = true; issue = nil; focus = nil
         let e = email.trimmingCharacters(in: .whitespaces), w = phrase
         Task { @MainActor in
             do { try await backend.recoverStart(email: e, words: w); words = Array(repeating: "", count: 12); busy = false; stage = .password }
@@ -47,23 +109,36 @@ public struct RecoverWordsView: View {
         }
     }
 
+    private var ready: Bool { password.count >= backend.minLength && again == password }
+
     private func finish() {
-        guard password.count >= backend.minLength, !busy else { return }
-        busy = true; issue = nil
+        guard ready, !busy else { return }
+        busy = true; trouble = nil; focus = nil
         let p = password
         Task { @MainActor in
-            do { try await backend.recoverFinish(newPassword: p); password = ""; busy = false; onDone() }
-            catch { busy = false; issue = AuthIssue(error) }
+            do { try await backend.recoverFinish(newPassword: p); end(.done) }
+            catch {
+                switch (error as? AccountKitError)?.code {
+                case "second_factor_required": end(.code)
+                case "password_changed": end(.changed)
+                default: busy = false; trouble = PasswordTrouble(error)
+                }
+            }
         }
     }
 
+    /// The password is changed: nothing typed stays.
+    private func end(_ s: Stage) {
+        password = ""; again = ""; busy = false; stage = s
+        if s == .changed { Task { await backend.recoverCancel() } }
+    }
+
     private func back() {
-        issue = nil
-        switch stage {
-        case .options: onBack?()
-        case .words, .lost: stage = .options
-        case .password: break
-        }
+        issue = nil; trouble = nil
+        guard let to = Self.before(stage) else { onBack?(); return }
+        // The words were accepted: leaving forgets them, and a next try starts with them again.
+        if stage == .password || stage == .code { password = ""; again = ""; Task { await backend.recoverCancel() } }
+        stage = to
     }
 
     private func spread(_ i: Int, _ v: String) {
@@ -80,20 +155,83 @@ public struct RecoverWordsView: View {
         }
     }
 
+    /// Where a field stands in the scroll view: the rows of boxes have number ids of their own.
+    private static func place(_ field: Int) -> String { "field-\(field)" }
+
+    /// Keeps the field with the keyboard free of the button, a turn later so the new layout is there.
+    private func show(_ scroll: ScrollViewProxy) {
+        Task { @MainActor in
+            guard let focus else { return }
+            withAnimation { scroll.scrollTo(Self.place(focus), anchor: .center) }
+        }
+    }
+
     public var body: some View {
-        VStack(alignment: .leading, spacing: Space.md) {
-            if stage != .password, stage == .options ? onBack != nil : true {
-                AccBack(label: "Sign in", id: "recover-back", action: back)
+        Group {
+            if stage == .code {
+                BeebeebAccountKit.SecondFactorView(backend: backend, onDone: { stage = .done }, onBack: back)
+            } else {
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: Space.md) {
+                            switch stage {
+                            case .options: options
+                            case .words: wordsStep
+                            case .password: passwordStep
+                            case .done: ending("Password updated", "Your vault is unlocked with your new password. Your files are unchanged. Other devices were signed out.")
+                            case .changed: ending("Password updated", "Sign in with your new password to open \(appName). Your files are unchanged. Other devices were signed out.")
+                            case .lost: lostStep
+                            case .code: EmptyView()
+                            }
+                        }
+                        .padding(.horizontal, 20).padding(.top, Space.sm).padding(.bottom, Space.sm)
+                        .frame(maxWidth: .infinity, alignment: .top)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    // Less room: the keyboard came up after the focus did.
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height - $0.safeAreaInsets.bottom } action: { _ in show(scroll) }
+                    .onChange(of: focus) { show(scroll) }
+                }
+                .safeAreaInset(edge: .top, spacing: 0) { header }
+                .safeAreaInset(edge: .bottom, spacing: 0) { footer }
             }
+        }
+        .background(t.bg)
+    }
+
+    /// Back stays under the status bar while the step scrolls.
+    @ViewBuilder private var header: some View {
+        if Self.before(stage) != nil || (stage == .options && onBack != nil) {
+            AccBack(label: stage == .options ? "Sign in" : stage == .password ? "Back" : "Recovery options", id: "recover-back", action: back)
+                .disabled(busy)
+                .padding(.horizontal, 20).padding(.top, Space.sm).padding(.bottom, Space.xs)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(t.bg)
+        }
+    }
+
+    /// The step's button, above the keyboard while it is up.
+    @ViewBuilder private var footer: some View {
+        VStack(spacing: Space.xs) {
             switch stage {
-            case .options: options
-            case .words: wordsStep
-            case .password: passwordStep
-            case .lost: lostStep
+            case .words:
+                AccPrimaryButton(title: "Verify master key", systemImage: "key", busy: busy, id: "recover", action: restore).disabled(!complete || busy)
+                if focus == nil {
+                    Button { stage = .lost } label: { Text("I don't have it").font(.headline).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity, minHeight: 44) }
+                        .disabled(busy).accessibilityIdentifier("lost-phrase")
+                }
+            case .password:
+                AccPrimaryButton(title: trouble == .unsure ? "Check again" : "Set new password", busy: busy, id: "set-password", action: finish).disabled(!ready || busy)
+            case .done:
+                AccPrimaryButton(title: "Continue to \(appName)", id: "recover-continue") { Task { await backend.recoverOpen(); onDone() } }
+            case .changed:
+                AccPrimaryButton(title: "Sign in", id: "recover-sign-in") { onBack?() }
+            case .lost:
+                AccPrimaryButton(title: "Back to recovery options", outlined: true, minHeight: 50, id: "recover-options", action: back)
+            case .options, .code: EmptyView()
             }
         }
         .padding(.horizontal, 20).padding(.top, Space.sm).padding(.bottom, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(t.bg)
     }
 
@@ -129,25 +267,20 @@ public struct RecoverWordsView: View {
         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
     }
 
-    // PI-K50 / K51
+    // PI-K55 / K56
     private var wordsStep: some View {
         VStack(alignment: .leading, spacing: Space.md) {
-            Text("Set up this device").font(.largeTitle.bold())
-            Text("Enter your master key: the 12 words from account setup. Paste all 12 into any box.")
-                .font(.body).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
-            if wrong { AccBanner(icon: "exclamationmark.circle", title: "These words don't match your master key", text: "Check them against what you saved. Nothing was restored.", red: true).accessibilityIdentifier("words-wrong") }
+            heading("Recover with your master key", "Enter your email and your master key (12 words).")
+            if wrong { AccBanner(icon: "info.circle", title: "These words don't match your master key", text: "Check them against what you saved. Nothing was changed, and your password is as it was.", red: true).accessibilityIdentifier("words-wrong") }
             if issue == .offline { AccBanner(icon: "icloud.slash", title: "You're offline", text: "Connect to continue. Nothing was sent.") }
-            if let line = issue?.line, !wrong { Text(line).font(.footnote).foregroundStyle(t.redText) }
+            if issue == .rateLimited { AccBanner(icon: "info.circle", title: "Too many tries", text: "Wait an hour, then try again. Nothing was changed.", red: true) }
+            else if issue != nil, !wrong, issue != .offline { AccBanner(icon: "info.circle", title: "Something went wrong", text: "Check your email address and try again. Nothing was changed.", red: true) }
             AccField(label: "Email", icon: "envelope", text: $email, id: "email", keyboard: .emailAddress, contentType: .username)
             VStack(spacing: 8) {
                 ForEach(0..<4, id: \.self) { row in
                     HStack(spacing: 8) { ForEach(0..<3, id: \.self) { col in box(row * 3 + col) } }
                 }
             }
-            Spacer(minLength: 0)
-            AccPrimaryButton(title: "Restore keys", systemImage: "key", busy: busy, id: "recover", action: restore).disabled(!complete || busy)
-            Button("I've lost my master key") { stage = .lost }
-                .underline().font(.subheadline).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity).accessibilityIdentifier("lost-phrase")
         }
         .task { try? await Task.sleep(for: .milliseconds(350)); if focus == nil, stage == .words, !email.isEmpty { focus = 0 } }
     }
@@ -163,28 +296,144 @@ public struct RecoverWordsView: View {
                 .accessibilityLabel(Text("Word \(i + 1)")).accessibilityIdentifier("word-\(i + 1)")
         }
         .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 40)
-        .background(t.field, in: RoundedRectangle(cornerRadius: Radius.lg))
+        .background(focus == i ? t.card : t.field, in: RoundedRectangle(cornerRadius: Radius.lg))
         .overlay(RoundedRectangle(cornerRadius: Radius.lg)
             .stroke(flagged ? t.errorOutline : focus == i ? t.accentDeep : t.cardBorder, lineWidth: flagged || focus == i ? 1.5 : 0.5))
+        .id(Self.place(i))
     }
 
-    private var passwordStep: some View {
-        VStack(alignment: .leading, spacing: Space.md) {
-            Text("Choose a new password").font(.largeTitle.bold())
-            Text("Your words are right. Pick a new password of at least \(backend.minLength) characters.")
-                .font(.body).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
-            AccField(label: "New password", icon: "lock", text: $password, secure: true, id: "new-password", contentType: .newPassword, onSubmit: finish)
-            if let line = issue?.line { Text(line).font(.footnote).foregroundStyle(t.redText) }
-            Spacer(minLength: 0)
-            AccPrimaryButton(title: "Set password", busy: busy, id: "set-password", action: finish).disabled(password.count < backend.minLength || busy)
+    private func heading(_ title: LocalizedStringKey, _ text: LocalizedStringKey) -> some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            Text(title).font(.largeTitle.bold()).fixedSize(horizontal: false, vertical: true)
+            Text(text).font(.subheadline).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
+    // PI-K57
+    private var passwordStep: some View {
+        VStack(alignment: .leading, spacing: Space.md) {
+            heading("Set a new password", "Your master key was verified. Choose a strong password for your account.")
+            if let trouble {
+                AccBanner(icon: trouble == .offline || trouble == .unsure ? "icloud.slash" : "info.circle", title: trouble.title, text: trouble.text, red: trouble != .offline)
+                    .accessibilityIdentifier("password-trouble")
+            }
+            // Unsure: only the password that was sent can tell whether it arrived.
+            Group {
+                VStack(alignment: .leading, spacing: Space.sm) {
+                    PasswordBox(label: "New password", text: $password, focused: focus == Self.newField, id: "new-password", onSubmit: { focus = Self.againField })
+                        .focused($focus, equals: Self.newField).id(Self.place(Self.newField))
+                    meter
+                }
+                PasswordBox(label: "Confirm password", text: $again, flagged: !again.isEmpty && again != password, focused: focus == Self.againField,
+                            id: "new-password-again", onSubmit: finish)
+                    .focused($focus, equals: Self.againField).id(Self.place(Self.againField))
+            }
+            .disabled(busy || trouble == .unsure)
+            if !again.isEmpty, again != password {
+                Text("The two passwords differ.").font(.footnote).foregroundStyle(t.redText).padding(.leading, Space.xs).accessibilityIdentifier("password-differ")
+            }
+        }
+        .onChange(of: password) { if trouble != .unsure { trouble = nil } }
+    }
+
+    private var level: Int { SignUpFlowView.strength(password, min: backend.minLength) }
+
+    /// The bars with their line beside them; with large text the line goes under them, or it would push the step off the screen.
+    private var meter: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.sm) { meterBars; meterLine.fixedSize() }
+            VStack(alignment: .leading, spacing: Space.sm) { meterBars; meterLine.fixedSize(horizontal: false, vertical: true) }
+        }
+        .padding(.horizontal, 2)
+    }
+
+    private var meterBars: some View {
+        HStack(spacing: Space.xs) {
+            ForEach(0..<4, id: \.self) { i in
+                Capsule().fill(i < level ? (level <= 1 ? t.red : level == 2 ? t.accent : t.green) : t.separatorStrong).frame(height: 4)
+            }
+        }
+    }
+
+    @ViewBuilder private var meterLine: some View {
+        if !password.isEmpty {
+            let missing = backend.minLength - password.count
+            Group {
+                if missing > 0 { Text("\(missing) more characters") }
+                else { Text(level == 2 ? "Fair." : level == 3 ? "Good." : "Strong.") }
+            }
+            .font(.footnote).foregroundStyle(t.textTertiary).accessibilityIdentifier("password-strength")
+        }
+    }
+
+    // PI-A50
+    private func ending(_ title: LocalizedStringKey, _ text: LocalizedStringKey) -> some View {
+        VStack(spacing: Space.sm) {
+            Image(systemName: "checkmark").font(.system(size: 28, weight: .medium)).foregroundStyle(t.green)
+                .frame(width: 72, height: 72).background(t.greenTint, in: RoundedRectangle(cornerRadius: 20))
+                .padding(.top, 134).padding(.bottom, Space.md).accessibilityHidden(true)
+            Text(title).font(.largeTitle.bold()).accessibilityIdentifier("recover-updated")
+            Text(text).font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    // PI-K54
     private var lostStep: some View {
         VStack(alignment: .leading, spacing: Space.md) {
-            Text("Without your master key").font(.largeTitle.bold())
-            Text("Beebeeb can't read your files, so we can't reset the keys for you. If you have no master key and no signed-in device, your encrypted data can't be opened. Check where you saved the 12 words, or sign in on a device that still has access.")
+            Text("We cannot recover your account").font(.largeTitle.bold()).fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader).accessibilityIdentifier("recover-lost")
+            AccBanner(icon: "shield", title: "Beebeeb is zero-knowledge by design",
+                      text: "We never see your password or your encryption keys. Without your master key or a signed-in device, we have no way to restore access to your data.", deeper: true)
+            Text("Your files are encrypted with keys only you hold. Even with a court order we could not hand over your data in readable form.")
                 .font(.body).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: Space.sm) {
+                Text("What we can still do").font(.headline).accessibilityAddTraits(.isHeader)
+                Text("We can't decrypt your files or reset your vault. We can help you close the account, confirm what was stored, and answer billing questions.")
+                    .font(.body).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
+                if let mail = URL(string: "mailto:support@beebeeb.io") {
+                    Link(destination: mail) {
+                        HStack(spacing: Space.sm) {
+                            Image(systemName: "envelope").font(.subheadline).foregroundStyle(t.textTertiary).accessibilityHidden(true)
+                            Text(verbatim: "support@beebeeb.io").font(.body).underline().foregroundStyle(t.text)
+                        }
+                        .padding(.vertical, 11).contentShape(Rectangle()).padding(.vertical, -11)   // drawn as a line of text, tapped as 44 pt
+                    }.accessibilityIdentifier("recover-support")
+                }
+                Text("Include the account email. Never send us your master key: it is useless to us and dangerous to send.")
+                    .font(.footnote).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// PI-K57: a password field in the box of the sign-up fields: white with the amber ring while it has the keyboard.
+private struct PasswordBox: View {
+    @Environment(\.theme) private var t
+    let label: LocalizedStringKey
+    @Binding var text: String
+    var flagged = false
+    let focused: Bool
+    let id: String
+    let onSubmit: () -> Void
+    @State private var reveal = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label).font(.footnote).foregroundStyle(t.textSecondary).padding(.leading, Space.xs)
+            FieldBox(failed: flagged, focused: focused, content: HStack(spacing: Space.md) {
+                Image(systemName: "lock").font(.subheadline).foregroundStyle(t.textTertiary).accessibilityHidden(true)
+                Group {
+                    if reveal { TextField("", text: $text) } else { SecureField("", text: $text) }
+                }
+                .textContentType(.newPassword).textInputAutocapitalization(.never).autocorrectionDisabled()
+                .submitLabel(.go).onSubmit(onSubmit).tint(t.accentDeep).padding(.vertical, Space.sm)
+                .accessibilityIdentifier(id).accessibilityLabel(Text(label))
+                Button { reveal.toggle() } label: {
+                    Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }.accessibilityLabel(reveal ? "Hide" : "Show")
+            }.padding(.leading, 14))
         }
     }
 }

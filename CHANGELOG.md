@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file, one entry p
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each client is versioned on its own: the desktop app and the extension share the workspace number, the iOS app and the web vault have their own.
 
+## iOS 1.0.1 - 2026-12-23, App Store
+
+### Added
+- Backup of an offline vault to your own iCloud, off until you say yes. It is encrypted first and opens only with your 12 words.
+- Open a backup on the iPhone, from iCloud or from a file.
+- A forgotten account password: your 12 words get you back in to set a new one.
+- With an account, AutoFill fills your logins without a connection too.
+
+### Changed
+- Plans and storage come from your Beebeeb account, so what you bought shows up on every device.
+- New sign-in and sign-up screens.
+- Importing again keeps what you added in Pass, and deleted items can be restored from Trash.
+
+### Fixed
+- With an offline vault, a login saved by AutoFill could be overwritten by the app.
+- Saving a new login with AutoFill confirms it and shows it under Recently used.
+- Saving a passkey in an offline vault.
+
 ## iOS 1.0.0 - 2026-12-21, App Store
 
 ### Added

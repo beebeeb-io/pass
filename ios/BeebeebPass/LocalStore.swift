@@ -10,6 +10,9 @@ final class GroupStorage: LocalStorage {
     static let groupId = (Bundle.main.object(forInfoDictionaryKey: "BBAppGroup") as? String) ?? "group.io.beebeeb.pass"
     static let shared = GroupStorage()
 
+    /// Called after a write or a remove. The app's backup sets it; nil in the AutoFill extension.
+    static var didChange: (@Sendable () -> Void)?
+
     private let root: URL?
     private let fm = FileManager.default
 
@@ -33,17 +36,23 @@ final class GroupStorage: LocalStorage {
 
     private static let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-")
 
-    private func url(_ name: String) throws -> URL {
+    private func check(_ name: String) throws {
         let ok = !name.isEmpty
             && name.unicodeScalars.allSatisfy { Self.allowed.contains($0) }
             && !name.contains("..")
             && !name.hasPrefix("/") && !name.hasSuffix("/") && !name.contains("//")
         guard ok else { throw fail("invalid storage name") }
+    }
+
+    private func url(_ name: String) throws -> URL {
+        try check(name)
         return try dir().appendingPathComponent(name)
     }
 
+    /// Makes no folder: on a full iPhone that fails, and a vault that is not there reads as absent, not as an error.
     func read(name: String) throws -> Data? {
-        let u = try url(name)
+        try check(name)
+        guard let u = root?.appendingPathComponent(name) else { return nil }
         guard fm.fileExists(atPath: u.path) else { return nil }
         return try Data(contentsOf: u)
     }
@@ -56,11 +65,13 @@ final class GroupStorage: LocalStorage {
                                    attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
         }
         try bytes.write(to: u, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        Self.didChange?()
     }
 
     func remove(name: String) throws {
         let u = try url(name)
         if fm.fileExists(atPath: u.path) { try fm.removeItem(at: u) }
+        Self.didChange?()
     }
 
     func list(prefix: String) throws -> [String] {
@@ -77,6 +88,9 @@ final class GroupStorage: LocalStorage {
         }
         return out.sorted()
     }
+
+    /// The app and the AutoFill extension open the same files: core takes turns through a lock file beside this folder.
+    func folder() -> String? { root?.path }
 
     #if DEBUG
     /// Self-check on a scratch directory inside the group container (or `dir` when given): write, read, list

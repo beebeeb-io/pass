@@ -42,11 +42,12 @@ final class RecentUse: ObservableObject {
     /// Live sync: the next `load` reads this vault's uses again.
     func forget(_ vault: String) { loadedFor.remove(vault) }
 
-    /// The used items of `items`, newest first; when none was used, the most recently changed ones.
+    /// When an item was last used, created or changed, whichever is newest (web's `recentAt`).
+    static func recentAt(_ row: VaultItem, used: [String: Int64]) -> Int64 { max(used[row.id] ?? 0, row.item.created, row.item.updated) }
+
+    /// Newest first by `recentAt`, so a login just made is there before it was ever opened (141); an item with no time is left out.
     static func recent(_ items: [VaultItem], used: [String: Int64], limit: Int) -> [VaultItem] {
-        let hits = items.filter { used[$0.id] != nil }.sorted { used[$0.id]! > used[$1.id]! }
-        if !hits.isEmpty { return Array(hits.prefix(limit)) }
-        return Array(items.sorted { max($0.item.updated, $0.item.created) > max($1.item.updated, $1.item.created) }.prefix(limit))
+        Array(items.map { (row: $0, at: recentAt($0, used: used)) }.filter { $0.at > 0 }.sorted { $0.at > $1.at }.prefix(limit).map(\.row))
     }
 }
 
@@ -141,6 +142,10 @@ struct HomeView: View {
             guard VaultIndex.canRefresh(stage: app.stage) else { return }
             await recentUse.load(app: app, vaults: index.vaults.map(\.id))
         }
+        // AutoFill may have saved or used a login while Pass was in the background (141): read what changed since, uses too.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            Task { await refreshOnReturn() }
+        }
         .onAppear { appItems = app.items; appBusy = app.busy }
         .onReceive(app.$items) { appItems = $0 }
         .onReceive(app.$busy.removeDuplicates()) { appBusy = $0 }
@@ -165,6 +170,14 @@ struct HomeView: View {
             reported = n
             Task { await health.refresh(app: app) }
         }
+    }
+
+    private func refreshOnReturn() async {
+        guard VaultIndex.canRefresh(stage: app.stage) else { return }
+        await index.refresh(app: app)
+        let ids = index.vaults.map(\.id)
+        ids.forEach(recentUse.forget)
+        await recentUse.load(app: app, vaults: ids)
     }
 
     /// One vault picked: its name and a one-tap way back to every vault.
