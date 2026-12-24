@@ -32,6 +32,14 @@ struct PassPlanBackend: PlanBackend {
         try await Task.detached { try Self.mapped { try s.appleSubmitTransaction(jws: jws) } }.value
     }
 
+    func heldPlan() async throws -> HeldPlan? {
+        let s = await MainActor.run { session() }
+        let json = try await Task.detached { try Self.mapped { try s.applePlanState() } }.value
+        // A source this version does not know is a plan that cannot be asked about: nothing is sold.
+        guard let state = PlanState.parse(json), state.source != .unknown else { throw AccountKitError(code: "no plan") }
+        return state.held
+    }
+
     private static func mapped<T>(_ body: () throws -> T) throws -> T {
         do { return try body() } catch { throw accountError(error) }
     }

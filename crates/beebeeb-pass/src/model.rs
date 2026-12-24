@@ -468,7 +468,8 @@ pub fn normalize_words(words: &str) -> zeroize::Zeroizing<String> {
     beebeeb_core::recovery::normalize_phrase(words)
 }
 
-/// What a write into the key entry sets. `None` keeps the field as it is: nothing here removes a value.
+/// What a write into the key entry sets. `None` keeps the field as it is, with one exception: a
+/// password goes when the entry moves to another account (see [`merge_key_entry`]).
 #[derive(Default, Clone, Copy)]
 pub struct KeyEntryUpdate<'a> {
     /// The 12 words, already proven to open the vault's master key (stored normalised).
@@ -518,9 +519,21 @@ fn set_key_field(item: &mut Item, name: &str, value: &str) -> bool {
     true
 }
 
+/// Whether `up` names another account than the entry does: by user id, or by email when either has no user id.
+fn is_other_account(item: &Item, up: &KeyEntryUpdate<'_>) -> bool {
+    let differs = |old: Option<&str>, new: Option<&str>| {
+        let new = new.map(str::trim).filter(|v| !v.is_empty());
+        Some(!old?.trim().eq_ignore_ascii_case(new?))
+    };
+    differs(item.field_value(F_USER), up.user_id)
+        .or_else(|| differs(item.field_value(F_EMAIL), up.email))
+        .unwrap_or(false)
+}
+
 /// Writes `up` into a key entry (or a c2 account entry, which this retitles): the title becomes "Beebeeb Pass",
-/// a missing "Created" is added, each `Some` field is set. Words are never removed. `true` if anything changed;
-/// then `updated` is `now_ms`.
+/// a missing "Created" is added, each `Some` field is set. Words are never removed. A saved password is
+/// removed when `up` is for another account: it opens the earlier one. `true` if anything changed; then `updated`
+/// is `now_ms`.
 pub fn merge_key_entry(item: &mut Item, up: &KeyEntryUpdate<'_>, now_ms: i64) -> bool {
     let mut changed = false;
     if item.item_type != ItemType::Account {
@@ -536,6 +549,12 @@ pub fn merge_key_entry(item: &mut Item, up: &KeyEntryUpdate<'_>, now_ms: i64) ->
         if !w.is_empty() {
             changed |= set_key_field(item, F_WORDS, &w);
         }
+    }
+    // Before the account fields below replace the ones this compares with.
+    if is_other_account(item, up) {
+        let before = item.fields.len();
+        item.fields.retain(|f| f.name != F_PASSWORD);
+        changed |= item.fields.len() != before;
     }
     for (name, v) in [
         (F_EMAIL, up.email.map(|e| e.trim().to_lowercase())),

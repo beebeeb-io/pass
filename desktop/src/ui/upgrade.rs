@@ -2,11 +2,12 @@
 
 #[allow(unused_imports)]
 use super::*;
-use crate::app::upgrade::{Pick, UpStep, preview_lines};
+use crate::app::upgrade::{Pick, UpStep, preview_lines, separate_line};
 use beebeeb_pass::upgrade::DuplicateRule;
 
 pub(super) fn view(s: &State, t: &Theme) -> El {
     let body = match s.upgrade.step {
+        _ if s.upgrade.ask_shared.is_some() => shared(s, t),
         UpStep::Intro => intro(s, t),
         UpStep::Prove => prove(s, t),
         UpStep::Preview => preview(s, t),
@@ -207,7 +208,7 @@ fn choose(s: &State, t: &Theme) -> El {
                     card(
                         "up-separate",
                         "Keep as a separate vault",
-                        "Your vault is added next to the others.",
+                        &u.plan.as_ref().map(separate_line).unwrap_or_default(),
                         u.pick == Some(Pick::Separate),
                         t,
                     )
@@ -251,6 +252,21 @@ fn choose(s: &State, t: &Theme) -> El {
         .child(cancel("up-cancel", "Cancel", t))
 }
 
+/// The question before anything is copied into a vault others can see.
+fn shared(s: &State, t: &Theme) -> El {
+    let name = s.upgrade.ask_shared.as_ref().map_or("", |(_, n)| n);
+    col()
+        .gap(12.0)
+        .child(title(&format!("'{name}' is shared"), t))
+        .child(lede(
+            "lede",
+            "Everyone in this vault, and anyone you invited to it, can see the items you add.",
+            t,
+        ))
+        .child(primary("up-shared-yes", "Continue", t).on_press(|s: &mut State| s.up_shared(true)))
+        .child(outline("up-shared-no", "Back", t).on_press(|s: &mut State| s.up_shared(false)))
+}
+
 fn duplicates(s: &State, t: &Theme) -> El {
     let dups = s
         .upgrade
@@ -263,7 +279,7 @@ fn duplicates(s: &State, t: &Theme) -> El {
         .child(title("Some items are in both places", t))
         .child(lede(
             "lede",
-            "Keep both copies, or keep only the newer one of each.",
+            "Keep both copies, or keep the newer one. An older copy that holds something else is kept too.",
             t,
         ));
     for (i, d) in dups.iter().take(8).enumerate() {
@@ -296,7 +312,7 @@ fn duplicates(s: &State, t: &Theme) -> El {
 fn running(s: &State, t: &Theme) -> El {
     const W: f32 = 340.0;
     let f = s.upgrade.fraction();
-    col()
+    let c = col()
         .gap(12.0)
         .child(title("Uploading", t))
         .child(lede(
@@ -312,12 +328,30 @@ fn running(s: &State, t: &Theme) -> El {
                 .radius(3.0)
                 .fill(t.hover)
                 .child(el().w((W * f).max(2.0)).h(6.0).radius(3.0).fill(t.accent)),
-        )
+        );
+    waiting(c, s, t)
+}
+
+/// Not drawn: the server asked to slow down. How long that takes, and a way out.
+fn waiting(under: El, s: &State, t: &Theme) -> El {
+    let secs = s.upgrade.waiting.left();
+    if secs == 0 {
+        return under;
+    }
+    under
+        .child(lede(
+            "up-waiting",
+            &format!(
+                "The server asked Pass to slow down. The rest follows in about {secs} seconds."
+            ),
+            t,
+        ))
+        .child(outline("up-stop-waiting", "Stop", t).on_press(|s: &mut State| s.up_stop_waiting()))
 }
 
 fn done(s: &State, t: &Theme) -> El {
     let r = s.upgrade.report.clone().unwrap_or_default();
-    col()
+    let c = col()
         .gap(12.0)
         .child(title("Synced", t))
         .child(lede(
@@ -328,22 +362,8 @@ fn done(s: &State, t: &Theme) -> El {
         .child(lede(
             "up-verified",
             &format!(
-                "Checked after upload: {} of {} items, {} of {} attachments match.{}",
-                r.items_ok,
-                r.items_total,
-                r.attachments_ok,
-                r.attachments_total,
-                if r.expected_items > 0 {
-                    format!(
-                        " The vault holds {} of {} expected items and {} of {} attachments.",
-                        r.vault_items,
-                        r.expected_items,
-                        r.vault_attachments,
-                        r.expected_attachments
-                    )
-                } else {
-                    String::new()
-                }
+                "Checked after upload: {} of {} items, {} of {} attachments are in your account.",
+                r.items_ok, r.items_total, r.attachments_ok, r.attachments_total,
             ),
             t,
         ))
@@ -351,7 +371,8 @@ fn done(s: &State, t: &Theme) -> El {
         .child(
             primary("up-finish", if s.busy { "Opening…" } else { "Done" }, t)
                 .on_press(|s: &mut State| s.up_finish()),
-        )
+        );
+    waiting(c, s, t)
 }
 
 /// The 72 px pale-red tile with a red outline info mark (PW-O27b).
@@ -426,39 +447,39 @@ fn failed(s: &State, t: &Theme) -> El {
             .align(rune::Align::Start)
             .grow(1.0),
         );
-    let mut c = col()
+    let c = col()
         .gap(12.0)
         .child(row().justify_center().child(failed_mark(t)))
         .child(centred("title", "Sync didn't finish", H1, t.text));
-    // A dropped connection gets the frame's line with the count; a failed check keeps its own words.
-    let body = match (s.problem, s.upgrade.report.is_some()) {
-        (Some(words), true) => words.to_string(),
+    // A dropped connection gets the frame's line with the count; everything else says what it is.
+    let body = match s.problem {
+        Some(words) if !s.upgrade.dropped => words.to_string(),
         _ => dropped_line(s.upgrade.progress()),
     };
-    c = c.child(centred(
+    c.child(centred(
         "up-failed-body",
         &body,
         type_::BODY,
         t.text_secondary,
-    ));
-    c.child(note)
-        .child(primary("up-try-again", "Try again", t).on_press(|s: &mut State| s.up_try_again()))
-        .child(cancel("up-back", "Not now", t).fill(t.white))
-        .child(
-            row()
-                .key("up-start-over")
-                .role("button")
-                .label("Start over")
-                .h(32.0)
-                .center()
-                .child(label(
-                    "up-start-over-label",
-                    "Start over",
-                    type_::LABEL,
-                    t.text_tertiary,
-                ))
-                .on_press(|s: &mut State| s.up_start_over()),
-        )
+    ))
+    .child(note)
+    .child(primary("up-try-again", "Try again", t).on_press(|s: &mut State| s.up_try_again()))
+    .child(cancel("up-back", "Not now", t).fill(t.white))
+    .child(
+        row()
+            .key("up-start-over")
+            .role("button")
+            .label("Start over")
+            .h(32.0)
+            .center()
+            .child(label(
+                "up-start-over-label",
+                "Start over",
+                type_::LABEL,
+                t.text_tertiary,
+            ))
+            .on_press(|s: &mut State| s.up_start_over()),
+    )
 }
 
 #[cfg(test)]

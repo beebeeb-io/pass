@@ -108,7 +108,10 @@ host: the master key, vault keys and token are dropped from memory, not just hid
 ## Passkeys
 Two separate features: Pass stores passkeys for other sites, and Pass can unlock with a passkey.
 
-### Passkey items (the extension as a passkey provider)
+### Passkey items (the extension and the iPhone app as a passkey provider)
+On iPhone (`ios/AutoFill/Passkeys.swift`) the passkey goes into an existing login for the site or a new one, in a vault the person
+owns unless they choose a shared one. iOS checks which site may ask, and Face ID or the passcode comes before every use. The
+lines below are about the extension; the record, the encryption and the Rust code are the same for both.
 - **Where the key lives.** A saved passkey is a `passkey` item (`model::Passkey` in `crates/beebeeb-pass/src/model.rs`,
   `Item.passkeys`). The P-256 private key is in the record as PKCS#8 (base64), inside the item, so the vault encrypts
   it like any other item field (envelopes below). It is never written anywhere else.
@@ -124,7 +127,7 @@ Two separate features: Pass stores passkeys for other sites, and Pass can unlock
   require it and the stored state is stale (`extension/src/passkeys.ts`); signCount is always 0; attestation
   is `"none"` with a fixed Beebeeb Pass AAGUID (`passkey_provider.rs`: `AAGUID`, `create`, `attestation_object`).
   The flags claim a backup-eligible, backed-up credential because the vault is unlocked by the
-  user and syncs; signCount 0 means a relying party cannot detect a cloned key by counter.
+  user and syncs (an offline vault on iPhone does not sync; see "Passkeys" under "Local vaults"); signCount 0 means a relying party cannot detect a cloned key by counter.
 - **rpId and origin.** `rp_id_allowed` (`passkey_provider.rs`): https, or http on `localhost` / `127.0.0.1`; the
   rpId is the page's host or a parent of it; never a public suffix (the `psl` crate), never an IP or an IP parent.
   `get` also refuses a record whose rpId differs from the request's (`passkey_rp_mismatch`). The origin comes from
@@ -344,18 +347,12 @@ Each claim below names the function that does it (`crates/beebeeb-pass/src` unle
 - `link::prove_key` runs first (`desktop/src/flow/upgrade.rs` `prove`): the session answers the server's key
   challenge with the key the person gives (the local master, or the account phrase's). A wrong key is refused as
   `wrong_key` (`Fail::WrongKey`) and nothing has been uploaded yet.
-- `upgrade::run` re-wraps only vault keys, and only when the roots differ (`run_separate`: `wrap_vault_key`
-  under the account root; with `same_root` the wrapped key is copied as is).
-  - Separate: items and attachment frames are copied byte for byte (the row ciphertext and `copy_frames`);
-    `upgrade::verify` compares a SHA-256 of every item ciphertext and every frame.
-  - Merge: items go into one existing account vault, so `run_merge` opens each item and re-seals it under that
-    vault's key (`put_resealed` for attachments, with new ids). Duplicates follow `DuplicateRule` (`dup_key`).
-    `verify` compares the opened items.
-  - Item history is dropped in both modes. `upgrade::plan` counts it in `PlanVault.history_dropped` so the
-    screen can say so first.
-- The journal is `local/upgrade.json` (`Journal`, saved through `flow::upgrade::save_journal` after each step;
-  ids only, no keys or plaintext). `run` skips steps already in `journal.done`, so a stop resumes without
-  duplicates and a journal of another target or rule is refused. `flow::upgrade::pending` finds an unfinished one.
+- `upgrade::run` copies every item and file under the account's keys; a file that has to be uploaded again gets a new
+  id. `upgrade::verify` then checks that the account holds everything. Item history is not copied;
+  `PlanVault.history_dropped` counts it so the screen can say so first.
+- The journal is `local/upgrade.json` (`Journal`): ids and hashes, no keys or plaintext. A stopped run goes on without
+  copying an item twice.
+- Mac and Windows 0.1.3 still use the earlier upgrade, which copies a separate vault byte for byte.
 - Local files are wiped only after verify. `flow::upgrade::finalize` needs `journal.verified`, writes the keybag
   (`Keybag::create`), switches the session (`switch_to_account`), saves the snapshot, and only then calls
   `erase_local`, which overwrites every file with zeros and removes it (best effort on SSDs and copy-on-write
@@ -377,11 +374,13 @@ Each claim below names the function that does it (`crates/beebeeb-pass/src` unle
 
 - `backup::backup_write` makes one ZIP (stored, not compressed): `manifest.json`, `root.json`, `store.json`,
   `att/**`. Everything in it is already ciphertext; `LocalRootFile::without_device_secrets` keeps only the password
-  seal (and the phrase seal), so the platform seal is stripped. A backup opens with the password or the phrase and
+  seal (and the phrase seal), so the platform seal is stripped. A backup opens with the password or the phrase
+  (the iPhone's iCloud backup: the 12 words only) and
   not with Face ID or Windows Hello on another device (`flow::backup::restore` opens it with a `Secret`).
 - `backup::backup_restore` checks every entry name (`name_ok`) and size (`MAX_ENTRY`, `MAX_TOTAL`, `MAX_ENTRIES`) before
   it writes anything, and refuses a non-empty destination.
-- A backup file is as strong as the password in it: it has the same offline-guessing exposure as the live files.
+- A backup file with a password seal is as strong as that password: it has the same offline-guessing exposure as the
+  live files. The iCloud backup has no password seal.
 
 ### Passkeys
 
@@ -389,9 +388,9 @@ Each claim below names the function that does it (`crates/beebeeb-pass/src` unle
   BS (backed up) only when `backed_up` is true, UV only when the user was verified. Creation adds AT.
 - Account mode: the extension passes `backed_up = true` (`extension/src/passkeys-bg.ts`), so BE and BS are set:
   the credential syncs, and the relying party may treat it as a multi-device one.
-- Local mode: a caller must pass `false`, which gives BE without BS: the passkey exists on this device and in
-  its backups only, and a site can see that. No merged desktop or uniffi path creates a passkey in local mode yet;
-  the test is `bs_flag_follows_backed_up_be_always` (`tests/passkey_provider.rs`).
+- Local mode: the iPhone app also passes `true`. Apple requires BE and BS from every passkey provider and iOS 27 refuses
+  the passkey otherwise. A site therefore cannot see that a passkey is in a vault on one iPhone only; such a vault may have no
+  backup.
 
 ### No requests in local mode
 
@@ -404,8 +403,8 @@ Each claim below names the function that does it (`crates/beebeeb-pass/src` unle
 
 ### Not covered
 
-- Deleting the app, or its data folder, deletes the vault. Nothing is kept anywhere else. Only a backup the
-  person made and kept elsewhere brings it back.
-- A lost password and a lost phrase lose the vault. There is no server copy, no support reset and no recovery
+- Deleting the app, or its data folder, deletes the vault. Only a backup brings it back: a file the person
+  kept elsewhere, or on the iPhone the iCloud backup when it is on.
+- A lost password and a lost phrase lose the vault. We hold no copy, there is no support reset and no recovery
   path besides the master key: the phrase seal and the password seal are the only ways in, and a backup does not change that.
 - Malware running as the person on an unlocked device, and a key logger, are out of scope, as for account vaults.

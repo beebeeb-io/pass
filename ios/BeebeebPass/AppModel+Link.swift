@@ -80,7 +80,7 @@ extension AppModel {
         }
         guard let (sealed, sealedSession) = ok else { await endLink(id, .expired); return }
         store.save(sealed: sealed, session: sealedSession, email: email)
-        ensureKeyEntryLater(s, password: pw)   // account fields only: the words are not on this device
+        ensureKeyEntryLater(s)   // account fields only: the words are not on this device
         link?.phase = .approved
     }
 
@@ -100,11 +100,12 @@ extension AppModel {
         guard ok != nil else {
             // The session was adopted but the keychain write failed: nothing may stay signed in that this device cannot reopen.
             let f = fetch
-            st.wipe()
+            st.wipeFailedSignIn()
             _ = await run({ f.revoke(); s.signOut(); return true })
             await endLink(id, .expired)
             return
         }
+        email = ""   // as stored: not known here, and a kept account's address may be another account's
         ensureKeyEntryLater(s)
         link?.phase = .approved
     }
@@ -149,7 +150,7 @@ extension AppModel {
         case .some(.done(let sealed, let sealedSession)):
             wrongWords = false
             store.save(sealed: sealed, session: sealedSession, email: email)
-            ensureKeyEntryLater(s, password: pw, words: words.joined(separator: " "))   // the typed words proved themselves in the unlock
+            ensureKeyEntryLater(s, words: words.joined(separator: " "))   // the typed words proved themselves in the unlock
             password = ""
             biometryAvailable = KeyStore.biometryAvailable
             stage = .faceIdOffer

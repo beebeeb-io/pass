@@ -66,10 +66,14 @@ struct SettingsView: View {
     @State private var faceOffConfirm = false
     @State private var syncedOffConfirm = false
     @State private var faceGate: IdentityRequest?
-    @State private var syncSheet = false
-    @State private var finishSheet = false
+    @Environment(\.openSync) private var openSync
     @State private var backupFile: SettingsSharedFile?
+    /// Still known when the share sheet is swiped away.
+    @State private var exportedFile: URL?
     @State private var backupErr: String?
+    @State private var exporting = false
+    @ObservedObject private var backup = BackupEngine.shared
+    @StateObject private var backupCopies = BackupCopies()
     @State private var goOffline = false
     @State private var keepCopy = false
     #if DEBUG
@@ -84,10 +88,8 @@ struct SettingsView: View {
             .navigationTitle("Settings").navigationBarTitleDisplayMode(.large)
             .toolbarVisibility(.visible, for: .navigationBar)
             .fullScreenCover(isPresented: $goOffline) { DowngradeFlow(session: app.session) }
-            // Same reason: Turn on sync's finalize flips localUnlocked, which swaps localBody for accountBody; a sheet on
-            // localBody was torn down there, before the done step (proof run 16, "upgrade-open" never appeared).
-            .sheet(isPresented: $syncSheet) { TurnOnSyncSheet() }
-            .sheet(isPresented: $finishSheet) { FinishSetupSheet() }
+            // Turn on sync and Finish setup hang on MainTabs (`openSync`): the upload's end swaps localBody for accountBody, and
+            // Open Pass closes Settings, each under the open sheet.
     }
 
     private var accountBody: some View {
@@ -259,9 +261,9 @@ struct SettingsView: View {
             Section {
                 // pass-ios-launch 122: an account made here whose plan is not chosen yet shows with "Finish setup".
                 if let pending = PendingAccount.email(in: app) {
-                    PendingAccountRows(email: pending) { finishSheet = true }
+                    PendingAccountRows(email: pending) { openSync(.finishSetup) }
                 } else {
-                Button { syncSheet = true } label: {
+                Button { openSync(.turnOn) } label: {
                     HStack(spacing: 12) {
                         Image(systemName: "icloud.slash").frame(width: 28).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
@@ -282,10 +284,23 @@ struct SettingsView: View {
                     HStack(spacing: 4) { Image(systemName: "icloud.slash").accessibilityHidden(true); Text("Offline") }
                         .font(.caption.weight(.semibold)).foregroundStyle(t.textSecondary)
                         .padding(.horizontal, 8).padding(.vertical, 4).background(t.tile, in: Capsule())
-                    Text("On this iPhone only").font(.subheadline).foregroundStyle(t.textSecondary)
+                    Text(verbatim: backupPlaceLine).font(.subheadline).foregroundStyle(t.textSecondary)
                 }.textCase(nil).listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 8, trailing: 0))
                     .accessibilityElement(children: .combine).accessibilityIdentifier("settings-offline-line")
             }
+            // PI-B03g: the offline vault's Backup section.
+            Section {
+                NavigationLink { BackupSettingsView() } label: { row("cloud", "iCloud backup", backupValue) }
+                    .accessibilityIdentifier("settings-icloud-backup")
+                Button { exportBackup() } label: { row("square.and.arrow.up", "Export a backup", nil, chevron: !exporting) }
+                    .buttonStyle(.plain).disabled(exporting)
+                    .overlay(alignment: .trailing) { if exporting { ProgressView() } }
+                    .accessibilityIdentifier("settings-export-backup")
+                if backupErr != nil { ErrorLine(text: backupErr) }
+                Button { OpenBackup.shared.pickFile() } label: { row("folder", "Open a backup", nil, chevron: true) }
+                    .buttonStyle(.plain).disabled(exporting)   // it can replace the vault that is being written
+                    .accessibilityIdentifier("settings-open-backup")
+            } header: { head("Backup") }
             Section {
                 autoLockRow
                 // PI-S05: on asks for the password first (sheet), off asks to confirm, then removes the secret.
@@ -310,10 +325,6 @@ struct SettingsView: View {
             } header: { head("Security").accessibilityIdentifier("settings-local-title") } footer: { Text("Face ID also lets AutoFill and passkeys unlock this vault.").sectionText() }
             autofillSection
             Section {
-                Button { exportBackup() } label: { row("square.and.arrow.up", "Export a backup", nil, chevron: true) }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("settings-export-backup")
-                if backupErr != nil { ErrorLine(text: backupErr) }
                 dataRows
             } header: { head("Data") }
             eraseSection
@@ -334,6 +345,7 @@ struct SettingsView: View {
             } footer: { Text("Asks for Face ID or your password first. Exported backups are not touched.").sectionText() }
         }
         .bbList(t)
+        .task(id: backup.status.reloadKey) { await backupCopies.reload() }
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
         .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
         #if DEBUG
@@ -347,8 +359,8 @@ struct SettingsView: View {
         .navigationDestination(isPresented: $debugRemoveOpen) { RemoveVaultView() }
         #endif
         .sheet(item: $backupFile, onDismiss: {   // also when the sheet is swiped away (F8)
-            try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("beebeeb-pass.bbpass-backup"))
-        }) { f in SettingsShareFile(url: f.url) { try? FileManager.default.removeItem(at: f.url); backupFile = nil } }
+            BackupExport.remove(exportedFile); exportedFile = nil
+        }) { f in SettingsShareFile(url: f.url) { backupFile = nil } }
         .task {
             let s = app.session, ids = app.vaults.map(\.id)
             await autofill.refresh()
@@ -356,14 +368,38 @@ struct SettingsView: View {
         }
     }
 
+    /// The line under the large title. Off says what Pass does, which stays true when the iPhone itself is backed up.
+    private var backupPlaceLine: String {
+        backup.status.isOn ? BackupCopy.placeNow(backup) : String(localized: "Not backed up by Pass")
+    }
+
+    /// PI-B03g: the last time iCloud confirmed, Off, or "Not backed up".
+    private var backupValue: String {
+        let last: Date?
+        switch backup.status {
+        case .off: return String(localized: "Off")
+        case .failed: last = nil
+        case .on(let l, _): last = l
+        case .running: last = backupCopies.inCloud.first.map { BackupText.date(ms: $0.ms) }
+        }
+        return last.map(BackupText.when) ?? String(localized: "Not backed up")
+    }
+
     private func exportBackup() {
-        let s = app.session
-        do {
-            let data = try s.backupWrite()
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("beebeeb-pass.bbpass-backup")
-            try data.write(to: url, options: .completeFileProtection)
-            backupErr = nil; backupFile = SettingsSharedFile(url: url)
-        } catch { backupErr = String(localized: "The backup could not be written. Try again.") }
+        exporting = true; backupErr = nil
+        let app = app, s = app.session
+        Task {
+            do {
+                let url = try await BackupExport.write()
+                // A lock closed this screen in the meantime, also when the vault is open again: nobody is left to share it.
+                // Every lock of an offline vault ends its session object.
+                if app.session !== s { BackupExport.remove(url) } else {
+                    exportedFile = url
+                    backupFile = SettingsSharedFile(url: url)
+                }
+            } catch { backupErr = BackupExport.message(error) }
+            exporting = false
+        }
     }
 
     /// PI-O19: the sign-out confirm, a half sheet because it holds the keep-a-copy choice.
@@ -371,8 +407,9 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 Section {
-                    Text("Your vault and keys are removed from this iPhone. Your data stays encrypted on Beebeeb; signing in again opens it. Your other devices stay signed in.")
+                    Text("Your vault and keys are removed from this iPhone. Your data stays encrypted on Beebeeb. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device. Your other devices stay signed in.")
                         .foregroundStyle(t.textSecondary)
+                    if !keepCopy, let note = UnsavedLogins.signOutNote { Text(verbatim: note).accessibilityIdentifier("sign-out-unsaved") }
                 }
                 Section {
                     Toggle("Keep a copy on this iPhone as an offline vault", isOn: $keepCopy).tint(t.accent).accessibilityIdentifier("keep-copy")
@@ -717,7 +754,7 @@ struct NeedsSyncCard: View {
     var icon: String = "lock.icloud"
     var message: LocalizedStringResource = "Your vault stays encrypted; we still can't read it."
     var largeTitle = false
-    @State private var sheet = false
+    @Environment(\.openSync) private var openSync
     var body: some View {
         // Centred as drawn while it fits; at a text size where it does not, it scrolls instead of cutting its lines.
         ViewThatFits(in: .vertical) {
@@ -727,7 +764,6 @@ struct NeedsSyncCard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityIdentifier("needs-sync-card")
         .navigationTitle(Text(area)).navigationBarTitleDisplayMode(largeTitle ? .large : .inline)
-        .sheet(isPresented: $sheet) { if pending { FinishSetupSheet() } else { TurnOnSyncSheet() } }
     }
     private var pending: Bool { PendingAccount.email(in: app) != nil }
     private var card: some View {
@@ -747,7 +783,7 @@ struct NeedsSyncCard: View {
             Text(message).font(.subheadline).foregroundStyle(t.textSecondary)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("needs-sync-body")
-            PrimaryButton(title: pending ? String(localized: "Choose a plan") : String(localized: "Turn on sync"), id: pending ? "needs-sync-choose-plan" : "turn-on-sync") { sheet = true }.padding(.top, 6)
+            PrimaryButton(title: pending ? String(localized: "Choose a plan") : String(localized: "Turn on sync"), id: pending ? "needs-sync-choose-plan" : "turn-on-sync") { openSync(pending ? .finishSetup : .turnOn) }.padding(.top, 6)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 24).frame(maxWidth: .infinity)

@@ -5,14 +5,22 @@
 //! host + path). Each existing item is used at most once per import, so a vault holding two items with the
 //! same fingerprint pairs them with two imported ones, in order. A live imported item never matches a trashed
 //! one: a re-import after a clean-up brings the items back as new ones. [`Matcher`] matches across vaults.
+//!
+//! An update adds and replaces, it never removes (see [`merged`]): what the file lacks stays, an item changed in
+//! Pass since its import keeps its values, and where a password differs both are kept, one as "Old password".
 
 use std::collections::{HashMap, HashSet};
 
-use beebeeb_pass::model::Item;
+use beebeeb_pass::duplicates::{OLD_PASSWORD, OLD_TOTP};
+use beebeeb_pass::model::{Field, FieldKind, Item};
+use beebeeb_pass::totp::Totp;
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::{Import, SOURCE_ID, SOURCE_TAGS};
+use crate::{IMPORTED_FROM, Import, SOURCE_ID, SOURCE_TAGS};
+
+/// `extra` key: the `updated` stamp an update import wrote, so a later import can tell an edit made in Pass.
+const IMPORT_STAMP: &str = "import_updated";
 
 /// What to do with one imported item.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +93,7 @@ pub fn source_id(it: &Item) -> Option<&str> {
 
 /// Was this item written by an import (a source id or the marker is present)?
 pub fn is_imported(it: &Item) -> bool {
-    it.extra.contains_key(SOURCE_ID) || it.extra.contains_key(crate::IMPORTED_FROM)
+    it.extra.contains_key(SOURCE_ID) || it.extra.contains_key(IMPORTED_FROM)
 }
 
 /// Content as a comparable string: no timestamps, no random ids, no import bookkeeping.
@@ -109,49 +117,236 @@ fn content_key(it: &Item) -> String {
     v.to_string()
 }
 
-/// The existing item as an import with `new` replaces it: the new content, the old identity.
-fn merged(old: &Item, new: &Item, now_ms: i64) -> Item {
-    let mut m = new.clone();
-    m.created = old.created;
-    m.updated = now_ms;
-    // Tags the earlier import applied are replaced; tags added since (by the user) stay. An item with no
-    // record of its import tags counts all its tags as imported.
-    let was: HashSet<String> = match old.extra.get(SOURCE_TAGS).and_then(Value::as_array) {
-        Some(a) => a
+/// Did the person write this item, or change it since an import last wrote it? An add stamps created and updated
+/// alike; an update leaves [`IMPORT_STAMP`]. In doubt (an older build's update left no stamp) the answer is yes.
+fn edited_in_pass(it: &Item) -> bool {
+    !is_imported(it)
+        || (it.updated != it.created
+            && it.extra.get(IMPORT_STAMP).and_then(Value::as_i64) != Some(it.updated))
+}
+
+fn is_secret(k: FieldKind) -> bool {
+    matches!(
+        k,
+        FieldKind::Hidden | FieldKind::Pin | FieldKind::Otp | FieldKind::SshPrivate
+    )
+}
+
+fn blank(s: &str) -> bool {
+    s.trim().is_empty()
+}
+
+fn same_code(a: &str, b: &str) -> bool {
+    match (Totp::parse(a), Totp::parse(b)) {
+        (Ok(a), Ok(b)) => {
+            (a.secret, a.algorithm, a.digits, a.period)
+                == (b.secret, b.algorithm, b.digits, b.period)
+        }
+        _ => a.trim() == b.trim(),
+    }
+}
+
+/// `https://` and a trailing slash do not make another website.
+fn url_key(u: &str) -> &str {
+    let u = u.trim().trim_end_matches('/');
+    u.strip_prefix("https://").unwrap_or(u)
+}
+
+/// The field a replaced secret of `name` is kept in.
+fn old_name(name: &str) -> String {
+    if norm(name) == "password" {
+        OLD_PASSWORD.into()
+    } else {
+        format!("Old {}", name.trim())
+    }
+}
+
+/// Which side wins where the vault and the file hold different values.
+#[derive(Clone, Copy)]
+struct Wins {
+    /// Titles, user names and other plain values: the file's.
+    file: bool,
+    /// Passwords, PINs, keys and codes: the file's. The other one is kept as an old one either way.
+    file_secrets: bool,
+}
+
+/// Folds the file's fields into the stored ones. Fields pair by name, equal values first; the stored order, ids
+/// and extra fields stay.
+fn merge_fields(into: &mut Vec<Field>, from: &[Field], wins: Wins) {
+    let mut paired = vec![false; into.len()];
+    let mut rest: Vec<&Field> = Vec::new();
+    for f in from.iter().filter(|f| !blank(&f.value)) {
+        let same = (0..paired.len()).find(|i| {
+            !paired[*i] && norm(&into[*i].name) == norm(&f.name) && into[*i].value == f.value
+        });
+        match same {
+            Some(i) => paired[i] = true,
+            None => rest.push(f),
+        }
+    }
+    let holds = |fields: &[Field], name: &str, value: &str| {
+        fields
             .iter()
-            .filter_map(|t| t.as_str().map(str::to_string))
-            .collect(),
-        None => old.tags.iter().cloned().collect(),
+            .any(|g| norm(&g.name) == norm(name) && g.value == value)
     };
-    for t in &old.tags {
-        if !was.contains(t) && !m.tags.contains(t) {
+    for f in rest {
+        let Some(i) =
+            (0..paired.len()).find(|i| !paired[*i] && norm(&into[*i].name) == norm(&f.name))
+        else {
+            into.push(f.clone());
+            continue;
+        };
+        paired[i] = true;
+        if blank(&into[i].value) {
+            into[i].value = f.value.clone();
+            continue;
+        }
+        if !is_secret(into[i].kind) && !is_secret(f.kind) {
+            if wins.file {
+                into[i].value = f.value.clone();
+                into[i].kind = f.kind;
+            }
+            continue;
+        }
+        if norm(&f.name).starts_with("old ") {
+            // Itself a kept old secret: both stay under the one name.
+            into.push(f.clone());
+            continue;
+        }
+        let old = old_name(&into[i].name);
+        // The vault already replaced the file's value once: the file is the older one.
+        if holds(into, &old, &f.value) {
+            continue;
+        }
+        let mut kept = into[i].clone();
+        kept.id = Uuid::new_v4().to_string();
+        kept.name = old;
+        if wins.file_secrets {
+            into[i].value = f.value.clone();
+        } else {
+            kept.value = f.value.clone();
+        }
+        if !holds(into, &kept.name, &kept.value) {
+            into.push(kept);
+        }
+    }
+}
+
+/// The stored item with the import's `new` folded in. Never removes a value the file lacks. Where both hold a
+/// different value the file's wins, except on an item changed in Pass since its import: that keeps its own (its
+/// password too, unless the file says it was changed later still). A password, code or other secret that differs is
+/// never lost: the one that does not win is kept as "Old password", "Old one-time code", "Old <name>".
+fn merged(old: &Item, new: &Item, now_ms: i64) -> Item {
+    let mine = edited_in_pass(old);
+    // Formats without dates stamp created and updated alike: they never claim to be newer.
+    let newer = new.updated != new.created && new.updated > old.updated;
+    let wins = Wins {
+        file: !mine,
+        file_secrets: !mine || newer,
+    };
+    let mut m = old.clone();
+    m.updated = now_ms;
+    if (wins.file || blank(&m.title)) && !blank(&new.title) {
+        m.title = new.title.clone();
+    }
+    if wins.file {
+        m.item_type = new.item_type;
+    }
+
+    // Tags the earlier import applied are replaced; every other tag stays.
+    let was: HashSet<&str> = old
+        .extra
+        .get(SOURCE_TAGS)
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    m.tags
+        .retain(|t| !was.contains(t.as_str()) || new.tags.contains(t));
+    for t in &new.tags {
+        if !m.tags.contains(t) {
             m.tags.push(t.clone());
         }
     }
-    m.favorite = new.favorite || old.favorite;
-    m.pinned = old.pinned;
-    m.archived = old.archived;
+    m.favorite |= new.favorite;
     // A trashed item only ever pairs with a trashed one: it stays in the trash since the first time.
     m.trashed = new.trashed.and(old.trashed.or(new.trashed));
-    m.attachments = old.attachments.clone();
-    if new.passkeys.is_empty() {
-        m.passkeys = old.passkeys.clone();
-    }
-    if m.expires.is_none() {
-        m.expires = old.expires.clone();
-    }
-    // Same field in the same place keeps its id, so a later merge with another device stays clean.
-    for (i, f) in m.fields.iter_mut().enumerate() {
-        if let Some(o) = old.fields.get(i).filter(|o| o.name == f.name) {
-            f.id = o.id.clone();
+    let (first, second) = if wins.file { (new, old) } else { (old, new) };
+    m.expires = first.expires.clone().or_else(|| second.expires.clone());
+
+    // Websites: the winner's first, none dropped, written as they were stored.
+    let mut urls: Vec<String> = Vec::new();
+    for u in first.urls.iter().chain(&second.urls) {
+        if !urls.iter().any(|k| url_key(k) == url_key(u)) {
+            let stored = old.urls.iter().find(|o| url_key(o) == url_key(u));
+            urls.push(stored.unwrap_or(u).clone());
         }
     }
-    // Other keys of the old item survive; the import's own keys win.
-    let mut extra = old.extra.clone();
-    for (k, v) in &new.extra {
-        extra.insert(k.clone(), v.clone());
+    m.urls = urls;
+
+    let (on, nn) = (old.notes.trim(), new.notes.trim());
+    if !nn.is_empty() && !on.contains(nn) {
+        m.notes = if wins.file || nn.contains(on) {
+            new.notes.clone()
+        } else if newer {
+            format!("{}\n\n{nn}", old.notes.trim_end())
+        } else {
+            old.notes.clone()
+        };
     }
-    m.extra = extra;
+
+    merge_fields(&mut m.fields, &new.fields, wins);
+    let mut paired = vec![false; m.sections.len()];
+    for s in &new.sections {
+        match (0..paired.len()).find(|i| !paired[*i] && norm(&m.sections[*i].name) == norm(&s.name))
+        {
+            Some(i) => {
+                paired[i] = true;
+                merge_fields(&mut m.sections[i].fields, &s.fields, wins);
+            }
+            None => m.sections.push(s.clone()),
+        }
+    }
+
+    if let Some(code) = new.totp.as_deref().filter(|t| !blank(t)) {
+        match old.totp.as_deref().filter(|t| !blank(t)) {
+            None => m.totp = Some(code.into()),
+            Some(have) if same_code(have, code) => {}
+            Some(have) => {
+                let kept = |m: &Item, c: &str| {
+                    m.fields
+                        .iter()
+                        .any(|f| f.kind == FieldKind::Otp && same_code(&f.value, c))
+                };
+                if !kept(&m, code) {
+                    let other = if wins.file_secrets { have } else { code };
+                    if !kept(&m, other) {
+                        m.fields.push(Field::new(OLD_TOTP, FieldKind::Otp, other));
+                    }
+                    if wins.file_secrets {
+                        m.totp = Some(code.into());
+                    }
+                }
+            }
+        }
+    }
+
+    for p in &new.passkeys {
+        if !m
+            .passkeys
+            .iter()
+            .any(|k| k.credential_id == p.credential_id && k.rp_id == p.rp_id)
+        {
+            m.passkeys.push(p.clone());
+        }
+    }
+
+    // The import's own keys are renewed; any other key of an item changed in Pass stays as it is.
+    for (k, v) in &new.extra {
+        let own = [SOURCE_ID, SOURCE_TAGS, IMPORTED_FROM].contains(&k.as_str());
+        if own || wins.file || !m.extra.contains_key(k) {
+            m.extra.insert(k.clone(), v.clone());
+        }
+    }
     m
 }
 
@@ -298,6 +493,11 @@ impl Matcher {
                 p.unchanged += 1;
             } else {
                 next.updated = now_ms;
+                if edited_in_pass(old) {
+                    next.extra.remove(IMPORT_STAMP);
+                } else {
+                    next.extra.insert(IMPORT_STAMP.into(), now_ms.into());
+                }
                 p.actions.push(Action::Update { id, item: next });
                 p.updated += 1;
             }
@@ -356,11 +556,20 @@ mod tests {
         import(Format::Cxf, &bytes, 1_000, None).unwrap()
     }
 
+    /// A new item as the session stores it: created and updated are the moment of the import.
+    fn added(i: &Item) -> Item {
+        Item {
+            created: 2_000,
+            updated: 2_000,
+            ..i.clone()
+        }
+    }
+
     /// The vault after applying a plan (what the session writes).
     fn apply(vault: &mut Vec<(Uuid, Item)>, p: &Plan) {
         for a in &p.actions {
             match a {
-                Action::Add(i) => vault.push((Uuid::new_v4(), i.clone())),
+                Action::Add(i) => vault.push((Uuid::new_v4(), added(i))),
                 Action::Update { id, item } => {
                     vault.iter_mut().find(|(v, _)| v == id).unwrap().1 = item.clone()
                 }
@@ -523,7 +732,7 @@ mod tests {
     fn apply_in(pool: &mut Vec<Existing>, target: Uuid, p: &Plan) {
         for a in &p.actions {
             match a {
-                Action::Add(i) => pool.push((target, Uuid::new_v4(), i.clone())),
+                Action::Add(i) => pool.push((target, Uuid::new_v4(), added(i))),
                 Action::Update { id, item } => {
                     pool.iter_mut().find(|(_, v, _)| v == id).unwrap().2 = item.clone()
                 }

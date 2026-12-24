@@ -52,6 +52,40 @@ extension EnvironmentValues {
     }
 }
 
+/// Opens "Turn on sync" or "Finish setup" from a "needs sync" card or Settings. The card goes when the upload is finished (`localUnlocked`
+/// turns false), so the sheet hangs on a view that stays: MainTabs, or the Share sheet for its own card. The default does nothing.
+enum SyncSheet: Identifiable { case turnOn, finishSetup; var id: Self { self } }
+struct OpenSyncAction {
+    let action: @MainActor (SyncSheet) -> Void
+    init(_ action: @escaping @MainActor (SyncSheet) -> Void = { _ in }) { self.action = action }
+    @MainActor func callAsFunction(_ sheet: SyncSheet) { action(sheet) }
+}
+
+private struct OpenSyncKey: EnvironmentKey { static let defaultValue = OpenSyncAction() }
+extension EnvironmentValues {
+    var openSync: OpenSyncAction {
+        get { self[OpenSyncKey.self] }
+        set { self[OpenSyncKey.self] = newValue }
+    }
+}
+
+/// Hosts the sheets of the "needs sync" cards inside `content`.
+struct SyncSheetHost: ViewModifier {
+    @State private var sheet: SyncSheet?
+    private let onDismiss: () -> Void
+    init(onDismiss: @escaping () -> Void = {}) { self.onDismiss = onDismiss }
+    func body(content: Content) -> some View {
+        content
+            .environment(\.openSync, OpenSyncAction { sheet = $0 })
+            .sheet(item: $sheet, onDismiss: onDismiss) { s in
+                switch s {
+                case .turnOn: TurnOnSyncSheet()
+                case .finishSetup: FinishSetupSheet()
+                }
+            }
+    }
+}
+
 /// Root of the unlocked app (NUI-Root): the system `TabView` with Home, Vaults and Health and the search tab, one
 /// NavigationStack each with the `AccountRoute` destinations. The system tab bar shows on tab roots and pushed screens.
 struct MainTabs: View {
@@ -143,8 +177,9 @@ struct MainTabs: View {
         #endif
         .onChange(of: tab) { _, t in Perf.mark("tab.\(t)") }
         .onReceive(NotificationCenter.default.publisher(for: LaunchScript.selectTab)) { selectScripted($0) }   // pass-ios-launch 100: only LaunchScript posts it
-        .onChange(of: app.vaultTabRequests) { _, _ in tab = .home }
+        .onChange(of: app.vaultTabRequests) { _, _ in tab = .home; accountOpen = [:] }   // Settings, and a "needs sync" card on it, go too
         .modifier(AutoLockWatcher())
+        .modifier(SyncSheetHost())
         // pass-ios-launch 114: the Undo toast covers every tab (a delete from Home or Search pops back to a tab with no toast of its own).
         .overlay(alignment: .bottom) {
             if let p = undo.pending {

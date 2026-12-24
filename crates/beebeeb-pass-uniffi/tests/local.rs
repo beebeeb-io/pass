@@ -31,6 +31,9 @@ impl LocalStorage for Mem {
             .cloned()
             .collect())
     }
+    fn folder(&self) -> Option<String> {
+        None
+    }
 }
 
 struct Count(Arc<AtomicUsize>);

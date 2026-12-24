@@ -389,7 +389,7 @@ fn csv_needs_token_and_escapes() {
     assert_eq!(&r[0], "Quote \"q\", comma");
     assert_eq!(&r[1], "login");
     assert_eq!(&r[2], "me");
-    assert_eq!(&r[3], "'=1+1");
+    assert_eq!(&r[3], "=1+1", "a password is never altered");
     assert_eq!(&r[4], "https://example.com");
     assert_eq!(&r[6], "line1\nline2 \"x\"");
     assert_eq!(&r[7], "a;b");
@@ -398,7 +398,7 @@ fn csv_needs_token_and_escapes() {
     assert!(text.contains("\"Quote \"\"q\"\", comma\""));
 
     let r = by("cmd");
-    assert_eq!((&r[0], &r[2], &r[3]), ("'+cmd", "'-user", "'@SUM(A1)"));
+    assert_eq!((&r[0], &r[2], &r[3]), ("'+cmd", "'-user", "@SUM(A1)"));
     let r = by("Plain");
     assert_eq!((&r[2], &r[3]), ("alice", "s3cret"));
 }

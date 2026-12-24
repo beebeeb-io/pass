@@ -66,7 +66,21 @@ enum AttachmentFiles {
         guard let url else { return }
         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
     }
+    /// Every decrypted copy. Also for app start, lock, sign-out and vault removal: the screens that clean up after
+    /// themselves are gone by then.
     static func discardAll() { try? FileManager.default.removeItem(at: root) }
+
+    /// A copy that was still being decrypted when Pass locked must not outlive the lock: nil, and the file is gone.
+    static func keep(_ url: URL, whileOpen open: Bool) -> URL? {
+        if open { return url }
+        discard(url)
+        return nil
+    }
+}
+
+extension AppModel {
+    /// The vault `s` belongs to is still open on screen.
+    func isOpen(_ s: PassSession) -> Bool { session === s && stage == .unlocked }
 }
 
 struct SharedAttachment: Identifiable { let id = UUID(); let url: URL }
@@ -178,13 +192,14 @@ struct AttachmentRows: View {
         AttachmentFiles.discardAll()
         let s = app.session, vault = row.vaultId, item = row.id, id = f.id, name = f.name
         do {
-            let url = try await Task.detached(priority: .userInitiated) { () throws -> URL in
+            let written = try await Task.detached(priority: .userInitiated) { () throws -> URL in
                 let data = try s.attachDownload(vaultId: vault, itemId: item, attachmentId: id)
                 return try AttachmentFiles.write(data, name: name)
             }.value
+            guard let url = AttachmentFiles.keep(written, whileOpen: app.isOpen(s)) else { return }
             if share { sharing = SharedAttachment(url: url) } else { preview = url }
         } catch {
-            failure = EditorAttachments.openMessage(error)
+            failure = app.editorSignedOutCopy ?? EditorAttachments.openMessage(error)
         }
     }
 
@@ -197,7 +212,7 @@ struct AttachmentRows: View {
             await app.loadItems()
             UIAccessibility.post(notification: .announcement, argument: String(localized: "File removed", comment: "VoiceOver: an attached file was removed"))
         } catch {
-            failure = EditorAttachments.message(error)
+            failure = app.editorSignedOutCopy ?? EditorAttachments.message(error)
         }
     }
 }

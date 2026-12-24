@@ -8,18 +8,25 @@ public struct PaywallView: View {
     @ObservedObject var store: StoreClient
     let onClose: () -> Void
     let onSignInElsewhere: () -> Void
+    private let lead: LocalizedStringKey
+    /// "Continue" under a plan that was bought elsewhere (`StoreClient.held`).
+    let onContinue: () -> Void
 
     @Environment(\.theme) private var t
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.paywallStaticLayout) private var staticLayout
+    @Environment(\.openURL) private var openURL
     @State private var plan: String?
     @State private var period = "yearly"
     @State private var opened = false
     @State private var manage = false
     private var ty = PaywallType()
 
-    public init(store: StoreClient, onClose: @escaping () -> Void, onSignInElsewhere: @escaping () -> Void) {
-        self.store = store; self.onClose = onClose; self.onSignInElsewhere = onSignInElsewhere
+    /// `onContinue` nil: `onClose`.
+    public init(store: StoreClient, onClose: @escaping () -> Void, onSignInElsewhere: @escaping () -> Void, onContinue: (() -> Void)? = nil,
+                lead: LocalizedStringKey = "Pass and Drive today, and what we build next. Your storage is shared between them.") {
+        self.store = store; self.onClose = onClose; self.onSignInElsewhere = onSignInElsewhere; self.onContinue = onContinue ?? onClose
+        self.lead = lead
     }
 
     private static let benefits: [(icon: String, title: LocalizedStringKey)] = [
@@ -49,12 +56,13 @@ public struct PaywallView: View {
 
     public var body: some View {
         Group {
-            if case .active(let name) = store.outcome { activeBody(name) } else { buyBody }
+            if case .active(let name) = store.outcome { activeBody(name) } else if let held = store.held { heldBody(held) } else { buyBody }
         }
         .padding(.horizontal, 20).padding(.bottom, 12)
         .manageSubscriptionsSheet(isPresented: $manage)
+        .onChange(of: manage) { _, open in if !open { Task { await store.checkChargedTwice() } } }
         .task {
-            if !opened { opened = true; store.clearOutcome() }
+            if !opened { opened = true; store.opened() }
             store.start()
         }
     }
@@ -107,7 +115,7 @@ public struct PaywallView: View {
                 .padding(.vertical, -0.05 * ty.title)
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 14)
                 .accessibilityAddTraits(.isHeader).accessibilityIdentifier("paywall-title")
-            Text("Pass and Drive today, and what we build next. Your storage is shared between them.")
+            Text(lead)
                 .font(.system(size: ty.lead)).lineSpacing(3).foregroundStyle(t.textSecondary)
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 7)
                 .accessibilityIdentifier("paywall-lead")
@@ -135,14 +143,14 @@ public struct PaywallView: View {
     }
 
     /// The yellow ticket: the plan's name, its storage huge, and (while buying) the switch that picks the plan.
-    private func ticket(_ p: OfferPlan?, active: Bool) -> some View {
+    private func ticket(_ p: OfferPlan?, name planName: String? = nil, active: Bool, hasSync: Bool = true, paymentFailed: Bool = false) -> some View {
         let ink = t.accentTextOn
-        let name = Text(p?.name ?? "").font(.system(size: ty.label, weight: .heavy)).tracking(0.04 * ty.label)
+        let name = Text(planName ?? p?.name ?? "").font(.system(size: ty.label, weight: .heavy)).tracking(0.04 * ty.label)
             .textCase(.uppercase).foregroundStyle(ink.opacity(0.65)).accessibilityIdentifier("paywall-plan-name")
         return VStack(alignment: .leading, spacing: 0) {
             if active {
-                name
-                Label { Text("Plan active") } icon: { Image(systemName: "checkmark.circle.fill") }
+                if planName != "" { name }
+                Label { paymentFailed ? Text("Plan not active") : hasSync ? Text("Plan active") : Text("Sync not included") } icon: { Image(systemName: hasSync ? "checkmark.circle.fill" : "xmark.circle.fill") }
                     .font(.system(size: ty.active, weight: .heavy).width(.expanded)).tracking(-0.03 * ty.active)
                     .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
                     .accessibilityAddTraits(.isHeader).accessibilityIdentifier("paywall-active-title")
@@ -152,15 +160,17 @@ public struct PaywallView: View {
             } else {
                 HStack(alignment: .center, spacing: Space.sm) { name; Spacer(minLength: Space.sm); switcher }
             }
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(p?.storageAmount ?? "").font(.system(size: ty.storage, weight: .heavy).width(.expanded)).tracking(-0.04 * ty.storage)
-                Text(p?.storageUnit ?? "").font(.system(size: ty.unit, weight: .heavy).width(.expanded)).tracking(-0.04 * ty.unit)
+            if let p {
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text(p.storageAmount).font(.system(size: ty.storage, weight: .heavy).width(.expanded)).tracking(-0.04 * ty.storage)
+                    Text(p.storageUnit).font(.system(size: ty.unit, weight: .heavy).width(.expanded)).tracking(-0.04 * ty.unit)
+                }
+                .lineLimit(1).minimumScaleFactor(0.5)
+                .padding(.vertical, -0.11 * ty.storage).padding(.top, 2)
+                .accessibilityElement(children: .combine).accessibilityIdentifier("paywall-storage")
+                Text("Storage for all your Beebeeb apps").font(.system(size: ty.small, weight: .semibold)).foregroundStyle(ink.opacity(0.66))
+                    .fixedSize(horizontal: false, vertical: true).padding(.top, 4)
             }
-            .lineLimit(1).minimumScaleFactor(0.5)
-            .padding(.vertical, -0.11 * ty.storage).padding(.top, 2)
-            .accessibilityElement(children: .combine).accessibilityIdentifier("paywall-storage")
-            Text("Storage for all your Beebeeb apps").font(.system(size: ty.small, weight: .semibold)).foregroundStyle(ink.opacity(0.66))
-                .fixedSize(horizontal: false, vertical: true).padding(.top, 4)
         }
         .foregroundStyle(ink)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -301,10 +311,7 @@ public struct PaywallView: View {
     /// Under the tiles: the error line (also "charged, not delivered"), "waiting for approval", or the other-account card.
     @ViewBuilder private var status: some View {
         VStack(alignment: .leading, spacing: Space.md) {
-            if let msg = store.message {
-                Label(msg, systemImage: "exclamationmark.circle").font(.subheadline).foregroundStyle(t.redText)
-                    .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("paywall-message")
-            }
+            messageLine
             switch store.outcome {
             case .pending:
                 HStack(spacing: 12) {
@@ -321,13 +328,23 @@ public struct PaywallView: View {
         }
     }
 
-    /// "...pays for a plan on **m•••@beebeeb.io**. ..." when the server named the buyer, else the generic sentence.
+    @ViewBuilder private var messageLine: some View {
+        if let msg = store.message {
+            Label(msg, systemImage: "exclamationmark.circle").font(.subheadline).foregroundStyle(t.redText)
+                .frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("paywall-message")
+            if store.chargedTwice {
+                textButton(String(localized: "Manage subscription"), id: "paywall-charged-manage") { manage = true }
+            }
+        }
+    }
+
+    /// "...has a subscription for a plan on **m•••@beebeeb.io**. ..." when the server named the buyer, else the generic sentence.
     private var otherAccountBody: Text {
         if let who = store.ownerMasked {
-            return Text("Your Apple Account already pays for a plan on ") + Text(who).bold().foregroundColor(t.text)
-                + Text(". Sign in with that account to use it, or change the subscription in your Apple Account.")
+            return Text("Your Apple Account already has a subscription for a plan on ") + Text(who).bold().foregroundColor(t.text)
+                + Text(". Sign in with that account, or change the subscription in your Apple Account.")
         }
-        return Text("Your Apple Account already pays for a Beebeeb plan that was bought while signed in to another Beebeeb account. Sign in with that account to use it, or change the subscription in your Apple Account.")
+        return Text("Your Apple Account already has a subscription for a Beebeeb plan that was bought while signed in to another Beebeeb account. Sign in with that account, or change the subscription in your Apple Account.")
     }
 
     private var otherAccount: some View {
@@ -363,7 +380,7 @@ public struct PaywallView: View {
     private var footer: some View {
         let state: StoreClient.Load = store.load
         let c = Self.cta(state == .ready ? chosen : nil)
-        let pending: Bool = { if case .pending = store.outcome { return true } else { return false } }()
+        let pending: Bool = { if case .pending = store.outcome { return !store.askedEarlier } else { return false } }()
         return VStack(spacing: 0) {
             if ownedElsewhere {
                 AmberButton(title: String(localized: "Sign in with that account"), sub: nil, busy: false, id: "paywall-other-sign-in") {
@@ -374,7 +391,7 @@ public struct PaywallView: View {
                 AmberButton(title: c.title, sub: c.sub, busy: store.buying != nil, id: "paywall-buy") {
                     if let id = chosen?.productID { Task { await store.purchase(productID: id) } }
                 }
-                .disabled(!staticLayout && (chosen == nil || state != .ready || pending || store.restoring || store.buying != nil))
+                .disabled(!staticLayout && (chosen?.displayPrice == nil || state != .ready || pending || store.restoring || store.buying != nil))
                 .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             }
             if !typeSize.isAccessibilitySize { secondary }
@@ -414,6 +431,36 @@ public struct PaywallView: View {
             .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity)
             .accessibilityIdentifier("paywall-legal")
+    }
+
+    // MARK: plan bought elsewhere
+
+    /// The account holds a plan that cannot be changed here: what it holds and where to change it. No price, no buy button, no
+    /// restore. The storage only for a plan Apple bills: a trial on the web has less than its plan until the first payment.
+    /// A failed payment: no storage either, the plan is not active.
+    private func heldBody(_ h: HeldPlan) -> some View {
+        VStack(spacing: 0) {
+            scroller {
+                VStack(alignment: .leading, spacing: 0) {
+                    appsRow.padding(.top, 14).padding(.horizontal, 4)
+                    ticket(h.manageURL == nil || h.paymentFailed ? nil : plans.first { $0.id == h.planID }, name: h.name, active: true,
+                           hasSync: h.hasSync, paymentFailed: h.paymentFailed).padding(.top, 18)
+                    Text(h.note).font(.system(size: ty.lead)).lineSpacing(3).foregroundStyle(t.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true).padding(.top, 14).padding(.horizontal, 4)
+                        .accessibilityIdentifier("paywall-held-note")
+                    if store.chargedTwice { VStack(alignment: .leading, spacing: 0) { messageLine }.padding(.top, 14).padding(.horizontal, 4) }
+                    if h.hasSync { benefits.padding(.top, 18).padding(.horizontal, 6) }
+                }
+                .padding(.bottom, Space.md)
+            }
+            AmberButton(title: h.hasSync ? String(localized: "Continue") : String(localized: "Not now"), sub: nil, id: "paywall-held-continue",
+                        action: h.hasSync ? onContinue : onClose)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1).padding(.top, Space.md)
+            if let url = h.manageURL {
+                textButton(String(localized: "Manage subscription"), id: "paywall-held-manage") { openURL(url) }.padding(.top, 3)
+            }
+        }
+        .overlay(alignment: .topTrailing) { closeButton }
     }
 
     // MARK: plan active

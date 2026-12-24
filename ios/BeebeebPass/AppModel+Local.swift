@@ -2,9 +2,10 @@ import Foundation
 import LocalAuthentication
 import Security
 import SwiftUI
+import UIKit
 
-/// Offline create steps (PI-K10..K14): 1 Master key (words and the saved tick), 2 Password, 3 Face ID, 4 AutoFill, 5 Import.
-enum LocalStep: Int, Equatable { case master = 1, password, faceId, autofill, importFiles }
+/// Offline create steps (PI-K10..K14): 1 Master key (words and the saved tick), 2 Password, 3 Face ID, 4 AutoFill, 5 Backup, 6 Import.
+enum LocalStep: Int, Equatable { case master = 1, password, faceId, autofill, backup, importFiles }
 
 // MARK: offline vault (po-i2): create, unlock, recover
 
@@ -46,15 +47,35 @@ extension AppModel {
         } catch { self.error = Self.message(error) }
     }
 
-    /// PI-K12 Continue: writes the vault set with "Personal" and opens the session.
+    /// Said when a new vault could not be written: core kept nothing on the disk and the same 12 words.
+    nonisolated static var localSetupFailedCopy: String {
+        String(localized: "Pass couldn't save your vault. Check that this iPhone has free space, then tap Continue again. Your master key stays the same.")
+    }
+    nonisolated static var localVaultExistsCopy: String {
+        String(localized: "This iPhone already has an offline vault.")
+    }
+
+    /// PI-K12 Continue: writes the vault set with "Personal" and opens the session. A failed write stays on this step.
     func localFinish(password pw: String) async {
         guard let c = localCreate else { return }
         let f = fetch, now = nowMs
-        let s: PassSession? = await run { try c.finish(storage: GroupStorage.shared, fetch: f, password: pw, nowMs: now) }
-        guard let s else { return }
+        let made: Result<PassSession, Error>? = await run { Result { try c.finish(storage: GroupStorage.shared, fetch: f, password: pw, nowMs: now) } }
+        guard let made else { return }
+        let s: PassSession
+        switch made {
+        case .success(let m): s = m
+        case .failure(PassFfiError.Failed(let m)) where m.contains("already_exists"):
+            localCreate = nil; localWords = []; localChallenge = []
+            stage = .localLocked
+            error = Self.localVaultExistsCopy
+            return
+        case .failure: error = Self.localSetupFailedCopy; return
+        }
+        store.localFaceIdDisable()   // the Keychain outlives a deleted app: the secret of an earlier vault is not this one's
         session = s; localUnlocked = true
         localCreate = nil; localWords = []; localChallenge = []
         biometryAvailable = KeyStore.biometryAvailable
+        LocalStoreWatch.shared.start(app: self)
         await ensureKeyEntry(s)   // before the first list: the entry is the first item of a new vault
         await loadVaults(afterLocalCreate: true)
         stage = .localSetup(.faceId)
@@ -108,11 +129,20 @@ extension AppModel {
     #endif
 
     func localSkipFaceID() { error = nil; stage = .localSetup(.autofill) }
-    func localFinishAutoFill() { error = nil; stage = .localSetup(.importFiles) }
+    func localFinishAutoFill() { error = nil; stage = .localSetup(.backup) }
     func localBackToFaceID() { error = nil; stage = .localSetup(.faceId) }
 
-    /// True when a Face ID secret is stored for the offline vault (no prompt).
+    /// True when a Face ID secret is stored and this offline vault opens with it (no prompt). The Keychain outlives a deleted
+    /// app, so a secret can be left from an earlier vault: that is off, and on the lock screen it is removed (AutoFill asks
+    /// only for the secret). While unlocked it stays, since turning Face ID on stores the secret first.
     func localFaceIdOn() -> Bool {
+        guard localFaceSecretStored() else { return false }
+        guard (try? localHasSecret(storage: GroupStorage.shared, credential: localFaceCredential)) == false else { return true }
+        if !localUnlocked { store.localFaceIdDisable() }
+        return false
+    }
+
+    private func localFaceSecretStored() -> Bool {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                 kSecAttrService as String: "io.beebeeb.pass.vault",
                                 kSecAttrAccount as String: "local-bio-secret",
@@ -130,8 +160,17 @@ extension AppModel {
         if UserDefaults.standard.bool(forKey: "BBDebugUpgrade") { upgradeResume = true }   // opens the Turn on sync flow without Settings
         #endif
         stage = .unlocked
+        LocalStoreWatch.shared.start(app: self)
+        await saveWaiting()
         await loadVaults()
         ensureKeyEntryLater(s)   // a vault from before the entry gets it now, words from its own sealed copy
+    }
+
+    /// Passwords AutoFill kept because it could not write them go into the open offline vault, as its sheet promised.
+    func saveWaiting() async {
+        guard localUnlocked, stage == .unlocked else { return }
+        let s = session
+        await Task.detached { UnsavedLogins.flush(session: s) }.value
     }
 
     /// po-i6, after `upgradeFinalize`: the session is the account session. Seals the account master and the session as at
@@ -168,21 +207,21 @@ extension AppModel {
     }
 
     /// pass-apple-127, Go offline / Keep a copy: called the moment `downgradeRun` returns. The session is the new local vault
-    /// now, so the account sign-out happens here (server revoke while the token is there, passkey identities, KeyStore wipe,
-    /// account Face ID) WITHOUT `session.signOut()` and without leaving the full-screen flow. A kill or lock after this
-    /// leaves a normal offline vault: relaunch shows PI-O04. Safe to call twice.
+    /// now, so the account leaves this iPhone here, WITHOUT `session.signOut()` and without leaving the full-screen flow.
+    /// The switch comes first and does not wait for anything: a kill or lock after it leaves a normal offline vault
+    /// (relaunch shows PI-O04). Telling the server comes last. Safe to call twice.
     func handOffToLocal() async {
+        guard !localUnlocked else { return }
+        // Taken now: a sign-in while the calls at the end wait must not lose its own session to this logout.
+        let f = fetch, bearer = f.takeToken()
         linkTask?.cancel(); wantsLink = false; link = nil
-        if !localUnlocked {
-            live.stop()
-            let f = fetch
-            await PushSync.shared.signingOut(fetch: f)   // before the revoke: the delete needs the bearer
-            _ = await run({ f.revoke(); return true })
-        }
-        await PasskeyIdentities.clear()
-        ItemCache.clear()   // the account's sealed item cache goes with its keys, as in signOut()
-        LoginUsage.removeAll()
+        live.stop()
         store.wipe()
+        store.localFaceIdDisable()   // left from an earlier offline vault; the flow turns Face ID on after this
+        ItemCache.clear()   // the account's sealed item cache goes with its keys, as in signOut()
+        VaultRowsCache.clear()
+        LoginUsage.removeAll()
+        LastFill.clear()
         password = ""; email = ""
         SharedGate.invites = 0
         faceIdEnabled = false; faceIdFailed = false
@@ -190,7 +229,20 @@ extension AppModel {
         error = nil
         objectWillChange.send()
         selected = nil; items = []; vaults = []; leftMarker = nil; sharedVaultIds = []
+        // The copy has the same vault ids at lower revisions: a list held from the account would never see a change.
+        VaultIndex.shared.clear(); HealthStore.shared.clear(); RecentUse.shared.clear()
+        shownRevision = nil
+        LocalStoreWatch.shared.start(app: self)
+        await PasskeyIdentities.clear()   // before the load, which writes the offline vault's
+        // Logins AutoFill could not save in the account go into the offline vault: its vaults have the same ids and keys.
+        let s = session
+        await Task.detached { UnsavedLogins.flush(session: s) }.value
         await loadVaults()
+        offlineCopyEnded()
+        // Best effort, each up to 30 s on a weak connection. Not through `run`: its `busy`
+        // would keep the offline lock screen shut meanwhile.
+        await PushSync.shared.signingOut(fetch: f, bearer: bearer)   // before the revoke: the delete needs the bearer
+        if let bearer { await Task.detached { f.revoke(token: bearer) }.value }
     }
 
     /// pass-apple-127, Turn on sync: called right after `upgradeFinalize` succeeded. The offline vault file is wiped, so a
@@ -198,6 +250,9 @@ extension AppModel {
     func handOffToAccount() {
         store.localFaceIdDisable()   // its credential went with the wiped vault file; the account entry has its own secret
         localUnlocked = false
+        // The account has the same vault ids at lower revisions: a list held from the offline vault would never see a change.
+        VaultIndex.shared.clear(); HealthStore.shared.clear(); RecentUse.shared.clear()
+        shownRevision = nil
         objectWillChange.send()
     }
 
@@ -208,6 +263,8 @@ extension AppModel {
         vaultTabRequests += 1
         faceIdEnabled = store.faceIdEnabled
         selected = nil
+        // From Settings or a resumed run the app is unlocked already, so no stage change starts live sync, purchases and push.
+        if stage == .unlocked { applyStageEffect(.startAccount) }
         await finishOffer()
     }
 
@@ -269,4 +326,57 @@ extension AppModel {
 
     /// Leaves the create flow: the vault (PI-O03).
     func localOpenVault() async { await finishOffer() }
+
+    /// The vault file changed (AutoFill saved a login, or this app wrote it): the lists read what is new. The index pulls only the
+    /// rows since; the vault on screen loads again only when it shows something else, so a save of the app itself costs one short pull.
+    func localStoreChanged() async {
+        guard localUnlocked, stage == .unlocked else { return }
+        let index = VaultIndex.shared
+        await index.refresh(app: self)
+        guard localUnlocked, stage == .unlocked, let v = selected else { return }
+        if index.all.filter({ $0.vaultId == v.id }) != items { await loadItems() }
+    }
+}
+
+/// Tells the app that another process (the AutoFill extension) changed the offline vault: when the app comes to the front, and
+/// while it is open. The files are replaced by a rename, so watching their folder sees every write; it reads nothing itself.
+@MainActor
+final class LocalStoreWatch {
+    static let shared = LocalStoreWatch()
+    private weak var app: AppModel?
+    private var source: DispatchSourceFileSystemObject?
+    private var front: NSObjectProtocol?
+    private var pending: Task<Void, Never>?
+
+    func start(app: AppModel) {
+        self.app = app
+        if front == nil {
+            front = NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.changed()
+                    Task { await self?.app?.saveWaiting() }   // what it writes changes the folder: the lists read it then
+                }
+            }
+        }
+        // A new folder after an erase is another file: watch the one that is there now.
+        source?.cancel(); source = nil
+        guard let folder = GroupStorage.shared.folder() else { return }
+        let fd = open(folder, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let s = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+        s.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.changed() } }
+        s.setCancelHandler { close(fd) }
+        s.resume()
+        source = s
+    }
+
+    /// Several writes in a row (an import) make one reload.
+    private func changed() {
+        pending?.cancel()
+        pending = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            await self?.app?.localStoreChanged()
+        }
+    }
 }

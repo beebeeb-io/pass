@@ -4,16 +4,17 @@
 use std::sync::Arc;
 
 use beebeeb_account::signup::SignUp as CoreSignUp;
-use beebeeb_account::{delete, plan_state as plan, recovery, step_up as stepup};
+use beebeeb_account::{delete, recovery, step_up as stepup};
 use beebeeb_core::auth_flow::HttpResponse;
 use beebeeb_core::signup_flow::SignupPolicy;
+use serde_json::Value;
 
 pub use beebeeb_account::delete::DeleteRequested;
 pub use beebeeb_account::plan_state::PlanState;
 
 use crate::auth::AuthSession;
 use crate::core_http::CoreHttp;
-use crate::error::PassError;
+use crate::error::{PassError, TransportError};
 use crate::http::HttpDriver;
 
 /// The server's sign-up numbers (`GET /v1/onboarding`): minimum length, breach endpoint, code length. (Core
@@ -171,8 +172,25 @@ pub async fn delete_account<D: HttpDriver>(
     delete_account_with(auth.driver(), confirm_token).await
 }
 
-/// `GET /v1/account/plan` as the JSON of a [`PlanState`].
+/// `GET /v1/account/plan` as the JSON of a [`PlanState`], plus `billing_retry`: Apple could not collect and still tries.
+/// Core's `PlanState` has no field for that mark, so it is read here; false when the server does not send it.
+/// `billing_source` is the server's own value (null without one): core reads an unknown one as "none", and the app
+/// sells only on an exact "none".
+/// With the mark the server names the product in `billing_retry_product_id` and leaves `product_id` null.
 pub async fn plan_state<D: HttpDriver>(driver: &D) -> Result<String, PassError> {
-    let state = plan::plan_state(&CoreHttp(driver)).await?;
-    serde_json::to_string(&state).map_err(|e| crate::error::json_err(&e))
+    let (status, body) = driver.request("GET", "/v1/account/plan", None).await?;
+    if !(200..300).contains(&status) {
+        return Err(TransportError::Http { status, body }.into());
+    }
+    let state = PlanState::parse(&body).ok_or_else(|| PassError::Format("no plan".into()))?;
+    let answer: Value = serde_json::from_str(&body).map_err(|e| crate::error::json_err(&e))?;
+    let mut out = serde_json::to_value(&state).map_err(|e| crate::error::json_err(&e))?;
+    let retry =
+        state.billing_source == "apple" && answer["apple"]["billing_retry"].as_bool() == Some(true);
+    out["billing_source"] = answer["billing_source"].clone();
+    out["billing_retry"] = Value::Bool(retry);
+    if retry && state.apple_product_id.is_none() {
+        out["apple_product_id"] = answer["apple"]["billing_retry_product_id"].clone();
+    }
+    Ok(out.to_string())
 }

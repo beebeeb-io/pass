@@ -16,6 +16,7 @@ use beebeeb_core::account_flows::{
 use beebeeb_core::onboarding::BreachCheck;
 use beebeeb_core::onboarding::breach::BreachResponse;
 use beebeeb_core::password_wrap::{open_master_key, wrap_master_key};
+use beebeeb_core::signup_flow::password_gate;
 
 use crate::account::{load_policy, step_up_with};
 use crate::auth::{AuthSession, KEY_BINDING_MISSING, prove_account_key};
@@ -152,6 +153,18 @@ async fn breach_check<D: HttpDriver>(
         let _ = check.record(&prefix, BreachResponse::Unavailable);
     }
     Some(check)
+}
+
+/// Core's gate for a new password (the server's minimum length, then the breach answer), before anything is sent that
+/// can be used only once. The refusal is core's code (`password_too_short`, `password_breached`, `breach_check_*`).
+pub(crate) async fn check_new_password<D: HttpDriver>(
+    driver: &D,
+    password: &str,
+) -> Result<(), PassError> {
+    let policy = load_policy(driver).await?;
+    let breach = breach_check(driver, policy.breach_endpoint.as_deref(), password).await;
+    password_gate(&policy, breach.as_ref(), password)
+        .map_err(|e| PassError::Auth(e.code().to_string()))
 }
 
 /// This device's `sealed` blob for the unlocked session under `password` (`persist::seal_master`, the form

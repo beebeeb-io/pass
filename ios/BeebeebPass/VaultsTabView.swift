@@ -78,6 +78,16 @@ struct VaultsTabView: View {
                     .accessibilityIdentifier("type-chip-\(ty.key)")
                 }
             }
+            Section {
+                NavigationLink { TrashView() } label: {
+                    HStack(spacing: Space.md) {
+                        Image(systemName: "trash").foregroundStyle(.secondary).frame(width: 28).accessibilityHidden(true)
+                        Text("Trash")
+                    }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("vaults-trash")
+            }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Vaults")

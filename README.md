@@ -23,7 +23,7 @@ elsewhere: the API server is **not public**, and shared logic and crypto are in 
 
 | Client | Version | Where |
 |---|---|---|
-| iOS app (`ios/`) | 1.0.0 | [App Store](https://apps.apple.com/app/id6840894007) |
+| iOS app (`ios/`) | 1.0.1 | [App Store](https://apps.apple.com/app/id6840894007) |
 | macOS and Windows app (`desktop/`) | 0.1.3 | [GitHub releases](https://github.com/beebeeb-io/releases/releases), [macOS](https://beebeeb.io/download/pass-macos), [Windows](https://beebeeb.io/download/pass-windows) |
 | Browser extension (`extension/`) | 0.1.2 | [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/beebeeb-pass/); Chrome and Edge are not listed yet |
 | Web vault (`web/`) | 0.1.0 | [pass.beebeeb.io](https://pass.beebeeb.io) |

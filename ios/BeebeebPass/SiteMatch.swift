@@ -1,7 +1,7 @@
 import Foundation
 
 // Shared site matching and login usage (task 57). Compiled into the app and the AutoFill extension.
-// Foundation has no public-suffix API (checked in the iOS 26 SDK), so the multi-label suffixes are embedded below.
+// Foundation has no public-suffix API (checked in the iOS 26 SDK), so the Public Suffix List is embedded (PublicSuffix.swift).
 
 /// A page or app asking for a login: host plus path (empty for a domain identifier), and the origin's scheme and
 /// effective port (the scheme's default port filled in; nil only for a scheme without a known default).
@@ -147,83 +147,65 @@ enum Site {
         return p.count == 4 && p.allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) }
     }
 
-    /// Multi-label public suffixes (no network, no download). Any single label is a suffix by itself.
-    nonisolated private static let suffixes: Set<String> = [
-        "co.uk", "org.uk", "me.uk", "ltd.uk", "plc.uk", "ac.uk", "gov.uk", "net.uk", "sch.uk",
-        "com.au", "net.au", "org.au", "edu.au", "gov.au", "id.au", "co.nz", "org.nz", "net.nz", "govt.nz", "ac.nz",
-        "co.jp", "or.jp", "ne.jp", "ac.jp", "go.jp", "co.kr", "or.kr", "co.in", "net.in", "org.in", "gen.in",
-        "com.br", "net.br", "org.br", "gov.br", "com.ar", "com.mx", "com.co", "com.pe", "com.ve", "com.uy",
-        "co.za", "org.za", "com.cn", "net.cn", "org.cn", "gov.cn", "com.hk", "org.hk", "com.tw", "org.tw",
-        "com.sg", "com.my", "com.ph", "co.th", "co.id", "com.vn", "com.tr", "com.ua", "com.pl", "com.ru",
-        "co.il", "org.il", "com.eg", "com.ng", "co.ke", "com.sa", "com.pk", "com.bd", "co.at", "or.at", "com.de",
-        "github.io", "gitlab.io", "netlify.app", "vercel.app", "pages.dev", "workers.dev", "herokuapp.com",
-        "azurewebsites.net", "azurestaticapps.net", "blogspot.com", "blogspot.nl", "blogspot.co.uk", "appspot.com",
-        "cloudfront.net", "s3.amazonaws.com", "amazonaws.com", "elasticbeanstalk.com", "web.app", "firebaseapp.com",
-        "onrender.com", "fly.dev", "surge.sh", "glitch.me", "repl.co", "now.sh", "netlify.com", "github.dev",
-        "wordpress.com", "weebly.com", "wixsite.com", "myshopify.com", "square.site", "webflow.io", "framer.app",
-        "ngrok.io", "ngrok.app", "trycloudflare.com", "railway.app", "deno.dev", "streamlit.app", "gitbook.io",
-        "vercel.dev", "azureedge.net", "cloudapp.azure.com", "ondigitalocean.app", "supabase.co", "workers.dev",
-    ]
-
-    /// The public suffix of the host's labels, as an index into them (0 means the host is itself a suffix).
-    nonisolated private static func suffixStart(_ labels: [Substring]) -> Int {
-        for i in 0..<labels.count where suffixes.contains(labels[i...].joined(separator: ".")) { return i }
-        return max(labels.count - 1, 0)
-    }
-
     /// eTLD+1, or nil for an IP, a single-label host (localhost) and a host that is itself a public suffix.
     nonisolated static func registrableDomain(_ host: String) -> String? {
         let h = host.lowercased()
         guard !h.isEmpty, !isIP(h) else { return nil }
         let labels = h.split(separator: ".", omittingEmptySubsequences: false)
         guard labels.count >= 2, labels.allSatisfy({ !$0.isEmpty }) else { return nil }
-        let i = suffixStart(labels)
-        return i == 0 ? nil : labels[(i - 1)...].joined(separator: ".")
+        let n = PublicSuffix.labelCount(of: h)
+        return n >= labels.count ? nil : labels.suffix(n + 1).joined(separator: ".")
+    }
+
+    /// The registrable domain both hosts belong to. The second lookup runs only when `b` lies under the first's domain, so a
+    /// list of unrelated logins costs one each.
+    nonisolated private static func sharedDomain(_ a: String, _ b: String) -> String? {
+        guard let d = registrableDomain(a), b == d || b.hasSuffix("." + d), registrableDomain(b) == d else { return nil }
+        return d
     }
 
     nonisolated private static func isPublicSuffix(_ host: String) -> Bool {
-        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
-        return labels.count >= 2 && !isIP(host) && suffixes.contains(host)
+        host.contains(".") && !isIP(host) && registrableDomain(host) == nil
     }
 
     nonisolated private static func segments(_ path: String) -> Int { path.split(separator: "/").count }
 
     /// `.page`: same origin (scheme, host, effective port) and the saved path a prefix of the page's path on a segment
     /// boundary (any saved path when the page has none). `.site`: same registrable domain otherwise (a same-host login
-    /// for another scheme or port included). nil: no match.
+    /// for another scheme or port included). nil: no match. A saved host that is itself a public suffix (duckdns.org, the
+    /// service's own site) matches that host only: it has no registrable domain, so never a customer's host under it.
     nonisolated static func match(saved url: String, page: SitePage) -> SiteMatch? {
-        guard !page.host.isEmpty, let s = parts(of: url), !isPublicSuffix(s.host) else { return nil }
+        guard !page.host.isEmpty, let s = parts(of: url) else { return nil }
         if s.host == page.host {
             if !sameOrigin(s, page) { return .site }
             if page.path.isEmpty || s.path.isEmpty || page.path == s.path || page.path.hasPrefix(s.path + "/") {
                 return .page(specificity: segments(s.path))
             }
-            return isPublicSuffix(page.host) ? nil : .site
+            return .site
         }
-        if let a = registrableDomain(s.host), a == registrableDomain(page.host) { return .site }
-        return nil
+        return sharedDomain(s.host, page.host) == nil ? nil : .site
     }
 
-    /// One-time codes are offered only on the saved host and its subdomains, never on a sibling of the same registrable domain
-    /// (the short public-suffix list here cannot tell `bank.co.at` from `evil.co.at`). `www.` is ignored on both sides.
+    /// One-time codes are offered only on the saved host and its subdomains, never on a sibling of the same registrable domain.
+    /// A saved host that is itself a public suffix offers its code on that host only. `www.` is ignored on both sides.
     nonisolated static func offersCode(saved url: String, onHost host: String) -> Bool {
-        guard let s = parts(of: url), !host.isEmpty, !isPublicSuffix(s.host) else { return false }
+        guard let s = parts(of: url), !host.isEmpty else { return false }
         let h = host.lowercased()
         // A single-label saved host (`localhost`, `com`) offers a code only on itself, never on its "subdomains".
-        return h == s.host || (s.host.contains(".") && h.hasSuffix("." + s.host))
+        return h == s.host || (s.host.contains(".") && h.hasSuffix("." + s.host) && !isPublicSuffix(s.host))
     }
 
     /// The group a saved URL falls in for the asking page (the ranking rule below), nil when it does not match at all.
     /// `depth` is the saved path's segment count for `.page` (the longest prefix wins), else 0.
     nonisolated static func tier(saved url: String, page: SitePage) -> (tier: MatchTier, depth: Int)? {
-        guard !page.host.isEmpty, let s = parts(of: url), !isPublicSuffix(s.host) else { return nil }
+        guard !page.host.isEmpty, let s = parts(of: url) else { return nil }
         if s.host == page.host {
             // Another scheme or port on the same host (https saved, http asked; :8443): listed, never a Best Match.
             if !sameOrigin(s, page) { return (.hostOtherOrigin, 0) }
             if !s.path.isEmpty, page.path == s.path || page.path.hasPrefix(s.path + "/") { return (.page, segments(s.path)) }
             return (.host, 0)
         }
-        guard let a = registrableDomain(s.host), a == registrableDomain(page.host) else { return nil }
+        guard let a = sharedDomain(s.host, page.host) else { return nil }
         // gist.github.com on github.com, or b.example.com on a.b.example.com; the bare registrable domain is `.domain`.
         let nested = s.host.hasSuffix("." + page.host) || (s.host != a && page.host.hasSuffix("." + s.host))
         return (nested ? .subdomain : .domain, 0)
@@ -520,12 +502,12 @@ enum LoginRank {
     }
 
     /// QuickType's `rank` for the identity of one saved website (higher is offered first). Fits 31 bits: the saved
-    /// path's depth (0 to 7) above the minutes since 2025 of the last use on that website's host (0 = never used).
+    /// path's depth (0 to 7) above the tens of seconds since 2025 of the last use on that website's host (0 = never used).
     static func quickTypeRank(savedURL: String, lastUsedHere: Date?) -> Int {
         let depth = min(Site.pathDepth(of: savedURL), 7)
         let epoch = 1_735_689_600.0   // 2025-01-01T00:00:00Z
-        let minutes = lastUsedHere.map { min(max(Int(($0.timeIntervalSince1970 - epoch) / 60), 0) + 1, (1 << 27) - 1) } ?? 0
-        return depth << 27 | minutes
+        let used = lastUsedHere.map { min(max(Int(($0.timeIntervalSince1970 - epoch) / 10), 0) + 1, (1 << 27) - 1) } ?? 0
+        return depth << 27 | used
     }
 
     /// "Used today", "Used yesterday", "Used n days ago" to 13 days, "Used n weeks ago" to 8 weeks, then months, then years.

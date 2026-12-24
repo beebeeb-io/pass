@@ -3,7 +3,7 @@ import XCTest
 @testable import BeebeebAccountKit
 
 private struct SignUpFakeAuth: AuthBackend {
-    var codeLength: Int { 6 }
+    var codeLength: Int { 8 }
     var minLength: Int { 12 }
     func signIn(email: String, password: String) async throws -> SignInStep { .done }
     func verifySecondFactor(code: String) async throws {}
@@ -20,12 +20,12 @@ private struct SignUpFakeAuth: AuthBackend {
 final class SignUpSnapshots: XCTestCase {
     private func shot(_ name: String, _ s: SignUpFlowView.Start) {
         var s = s; s.autoFocus = false
-        snap(SignUpFlowView(backend: SignUpFakeAuth(), onCreated: {}, start: s), name: name)
+        snap(SignUpFlowView(backend: SignUpFakeAuth(), onCreated: {}, start: s, keepsMasterKey: true), name: name)
     }
 
     func testEmail() { shot("L02", .init(step: .email, email: "anna@northwind.studio")) }
     func testCode() { shot("L03", .init(step: .code, code: "4829", secondsLeft: 42)) }
-    func testCodeWrong() { shot("L03b", .init(step: .code, code: "482916", codeError: true, secondsLeft: 42)) }
+    func testCodeWrong() { shot("L03b", .init(step: .code, code: "48291651", codeError: true, secondsLeft: 42)) }
     func testTerms() { shot("L04", .init(step: .terms, agreed: true, understood: true)) }
     func testPassword() { shot("L05", .init(step: .password, password: "tW9$kQ2m-Zd8Nx!4cRv7", again: "tW9$kQ2m-Zd8Nx!4cRv7")) }
     func testPasswordShort() { shot("L05b", .init(step: .password, password: "hunter22xyz", again: "hunter22xyz")) }

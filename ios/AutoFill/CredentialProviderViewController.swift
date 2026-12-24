@@ -14,7 +14,7 @@ import UIKit
 /// (PI-S06, S06b), registers passkeys (Passkeys.swift) and takes iOS 26.2's save request: a new login is saved, a changed
 /// password is offered as an update first (PI-S09, S09b, 09l). All crypto stays in the crates (uniffi); this only holds screen state.
 final class CredentialProviderViewController: ASCredentialProviderViewController {
-    private var model: AutoFillModel?
+    private(set) var model: AutoFillModel?
     private var passkeyModel: PasskeyModel?
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
         Self.logIdentifiers("passwords", serviceIdentifiers)
@@ -104,8 +104,8 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     /// `session`: a vault the passkey sheet already opened ("Use a password instead", PI-09i): the list reads it, no
     /// second Face ID.
     private func presentList(page: SitePage, recordIdentifier: String?, codes: Bool = false, save: AFSaveRequest? = nil,
-                             saved: (() -> Void)? = nil, session: PassSession? = nil, cached: Bool = false, text: Bool = false,
-                             app: AppPage? = nil) {
+                             saved: (() -> Void)? = nil, session: PassSession? = nil, cached: Bool = false,
+                             text: Bool = false, app: AppPage? = nil) {
         let m = AutoFillModel(host: page.host, scheme: page.scheme, port: page.port,
                               pick: { [weak self] user, password in
                                   self?.extensionContext.completeRequest(
@@ -117,7 +117,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
                                                          code: ASExtensionError.userCanceled.rawValue))
                               })
         m.path = page.path
-        Task.detached { await RankBoost.lowerIfExpired() }   // 105: a raise from an earlier fill that was never lowered
+        Task.detached { SaveMarker.tidy(); await RankBoost.lowerIfExpired() }   // 105: a raise from an earlier fill that was never lowered
         // An App ID only for a page with no trusted website (`app(_:)` already says nil then; the host check is belt and braces).
         if page.host.isEmpty { m.app = app }
         m.wantedRecord = recordIdentifier
@@ -188,32 +188,18 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     // MARK: save request (iOS 26.2): a new login is saved after unlock, a changed password asks first (PI-S09, S09b, 09l)
 
-    /// The vault is locked every time the extension starts, so a save always needs the sheet.
+    /// The vault is locked every time the extension starts, so a save always needs the sheet: also for iOS's second request of one
+    /// sign-up (130). Only the open vault can say that a password is saved (147).
     @available(iOS 26.2, *)
     override func performWithoutUserInteractionIfPossible(savePasswordRequest: ASSavePasswordRequest) {
-        // 130: the same sign-up was saved a moment ago (iOS sends a second request): done, no sheet, no Face ID.
-        if Self.isDuplicateSave(savePasswordRequest, entry: "silent") {
-            extensionContext.completeSavePasswordRequest(completionHandler: nil)
-            return
-        }
         extensionContext.cancelRequest(withError: NSError(domain: ASExtensionErrorDomain,
                                                           code: ASExtensionError.userInteractionRequired.rawValue))
     }
 
     @available(iOS 26.2, *)
-    private static func isDuplicateSave(_ r: ASSavePasswordRequest, entry: String) -> Bool {
-        let hit = SaveMarker.isRecent(origin: r.serviceIdentifier.identifier, password: r.credential.password)
-        AutoFillModel.textLog.notice("save request entry=\(entry) event=\(String(describing: r.event)) host=\(r.serviceIdentifier.identifier, privacy: .public) hasUser=\(!r.credential.user.isEmpty) markerMatched=\(hit)")
-        return hit
-    }
-
-    @available(iOS 26.2, *)
     override func prepareInterface(for savePasswordRequest: ASSavePasswordRequest) {
         Self.logIdentifiers("save", [savePasswordRequest.serviceIdentifier])
-        if Self.isDuplicateSave(savePasswordRequest, entry: "interface") {
-            extensionContext.completeSavePasswordRequest(completionHandler: nil)
-            return
-        }
+        AutoFillModel.textLog.notice("save request event=\(String(describing: savePasswordRequest.event)) hasUser=\(!savePasswordRequest.credential.user.isEmpty)")
         // A generated password filled into a form (ours below, or iOS's own suggestion): it is saved as a login right away, so it
         // is never lost if the form is not submitted. The later submit asks again and finds it saved (saveChoice).
         // An untrusted identifier (an App ID) is never stored as the login's website: the login is saved without one.
@@ -401,6 +387,8 @@ struct AFItem: Identifiable, Hashable {
     var type: String = "login"
     /// The App IDs linked to the login (item key `apps`): Best match in those apps.
     var apps: [String] = []
+    /// In a vault the account may only read: never offered for an update.
+    var readOnly = false
 
     init(id: String, title: String, user: String, password: String, urls: [String], vaultId: String = "",
          totp: String? = nil, hasCode: Bool? = nil, passkeys: [AFPasskey] = [], type: String = "login", apps: [String] = []) {
@@ -442,12 +430,15 @@ struct AFTextOption: Identifiable, Hashable, Sendable {
 /// What `AutoFillModel.logins` keeps of the secrets (see `AFItem`).
 struct AFKeep: Sendable {
     var totp = false
-    /// Text insertion: every item type, not only the login-bearing ones.
+    /// Text insertion: every item type, not only the login-bearing ones. Never the Beebeeb Pass entry: its secrets are
+    /// shown in the app only, which asks for Face ID or the password and does not take the iPhone passcode.
     var allTypes = false
     /// A save request: keep the password of the logins whose websites match this page.
     var passwordsFor: SitePage? = nil
     /// A save request from an app with no website: keep the password of the logins linked to this App ID.
     var passwordsForApp: String? = nil
+    /// A save request: also of the login with this id, the one the sign-up was saved as a moment ago.
+    var passwordOf: String? = nil
 }
 
 /// The extension's side of `CodeOrder`: the system's own list call answers nothing in here, so the codes come from the open sheet's logins.
@@ -464,22 +455,177 @@ nonisolated extension CodeOrder {
             return at.map { RankBoost.Entry(host: $0.key, record: "\(i.vaultId)/\(i.id)", label: i.label, code: true, base: $0.value) }
         }
     }
+}
 
-    /// For the fill: waits (at most `timeout`) so the order is stored before the fill is handed over.
-    static func storeAndWait(_ codes: [RankBoost.Entry], first: String, timeout: TimeInterval) {
-        let sem = DispatchSemaphore(value: 0)
-        Task.detached { await store(codes, first: first); sem.signal() }
-        _ = sem.wait(timeout: .now() + timeout)
+/// The extension's requests. The unlock asks the server for the vault list only to hear whether the session still stands;
+/// here every unlock is followed by a read that hears the same, so that one question is not waited for: it is answered
+/// "no network", and the unlock goes on as it does offline.
+/// A session the server ended reads as "no network" from then on (`EndedSessionFetch.code`), so the sheet fills from the sealed
+/// copies as the app does (146). A revoked device is not that: its 401 goes through and nothing is filled.
+nonisolated final class FillFetch: HttpFetch, @unchecked Sendable {
+    private let net: URLSessionFetch
+    private let lock = NSLock()
+    private var unlocking = 0
+    private var ended: Bool
+    /// `ended`: the app already heard it (`KeyStore.sessionEnded`), nothing is asked.
+    init(base: String, ended: Bool = false) { net = URLSessionFetch(base: base); self.ended = ended }
+
+    private func live() throws {
+        if lock.withLock({ ended }) { throw FetchError.Network(message: EndedSessionFetch.code) }
+    }
+    private func check(_ status: UInt16, _ body: @autoclosure () -> String) throws {
+        guard status == 401, !body().contains("device_revoked") else { return }
+        lock.withLock { ended = true }
+        try live()
+    }
+
+    func unlock<T>(_ work: () throws -> T) rethrows -> T {
+        lock.withLock { unlocking += 1 }
+        defer { lock.withLock { unlocking -= 1 } }
+        return try work()
+    }
+
+    func request(method: String, path: String, body: String?, token: String?) throws -> HttpReply {
+        if method == "GET", path == "/v1/pass/vaults", lock.withLock({ unlocking > 0 }) { throw FetchError.Network(message: "asked later") }
+        try live()
+        let r = try net.request(method: method, path: path, body: body, token: token)
+        try check(r.status, r.body)
+        return r
+    }
+    func requestWithHeaders(method: String, path: String, body: String?, token: String?, headers: [String: String]) throws -> HttpReply {
+        try live()
+        let r = try net.requestWithHeaders(method: method, path: path, body: body, token: token, headers: headers)
+        try check(r.status, r.body)
+        return r
+    }
+    func requestBytes(method: String, path: String, body: Data?, contentType: String?, token: String?) throws -> HttpBytesReply {
+        try live()
+        let r = try net.requestBytes(method: method, path: path, body: body, contentType: contentType, token: token)
+        try check(r.status, String(decoding: r.body, as: UTF8.self))
+        return r
     }
 }
 
+/// pass-ios-launch 145: the one item a request names, read on its own: no list, no other item opened, no wait for the network
+/// beyond `wait`. Offline vault: from its store. Account: from the sealed copy the app keeps (`ItemCache`), while the server is
+/// asked for changes since that copy.
+nonisolated enum OneItem {
+    /// How long a fill waits for the server to name a newer copy. No answer by then (or no network): the copy on this iPhone
+    /// is filled, and the answer is written into the copy when it comes, so the next fill has it.
+    static let wait: TimeInterval = 0.3
+
+    struct Ref: Sendable, Equatable {
+        let vault: String, id: String
+        /// "<vaultId>/<itemId>" (a passkey's record has a third part).
+        init?(record: String?) {
+            guard let p = record?.split(separator: "/"), p.count >= 2 else { return nil }
+            vault = String(p[0]); id = String(p[1])
+        }
+    }
+
+    enum Read: Sendable {
+        /// The item's JSON.
+        case item(String)
+        /// Deleted, trashed, or in a vault this account left.
+        case gone
+        /// Cannot be read on its own (no copy yet, another key): the caller reads the vaults as before.
+        case unknown
+        /// The server refused the account (signed out, no plan): nothing is filled.
+        case refused(Error)
+    }
+
+    /// The pull of the changes since the copy.
+    typealias Reply = Answer<String>
+
+    /// Work on another thread, answered or not.
+    final class Answer<T: Sendable>: @unchecked Sendable {
+        private let cond = NSCondition()
+        private var result: Result<T, Error>?
+        func set(_ r: Result<T, Error>) { cond.lock(); result = r; cond.broadcast(); cond.unlock() }
+        func value(within seconds: TimeInterval) -> Result<T, Error>? {
+            cond.lock(); defer { cond.unlock() }
+            let end = Date().addingTimeInterval(seconds)
+            while result == nil, cond.wait(until: end) {}
+            return result
+        }
+    }
+
+    static func local(_ s: PassSession, _ ref: Ref) -> Read {
+        do { return try s.storedItem(vaultId: ref.vault, itemId: ref.id).map(live) ?? .gone } catch { return .unknown }
+    }
+
+    /// `copy` is opened first, so it is in hand when the pull holds the session. `beforePull`: what else the caller needs the
+    /// session for; after it the session can be busy until the pull ends or times out.
+    static func account(_ s: PassSession, _ copy: ItemCache.Sealed?, wait: TimeInterval = wait, beforePull: () -> Void = {}) -> (read: Read, reply: Reply?) {
+        guard let copy, let held = try? ItemCache.open(session: s, copy) else { return (.unknown, nil) }
+        beforePull()
+        let reply = Reply()
+        DispatchQueue.global(qos: .userInitiated).async {
+            reply.set(Result { try s.pullItems(vaultId: copy.vault, since: copy.revision) })
+        }
+        return (decide(held: held, id: copy.id, reply: reply.value(within: wait)), reply)
+    }
+
+    /// The newest form known: the server's when it answered, else the copy. A server that refuses is not "offline".
+    static func decide(held: String, id: String, reply: Result<String, Error>?) -> Read {
+        switch reply {
+        case nil: return live(held)
+        case .failure(let e)?:
+            if [403, 404].contains(httpStatus(e)) { return .gone }
+            return refuses(e) ? .refused(e) : live(held)
+        case .success(let json)?:
+            guard let rows = try? ItemCache.rows(json).rows, let row = rows.first(where: { $0.id == id }) else { return live(held) }
+            guard !row.deleted, let now = row.json else { return .gone }
+            return live(now)
+        }
+    }
+
+    private static func live(_ json: String) -> Read { item(json)?.trashed == nil ? .item(json) : .gone }
+
+    static func item(_ json: String) -> PassItem? { try? JSONDecoder().decode(PassItem.self, from: Data(json.utf8)) }
+
+    /// The server said no to this account (signed out, no plan); a busy or missing server did not.
+    static func refuses(_ e: Error) -> Bool {
+        guard let c = httpStatus(e) else { return false }
+        return (400..<500).contains(c) && c != 408 && c != 429
+    }
+
+    /// The crate's "http <status>: ..." (TransportError::Http); nil for any other error.
+    static func httpStatus(_ e: Error) -> Int? {
+        guard case PassFfiError.Failed(let m) = e, m.hasPrefix("http ") else { return nil }
+        return Int(m.dropFirst(5).prefix { $0.isNumber })
+    }
+}
+
+/// What still has to be written when the fill is already handed over (last use, identities, the copy): iOS may suspend the
+/// extension once the request is complete, so the work runs as an expiring activity.
+nonisolated final class AfterFill: @unchecked Sendable {
+    private let sem = DispatchSemaphore(value: 0)
+    /// Before the request completes.
+    init() {
+        let sem = sem
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "Saving the last use of a login") { expired in
+            if expired { sem.signal() } else { sem.wait() }
+        }
+    }
+    /// After it.
+    func run(_ work: @escaping @Sendable () async -> Void) {
+        let sem = sem
+        Task.detached(priority: .utility) { await work(); sem.signal() }
+    }
+}
+
+/// The login a save wrote: where it is, and the title and user name it holds.
+struct AFWritten: Sendable { let vault: String; let id: String; let title: String; let user: String }
+
 /// What a save request carries (iOS 26.2). The password is never logged.
 struct AFSaveRequest {
-    let user: String
+    var user: String
     let password: String
     /// The request's own title, nil when it has none (the new login is then named after the registrable domain).
     let title: String?
-    /// False for iOS's `.generatedPasswordFilled` event: it must not ask the person anything (Apple's doc), so it saves at once.
+    /// False for iOS's `.generatedPasswordFilled` event: it must not ask the person anything (Apple's doc), so it saves at once
+    /// and then shows Saved like every other save.
     var interactive = true
     /// The request's service identifier, for the just-saved marker (SaveMarker).
     var origin = ""
@@ -524,6 +670,20 @@ final class AutoFillModel: ObservableObject {
     @Published var saving = false
     /// The error state is a failed save, not a failed unlock.
     @Published var saveFailed = false
+    /// The login that could not be saved is sealed on this iPhone (`UnsavedLogins`).
+    @Published var saveKept = false
+    /// The password the failed form held; it can differ from the request's.
+    private var formPassword: String?
+    /// The password in the site's form, shown with Copy wherever a save cannot go on. nil outside a save request.
+    var unsavedPassword: String? {
+        guard mode == .save, let p = formPassword ?? saveRequest?.password, !p.isEmpty else { return nil }
+        return p
+    }
+    /// The login this sign-up was saved as without asking (a generated password, no user name yet). Updating another login with
+    /// the password takes its place: it goes to the trash then.
+    @Published private(set) var temporary: AFItem?
+    /// Logins of this vault that are still only on this iPhone.
+    @Published var unsaved: [UnsavedLogins.Entry] = []
     /// `.form` step (106): the new login's whole item form, prefilled from the request.
     @Published var saveForm: AFEditorHost?
     @Published var saveDraft: Draft?
@@ -552,7 +712,7 @@ final class AutoFillModel: ObservableObject {
     let pick: (String, String) -> Void
     let cancel: () -> Void
     private let store = KeyStore()
-    private let fetch: URLSessionFetch
+    private let fetch: FillFetch
     private let session: PassSession
     /// The unlocked session, held from unlock until a pick or Cancel so the use can be written (then locked).
     private var openSession: PassSession?
@@ -582,7 +742,7 @@ final class AutoFillModel: ObservableObject {
         #endif
         self.host = h; self.scheme = sc; self.port = pt; self.pick = pick; self.cancel = cancel
         let base = (Bundle.main.object(forInfoDictionaryKey: "BBApiBase") as? String) ?? "https://api.beebeeb.io/api"
-        fetch = URLSessionFetch(base: base)
+        fetch = FillFetch(base: base, ended: KeyStore().sessionEnded)
         session = PassSession.signedOut(fetch: fetch)
         isLocal = localExists(storage: GroupStorage.shared)
         #if DEBUG
@@ -696,8 +856,7 @@ final class AutoFillModel: ObservableObject {
 
     // MARK: pick and cancel
 
-    /// Records the use for this login and page in the login's own vault, locks, then hands the login back. The write
-    /// never delays the fill by more than 1 s and a failure is silent.
+    /// Hands the login back, then records the use for this login and page in the login's own vault and locks (`finish`).
     /// `addSite`: the person tapped "Add <host> to this login" on a row that does not match the page; the website is saved
     /// first (the existing write), then the login is filled. Without it a non-matching pick fills at once.
     func choose(_ r: AFItem, addSite: Bool = false) {
@@ -710,20 +869,16 @@ final class AutoFillModel: ObservableObject {
             return
         }
         picking = true
-        let cache = readsCache, changed = refreshed.contains("\(r.vaultId)/\(r.id)")
+        let cache = readsCache, changes = changes
         Task {
+            if let changes { await Self.settled(changes, atMost: OneItem.wait) }   // a newer copy may be on its way
+            let changed = refreshed.contains("\(r.vaultId)/\(r.id)")
             let read = await Task.detached(priority: .userInitiated) { Self.readLogin(s, r, cache: cache, changed: changed) }.value
             picking = false
             switch read {
             case .found(let user, let password, let totp):
                 fillTotp = Self.codeSecret(totp: totp, urls: r.urls, host: page.host)
-                if let app, mode == .passwords, !r.apps.contains(app.id) {
-                    // First pick in this app: link its App ID to the login (silently; a failed write still fills).
-                    picking = true
-                    await linkApp(s, r, app: app)
-                    picking = false
-                    finish(r) { [weak self] in self?.fillLogin(user, password) }
-                } else if addSite, Site.needsWebsite(urls: r.urls, page: page) {
+                if app == nil, addSite, Site.needsWebsite(urls: r.urls, page: page) {
                     addSitePrompt = AddSitePrompt(item: r, user: user, password: password)
                     answerAddSite(add: true)
                 } else {
@@ -742,28 +897,26 @@ final class AutoFillModel: ObservableObject {
         }
     }
 
-    /// Writes `app` into the login's `apps` (`AppLinks.linked`, one merged save; the offline vault's session writes its
-    /// local store), then rewrites the QuickType identities so the app offers this login next time. Never throws: a
-    /// read-only vault, a login gone or no network only means it is not linked.
-    private func linkApp(_ s: PassSession, _ r: AFItem, app: AppPage) async {
-        let linked: Bool = await Task.detached(priority: .userInitiated) {
-            (try? Self.writeAppLink(s, target: r, app: app)) != nil
-        }.value
-        if linked { await PasskeyIdentities.sync(session: s) }
+    /// Returns when `work` is done, or after `seconds` (the work goes on).
+    nonisolated static func settled(_ work: Task<Void, Never>, atMost seconds: TimeInterval) async {
+        let gate = FillGate()
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            Task.detached { await work.value; if gate.fire() { c.resume() } }
+            Task.detached { try? await Task.sleep(for: .seconds(seconds)); if gate.fire() { c.resume() } }
+        }
     }
 
+    /// Writes `app` into the login's `apps` (`AppLinks.linked`, one merged save; the offline vault's session writes its
+    /// local store). A read-only vault, a login gone or no network only means it is not linked.
     nonisolated static func writeAppLink(_ s: PassSession, target: AFItem, app: AppPage) throws {
-        let json = try s.pullItems(vaultId: target.vaultId, since: 0)
-        guard let o = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
-              let rows = o["items"] as? [[String: Any]],
-              let e = rows.first(where: { $0["id"] as? String == target.id && ($0["deleted"] as? Bool) != true }),
-              let item = e["item"] as? [String: Any], item["trashed"] == nil else {
+        guard let json = try ItemCache.current(session: s, vaultId: target.vaultId, itemId: target.id),
+              let item = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else {
             throw PassFfiError.Failed(message: String(localized: "This login is no longer in your vault."))
         }
         let next = AppLinks.linked(item, app: app, now: Int64(Date().timeIntervalSince1970 * 1000))
         guard (next["apps"] as? [Any])?.count != (item["apps"] as? [Any])?.count else { return }   // already linked
         guard let j = PasskeyModel.json(next) else { throw PassFfiError.Failed(message: String(localized: "Something went wrong.")) }
-        _ = try s.saveItemMerged(vaultId: target.vaultId, itemId: target.id, itemJson: j)
+        try AFWrite(vault: target.vaultId, id: target.id, title: target.title, json: j, base: json).save(s)
     }
 
     /// The answer to the prompt: "Add and fill" writes the page's website into the login first (a failure still fills),
@@ -776,7 +929,14 @@ final class AutoFillModel: ObservableObject {
         let pg = page
         Task {
             let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
-                Result { try Self.writePassword(s, target: p.item, password: nil, website: pg) }
+                func add() throws {
+                    guard let w = try Self.change(s, p.item, website: pg) else { throw Self.goneError }
+                    try w.save(s)
+                }
+                return Result {
+                    // Another device changed the websites meanwhile: once more on what is there now.
+                    do { try add() } catch PassFfiError.Conflict { try add() }
+                }
             }.value
             addingSite = false
             if case .failure = result { addSiteFailed = p; return }
@@ -836,8 +996,8 @@ final class AutoFillModel: ObservableObject {
     }
 
     /// The picked login's user name and password (`PassItem.username` / `password`, the CredentialFields rule), read from
-    /// the vault's sealed copy on this iPhone (`ItemCache`), so a pick works offline and pulls nothing. The network is
-    /// asked only when the copy misses the login, or when the changes pulled after the sheet showed touched it (`changed`):
+    /// the vault's sealed copy on this iPhone (`ItemCache`) or the offline vault's store: that one item only. The network is
+    /// asked only when the copy misses the login, or when a change to it could not be written into the copy (`changed`):
     /// then the changes since the copy's revision, or the whole vault without a copy. Offline, a changed login falls back
     /// to the copy. Nothing else of the vault outlives this call.
     /// What a pick hands back. A login with a user name and no password (a passkey-only item, a 2FA-only one with a user
@@ -849,21 +1009,8 @@ final class AutoFillModel: ObservableObject {
     }
 
     nonisolated static func readLogin(_ s: PassSession, _ r: AFItem, cache: Bool, changed: Bool) -> LoginRead {
-        func read(_ item: PassItem) -> LoginRead {
-            Self.loginRead(user: item.username, password: item.password, totp: item.totp)
-        }
-        return autoreleasepool {
-            let copy = cache ? ItemCache.load(session: s, vaultId: r.vaultId) : nil
-            let held = copy?.items.first { $0.id == r.id }
-            if let held, !changed { return read(held.item) }
-            guard let json = try? s.pullItems(vaultId: r.vaultId, since: copy?.revision ?? 0) else {
-                return held.map { read($0.item) } ?? .gone
-            }
-            if let live = try? Decode.items(json, vault: r.vaultId).first(where: { $0.id == r.id }) { return read(live.item) }
-            // Pulled but not live: trashed or deleted since the copy (it is in the changes), or never there.
-            if let held, let d = try? ItemCache.rows(json), !d.rows.contains(where: { $0.id == r.id }) { return read(held.item) }
-            return .gone
-        }
+        guard let item = readItem(s, r, cache: cache, changed: changed) else { return .gone }
+        return loginRead(user: item.username, password: item.password, totp: item.totp)
     }
 
     /// Code mode: the code is read at the tap, so the value handed back is the one the row showed (or the next).
@@ -873,44 +1020,93 @@ final class AutoFillModel: ObservableObject {
         finish(r) { [weak self] in self?.pickCode?(code) }
     }
 
-    private func finish(_ r: AFItem, deliver: @escaping @MainActor () -> Void) {
+    /// Hands the credential over first; everything that is not the fill comes after it (`AfterFill`): the QuickType ranks and
+    /// the codes' order, the last use, the app link, the changes the server named, the lock. `reply`: the pull a direct fill
+    /// (`fillNamed`) started, with the copy it was made against.
+    private func finish(_ r: AFItem, reply: (OneItem.Reply, ItemCache.Sealed)? = nil, deliver: @escaping @MainActor () -> Void) {
         guard !finishing else { return }
         finishing = true
         let s = openSession; openSession = nil
-        guard let s, !host.isEmpty || app != nil else { s?.lock(); deliver(); return }
-        var u = usages.first { $0.vaultId == r.vaultId } ?? LoginUsage(vaultId: r.vaultId)
-        if let app, host.isEmpty { u.record(itemId: r.id, app: app) } else { u.record(itemId: r.id, page: page) }
-        if mode == .passwords { LastFill.record(itemId: r.id, vaultId: r.vaultId, host: host) }
-        let (usage, vault) = (u, r.vaultId)
-        // 105: the code the QuickType bar offers next is the filled login's (a one-tap fill ends here as well as a list pick).
-        let boost: (item: AFItem, host: String)? = (mode == .passwords && !host.isEmpty) ? (r, host) : nil
-        let codes = boost == nil ? [] : CodeOrder.codes(all, usages: usages.filter { $0.vaultId != vault } + [usage], host: host)
-        let gate = FillGate()
-        let fire: @Sendable () -> Void = {
-            Task { @MainActor in if gate.fire() { deliver() } }
-        }
-        DispatchQueue.global(qos: .userInitiated).async {
-            if let boost {
-                let it = boost.item
-                RankBoost.raiseAndWait(record: "\(it.vaultId)/\(it.id)", label: it.label, code: it.hasCode, urls: it.urls, host: boost.host, codes: codes, timeout: 0.7)
-                if it.hasCode { CodeOrder.storeAndWait(codes, first: "\(it.vaultId)/\(it.id)", timeout: 0.7) }
-                DispatchQueue.global().asyncAfter(deadline: .now() + LastFill.ttl + 1) { Task.detached { await RankBoost.lowerIfExpired() } }
+        let here = !host.isEmpty || app != nil
+        // The next one-time-code request may come at once: this record is the only write before the fill.
+        if here, mode == .passwords { LastFill.record(itemId: r.id, vaultId: r.vaultId, host: host) }
+        guard let s else { deliver(); return }
+        let after = AfterFill()
+        deliver()
+        let pg = page, app = app, passwords = mode == .passwords, cached = readsCache || reply != nil
+        let shown = all.isEmpty ? nil : (items: all, usages: usages)
+        after.run {
+            if here { await Self.recordFill(s, r, page: pg, app: app, passwords: passwords, shown: shown, cached: cached) }
+            if let (reply, copy) = reply, case .success(let json)? = reply.value(within: 30) {
+                ItemCache.apply(session: s, vaultId: copy.vault, from: copy.revision, reply: json)
             }
-            usage.save(session: s, vaultId: vault)
             s.lock()
-            fire()
         }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 1.5, execute: fire)   // 1 s plus the code order's write (108)
+    }
+
+    /// `shown`: the list the sheet had, nil after a direct fill (the vaults are read here only when the codes' order needs them).
+    nonisolated private static func recordFill(_ s: PassSession, _ r: AFItem, page: SitePage, app: AppPage?, passwords: Bool,
+                                               shown: (items: [AFItem], usages: [LoginUsage])?, cached: Bool) async {
+        let record = "\(r.vaultId)/\(r.id)", host = page.host
+        // 105: the code the QuickType bar offers next is the filled login's (a one-tap fill ends here as well as a list pick).
+        if passwords, !host.isEmpty {
+            let before = RankBoost.load()?.codes?.filter { RankBoost.related($0.host, host) }
+            await RankBoost.raise(record: record, label: r.label, code: r.hasCode, urls: r.urls, host: host, codes: before)
+            Task.detached { try? await Task.sleep(for: .seconds(LastFill.ttl + 1)); await RankBoost.lowerIfExpired() }
+        }
+        var use = LoginUsage(vaultId: r.vaultId)
+        if let app, host.isEmpty { use.record(itemId: r.id, app: app) } else { use.record(itemId: r.id, page: page) }
+        use.save(session: s, vaultId: r.vaultId)
+        if passwords, !host.isEmpty, r.hasCode,
+           let items = shown?.items ?? (try? logins(s, keep: AFKeep(), cached: cached).items) {
+            let codes = CodeOrder.codes(items, usages: (try? loadUsages(s)) ?? shown?.usages ?? [], host: host)
+            RankBoost.keep(codes: codes)
+            await CodeOrder.store(codes, first: record)
+        }
+        // First pick in this app: its App ID goes into the login, and QuickType offers the login in the app next time.
+        if passwords, let app, !r.apps.contains(app.id), (try? writeAppLink(s, target: r, app: app)) != nil {
+            await PasskeyIdentities.sync(session: s)
+        }
+    }
+
+    // MARK: logins still waiting to be saved (UnsavedLogins)
+
+    /// Those for the page or app that asks; all of them when iOS names neither.
+    var unsavedHere: [UnsavedLogins.Entry] {
+        guard mode == .passwords else { return [] }
+        let any = app == nil && page.host.isEmpty
+        return unsaved.filter { any || isHere($0) }
+    }
+
+    private func isHere(_ u: UnsavedLogins.Entry) -> Bool {
+        if let app { return u.item.apps.contains { $0.id == app.id } }
+        let pg = page
+        return u.item.urls.contains { Site.match(saved: $0, page: pg) != nil }
+    }
+
+    func fill(_ u: UnsavedLogins.Entry) {
+        guard !finishing, !picking else { return }
+        finishing = true
+        let s = openSession; openSession = nil
+        pick(u.item.username ?? "", u.item.password ?? "")
+        Task.detached { s?.lock() }
+    }
+
+    func forget(_ u: UnsavedLogins.Entry) {
+        UnsavedLogins.forget(u.id)
+        unsaved.removeAll { $0.id == u.id }
     }
 
     // MARK: text insertion (iOS 18): pick an item, then one of its fields
 
     /// Reads the picked item from the open session (the sealed copy when it has one, as a login pick does) and lists its fields.
     func chooseForText(_ r: AFItem) {
-        guard !finishing, !picking, let s = openSession else { return }
+        guard r.type != "account", !finishing, !picking, let s = openSession else { return }
         picking = true
-        let cache = readsCache, changed = refreshed.contains("\(r.vaultId)/\(r.id)")
+        let cache = readsCache, changes = changes
         Task {
+            if let changes { await Self.settled(changes, atMost: OneItem.wait) }
+            let changed = refreshed.contains("\(r.vaultId)/\(r.id)")
             let options = await Task.detached(priority: .userInitiated) {
                 Self.readItem(s, r, cache: cache, changed: changed).map { AFTextOption.options($0) }
             }.value
@@ -924,15 +1120,29 @@ final class AutoFillModel: ObservableObject {
         }
     }
 
-    /// The item's decoded form, same lookup as `readLogin`.
+    /// The item's decoded form; nil: deleted, trashed or not in the vault any more.
     nonisolated static func readItem(_ s: PassSession, _ r: AFItem, cache: Bool, changed: Bool) -> PassItem? {
+        guard let item = storedItem(s, r, cache: cache, changed: changed) else { return nil }
+        // A password changed here that the vault does not have yet is the newest one.
+        return UnsavedLogins.newest(item, UnsavedLogins.waiting(session: s, vaultId: r.vaultId, login: r.id))
+    }
+
+    nonisolated private static func storedItem(_ s: PassSession, _ r: AFItem, cache: Bool, changed: Bool) -> PassItem? {
         autoreleasepool {
-            let copy = cache ? ItemCache.load(session: s, vaultId: r.vaultId) : nil
-            let held = copy?.items.first { $0.id == r.id }
-            if let held, !changed { return held.item }
-            guard let json = try? s.pullItems(vaultId: r.vaultId, since: copy?.revision ?? 0) else { return held?.item }
+            if !cache, let ref = OneItem.Ref(record: "\(r.vaultId)/\(r.id)") {
+                switch OneItem.local(s, ref) {
+                case .item(let j): return OneItem.item(j)
+                case .gone: return nil
+                case .unknown, .refused: break
+                }
+            }
+            let copy = cache ? ItemCache.sealed(vaultId: r.vaultId, itemId: r.id) : nil
+            let held = copy.flatMap { try? ItemCache.open(session: s, $0) }.flatMap(OneItem.item).flatMap { $0.trashed == nil ? $0 : nil }
+            if let held, !changed { return held }
+            guard let json = try? s.pullItems(vaultId: r.vaultId, since: held == nil ? 0 : copy?.revision ?? 0) else { return held }
             if let live = try? Decode.items(json, vault: r.vaultId).first(where: { $0.id == r.id }) { return live.item }
-            if let held, let d = try? ItemCache.rows(json), !d.rows.contains(where: { $0.id == r.id }) { return held.item }
+            // Pulled but not live: trashed or deleted since the copy (it is in the changes), or never there.
+            if let held, let d = try? ItemCache.rows(json), !d.rows.contains(where: { $0.id == r.id }) { return held }
             return nil
         }
     }
@@ -1026,9 +1236,12 @@ final class AutoFillModel: ObservableObject {
         }
         /// Where the entries live: the keychain item in the app's shared group; tests use a memory store.
         nonisolated protocol Store: AnyObject { func load() -> Data?; func save(_ d: Data?) }
+        /// This device only: never in a backup, also not an encrypted one.
         nonisolated final class KeychainStore: Store {
+            private let service: String
+            init(service: String) { self.service = service }
             nonisolated private var query: [CFString: Any] {
-                [kSecClass: kSecClassGenericPassword, kSecAttrService: GeneratedLedger.service, kSecAttrAccount: "ledger"]
+                [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: "ledger"]
             }
             nonisolated func load() -> Data? {
                 var r: CFTypeRef?
@@ -1038,11 +1251,11 @@ final class AutoFillModel: ObservableObject {
             nonisolated func save(_ d: Data?) {
                 SecItemDelete(query as CFDictionary)
                 guard let d else { return }
-                let q = query.merging([kSecValueData: d, kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlock]) { $1 }
+                let q = query.merging([kSecValueData: d, kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { $1 }
                 SecItemAdd(q as CFDictionary, nil)
             }
         }
-        nonisolated static let keychain = KeychainStore()
+        nonisolated static let keychain = KeychainStore(service: service)
 
         /// The old UserDefaults ledger (unsalted hashes, never purged): deleted.
         nonisolated static func dropLegacy() {
@@ -1086,59 +1299,148 @@ final class AutoFillModel: ObservableObject {
         case pick([AFItem])      // PI-09l: the request names no user and the site has several logins
     }
 
-    /// No login for the site: a new login. The password is already saved: nothing written. A login with the request's
-    /// user name: PI-S09. A user name none of the site's logins has: a new login (a second account), never the pick
-    /// list, so another user name's password is not overwritten. No user name: PI-S09 for one login, PI-09l for several.
-    nonisolated static func saveChoice(matches: [AFItem], user: String, password: String, remembered: AFItem? = nil) -> SaveChoice {
+    /// The password is already saved: nothing written. A login with the request's user name: PI-S09. A user name none of the
+    /// site's logins has: a new login (a second account), never the pick list, so another user name's password is not
+    /// overwritten. No user name: PI-S09 for one login, PI-09l for several; a request that must not ask (`interactive` false: a
+    /// generated password just filled) is a new login then, whatever the site has (141): the submit that follows says whose it is.
+    /// Logins of the page's own address (`exact`) go before those of another address of the same site. A login in a vault the
+    /// account may only read counts as saved, but is never updated.
+    /// `remembered`: the login an earlier request of this sign-up was saved as; `unasked`: without a question.
+    nonisolated static func saveChoice(matches: [AFItem], user: String, password: String, remembered: AFItem? = nil,
+                                       interactive: Bool = true, unasked: Bool = false, exact: (AFItem) -> Bool = { _ in true }) -> SaveChoice {
+        func isUser(_ r: AFItem) -> Bool { !user.isEmpty && r.user.caseInsensitiveCompare(user) == .orderedSame }
+        let own = matches.filter { !$0.readOnly }
         // This sign-up already saved the password as a login (first write): later writes only update it.
         if let g = remembered {
             let current = matches.first(where: { $0.id == g.id && $0.vaultId == g.vaultId }) ?? g
-            if user.isEmpty || current.user.caseInsensitiveCompare(user) == .orderedSame { return .done }
-            // Only a login that has no user name yet takes this one; another user name is a different login (the normal rules).
-            if current.user.isEmpty { return .fillUser(current) }
+            if !current.user.isEmpty, user.isEmpty || isUser(current) { return .done }
+            if current.user.isEmpty {
+                let others = own.filter { !($0.id == g.id && $0.vaultId == g.vaultId) && !$0.user.isEmpty && exact($0) }
+                if others.contains(where: { isUser($0) && $0.password == password }) { return .done }
+                // The site has a login with this user name, and this request may not ask: the password stays in the nameless login
+                // until the submit asks to update that one. A name here would make two logins with it.
+                if !interactive, own.contains(where: isUser) { return .done }
+                // A changed password, not a new account: the site's own login with this user name gets it. With no user name the
+                // person says which, but only when the first save asked nothing.
+                let changed = !interactive ? [] : others.filter { user.isEmpty ? unasked : isUser($0) }
+                if user.isEmpty, changed.count > 1 { return .pick(changed) }
+                if let t = changed.first { return .confirm(t) }
+                return user.isEmpty ? .done : .fillUser(current)
+            }
         }
-        guard !matches.isEmpty else { return .new }
-        let named: [AFItem] = user.isEmpty ? matches : matches.filter { $0.user.caseInsensitiveCompare(user) == .orderedSame }
-        if named.contains(where: { $0.password == password }) { return .done }
+        let named = user.isEmpty ? own : own.filter(isUser)
+        let here = named.filter(exact)
+        let pool = here.isEmpty ? named : here
+        if pool.contains(where: { $0.password == password }) { return .done }
+        if here.isEmpty, matches.contains(where: { $0.readOnly && $0.password == password && (user.isEmpty || isUser($0)) }) { return .done }
         // A generated password saved before the form was submitted has no user name yet: the submit finds it, no duplicate.
-        // Same password, empty user name: the request's user name (when it has one) is written into that login.
-        if let g = matches.first(where: { $0.user.isEmpty && $0.password == password }) { return user.isEmpty ? .done : .fillUser(g) }
-        guard let t = named.first else { return .new }
-        if user.isEmpty && matches.count > 1 { return .pick(matches) }
-        return .confirm(t)
+        if let g = own.first(where: { $0.user.isEmpty && $0.password == password }), here.isEmpty { return .fillUser(g) }
+        guard interactive, let t = pool.first else { return .new }
+        return user.isEmpty && pool.count > 1 ? .pick(pool) : .confirm(t)
     }
+
+    /// The login has the page's own address (scheme, host and port). In an app every linked login has.
+    private func isExact(_ r: AFItem) -> Bool { page.host.isEmpty || !Site.needsWebsite(urls: r.urls, page: page) }
+
+    /// The question is about a login of another address of the site (a sibling host, another port): a new login comes first then,
+    /// because an update takes the other address's password.
+    var newLoginFirst: Bool { (saveStep == .pick ? saveCandidates.first : saveTarget).map { !isExact($0) } ?? false }
 
     /// Runs once the vault is open: `saveChoice` over the site's logins.
     private func resolveSave(_ req: AFSaveRequest) {
-        var scored: [(item: AFItem, score: Int)] = []
-        for r in all { if let n = siteScore(r) { scored.append((r, n)) } }
-        scored.sort { a, b in
+        let scored = all.compactMap { r in siteScore(r).map { (item: r, exact: isExact(r), score: $0) } }.sorted { a, b in
+            if a.exact != b.exact { return a.exact }
             if a.score != b.score { return a.score > b.score }
             return a.item.title.localizedCaseInsensitiveCompare(b.item.title) == .orderedAscending
         }
-        // An app with no website: its candidates are the logins linked to the App ID; the generated-password ledger is for websites only.
-        if let app, page.host.isEmpty {
-            switch Self.saveChoice(matches: Self.appSaveMatches(all, app: app), user: req.user, password: req.password) {
-            case .new: startNew(req)
-            case .fillUser: saveNew(req)
-            case .done: endSave()
-            case .confirm(let t): saveTarget = t; saveStep = .confirm
-            case .pick(let list): saveCandidates = list; saveTarget = list.first; saveStep = .pick
-            }
-            return
-        }
-        var remembered: AFItem?
-        if let g = GeneratedLedger.recall(page: page, password: req.password) {
-            remembered = all.first(where: { $0.id == g.id && $0.vaultId == g.vault })
-                ?? AFItem(id: g.id, title: "", user: "", password: req.password, urls: [], vaultId: g.vault, hasCode: false)
-        }
-        switch Self.saveChoice(matches: scored.map { $0.item }, user: req.user, password: req.password, remembered: remembered) {
-        case .new: startNew(req)
-        case .done: endSave()
+        // An app with no website: its candidates are the logins linked to the App ID.
+        var matches = scored.map { $0.item }
+        if let app, page.host.isEmpty { matches = Self.appSaveMatches(all, app: app) }
+        let earlier = earlierSave(req)
+        if let e = earlier, e.asked { showStored(e.login, req); return }
+        temporary = earlier.flatMap { $0.login.user.isEmpty ? $0.login : nil }
+        switch Self.saveChoice(matches: matches, user: req.user, password: req.password, remembered: earlier?.login,
+                               interactive: req.interactive, unasked: earlier != nil, exact: isExact) {
+        case .new:
+            // The login this sign-up was saved as has another user name by now: the person is not asked a second time.
+            if !req.interactive || earlier != nil { saveNew(unclaimed(req, matches)) } else { startNew(req) }
+        case .done: showStored(Self.savedLogin(matches: matches, user: req.user, password: req.password, remembered: earlier?.login), req)
         case .fillUser(let t): fillUser(t, req: req)
         case .confirm(let t): saveTarget = t; saveStep = .confirm
         case .pick(let list): saveCandidates = list; saveTarget = list.first; saveStep = .pick
         }
+    }
+
+    /// The vault holds the form's password already.
+    private func showStored(_ login: AFItem?, _ req: AFSaveRequest) {
+        if asksOverWaiting(login, req) { return }
+        guard req.interactive, let t = login, let s = openSession else { showDone(login); return }
+        phase = .loading
+        let pg = page, app = pg.host.isEmpty ? app : nil
+        Task {
+            await Self.recordSave(s, vault: t.vaultId, id: t.id, page: pg, app: app)
+            await PasskeyIdentities.sync(session: s)
+            showDone(t)
+        }
+    }
+
+    /// Another password than the form's still waits for that login (`UnsavedLogins`) and would be filled: the person is asked which
+    /// is right, and Update makes the form's the newest.
+    private func asksOverWaiting(_ login: AFItem?, _ req: AFSaveRequest) -> Bool {
+        guard req.interactive, let t = login, !t.readOnly, let s = openSession,
+              let waits = UnsavedLogins.waiting(session: s, vaultId: t.vaultId, login: t.id).last?.item.password, waits != req.password else { return false }
+        // The nameless login this sign-up was saved in can be the one asked about: Update must not put it in the trash then.
+        if temporary?.id == t.id { temporary = nil }
+        saveTarget = t; saveStep = .confirm
+        return true
+    }
+
+    /// A generated password for a user name the site already has a login for, in the vault or still waiting to be saved: saved
+    /// without the name, so there are never two logins with it. The submit that follows says whose it is.
+    private func unclaimed(_ req: AFSaveRequest, _ matches: [AFItem]) -> AFSaveRequest {
+        func isUser(_ name: String) -> Bool { name.caseInsensitiveCompare(req.user) == .orderedSame }
+        guard !req.interactive, matches.contains(where: { !$0.readOnly && isUser($0.user) })
+                || openSession.map({ UnsavedLogins.list(session: $0).contains { isHere($0) && isUser($0.item.username ?? "") } }) == true else { return req }
+        var r = req; r.user = ""
+        return r
+    }
+
+    /// Where an earlier request of this sign-up was saved: the just-saved marker (every save, 10 minutes), else the
+    /// generated-password ledger (websites only, an hour). Only a hint: `earlierSave` looks at the login itself.
+    /// The login's id alone: a flush can have put it in another vault than the one it was kept for.
+    /// `asked`: this very request was answered by the person already (iOS's second one).
+    private func saveHint(_ req: AFSaveRequest) -> (id: String, asked: Bool)? {
+        if let m = SaveMarker.saved(origin: req.origin, password: req.password, user: req.user), !m.id.isEmpty {
+            // A login that was saved with a user name is not claimed for another one: the normal rules decide then.
+            if m.named, !m.same, !m.unasked { return nil }
+            return (m.id, m.same && !m.unasked)
+        }
+        return GeneratedLedger.recall(page: page, password: req.password).map { ($0.id, false) }
+    }
+
+    /// The hinted login, when the vault still has it and it still holds this password.
+    private func earlierSave(_ req: AFSaveRequest) -> (login: AFItem, asked: Bool)? {
+        guard let h = saveHint(req),
+              let r = all.first(where: { $0.id == h.id && $0.password == req.password && !$0.readOnly }) else { return nil }
+        return (r, h.asked)
+    }
+
+    /// The login `saveChoice` answered `.done` for: the one that holds this password already.
+    nonisolated static func savedLogin(matches: [AFItem], user: String, password: String, remembered: AFItem?) -> AFItem? {
+        matches.first { $0.password == password && !$0.user.isEmpty && $0.user.caseInsensitiveCompare(user) == .orderedSame }
+            ?? remembered ?? matches.first { $0.password == password && user.isEmpty }
+    }
+
+    /// The vault holds this password already (looked at just now): nothing to write, the person sees Saved with that login.
+    private func showDone(_ login: AFItem?) {
+        showSaved(title: login?.title ?? "", user: login?.user ?? saveRequest?.user ?? "", vault: login?.vaultId ?? "", id: login?.id ?? "")
+    }
+
+    /// The user name a stored item holds ("" when none), by any client's name for the field.
+    nonisolated private static func userName(of item: [String: Any]) -> String {
+        let fields = item["fields"] as? [[String: Any]] ?? []
+        let names = fields.map { $0["name"] as? String ?? "" }, kinds = fields.map { $0["kind"] as? String ?? "" }
+        return CredentialFields.userIndex(names: names, kinds: kinds).flatMap { fields[$0]["value"] as? String } ?? ""
     }
 
     /// The logins linked to the app (`AppLinks.isLinked`), by title.
@@ -1165,71 +1467,94 @@ final class AutoFillModel: ObservableObject {
     func updateSaved() async {
         guard let req = saveRequest, let target = saveTarget, let s = openSession, !saving else { return }
         saving = true
-        let password = req.password
-        let pg = page
-        let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
-            Result { try Self.writePassword(s, target: target, password: password, website: pg) }
+        let pg = page, temporary = temporary, app = pg.host.isEmpty ? app : nil
+        // The question can be about a login that has no user name yet: it gets the form's.
+        let user = target.user.isEmpty ? req.user : target.user
+        let result: Result<String, Error> = await Task.detached(priority: .userInitiated) {
+            Result {
+                // The login was deleted meanwhile, or got another user name: the password is a new login then.
+                let w = try Self.change(s, target, password: req.password, website: pg, username: target.user.isEmpty && !user.isEmpty ? user : nil)
+                    ?? Self.newLogin(s, req: req, page: pg, app: app)
+                let id = try w.saveOrKeep(s)
+                if let temporary { Self.dropTemporary(s, temporary) }
+                return id
+            }
         }.value
-        saving = false
         switch result {
-        case .success:
-            s.lock(); openSession = nil
-            markSaved()
-            savedEntry = AFItem(id: target.id, title: target.title, user: target.user, password: "", urls: target.urls, vaultId: target.vaultId, hasCode: false)
-            saveStep = .saved
-        case .failure(let e): failSave(e)
+        case .success(let id):
+            markSaved(user: user, vault: target.vaultId, id: id)
+            GeneratedLedger.forget(page: pg, password: req.password)
+            await Self.recordSave(s, vault: target.vaultId, id: id, page: pg, app: app)
+            await PasskeyIdentities.sync(session: s)   // the login may have a new website, and the temporary one is gone
+            saving = false
+            showSaved(title: target.title, user: user, vault: target.vaultId, id: id)
+        case .failure(let e): saving = false; failSave(e)
         }
     }
 
-    /// PI-S09b Done, and every save that needs no question: lock, then end the request as saved.
+    /// The password is in the login it belongs to now: the nameless one it was first saved as goes to the trash, unless it
+    /// got a user name or a passkey meanwhile. A failure only leaves it there.
+    nonisolated private static func dropTemporary(_ s: PassSession, _ t: AFItem) {
+        guard let row = try? PasskeyModel.rows(s).first(where: { $0.vault == t.vaultId && $0.id == t.id }), row.userName.isEmpty, row.passkeys.isEmpty,
+              (try? s.trashItem(vaultId: t.vaultId, itemId: t.id, baseRevision: row.revision)) != nil else { return }
+        ItemCache.drop(vaultId: t.vaultId, itemId: t.id)
+    }
+
+    /// The other answer to the question: the password is a login of its own. It is one already when this sign-up was saved before.
+    func saveAsNew() {
+        guard let req = saveRequest, !saving else { return }
+        guard let t = temporary else { startNew(req); return }
+        markSaved(user: "", vault: t.vaultId, id: t.id)
+        if req.user.isEmpty { showStored(t, req) } else { fillUser(t, req: req) }
+    }
+
+    /// The Saved moment closed (AFSaveBody.saved): lock, then end the request as saved.
     func endSave() {
         openSession?.lock(); openSession = nil
-        markSaved()
         completeSave?()
     }
 
-    /// 130: a duplicate request for this sign-up completes without UI.
-    private func markSaved() {
-        if let r = saveRequest { SaveMarker.mark(origin: r.origin, password: r.password) }
+    /// Called as soon as the login is in the vault, or kept to go there, so the next request of this sign-up finds it.
+    /// `user`: the user name the login holds, "" when it has none yet (141).
+    private func markSaved(user: String, vault: String, id: String) {
+        guard let r = saveRequest else { return }
+        SaveMarker.mark(origin: r.origin, password: r.password, user: user, asked: r.user, unasked: !r.interactive, vault: vault, id: id)
     }
 
-    /// A login was just written (new, or the user name added): the person sees "Saved" with the entry, and the sheet closes by
-    /// itself (AFSaveBody.saved). A request that must not ask (generated password filled) ends at once.
-    private func finishSaved(title: String? = nil, user: String? = nil) {
-        guard saveRequest?.interactive == true else { endSave(); return }
+    /// Every save request that ends as saved ends here, also one that asks nothing (generated password filled) and one that found
+    /// the password saved already (141): the vault is locked, the person sees "Saved" with the entry, and the sheet closes by
+    /// itself, which ends the request. No title: what a new login of this request is called.
+    private func showSaved(title: String, user: String, vault: String, id: String) {
         openSession?.lock(); openSession = nil
-        markSaved()
-        let h = saveForm
-        let name = title ?? (h?.savedTitle.isEmpty == false ? h?.savedTitle : nil) ?? saveRequest?.title
-            ?? (Site.registrableDomain(page.host) ?? page.host)
-        savedEntry = AFItem(id: "saved", title: name.isEmpty ? String(localized: "Login") : name,
-                            user: user ?? h?.savedUser ?? saveRequest?.user ?? "", password: "", urls: [], hasCode: false)
+        let name = title.isEmpty ? Self.newLoginTitle(title: saveRequest?.title, page: page, app: app) : title
+        savedEntry = AFItem(id: id.isEmpty ? "saved" : id, title: name, user: user, password: "", urls: [], vaultId: vault, hasCode: false)
         saveStep = .saved
         phase = .ready
     }
 
     /// The saved generated login gets the submitted user name (and the page's website when it has none); the password stays.
     private func fillUser(_ target: AFItem, req: AFSaveRequest) {
-        guard let s = openSession else { return }
+        guard !asksOverWaiting(target, req), let s = openSession else { return }
         phase = .loading
-        let pg = page
+        let pg = page, app = pg.host.isEmpty ? app : nil
         Task {
-            // The remembered login was deleted or trashed meanwhile: the sign-up is saved as a new login instead.
-            let result: Result<Bool, Error> = await Task.detached(priority: .userInitiated) {
+            // The login was deleted or trashed meanwhile, or got another user name in Pass (never overwritten): the sign-up is
+            // saved as a new login instead. Else its title and id.
+            let result: Result<(title: String, id: String)?, Error> = await Task.detached(priority: .userInitiated) {
                 Result {
-                    guard try PasskeyModel.rows(s).contains(where: { $0.vault == target.vaultId && $0.id == target.id }) else { return false }
-                    try Self.writePassword(s, target: target, password: nil, website: pg, username: req.user)
-                    return true
+                    try Self.change(s, target, password: req.password, website: pg, username: req.user).map { ($0.title, try $0.saveOrKeep(s, asked: req.interactive)) }
                 }
             }.value
             switch result {
-            case .success(false):
+            case .success(nil):
                 GeneratedLedger.forget(page: pg, password: req.password)
                 saveNew(req)
-            case .success(true):
+            case .success(let (title, id)?):
+                markSaved(user: req.user, vault: target.vaultId, id: id)
                 GeneratedLedger.forget(page: pg, password: req.password)
+                if req.interactive { await Self.recordSave(s, vault: target.vaultId, id: id, page: pg, app: app) }
                 await PasskeyIdentities.sync(session: s)
-                finishSaved(title: target.title, user: req.user.isEmpty ? target.user : req.user)
+                showSaved(title: title, user: req.user, vault: target.vaultId, id: id)
             case .failure(let e): failSave(e)
             }
         }
@@ -1254,7 +1579,11 @@ final class AutoFillModel: ObservableObject {
                     return
                 }
                 let vault = LastSaveVault.pick(vaults, remembered: LastSaveVault.recall())
-                saveForm = AFEditorHost(session: s, vaults: vaults, selected: vault, onSaved: { [weak self] in self?.finishSaved() })
+                saveForm = AFEditorHost(session: s, vaults: vaults, selected: vault, onWritten: { [weak self] w in
+                    self?.markSaved(user: w.user, vault: w.vault, id: w.id)
+                    await Self.recordSave(s, vault: w.vault, id: w.id, page: pg, app: app)
+                }, onSaved: { [weak self] w in self?.showSaved(title: w.title, user: w.user, vault: w.vault, id: w.id) },
+                   onKept: { [weak self] e, password in self?.failSave(e, password: password) })
                 saveDraft = AFSaveDraft.draft(req: req, page: pg, app: app, vaultId: vault, now: Int64(Date().timeIntervalSince1970 * 1000))
                 saveStep = .form
                 phase = .ready
@@ -1262,19 +1591,44 @@ final class AutoFillModel: ObservableObject {
         }
     }
 
+    /// A login just saved, updated or submitted comes first for its site in the list, and its QuickType rank goes up (called before the identities
+    /// are written). Its password was in this page's form, so that is recorded as its last use. Another login filled here a moment ago
+    /// loses its 3 minutes on top.
+    nonisolated private static func recordSave(_ s: PassSession, vault: String, id: String, page: SitePage, app: AppPage?) async {
+        guard !page.host.isEmpty || app != nil else { return }
+        if !page.host.isEmpty, let last = LastFill.current(host: page.host), last.itemId != id || last.vaultId != vault {
+            LastFill.clear()
+            await RankBoost.lower()
+        }
+        await Task.detached(priority: .userInitiated) {
+            var use = LoginUsage(vaultId: vault)
+            if let app { use.record(itemId: id, app: app) } else { use.record(itemId: id, page: page) }
+            use.save(session: s, vaultId: vault)
+        }.value
+    }
+
     private func saveNew(_ req: AFSaveRequest) {
         guard let s = openSession else { return }
         phase = .loading
         let pg = page, app = pg.host.isEmpty ? app : nil
         Task {
-            let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
-                Result { try Self.writeNew(s, req: req, page: pg, app: app) }
+            let result: Result<AFWritten, Error> = await Task.detached(priority: .userInitiated) {
+                Result {
+                    let w = try Self.newLogin(s, req: req, page: pg, app: app)
+                    return AFWritten(vault: w.vault, id: try w.saveOrKeep(s, asked: req.interactive), title: w.title, user: req.user)
+                }
             }.value
             switch result {
-            case .success:
+            case .success(let w):
+                markSaved(user: w.user, vault: w.vault, id: w.id)
+                // A generated password was only filled: the submit records its use, and it may never come.
+                if req.interactive { await Self.recordSave(s, vault: w.vault, id: w.id, page: pg, app: app) }
                 await PasskeyIdentities.sync(session: s)   // QuickType offers the new login
-                finishSaved()
-            case .failure(let e): failSave(e)
+                showSaved(title: w.title, user: w.user, vault: w.vault, id: w.id)
+            case .failure(let e):
+                // A flush writes it under that id: the submit then finds it as this sign-up's own login.
+                if let e = e as? AFNotSaved, let id = e.login { markSaved(user: req.user, vault: e.vault, id: id) }
+                failSave(e)
             }
         }
     }
@@ -1292,16 +1646,25 @@ final class AutoFillModel: ObservableObject {
         savingGenerated = true
         let req = Self.generatedRequest(password), pg = page
         Task {
-            let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
-                Result { try Self.writeNew(s, req: req, page: pg, generated: true) }
+            let result: Result<AFWritten, Error> = await Task.detached(priority: .userInitiated) {
+                Result {
+                    let w = try Self.newLogin(s, req: req, page: pg)
+                    try w.save(s)
+                    // A password Pass generated is remembered for this origin: a later write of it updates this login.
+                    GeneratedLedger.remember(page: pg, password: password, vault: w.vault, id: w.id)
+                    return AFWritten(vault: w.vault, id: w.id, title: w.title, user: req.user)
+                }
             }.value
             savingGenerated = false
             switch result {
-            case .success:
-                await PasskeyIdentities.sync(session: s)
+            case .success(let w):
+                // The submit that follows is this same sign-up: it finds this login and adds the user name.
+                SaveMarker.mark(origin: pg.origin, password: password, user: w.user, unasked: true, vault: w.vault, id: w.id)
                 finishing = true
-                s.lock(); openSession = nil
+                openSession = nil
+                let after = AfterFill()
                 pick("", password)
+                after.run { await PasskeyIdentities.sync(session: s); s.lock() }   // no use yet: the submit records it
             case .failure(let e):
                 s.lock(); openSession = nil
                 phase = .error(AppModelMessage.text(e))
@@ -1312,93 +1675,75 @@ final class AutoFillModel: ObservableObject {
     /// The save a generated password makes: no user name yet, titled after the site.
     nonisolated static func generatedRequest(_ password: String) -> AFSaveRequest { AFSaveRequest(user: "", password: password, title: nil) }
 
-    private func failSave(_ e: Error) {
+    /// `password`: what the form held, when it is not the request's.
+    private func failSave(_ e: Error, password: String = "") {
         openSession?.lock(); openSession = nil
         saveFailed = true
-        phase = .error(AppModelMessage.text(e))
+        saveKept = (e as? AFNotSaved)?.kept == true
+        if isLocal, !localExists(storage: GroupStorage.shared) { isLocal = false }   // the vault is in the account now: Try again opens that
+        formPassword = password.isEmpty ? nil : password
+        let why = AppModelMessage.text((e as? AFNotSaved)?.cause ?? e)
+        phase = .error(why + "\n\n" + (saveKept ? String(localized: "The password is kept on this iPhone. Pass saves it as soon as it can.")
+                                                : String(localized: "The password is not saved. Copy it now, so you don't lose it.")))
     }
 
-    /// Sets the login's password (nil: leave it) and appends `website`'s saved form to its urls when it has no website
-    /// for that host. Both go through one merged save.
-    nonisolated private static func writePassword(_ s: PassSession, target: AFItem, password: String?, website: SitePage?, username: String? = nil) throws {
-        guard var r = try PasskeyModel.rows(s).first(where: { $0.vault == target.vaultId && $0.id == target.id }) else {
-            throw PassFfiError.Failed(message: String(localized: "This login is no longer in your vault."))
-        }
-        var fields = r.item["fields"] as? [[String: Any]] ?? []
-        if let website, !website.host.isEmpty {
-            let urls = r.item["urls"] as? [String] ?? []
-            let added = website.addingHost(to: urls)
-            if added != urls { r.item["urls"] = added }
-        }
-        // The item's own password field (any client's name for it: CredentialFields), its name and id kept.
-        if let password, let i = CredentialFields.passwordIndex(names: fields.map { $0["name"] as? String ?? "" },
-                                                  kinds: fields.map { $0["kind"] as? String ?? "" },
-                                                  type: r.item["type"] as? String ?? "login") {
-            fields[i]["value"] = password
-        } else if let password { fields.append(["id": newId(), "name": "password", "kind": "hidden", "value": password]) }
+    nonisolated private static var goneError: PassFfiError { .Failed(message: String(localized: "This login is no longer in your vault.")) }
+
+    /// The login as the vault has it with its new password (nil: as it is), user name (nil: as it is) and `website` added when it has
+    /// none for that host. nil: the login is gone, or it has another user name by now (never overwritten).
+    nonisolated private static func change(_ s: PassSession, _ target: AFItem, password: String? = nil, website: SitePage, username: String? = nil) throws -> AFWrite? {
+        guard let stored = try ItemCache.current(session: s, vaultId: target.vaultId, itemId: target.id),
+              var item = try JSONSerialization.jsonObject(with: Data(stored.utf8)) as? [String: Any] else { return nil }
         if let username {
-            if let i = CredentialFields.userIndex(names: fields.map { $0["name"] as? String ?? "" }, kinds: fields.map { $0["kind"] as? String ?? "" }) { fields[i]["value"] = username }
+            let has = userName(of: item)
+            guard has.isEmpty || has.caseInsensitiveCompare(username) == .orderedSame else { return nil }
+        }
+        var fields = item["fields"] as? [[String: Any]] ?? []
+        let names = fields.map { $0["name"] as? String ?? "" }, kinds = fields.map { $0["kind"] as? String ?? "" }
+        // The item's own fields (any client's name for them: CredentialFields), their names and ids kept.
+        if let username {
+            if let i = CredentialFields.userIndex(names: names, kinds: kinds) { fields[i]["value"] = username }
             else { fields.append(["id": newId(), "name": "username", "kind": "text", "value": username]) }
         }
-        r.item["fields"] = fields
-        r.item["updated"] = Int64(Date().timeIntervalSince1970 * 1000)
-        guard let j = PasskeyModel.json(r.item) else { throw PassFfiError.Failed(message: String(localized: "Something went wrong.")) }
-        _ = try s.saveItemMerged(vaultId: r.vault, itemId: r.id, itemJson: j)
+        if let password {
+            if let i = CredentialFields.passwordIndex(names: names, kinds: kinds, type: item["type"] as? String ?? "login") { fields[i]["value"] = password }
+            else { fields.append(["id": newId(), "name": "password", "kind": "hidden", "value": password]) }
+        }
+        item["fields"] = fields
+        if !website.host.isEmpty {
+            let urls = item["urls"] as? [String] ?? [], added = website.addingHost(to: urls)
+            if added != urls { item["urls"] = added }
+        }
+        // Always newer than the form it replaces, also when the other device's clock is ahead: the newest one wins a merge.
+        item["updated"] = max(Int64(Date().timeIntervalSince1970 * 1000), ((item["updated"] as? NSNumber)?.int64Value ?? 0) + 1)
+        guard let j = PasskeyModel.json(item) else { throw PassFfiError.Failed(message: String(localized: "Something went wrong.")) }
+        return AFWrite(vault: target.vaultId, id: target.id, title: item["title"] as? String ?? "", json: j, base: stored)
     }
 
     /// Title: the request's own, else the registrable domain. Website: the page (host and path; scheme and port too when
     /// they are not https on 443, so a plain-http LAN login stays exact for its page). No page (an untrusted identifier): none.
-    @discardableResult
-    nonisolated private static func writeNew(_ s: PassSession, req: AFSaveRequest, page: SitePage, generated: Bool = false, app: AppPage? = nil) throws -> (vault: String, id: String) {
+    nonisolated private static func newLogin(_ s: PassSession, req: AFSaveRequest, page: SitePage, app: AppPage? = nil) throws -> AFWrite {
         guard let vault = try Decode.ownedVault(try s.listVaults()) else {
             throw PassFfiError.Failed(message: String(localized: "No vault of your own to save the login in."))
         }
-        // The list the sheet read can be stale or miss a login: read the vault itself once more. A login on this site with the
-        // same user name (or the only one, when the request has none) takes the password: never a second login for it.
-        if !generated, !page.host.isEmpty || app != nil, let rows = try? PasskeyModel.rows(s) {
-            let cands: [(vault: String, id: String, user: String)] = rows.compactMap { r in
-                guard PassItem.appType(raw: r.item) == "login" else { return nil }
-                if let app {
-                    let linked = (r.item["apps"] as? [[String: Any]] ?? []).compactMap { e in
-                        (e["id"] as? String).map { LinkedApp(id: $0, name: "", added: 0) } }
-                    guard AppLinks.isLinked(linked, appId: app.id) else { return nil }
-                } else {
-                    guard (r.item["urls"] as? [String] ?? []).contains(where: { Site.match(saved: $0, page: page) != nil }) else { return nil }
-                }
-                let fields = r.item["fields"] as? [[String: Any]] ?? []
-                let names = fields.map { $0["name"] as? String ?? "" }, kinds = fields.map { $0["kind"] as? String ?? "" }
-                let user = CredentialFields.userIndex(names: names, kinds: kinds).flatMap { fields[$0]["value"] as? String } ?? ""
-                return (r.vault, r.id, user)
-            }
-            if let i = sameSiteLogin(users: cands.map { $0.user }, requestUser: req.user) {
-                let t = AFItem(id: cands[i].id, title: "", user: cands[i].user, password: "", urls: [], vaultId: cands[i].vault, hasCode: false)
-                try writePassword(s, target: t, password: req.password, website: page)
-                return (t.vaultId, t.id)
-            }
-        }
         let item = newLoginItem(req: req, page: page, app: app, now: Int64(Date().timeIntervalSince1970 * 1000))
         guard let j = PasskeyModel.json(item) else { throw PassFfiError.Failed(message: String(localized: "Something went wrong.")) }
-        let id = newId()
-        _ = try s.saveItemMerged(vaultId: vault.id, itemId: id, itemJson: j)
-        // A password Pass generated is remembered for this origin: a later write of it updates this login.
-        if generated { GeneratedLedger.remember(page: page, password: req.password, vault: vault.id, id: id) }
-        return (vault.id, id)
+        return AFWrite(vault: vault.id, id: newId(), title: item["title"] as? String ?? "", json: j)
     }
 
-    /// Which of the site's logins (by user name) a save request updates: the one with the request's user name (case-insensitive);
-    /// with no user name in the request, the only login. Otherwise nil (a new login, or the caller asks).
-    nonisolated static func sameSiteLogin(users: [String], requestUser: String) -> Int? {
-        if requestUser.isEmpty { return users.count == 1 ? 0 : nil }
-        return users.firstIndex { $0.caseInsensitiveCompare(requestUser) == .orderedSame }
+    /// The request's own title, else the site, else the app's name, else "Login".
+    nonisolated static func newLoginTitle(title: String?, page: SitePage, app: AppPage?) -> String {
+        if let title { return title }
+        let site = Site.registrableDomain(page.host) ?? page.host
+        if !site.isEmpty { return site }
+        return app.map { $0.name.isEmpty ? String(localized: "Login") : $0.name } ?? String(localized: "Login")
     }
 
     /// `app`: a login saved from an app with no website: its App ID goes into `apps` (never `urls`); the title is the request's,
     /// else the app's name, else "Login".
     nonisolated static func newLoginItem(req: AFSaveRequest, page: SitePage, app: AppPage? = nil, now: Int64) -> [String: Any] {
-        let site = Site.registrableDomain(page.host) ?? page.host
-        let fallback = site.isEmpty ? (app.map { $0.name.isEmpty ? String(localized: "Login") : $0.name } ?? String(localized: "Login")) : site
         let raw: [String: Any] = [
-            "v": 2, "type": "login", "title": req.title ?? fallback,
+            "v": 2, "type": "login", "title": newLoginTitle(title: req.title, page: page, app: app),
             "fields": [["id": newId(), "name": "username", "kind": "text", "value": req.user],
                        ["id": newId(), "name": "password", "kind": "hidden", "value": req.password]],
             "sections": [], "urls": page.host.isEmpty ? [] : [page.savedWebsite], "notes": "", "tags": [], "favorite": false,
@@ -1426,7 +1771,7 @@ final class AutoFillModel: ObservableObject {
         openSession?.lock(); openSession = nil
         if !all.isEmpty { all = [] }
         if !usages.isEmpty { usages = [] }
-        saveCandidates = []; saveTarget = nil; saveForm = nil; saveDraft = nil
+        saveCandidates = []; saveTarget = nil; saveForm = nil; saveDraft = nil; temporary = nil; unsaved = []
         fillTotp = nil; addSitePrompt = nil
         textItem = nil; textOptions = []
     }
@@ -1434,11 +1779,22 @@ final class AutoFillModel: ObservableObject {
     // MARK: unlock
 
     func start() async {
-        saveFailed = false; itemError = false
+        saveFailed = false; saveKept = false; formPassword = nil; itemError = false
         if isLocal { await startLocal(); return }
-        if isLinked { await unlockLinked(); return }
+        if isLinked { readAhead(); await unlockLinked(); return }
         if !signedIn { phase = .error(String(localized: "Open Pass and sign in first.")); return }
+        readAhead()
         if hasFaceId { await unlockWithFaceId() } else { noSecret = true; phase = .handOver }
+    }
+
+    /// The one login (or its code) this request names; nil for a request that shows a list.
+    private var named: OneItem.Ref? { mode == .passwords || mode == .codes ? OneItem.Ref(record: wantedRecord) : nil }
+    /// Its sealed copy, read from the file while Face ID runs (ciphertext, no key).
+    private var copyAhead: Task<ItemCache.Sealed?, Never>?
+
+    private func readAhead() {
+        guard copyAhead == nil, let named else { return }
+        copyAhead = Task.detached(priority: .userInitiated) { ItemCache.sealed(vaultId: named.vault, itemId: named.id) }
     }
 
     private var unlockGuard = UnlockGuard()
@@ -1538,7 +1894,7 @@ final class AutoFillModel: ObservableObject {
     #endif
 
     private func openLocal(secret: Data) async {
-        let f = fetch, keep = keep
+        let f = fetch, keep = keep, named = named, code = mode == .codes
         let since = unlockGuard.begin()
         phase = .loading
         let result: Result<Loaded, Error> = await Task.detached(priority: .userInitiated) {
@@ -1547,12 +1903,19 @@ final class AutoFillModel: ObservableObject {
                 let s = try PassSession.localOpenSecret(storage: GroupStorage.shared, fetch: f,
                                                         credential: Self.localFaceCredential, secret: secret)
                 opened = s
-                return .success(Loaded(items: try Self.logins(s, keep: keep, cached: false).items, usages: try Self.loadUsages(s), session: s))
+                if let named, case .item(let json) = OneItem.local(s, named),
+                   let row = Self.namedRow(json, named, code: code, kept: UnsavedLogins.waiting(session: s, vaultId: named.vault, login: named.id)) {
+                    return .success(Loaded(items: [], usages: [], session: s, one: row))
+                }
+                UnsavedLogins.flush(session: s)
+                return .success(Loaded(items: try Self.logins(s, keep: keep, cached: false).items, usages: try Self.loadUsages(s), session: s,
+                                       unsaved: UnsavedLogins.list(session: s)))
             } catch { opened?.lock(); return .failure(error) }
         }.value
         switch result {
         case .success(let l):
             guard unlockGuard.keep(l.session, since: since) else { phase = .locked; return }
+            if let one = l.one { fillNamed(one, l); return }
             load(l)
         case .failure:
             localFaceIdGone = true; phase = .handOver   // the secret no longer opens the vault: the app unlocks it
@@ -1563,20 +1926,26 @@ final class AutoFillModel: ObservableObject {
     /// would (`cached`: an account's sealed copies, then the changes after them), and this sheet owns it from now on.
     func adopt(_ s: PassSession?, cached: Bool) async {
         guard let s else { await start(); return }
-        let keep = keep
+        let keep = keep, saving = mode == .save
         let since = unlockGuard.begin()
         phase = .loading
         let result: Result<Loaded, Error> = await Task.detached(priority: .userInitiated) {
             do {
+                if saving, cached { return .success(Loaded(items: try Self.saveList(s, keep: keep), usages: [], session: s, cached: true)) }
                 let l = try Self.logins(s, keep: keep, cached: cached)
-                return .success(Loaded(items: l.items, usages: try Self.loadUsages(s), session: s, since: l.since, cached: cached))
+                return .success(Loaded(items: l.items, usages: try Self.loadUsages(s), session: s, since: l.since, cached: cached,
+                                       unsaved: UnsavedLogins.list(session: s), usesKnown: !cached || VaultRowsCache.save(from: s)))
             } catch { s.lock(); return .failure(error) }
         }.value
         switch result {
         case .success(let l):
             guard unlockGuard.keep(l.session, since: since) else { phase = .locked; return }
+            if cached, !saving {
+                let news = OneItem.Answer<News>()
+                DispatchQueue.global(qos: .userInitiated).async { news.set(Result { try Self.news(l.session, keep: keep) }) }
+                changes = Task { await take(news, session: l.session) }
+            }
             load(l)
-            if cached { Task { await applyChanges(l.since, session: l.session, keep: keep) } }
         case .failure(let e): phase = .error(AppModelMessage.text(e))
         }
     }
@@ -1587,6 +1956,7 @@ final class AutoFillModel: ObservableObject {
     private static let timing = Logger(subsystem: "io.beebeeb.pass.timing", category: "autofill-faceid")
 
     private func load(_ l: Loaded) {
+        usesKnown = l.whole; unsaved = l.unsaved
         all = l.items; usages = l.usages; rebuildIfStale(); openSession = l.session; readsCache = l.cached; refreshed = []
         phase = .ready
         if let t = faceIdMatchedAt { faceIdMatchedAt = nil; 
@@ -1610,12 +1980,21 @@ final class AutoFillModel: ObservableObject {
         }
     }
 
+    /// False: the list came from the copies and the last uses are still on their way, or did not come. Nothing is filled without
+    /// a tap then, and no row says when it was last used.
+    @Published private(set) var usesKnown = true
+
     /// One Face ID in total: the unlock was the only confirmation, so a list with exactly one Best Match for this site
     /// (nothing else used here, no passkey row, not "Use a password instead") fills it without a tap. Any other list stays.
     private func fillSoleBestMatch() {
-        guard let r = Self.soleBestMatch(mode: mode, hidePasskeyRow: hidePasskeyRow, host: host,
+        guard usesKnown, !unsavedHere.contains(where: isWithoutLogin), let r = Self.soleBestMatch(mode: mode, hidePasskeyRow: hidePasskeyRow, host: host,
                                          passkeysHere: !passkeysHere.isEmpty, ranked: ranked, byId: byId, app: app != nil) else { return }
         choose(r)
+    }
+
+    /// A waiting password whose login is not in the list (a new one, or its login was deleted): only its own row shows it.
+    private func isWithoutLogin(_ u: UnsavedLogins.Entry) -> Bool {
+        !u.isUpdate || !all.contains { $0.id == u.login && $0.vaultId == u.vaultId }
     }
 
     /// The gate of the fill without a tap: passwords mode, not "Use a password instead", a trusted page (an untrusted
@@ -1630,13 +2009,59 @@ final class AutoFillModel: ObservableObject {
 
     /// `since`: per vault, the revision of the cached list the items came from (`ItemCache`); the changes after it are pulled once the sheet shows.
     /// `cached`: the account's vaults, whose sealed copies (`ItemCache`) the pick reads; false for the offline vault.
+    /// `one`: the login a request named, read alone; `items` is empty then. `reply`: the pull behind it (account).
+    /// `news`: the server's word on a list read from the copies, still to come. `usesKnown`: false when the
+    /// server did not answer, so the last uses are missing. `whole`: false in both cases.
     private struct Loaded: @unchecked Sendable {
         var items: [AFItem]; var usages: [LoginUsage]; var session: PassSession; var since: [String: UInt64] = [:]; var cached = false
+        var one: VaultItem?; var reply: (OneItem.Reply, ItemCache.Sealed)?; var news: OneItem.Answer<News>?; var fresh: News?
+        var unsaved: [UnsavedLogins.Entry] = []
+        var usesKnown = true
+        var whole: Bool { news == nil && usesKnown }
     }
+
+    /// What the server has that the copies did not: the vaults of the account, the changed logins and the last uses.
+    private struct News: Sendable {
+        struct Change: Sendable { let vault: String; let ids: Set<String>; let live: [AFItem]; let kept: Bool }
+        var vaults: Set<String>; var changes: [Change]; var usages: [LoginUsage]
+    }
+
+    /// The row of a named login: only an item the list would show too (`afItems`).
+    /// `code`: a code is asked, so one that has none is left to the list.
+    /// `kept`: a password changed here that the vault does not have yet; the newest one is filled. No session here: the pull may hold it.
+    nonisolated private static func namedRow(_ json: String, _ ref: OneItem.Ref, code: Bool, kept: [UnsavedLogins.Entry]) -> VaultItem? {
+        guard let stored = OneItem.item(json) else { return nil }
+        let item = UnsavedLogins.newest(stored, kept)
+        guard item.isLoginBearing else { return nil }
+        if code, liveCode(secret: item.totp ?? "", now: .now) == nil { return nil }
+        return VaultItem(id: ref.id, vaultId: ref.vault, item: item)
+    }
+
+    /// Fills the login the request named (in code mode: its current code) with no list.
+    private func fillNamed(_ row: VaultItem, _ l: Loaded) {
+        wantedRecord = nil
+        openSession = l.session
+        if let r = Self.afItems([row], keepTotp: true).first {
+            if mode == .codes {
+                if let c = codeState(r, now: .now) { finish(r, reply: l.reply) { [weak self] in self?.pickCode?(c.code) }; return }
+            } else if case .found(let user, let password, let totp) = Self.loginRead(user: row.item.username, password: row.item.password, totp: row.item.totp) {
+                fillTotp = Self.codeSecret(totp: totp, urls: r.urls, host: page.host)
+                finish(r, reply: l.reply) { [weak self] in self?.fillLogin(user, password) }
+                return
+            }
+        }
+        openSession = nil
+        Task.detached { l.session.lock() }   // the pull may still hold the session
+        itemError = true
+        phase = .error(String(localized: "This item has no user name or password to fill. Choose another item."))
+    }
+
     /// The open session's vaults have sealed copies the pick may read (`readLogin`).
     private var readsCache = false
-    /// "<vaultId>/<itemId>" of the logins the changes after the copy touched: the pick reads those fresh.
+    /// "<vaultId>/<itemId>" of the logins a change touched that is not in the copy: the pick reads those fresh.
     private var refreshed: Set<String> = []
+    /// The pull of the changes after the copy; a pick waits for it, at most `OneItem.wait`.
+    private var changes: Task<Void, Never>?
 
     nonisolated private static func loadUsages(_ s: PassSession) throws -> [LoginUsage] {
         try Decode.vaults(try s.listVaults()).map { LoginUsage.load(session: s, vaultId: $0.id) }
@@ -1644,44 +2069,128 @@ final class AutoFillModel: ObservableObject {
 
     /// Every vault in the list is read fresh at each unlock; `Decode.items` drops trashed and deleted items, and a vault
     /// that was left or revoked is no longer listed, so none of those can show in the sheet.
-    /// A vault with a sealed cache (`ItemCache`, written by the app) is read from it, no pull: `since` gets its revision.
+    /// A vault with a sealed cache (`ItemCache`) is read from it, no pull: `since` gets its revision. With no network a vault that
+    /// has none is left out, unless there is nothing at all to show.
     nonisolated private static func logins(_ s: PassSession, keep: AFKeep, cached: Bool = true) throws -> (items: [AFItem], since: [String: UInt64]) {
         var out: [AFItem] = []
         var since: [String: UInt64] = [:]
-        for v in try Decode.vaults(try s.listVaults()) {
+        let vaults = try Decode.vaults(try s.listVaults())
+        if cached { VaultRowsCache.save(from: s) }
+        var offline: Error?, read = 0
+        for v in vaults {
             // One vault's decoded items at a time: only the sheet's fields leave this scope.
             try autoreleasepool {
+                let readOnly = !LastSaveVault.canChange(v)
                 if cached, let c = ItemCache.load(session: s, vaultId: v.id) {
-                    out += afItems(c.items, keep: keep, sorted: false); since[v.id] = c.revision
+                    out += afItems(c.items, keep: keep, sorted: false, readOnly: readOnly); since[v.id] = c.revision
                 } else {
-                    out += afItems(try Decode.items(try s.pullItems(vaultId: v.id, since: 0), vault: v.id), keep: keep, sorted: false)
+                    do {
+                        out += afItems(try Decode.items(try s.pullItems(vaultId: v.id, since: 0), vault: v.id), keep: keep, sorted: false, readOnly: readOnly)
+                    } catch where ItemCache.isOffline(error) { offline = error; return }
                 }
+                read += 1
             }
         }
+        if let offline, read == 0 { throw offline }
         out.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
         malloc_zone_pressure_relief(nil, 0)   // the decoded vaults are freed: hand their pages back to the system
         return (out, since)
     }
 
-    /// The changes since the cached revisions, applied to the list on screen: a changed id leaves, its live form comes back.
-    /// Quiet on any error (offline): the cached list stays, and the pick reads the login fresh.
-    private func applyChanges(_ since: [String: UInt64], session s: PassSession, keep: AFKeep) async {
-        guard !since.isEmpty else { return }
-        let delta: [(vault: String, changed: Set<String>, live: [AFItem])] = await Task.detached(priority: .userInitiated) {
-            var out: [(String, Set<String>, [AFItem])] = []
-            for (vid, rev) in since {
-                guard let json = try? s.pullItems(vaultId: vid, since: rev), let d = try? ItemCache.rows(json), !d.rows.isEmpty,
-                      let live = try? Decode.items(json, vault: vid) else { continue }
-                out.append((vid, Set(d.rows.map(\.id)), Self.afItems(live, keep: keep, sorted: false)))
+    /// What a save is decided on: every vault as the server has it now (its changes go into the copies first), or with no network
+    /// the copies. Logins that are still waiting to be saved go in before that, so a second try finds them.
+    nonisolated private static func saveList(_ s: PassSession, keep: AFKeep) throws -> [AFItem] {
+        UnsavedLogins.flush(session: s)
+        let vaults = try Decode.vaults(try s.listVaults())
+        VaultRowsCache.save(from: s)
+        var out: [AFItem] = []
+        var failure: Error?, read = 0
+        for v in vaults {
+            autoreleasepool {
+                var items: [VaultItem]?
+                do {
+                    let p = try ItemCache.pull(session: s, vaultId: v.id, shown: nil)
+                    p.persist()
+                    items = p.items
+                } catch { failure = error; items = ItemCache.load(session: s, vaultId: v.id)?.items }
+                guard let items else { return }
+                read += 1
+                out += afItems(items, keep: keep, sorted: false, readOnly: !LastSaveVault.canChange(v))
             }
-            return out
-        }.value
-        guard !delta.isEmpty, openSession === s else { return }
-        for d in delta { for id in d.changed { refreshed.insert("\(d.vault)/\(id)") } }
-        var list = all
-        for d in delta { list.removeAll { $0.vaultId == d.vault && d.changed.contains($0.id) }; list += d.live }
-        list.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-        all = list
+        }
+        if let failure, read == 0 { throw failure }
+        return out
+    }
+
+    /// The same list from the copies alone, no request; nil when one of them does not open on its own.
+    nonisolated private static func copied(_ s: PassSession, _ vaults: [String], keep: AFKeep) -> (items: [AFItem], since: [String: UInt64])? {
+        var out: [AFItem] = []
+        var since: [String: UInt64] = [:]
+        for v in vaults {
+            let ok = autoreleasepool { () -> Bool in
+                guard let c = ItemCache.loadAlone(session: s, vaultId: v) else { return false }
+                out += afItems(c.items, keep: keep, sorted: false); since[v] = c.revision
+                return true
+            }
+            if !ok { return nil }
+        }
+        out.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        malloc_zone_pressure_relief(nil, 0)
+        return (out, since)
+    }
+
+    /// The vaults the account has now, what changed in each since its copy (written into the copy), and the last uses.
+    nonisolated private static func news(_ s: PassSession, keep: AFKeep) throws -> News {
+        var out = News(vaults: [], changes: [], usages: [])
+        let vaults = try Decode.vaults(try s.listVaults())
+        // The kept rows answered, not the server: there is no news, and no vault is known to be gone.
+        guard VaultRowsCache.save(from: s) else { throw FetchError.Network(message: "offline") }
+        UnsavedLogins.flush(session: s)
+        for v in vaults {
+            out.vaults.insert(v.id)
+            if let rev = ItemCache.revision(vaultId: v.id) {
+                if let json = try? s.pullItems(vaultId: v.id, since: rev), let d = try? ItemCache.rows(json), !d.rows.isEmpty,
+                   let live = try? Decode.items(json, vault: v.id) {
+                    let kept = ItemCache.apply(session: s, vaultId: v.id, from: rev, reply: json)
+                    out.changes.append(.init(vault: v.id, ids: Set(d.rows.map(\.id)), live: afItems(live, keep: keep, sorted: false), kept: kept))
+                }
+            } else if let p = try? ItemCache.pull(session: s, vaultId: v.id, shown: nil) {   // a vault this iPhone has no copy of yet
+                p.persist()
+                out.changes.append(.init(vault: v.id, ids: Set(p.items.map(\.id)), live: afItems(p.items, keep: keep, sorted: false), kept: ItemCache.revision(vaultId: v.id) != nil))
+            }
+            out.usages.append(LoginUsage.load(session: s, vaultId: v.id))
+        }
+        for v in ItemCache.vaults() where !out.vaults.contains(v) { ItemCache.forget(vaultId: v) }   // left or revoked
+        return out
+    }
+
+    /// `list` with the server's word: vaults that are gone leave, a changed id leaves and its live form comes back.
+    nonisolated private static func merged(_ list: [AFItem], _ n: News) -> [AFItem] {
+        var out = list.filter { n.vaults.contains($0.vaultId) }
+        for d in n.changes { out.removeAll { $0.vaultId == d.vault && d.ids.contains($0.id) }; out += d.live }
+        if !n.changes.isEmpty { out.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending } }
+        return out
+    }
+
+    /// The server's word after the list was shown. No network: the list stays. A refused account closes it.
+    private func take(_ news: OneItem.Answer<News>, session shown: PassSession) async {
+        let r = await Task.detached(priority: .userInitiated) { news.value(within: 60) }.value
+        guard openSession === shown else { return }
+        switch r {
+        case .success(let n)?:
+            all = Self.merged(all, n); usages = n.usages; usesKnown = true; noteUnkept(n)
+            unsaved.removeAll { !UnsavedLogins.isShown($0, vaults: n.vaults) }   // written meanwhile, or hidden by travel mode
+        case .failure(let e)? where OneItem.refuses(e):
+            openSession = nil
+            Task.detached { shown.lock() }
+            phase = .error(AppModelMessage.text(e))
+        default: break
+        }
+    }
+
+    /// A change that did not reach the copy: a pick of that login reads it fresh.
+    private func noteUnkept(_ n: News) {
+        for d in n.changes where !d.kept { for id in d.ids { refreshed.insert("\(d.vault)/\(id)") } }
     }
 
     /// The login-bearing items (`PassItem.isLoginBearing`) among the vault's items, by title (the order search shows),
@@ -1690,44 +2199,93 @@ final class AutoFillModel: ObservableObject {
         afItems(rows, keep: AFKeep(totp: keepTotp), sorted: sorted)
     }
 
-    nonisolated static func afItems(_ rows: [VaultItem], keep: AFKeep, sorted: Bool = true) -> [AFItem] {
-        let out = rows.filter { keep.allTypes || $0.item.isLoginBearing }.map { row -> AFItem in
+    nonisolated static func afItems(_ rows: [VaultItem], keep: AFKeep, sorted: Bool = true, readOnly: Bool = false) -> [AFItem] {
+        let out = rows.filter { (keep.allTypes && $0.item.type != "account") || $0.item.isLoginBearing }.map { row -> AFItem in
             let totp = row.item.totp?.isEmpty == false ? row.item.totp : nil
             var wantPassword = keep.passwordsFor.map { pg in
                 row.item.urls.contains { Site.match(saved: $0, page: pg) != nil }
             } ?? false
             if let appId = keep.passwordsForApp, row.item.apps.contains(where: { $0.id == appId }) { wantPassword = true }
-            return AFItem(id: row.id, title: row.item.title, user: row.item.username ?? "",
+            if keep.passwordOf == row.id { wantPassword = true }
+            var r = AFItem(id: row.id, title: row.item.title, user: row.item.username ?? "",
                           password: wantPassword ? (row.item.password ?? "") : "", urls: row.item.urls, vaultId: row.vaultId,
                           totp: keep.totp ? totp : nil, hasCode: totp != nil,
                           passkeys: row.item.passkeys.map { AFPasskey(rpId: $0.rpId, userName: $0.userName) }, type: row.item.type,
                           apps: row.item.apps.map(\.id))
+            r.readOnly = readOnly
+            return r
         }
         return sorted ? out.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending } : out
     }
 
     /// What this unlock keeps of the secrets: see `AFItem`.
     private var keep: AFKeep { AFKeep(totp: mode == .codes, allTypes: mode == .text, passwordsFor: mode == .save ? page : nil,
-                                                          passwordsForApp: mode == .save && page.host.isEmpty ? app?.id : nil) }
+                                                          passwordsForApp: mode == .save && page.host.isEmpty ? app?.id : nil,
+                                                          passwordOf: mode == .save ? saveRequest.flatMap { saveHint($0)?.id } : nil) }
 
     /// `secret`: the Face ID or linked secret, opened without Argon2id. A blob in the old (password) format does not open
     /// here (no fallback): the extension hands over to the app, which opens it with the password and reseals.
     private func open(sealed: Data, secret: Data, slot: KeyStore.SecretSlot = .bio, sealedSession: Data) async {
-        let s = session, device = store.deviceId, keep = keep, ks = store
+        let s = session, device = store.deviceId, keep = keep, ks = store, f = fetch
+        let named = named, ahead = copyAhead, code = mode == .codes, saving = mode == .save
         let since = unlockGuard.begin()
         phase = .loading
         let result: Result<Loaded, Error> = await Task.detached(priority: .userInitiated) {
             do {
-                try ks.unlockWithSecret(s, slot: slot, sealed: sealed, secret: secret, sealedSession: sealedSession, deviceId: device, passwordFallback: false)
+                try f.unlock { try ks.unlockWithSecret(s, slot: slot, sealed: sealed, secret: secret, sealedSession: sealedSession, deviceId: device, passwordFallback: false) }
+                VaultRowsCache.load(into: s)   // the vault list this iPhone kept: with no network the copies still open
+                if saving { return .success(Loaded(items: try Self.saveList(s, keep: keep), usages: [], session: s, cached: true)) }
+                var gone = false
+                if let named, let copy = await ahead?.value {
+                    var kept: [UnsavedLogins.Entry] = []
+                    let (read, reply) = OneItem.account(s, copy) { kept = UnsavedLogins.waiting(session: s, vaultId: named.vault, login: named.id) }
+                    switch read {
+                    case .item(let json):
+                        if let row = Self.namedRow(json, named, code: code, kept: kept) {
+                            return .success(Loaded(items: [], usages: [], session: s, cached: true, one: row, reply: reply.map { ($0, copy) }))
+                        }
+                    case .refused(let e): throw e
+                    case .gone:
+                        gone = true   // not from the copy in the list below either
+                        if case .success(let json)? = reply?.value(within: 0) { ItemCache.apply(session: s, vaultId: copy.vault, from: copy.revision, reply: json) }
+                    case .unknown: break
+                    }
+                }
+                // The list: from the copies, with the server asked at the same time over a second session, so that a slow answer
+                // never holds the one a pick reads from.
+                let copies = ItemCache.vaults(), net = PassSession.signedOut(fetch: f)
+                let asked = Date(), news = OneItem.Answer<News>()
+                if !copies.isEmpty {
+                    try f.unlock { try ks.unlockWithSecret(net, slot: slot, sealed: sealed, secret: secret, sealedSession: sealedSession, deviceId: device, passwordFallback: false) }
+                    DispatchQueue.global(qos: .userInitiated).async { news.set(Result { defer { net.lock() }; return try Self.news(net, keep: keep) }) }
+                    if var l = Self.copied(s, copies, keep: keep) {
+                        if gone, let named { l.items.removeAll { $0.id == named.id && $0.vaultId == named.vault } }
+                        // A login the request names that no copy has: it can only come from the server.
+                        let missing = !gone && named.map { n in !l.items.contains { $0.id == n.id && $0.vaultId == n.vault } } ?? false
+                        var out = Loaded(items: l.items, usages: [], session: s, since: l.since, cached: true)
+                        switch news.value(within: missing ? 15 : max(0, OneItem.wait - Date().timeIntervalSince(asked))) {
+                        case .success(let n)?: out.items = Self.merged(l.items, n); out.usages = n.usages; out.fresh = n
+                        case .failure(let e)? where OneItem.refuses(e): throw e
+                        case .failure?: out.usesKnown = false
+                        case nil: out.news = news
+                        }
+                        out.unsaved = UnsavedLogins.list(session: s)
+                        if let n = out.fresh { out.unsaved.removeAll { !UnsavedLogins.isShown($0, vaults: n.vaults) } }
+                        return .success(out)
+                    }
+                }
                 let l = try Self.logins(s, keep: keep)
-                return .success(Loaded(items: l.items, usages: try Self.loadUsages(s), session: s, since: l.since, cached: true))
+                return .success(Loaded(items: l.items, usages: try Self.loadUsages(s), session: s, since: l.since, cached: true,
+                                       unsaved: UnsavedLogins.list(session: s), usesKnown: VaultRowsCache.save(from: s)))
             } catch { s.lock(); return .failure(error) }
         }.value
         switch result {
         case .success(let l):
             guard unlockGuard.keep(l.session, since: since) else { phase = .locked; return }
+            if let one = l.one { fillNamed(one, l); return }
+            if let news = l.news { changes = Task { await take(news, session: l.session) } }
             load(l)
-            Task { await applyChanges(l.since, session: l.session, keep: keep) }
+            if let n = l.fresh { noteUnkept(n) }
         case .failure(let e):
             if KeyStore.isWrongFormat(e) { phase = .handOver }
             else { phase = .error(AppModelMessage.text(e)) }
@@ -1735,7 +2293,7 @@ final class AutoFillModel: ObservableObject {
     }
 }
 
-/// Lets the fill happen once, by whichever of the usage write and the 1 s timer finishes first.
+/// Lets one of two racing ends win (`AutoFillModel.settled`).
 private final class FillGate: @unchecked Sendable {
     private let lock = NSLock()
     private var done = false
@@ -1768,6 +2326,7 @@ enum AppModelMessage {
     private static func raw(_ e: Error) -> String {
         switch e {
         case PassFfiError.Failed(let m): return m
+        case PassFfiError.Conflict: return "conflict"
         case FetchError.Network(let m): return m
         default: return "\(e)"
         }
@@ -1781,11 +2340,18 @@ enum AppModelMessage {
 
     static func text(_ e: Error) -> String {
         let raw = raw(e)
+        if raw.contains(EndedSessionFetch.code) || raw.contains("device_revoked") || raw.hasPrefix("http 401") {
+            return String(localized: "You were signed out. Open Pass and sign in, then try again.")
+        }
+        if raw.contains("pass_not_enabled") { return String(localized: "Pass can't save without an active Beebeeb plan.") }
         if isWrongPassword(e) { return String(localized: "Wrong email or password.") }
-        if raw.contains("network") || raw.contains("offline") || raw.contains("Internet") || raw.contains("connect") {
+        if ItemCache.isOffline(e) || raw.contains("network") || raw.contains("offline") || raw.contains("Internet") || raw.contains("connect") {
             return String(localized: "You're offline. Check your connection and try again.")
         }
-        return raw.isEmpty ? String(localized: "Something went wrong.") : raw
+        // Text of the server or the crates is for a log, not for a person.
+        let technical = ["http ", "{", "bad format", "decryption", "conflict", "exception", "Failed(", "Error", "_"]
+        if raw.isEmpty || technical.contains(where: raw.contains) { return String(localized: "Something went wrong. Try again in a moment.") }
+        return raw
     }
 }
 
@@ -1967,6 +2533,8 @@ struct AutoFillSheet: View {
                   titleId: "af-locked", offlineBadge: m.isLocal)
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
+                    // A generated password the form already has, and the vault was not opened: this is the only place it is shown.
+                    if m.faceIdFailed, m.saveRequest?.interactive == false { AFUnsavedPassword(password: m.unsavedPassword) }
                     PrimaryButton(title: m.isLocal ? String(localized: "Use Face ID") : String(localized: "Unlock with Face ID"), systemImage: "faceid",
                                   busy: m.phase == .loading, id: "af-face-id") {
                         Task { await m.unlockWithFaceId() }
@@ -1989,7 +2557,10 @@ struct AutoFillSheet: View {
                     : String(localized: "Open Pass and unlock it once. Then Face ID works here. Nothing is filled until you pick a login."),
                   titleId: "af-hand-over", textId: "af-hand-over-text")
             .safeAreaInset(edge: .bottom) {
-                AFHandOverButtons(cancel: { m.close() }, prefix: "af")
+                VStack(spacing: 8) {
+                    AFUnsavedPassword(password: m.unsavedPassword).padding(.horizontal, 20)
+                    AFHandOverButtons(cancel: { m.close() }, prefix: "af")
+                }
             }
     }
 
@@ -2015,6 +2586,14 @@ struct AutoFillSheet: View {
                     Section { Text(m.debugNote).font(.caption.monospaced()).accessibilityIdentifier("af-debug-note") }
                 }
                 #endif
+                let waiting = m.unsavedHere
+                if !waiting.isEmpty {
+                    Section {
+                        ForEach(waiting) { AFWaitingRow(login: $0) }
+                    } header: { AFHeader("Not in your vault yet") } footer: {
+                        Text("Pass saves these as soon as it can. Until then they are only on this iPhone.")
+                    }
+                }
                 let rk = m.ranked
                 let byId = m.byId
                 let pks = m.passkeysHere
@@ -2127,9 +2706,10 @@ struct AutoFillSheet: View {
     }
 
     /// Best match: the saved website that matched the page (host and path, no scheme) and when the login was last used,
-    /// on any website, from the uses core keeps for the vault ("Never used" when none).
+    /// on any website, from the uses core keeps for the vault ("Never used" when none; left out while the uses are not known).
     private func matchLine(_ r: AFItem) -> String {
         if let app = m.app {   // an app: its name and the last use of the login anywhere
+            guard m.usesKnown else { return app.label }
             let last = m.usages.first { $0.vaultId == r.vaultId }?.lastUsed(itemId: r.id)
             return "\(app.label) \u{00B7} \(last.map { LoginRank.usedLabel($0, now: .now) } ?? String(localized: "Never used"))"
         }
@@ -2144,6 +2724,7 @@ struct AutoFillSheet: View {
         if let i = shown.range(of: "://") { shown = String(shown[i.upperBound...]) }
         if shown.hasPrefix("www.") { shown.removeFirst(4) }
         while shown.hasSuffix("/") { shown.removeLast() }
+        guard m.usesKnown else { return shown }
         let usage = m.usages.first { $0.vaultId == r.vaultId }
         let last = usage?.lastUsed(itemId: r.id)
         let used = last.map { LoginRank.usedLabel($0, now: .now) } ?? String(localized: "Never used")
@@ -2279,11 +2860,13 @@ struct AutoFillSheet: View {
 
     // PI-09f
     private func errorView(_ msg: String) -> some View {
-        AFMessage(symbol: "info.circle", title: m.saveFailed ? String(localized: "Couldn't save the password")
+        AFMessage(symbol: "info.circle", title: m.saveKept ? String(localized: "Not in your vault yet")
+                              : m.saveFailed ? String(localized: "Couldn't save the password")
                               : m.itemError ? String(localized: "Couldn't fill this item") : String(localized: "Couldn't open your vault"),
                   text: msg, textId: "af-error", danger: true)
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
+                    AFUnsavedPassword(password: m.unsavedPassword)
                     if m.linkedGone {
                         EmptyView()
 
@@ -2370,28 +2953,46 @@ struct AFSaveBody: View {
         }
     }
 
-    // PI-S09
+    // PI-S09. A login of another address of the site (147): a new login is the first answer, the update the second.
     private var confirm: some View {
-        List {
+        let new = m.newLoginFirst
+        return List {
             Section {
-                if let r = m.saveTarget { loginRow(r, ticked: false) }
+                if let r = m.saveTarget { loginRow(r, ticked: false, site: new) }
             } header: {
-                heading(m.host.isEmpty ? String(localized: "Update saved password for this site?")
-                                       : String(localized: "Update saved password for \(m.host)?"),
-                        String(localized: "This site changed the password for this login."), id: "af-update-title")
+                if new {
+                    heading(String(localized: "Save a new login for \(m.hostLabel)?"),
+                            String(localized: "The login you have is for another address."), id: "af-update-title")
+                } else {
+                    heading(m.host.isEmpty ? String(localized: "Update saved password for this site?")
+                                           : String(localized: "Update saved password for \(m.host)?"),
+                            String(localized: "This site changed the password for this login."), id: "af-update-title")
+                }
             } footer: {
-                Text("The old password stays in the login's history.")
+                if new { Text("Update puts this password in the login above and adds \(m.hostLabel) to it. The old password stays in the login's history.") }
+                else { Text("The old password stays in the login's history.") }
             }
         }
         .listStyle(.insetGrouped)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 8) {
-                PrimaryButton(title: String(localized: "Update"), busy: m.saving, id: "af-update") { Task { await m.updateSaved() } }
-                Button("Not now") { m.close() }.font(.headline).foregroundStyle(.primary)
-                    .padding(.vertical, 8).disabled(m.saving).accessibilityIdentifier("af-not-now")
+                if new {
+                    PrimaryButton(title: String(localized: "Save as new login"), id: "af-save-new") { m.saveAsNew() }.disabled(m.saving)
+                    second("Update this login", id: "af-update") { Task { await m.updateSaved() } }
+                } else {
+                    PrimaryButton(title: String(localized: "Update"), busy: m.saving, id: "af-update") { Task { await m.updateSaved() } }
+                    // No user name in the request: it can be another account of this site.
+                    if m.saveRequest?.user.isEmpty == true || m.temporary != nil { second("Save as new login", id: "af-save-new") { m.saveAsNew() } }
+                    else { second("Not now", id: "af-not-now") { m.close() } }
+                }
             }
             .padding(.horizontal, 20).padding(.bottom, 8)
         }
+    }
+
+    private func second(_ title: LocalizedStringKey, id: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action).font(.headline).foregroundStyle(.primary)
+            .padding(.vertical, 8).disabled(m.saving).accessibilityIdentifier(id)
     }
 
     // PI-S09b / 130: the login is in the vault. The PI-S09 layout with the entry row; no button, the sheet closes by itself.
@@ -2443,8 +3044,17 @@ struct AFSaveBody: View {
         }
         .listStyle(.insetGrouped)
         .safeAreaInset(edge: .bottom) {
-            PrimaryButton(title: String(localized: "Use and update the login"), id: "af-pick-continue") { m.confirmPick() }
-                .disabled(m.saveTarget == nil).padding(.horizontal, 20).padding(.bottom, 8)
+            VStack(spacing: 8) {
+                if m.newLoginFirst {
+                    PrimaryButton(title: String(localized: "Save as new login"), id: "af-save-new") { m.saveAsNew() }
+                    second("Update the ticked login", id: "af-pick-continue") { m.confirmPick() }
+                } else {
+                    PrimaryButton(title: String(localized: "Use and update the login"), id: "af-pick-continue") { m.confirmPick() }
+                        .disabled(m.saveTarget == nil)
+                    second("Save as new login", id: "af-save-new") { m.saveAsNew() }
+                }
+            }
+            .padding(.horizontal, 20).padding(.bottom, 8)
         }
     }
 
@@ -2465,17 +3075,70 @@ struct AFSaveBody: View {
         .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 10, trailing: 0))
     }
 
-    private func loginRow(_ r: AFItem, ticked: Bool) -> some View {
+    private func loginRow(_ r: AFItem, ticked: Bool, site: Bool = false) -> some View {
         HStack(spacing: 12) {
             AFTile(side: 34) { Text(String(r.title.prefix(1)).uppercased()).font(.subheadline.weight(.semibold)) }
             VStack(alignment: .leading, spacing: 2) {
                 Text(r.title).font(.body.weight(.medium)).lineLimit(1)
-                Text(r.user).font(.footnote.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1)
+                if !r.user.isEmpty { Text(r.user).font(.footnote.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1) }
+                if site, let s = AutoFillModel.siteLine(r.urls) { Text(s).font(.footnote).foregroundStyle(t.textSecondary).lineLimit(1) }
             }
             Spacer()
             if ticked { Image(systemName: "checkmark").font(.body.weight(.medium)).accessibilityHidden(true) }
         }
         .contentShape(Rectangle())
+    }
+}
+
+/// A password that is in a site's form and not in the vault: dots, an eye to show it, and Copy (this iPhone only, 60 seconds).
+struct AFUnsavedPassword: View {
+    @Environment(\.theme) private var t
+    let password: String?
+    @State private var shown = false
+    @State private var copied = false
+
+    var body: some View {
+        if let password {
+            HStack(spacing: 10) {
+                Text(shown ? password : String(repeating: "\u{2022}", count: 10)).font(.callout.monospaced()).lineLimit(shown ? 3 : 1)
+                    .foregroundStyle(shown ? t.text : t.textSecondary).accessibilityIdentifier("af-unsaved-password")
+                Spacer(minLength: 4)
+                Button { shown.toggle() } label: { Image(systemName: shown ? "eye.slash" : "eye").frame(width: 32, height: 32) }
+                    .accessibilityLabel(shown ? "Hide" : "Show")
+                Button { AutoFillModel.copyText(password); copied = true } label: { Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") }
+                    .font(.subheadline.weight(.medium)).accessibilityIdentifier("af-unsaved-copy")
+            }
+            .buttonStyle(.borderless).tint(t.text)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 1))
+        }
+    }
+}
+
+/// A login that is only on this iPhone (`UnsavedLogins`), in the list of its site: Copy, Fill and Delete.
+struct AFWaitingRow: View {
+    @EnvironmentObject var m: AutoFillModel
+    @Environment(\.theme) private var t
+    let login: UnsavedLogins.Entry
+    @State private var deleting = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(login.item.title).font(.callout.weight(.medium)).lineLimit(1)
+            if let u = login.item.username { Text(u).font(.caption.monospaced()).foregroundStyle(t.textSecondary).lineLimit(1) }
+            AFUnsavedPassword(password: login.item.password)
+            HStack {
+                Button("Fill") { m.fill(login) }.tint(t.text).accessibilityIdentifier("af-unsaved-fill")
+                Spacer()
+                Button("Delete", role: .destructive) { deleting = true }.accessibilityIdentifier("af-unsaved-delete")
+            }
+            .font(.subheadline.weight(.medium)).buttonStyle(.borderless)
+        }
+        .listRowBackground(t.card)
+        .confirmationDialog("Delete this password? It is not in your vault.", isPresented: $deleting, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) { m.forget(login) }
+        }
     }
 }
 

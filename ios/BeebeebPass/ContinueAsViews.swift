@@ -172,11 +172,14 @@ struct ContinueAsView: View {
 }
 
 /// Signed in with email and password on an account with no plan (journey map B, section 3): the paywall comes before
-/// "Set up this device". A plan (or Use offline) is chosen first; only a plan leads on to the key restore.
+/// "Set up this device". A plan leads on to the key restore. So does "Open my passwords", without one: an account whose
+/// plan ended keeps reading and exporting its passwords (the server refuses only writes, and a refused write shows the plans).
 struct PlanGateView: View {
     @EnvironmentObject var app: AppModel
     @StateObject private var m: UpgradeModel
     @Environment(\.theme) private var t
+    /// The account has vaults to open (nil: not asked yet).
+    @State private var hasPasswords: Bool?
     init(app: AppModel) {
         let model = UpgradeModel(app: app)
         model.refusedWrite = true   // a purchase only closes the paywall; here that is the onChange below
@@ -184,18 +187,45 @@ struct PlanGateView: View {
     }
     var body: some View {
         NavigationStack {
-            PaywallStep(m: m, store: app.plans, close: { Task { await app.signOut() } })
+            PaywallStep(m: m, store: app.plans, close: { Task { await app.signOut() } }, onContinue: { app.error = nil; app.planGate = false })
                 .padding(.horizontal, 20).padding(.bottom, 12)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    Button { Task { await app.signOut(); app.showSignIn = false; app.startLocalSetup() } } label: {
-                        Text("Use offline").font(.headline).multilineTextAlignment(.center)
-                            .frame(maxWidth: .infinity).frame(minHeight: 44)
-                            .contentShape(RoundedRectangle(cornerRadius: Radius.lg))
-                    }.foregroundStyle(t.textSecondary).accessibilityIdentifier("paywall-use-offline")
+                    VStack(spacing: 0) {
+                        if hasPasswords == true {
+                            Button { Self.openPasswords(app) } label: {
+                                VStack(spacing: 2) {
+                                    Text("Open my passwords").font(.headline).foregroundStyle(t.text)
+                                    Text("Read and export them without a plan. Changes need one.").font(.footnote).foregroundStyle(t.textSecondary)
+                                }
+                                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity).frame(minHeight: 44).contentShape(Rectangle())
+                            }.buttonStyle(.plain).accessibilityIdentifier("paywall-open-passwords")
+                        }
+                        Button { Task { await app.signOut(); app.showSignIn = false; app.startLocalSetup() } } label: {
+                            Text("Use offline").font(.headline).multilineTextAlignment(.center)
+                                .frame(maxWidth: .infinity).frame(minHeight: 44)
+                                .contentShape(RoundedRectangle(cornerRadius: Radius.lg))
+                        }.foregroundStyle(t.textSecondary).accessibilityIdentifier("paywall-use-offline")
+                    }
                     .padding(.horizontal, 20).background(t.surface)
                 }
         }
         .onChange(of: app.plans.delivered) { _, _ in app.planGate = false }   // the server took the purchase: keys next
+        .task {
+            let f = app.fetch
+            let reply = await Task.detached { f.currentToken.flatMap { try? f.request(method: "GET", path: "/v1/pass/vaults", body: nil, token: $0) } }.value
+            hasPasswords = Self.offersPasswords(reply)
+        }
         .accessibilityIdentifier("plan-gate")
+    }
+
+    /// On to the key restore, still signed in. Nothing is bought and nothing is written.
+    static func openPasswords(_ app: AppModel) { app.error = nil; app.planGate = false }
+
+    /// False only when the server says there is no vault (a new account: nothing to open). The rows need no key to count.
+    static func offersPasswords(_ reply: HttpReply?) -> Bool {
+        guard let reply, reply.status == 200, let o = try? JSONSerialization.jsonObject(with: Data(reply.body.utf8)) as? [String: Any],
+              let vaults = o["vaults"] as? [Any] else { return true }
+        return !vaults.isEmpty
     }
 }

@@ -17,7 +17,9 @@
   <key>LSRequiresIPhoneOS</key><true/>
   <key>BBApiBase</key><string>$(API_BASE)</string>
   <key>BBApsEnv</key><string>$(BB_APS_ENV)</string>
-  <key>UIBackgroundModes</key><array><string>remote-notification</string></array>
+  <key>UIBackgroundModes</key><array><string>remote-notification</string><string>processing</string></array>
+  <key>BGTaskSchedulerPermittedIdentifiers</key><array><string>$(BB_APP_ID).backup</string></array>
+  <key>BBICloudContainer</key><string>$(BB_ICLOUD_ID)</string>
   <key>BBAppGroup</key><string>$(BB_APP_GROUP)</string>
   <key>CFBundleURLTypes</key>
   <array><dict>

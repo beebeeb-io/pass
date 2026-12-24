@@ -1,8 +1,7 @@
 import SwiftUI
 
 /// Settings > Data > "Delete imported items...": removes what imports wrote, after counting it and asking.
-/// Nothing is erased for good: items are moved to the vault's Trash (`trashed` is set; the Pass apps that have a Trash
-/// screen can restore them; this iPhone app does not show trashed items yet).
+/// Nothing is erased for good: items are moved to the vault's Trash and can be restored there (TrashViews.swift).
 ///
 /// Three scopes, from safest to widest:
 ///  - marked: items an import wrote with this version or later (they carry a source id or an import marker);
@@ -25,7 +24,7 @@ struct ImportCleanupView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
                 ScreenTitle(title: String(localized: "Delete imported items"),
-                            sub: String(localized: "Removes what an import added to \"\(vaultName)\", for example before importing again. Items are moved to Trash, not erased for good."))
+                            sub: String(localized: "Removes what an import added to \"\(vaultName)\", for example before importing again. Items are moved to Trash. You can restore them there: Vaults, then Trash."))
                 if let s = scan {
                     option(id: "cleanup-marked", title: String(localized: "Imported items"),
                            detail: s.marked == 0
@@ -41,7 +40,10 @@ struct ImportCleanupView: View {
                            detail: String(localized: "All \(s.total) items, imported or not. You confirm by typing the vault name."),
                            button: String(localized: "Delete all \(s.total) items…"), count: s.total, destructiveStrong: true) { typed = ""; pending = "all" }
                 } else { ProgressView().frame(maxWidth: .infinity).padding(.top, 40) }
-                if let result { Text(result).font(.body).foregroundStyle(t.green).accessibilityIdentifier("cleanup-result") }
+                if let result {
+                    Text(result).font(.body).foregroundStyle(t.greenText).accessibilityIdentifier("cleanup-result")
+                    OpenTrashLink().padding(16).frame(maxWidth: .infinity, alignment: .leading).card(t)
+                }
                 ErrorLine(text: error)
             }.padding(.horizontal, 20).padding(.bottom, 24)
         }
@@ -51,7 +53,7 @@ struct ImportCleanupView: View {
                isPresented: Binding(get: { pending != nil && pending != "all" }, set: { if !$0 { pending = nil } })) {
             Button("Move to Trash", role: .destructive) { if let p = pending { Task { await run(p) } } }.accessibilityIdentifier("cleanup-confirm")
             Button("Cancel", role: .cancel) { pending = nil }
-        } message: { Text("They are moved to Trash in \"\(vaultName)\".") }
+        } message: { Text("They are moved to Trash in \"\(vaultName)\". You can restore them there.") }
         .sheet(isPresented: Binding(get: { pending == "all" }, set: { if !$0 { pending = nil } })) { typedConfirm }
     }
 

@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-// po-i2: first run offline. Welcome (PI-O01), create (PI-K10..K14, PI-O60..O62c), local lock (PI-O04, O50..O52, O05..O05c).
+// po-i2: first run offline. Welcome (PI-O01), create (PI-K10..K14, PI-B01, PI-O60..O62c), local lock (PI-O04, O50..O52, O05..O05c).
 // Copy: the 12 words are "Master key".
 
 // MARK: shared bits
@@ -27,12 +27,13 @@ struct TextAction: View {
     let title: String
     var id: String
     var icon: String? = nil
+    var color: Color? = nil
     let action: () -> Void
     var body: some View {
         Button(action: action) {
             if let icon { Label(title, systemImage: icon) } else { Text(title) }
         }
-        .buttonStyle(.borderless).controlSize(.large).font(.headline).foregroundStyle(t.text).frame(maxWidth: .infinity, minHeight: 44)
+        .buttonStyle(.borderless).controlSize(.large).font(.headline).foregroundStyle(color ?? t.text).frame(maxWidth: .infinity, minHeight: 44)
         .accessibilityIdentifier(id)
     }
 }
@@ -70,11 +71,11 @@ private struct IconPrimaryButton: View {
         .disabled(busy).accessibilityIdentifier(id)    }
 }
 
-/// The step line of the local setup flow ("1 of 5  Master key") as content under the system navigation bar.
+/// The step line of the local setup flow ("1 of 6  Master key") as content under the system navigation bar.
 struct LocalHeader: View {
     var lit: Int? = nil
     var name = ""
-    var total = 5
+    var total = 6
     var body: some View {
         if let lit { StepProgress(step: lit, total: total, name: name).accessibilityIdentifier("step-bar") }
     }
@@ -276,6 +277,9 @@ struct SharedFile: Identifiable { let id = UUID(); let url: URL }
 enum SecretFile {
     static let leftoverNames = ["beebeeb-master-key.txt", "import-report.csv", "beebeeb-pass.bbpass-backup", "beebeeb-pass-backup.bbpass"]
 
+    /// Folders with a private copy of a picked file or of a backup from iCloud, or with an export; each has a random end.
+    static let leftoverPrefixes = ["open-backup-", "backup-open-", "backup-export-"]
+
     /// Writes `text` into `dir` (default: the temp folder) with complete file protection; returns its URL.
     static func write(_ name: String, _ text: String, in dir: URL = FileManager.default.temporaryDirectory) -> URL? {
         let u = dir.appendingPathComponent(name)
@@ -285,16 +289,22 @@ enum SecretFile {
     /// Deletes the known leftovers from `dir`. Called once at launch, before the first screen.
     static func sweepLeftovers(in dir: URL = FileManager.default.temporaryDirectory) {
         for n in leftoverNames { try? FileManager.default.removeItem(at: dir.appendingPathComponent(n)) }
+        let all = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        for u in all where leftoverPrefixes.contains(where: u.lastPathComponent.hasPrefix) { try? FileManager.default.removeItem(at: u) }
     }
 }
 
 func tempFile(_ name: String, _ text: String) -> URL? { SecretFile.write(name, text) }
 
-// MARK: Welcome (PI-O01)
+// MARK: Welcome (PI-O01, PI-B04; with a backup in iCloud PI-B05, PI-B05b)
 
 struct WelcomeView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
+    @ObservedObject private var backup = BackupEngine.shared
+    @ObservedObject private var choice = WelcomeBackups.shared
+    /// Something here was tapped: a list that arrives later no longer changes this screen.
+    @State private var tapped = false
 
     private func row(_ icon: String, _ title: String, _ sub: String) -> some View {
         HStack(spacing: 14) {
@@ -308,6 +318,25 @@ struct WelcomeView: View {
     }
 
     var body: some View {
+        // Welcome is up and usable at once; it changes only when iCloud answers with a backup.
+        // A ZStack, not a Group: the look for backups must not start over when the screen changes.
+        ZStack {
+            if !tapped, !choice.declined, !backup.found.isEmpty { BackupFoundView(files: backup.found) } else { welcome }
+        }
+        .task {
+            await backup.lookForBackups()
+            // After a reinstall the first answer can be empty or late, and a late first answer posts nothing.
+            for seconds in [10, 20, 40] where backup.found.isEmpty {
+                do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+                await backup.lookForBackups()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: BackupPlaces.changed).receive(on: DispatchQueue.main)) { _ in
+            Task { await backup.lookForBackups() }
+        }
+    }
+
+    private var welcome: some View {
         VStack(alignment: .leading, spacing: 0) {
             Wordmark().padding(.top, Space.xl)
             Spacer().frame(height: 72)
@@ -318,7 +347,7 @@ struct WelcomeView: View {
             VStack(spacing: 0) {
                 row("lock", "Encrypted on this iPhone", "Beebeeb can't read it.")
                 Divider().padding(.leading, 58)
-                row("icloud.slash", "No account needed", "Your vault stays on this iPhone.")
+                row("icloud.slash", "No account needed", "Use Pass offline, on this iPhone.")
                 Divider().padding(.leading, 58)
                 row("person.2", "Sync is optional", "Sign in to a Beebeeb account to sync.")
             }
@@ -326,14 +355,16 @@ struct WelcomeView: View {
             .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
             .padding(.top, Space.lg)
             Spacer()
-            VStack(spacing: 12) {
+            VStack(spacing: 6) {
                 // Guus 12-18: the two first-run choices say what they make. "Create a Beebeeb account" makes the account
                 // right away; "Use offline (no account)" makes only the master key and a password.
-                PrimaryButton(title: "Create a Beebeeb account", busy: false, id: "welcome-create-account") { app.startSignUp() }
-                GlassButton(title: "Use offline (no account)", id: "use-offline") { app.startLocalSetup() }
-                GlassButton(title: "Sign in", id: "welcome-sign-in") { app.showSignIn = true }
-                Text("Sync needs a Beebeeb account.").font(.footnote).foregroundStyle(t.textTertiary)
-                    .frame(maxWidth: .infinity).padding(.top, 4)
+                PrimaryButton(title: "Create a Beebeeb account", busy: false, id: "welcome-create-account") { tapped = true; app.startSignUp() }
+                GlassButton(title: "Use offline (no account)", id: "use-offline") { tapped = true; app.startLocalSetup() }
+                GlassButton(title: "Sign in", id: "welcome-sign-in") { tapped = true; app.showSignIn = true }
+                TextAction(title: "Open a backup", id: "welcome-open-backup", color: t.textSecondary) {
+                    tapped = true
+                    OpenBackup.shared.pickFile()
+                }
                 ErrorLine(text: app.error)
             }
         }.padding(.horizontal, 20).padding(.bottom, 12)
@@ -352,6 +383,7 @@ struct LocalSetupView: View {
         case .password: LocalPasswordView()
         case .faceId: FaceIdOfferView(local: true)
         case .autofill: AutoFillOfferView(local: true)
+        case .backup: BackupAskView()
         case .importFiles: ImportView(entry: .setup)
         }
     }
@@ -365,8 +397,9 @@ struct LocalMasterKeyView: View {
     @Environment(\.theme) private var t
     @Environment(\.dynamicTypeSize) private var sizeCategory
     var words: [String]? = nil
-    var step = 1
-    var total = 5
+    /// Nil hides the step line (the words shown outside setup).
+    var step: Int? = 1
+    var total = 6
     var sub = String(localized: "Your master key: 12 words. Your password only unlocks it on this device. Anyone with these words can open your vault; without them, a forgotten password means the data is gone. Beebeeb can't recover it.")
     var back: String? = String(localized: "Welcome")
     var onBack: (() -> Void)? = nil
@@ -519,6 +552,9 @@ struct LocalLockedView: View {
     @State private var eraseTyped = ""
     @State private var eraseBusy = false
     @State private var eraseError: String?
+    @State private var askCopies = false
+    @State private var deleteFailed = false
+    @ObservedObject private var backup = BackupEngine.shared
     @FocusState private var pwFocus: Bool
     @FocusState private var wordFocus: Int?
 
@@ -599,7 +635,8 @@ struct LocalLockedView: View {
                 Text("Pass is locked").font(.largeTitle.weight(.bold)).tracking(-0.8)
                 HStack(spacing: 8) {
                     OfflinePill()
-                    Text("On this iPhone only").font(.body).foregroundStyle(t.textTertiary)
+                    Text(BackupCopy.placeNow(backup)).font(.body).foregroundStyle(t.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             if let a = alert, mode == .password || a == .faceFailed || a == .faceCancelled || a == .wrongPassword {
@@ -768,6 +805,8 @@ struct LocalLockedView: View {
             Form {
                 Section {
                     Text("This deletes every item in this vault from this iPhone. It cannot be undone. Backups you exported stay, and still open with their password or words.")
+                    // Not once the erase runs: the choice is made, and without the vault the engine can't compare any more.
+                    if !eraseBusy, let line = eraseBackupLine { Text(verbatim: line).accessibilityIdentifier("erase-vault-copies") }
                 }
                 Section {
                     TextField("ERASE", text: $eraseTyped).autocorrectionDisabled().textInputAutocapitalization(.characters)
@@ -775,33 +814,54 @@ struct LocalLockedView: View {
                 } header: { Text("Type ERASE to confirm") }
                 if let e = eraseError { Section { ErrorLine(text: e) } }
                 Section {
-                    Button(role: .destructive) { eraseVault() } label: {
+                    Button(role: .destructive) { askCopies = true } label: {
                         ZStack { if eraseBusy { ProgressView() } else { Text("Erase this vault") } }.frame(maxWidth: .infinity)
                     }
                     .disabled(eraseTyped.trimmingCharacters(in: .whitespaces) != "ERASE" || eraseBusy)
                     .accessibilityIdentifier("erase-vault-confirm")
                 }
             }
+            // Without copies this answers "keep" at once; Cancel erases nothing.
+            .deleteCopiesAsk(isPresented: $askCopies) { eraseVault(deleteCopies: $0) }
+            .backupDeleteFailed(isPresented: $deleteFailed, then: erased)
+            .task { await backup.check() }
             .navigationTitle("Erase this vault?").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { erasing = false }.disabled(eraseBusy) } }
         }
         .interactiveDismissDisabled(eraseBusy)
     }
 
-    private func eraseVault() {
+    private var eraseBackupLine: String? {
+        switch backup.inCloud {
+        case .nothing: return nil
+        case .waiting: return BackupCopy.waiting
+        case .outdated(let date): return BackupCopy.outdated(date) + " " + String(localized: "It stays unless you choose to delete it in the next step.")
+        case .current: return String(localized: "The backup in iCloud stays unless you choose to delete it in the next step. It opens with your 12 words.")
+        }
+    }
+
+    private func erased() {
+        erasing = false
+        eraseBusy = false
+        app.didRemoveLocalVault()
+    }
+
+    /// The vault goes first, the copies after: a failed erase keeps every copy.
+    private func eraseVault(deleteCopies: Bool) {
         guard !eraseBusy, eraseTyped.trimmingCharacters(in: .whitespaces) == "ERASE" else { return }
         eraseBusy = true; eraseError = nil
         Task {
             do {
                 try await Task.detached { try localEraseFromDevice(storage: GroupStorage.shared) }.value
                 KeyStore().localFaceIdDisable()
-                erasing = false
-                app.didRemoveLocalVault()
+                await backup.vaultGone(deleteCopies: deleteCopies)
+                // The sheet stays busy behind the alert: there is no vault any more to go back to.
+                if deleteCopies, backup.hasCopies { deleteFailed = true } else { erased() }
             } catch {
                 // Running it again finishes the job; the Face ID secret stays until the vault is really gone.
                 eraseError = String(localized: "Could not erase the vault. Try again.")
+                eraseBusy = false
             }
-            eraseBusy = false
         }
     }
 

@@ -134,6 +134,12 @@ struct ImportPending {
     var title: String { source == .appleDirect ? "Import from \(fileName)" : source.title }
 }
 
+/// What updating an item does to what is already there (core plan.rs `merged`), said before the import runs.
+enum ImportCopy {
+    static let keeps = String(localized: "Nothing you have in Pass is removed. Where a password differs, both are kept: one as \"Old password\".",
+                              comment: "Import preview: what updating matching items does")
+}
+
 struct ImportDone {
     let source: ImportSource
     let fileName: String
@@ -395,7 +401,22 @@ struct LocalImportView: View {
     @State private var filePassword = ""
     @State private var showDirect = false
     @ObservedObject private var exchange = CredentialExchangeInbox.shared
+    @ObservedObject private var backup = BackupEngine.shared
     private var inSettings: Bool { entry == .settings }
+    /// Setup is always the offline vault, also before it is opened.
+    private var offline: Bool { !inSettings || app.localUnlocked }
+
+    /// Where an imported file and its items go. "Nothing is sent" only for an offline vault without a running backup.
+    private var readNote: String {
+        if !offline { return String(localized: "The file is read and encrypted on this iPhone. The items then sync to your Beebeeb account.") }
+        if backup.status.isOn { return String(localized: "The file is read and encrypted on this iPhone. Your iCloud backup gets the items, encrypted.") }
+        return String(localized: "The file is read and encrypted on this iPhone. Nothing is sent anywhere.")
+    }
+    private var runNote: String {
+        if !offline { return String(localized: "Items are encrypted here, then synced to your Beebeeb account.") }
+        if backup.status.isOn { return String(localized: "Items are encrypted here. Your iCloud backup gets them, encrypted.") }
+        return String(localized: "Everything stays on this iPhone. Nothing is sent anywhere.")
+    }
 
     /// Debug builds only: `-BBDebugImportFile <path>` is the file for any pick; `-BBDebugImportDir <dir>` holds one file per
     /// source named by its slug (1password.1pux, chrome.csv, ...), so a driver can run every source without the system picker.
@@ -486,7 +507,7 @@ struct LocalImportView: View {
 
     private var offer: some View {
         let list = VStack(alignment: .leading, spacing: Space.lg) {
-            if !inSettings { LocalHeader(lit: 5, name: "Import").padding(.top, Space.md) }
+            if !inSettings { LocalHeader(lit: 6, name: "Import").padding(.top, Space.md) }
             ScreenTitle(title: inSettings ? String(localized: "Import passwords") : String(localized: "Bring your passwords"),
                         sub: inSettings ? String(localized: "Choose where your passwords are now. You pick the file next.")
                                         : String(localized: "Import from another password manager now, or start with an empty vault."))
@@ -499,7 +520,7 @@ struct LocalImportView: View {
             if !inSettings && !showAll {
                 TextAction(title: String(localized: "More sources"), id: "import-more-sources") { showAll = true }
             }
-            Text("The file is read and encrypted on this iPhone. Nothing is sent anywhere.").font(.subheadline).foregroundStyle(t.textTertiary)
+            Text(readNote).font(.subheadline).foregroundStyle(t.textTertiary)
             ErrorLine(text: app.error)
         }
         return Group {
@@ -518,7 +539,7 @@ struct LocalImportView: View {
     /// A password-protected file: its own password, asked here, never stored.
     private func passwordStep(_ f: ImportLocked) -> some View {
         VStack(alignment: .leading, spacing: Space.lg) {
-            if !inSettings { LocalHeader(lit: 5, name: "Import") }
+            if !inSettings { LocalHeader(lit: 6, name: "Import") }
             ScreenTitle(title: String(localized: "This file has a password"),
                         sub: String(localized: "Enter the password you set when you exported \(f.fileName). It is used on this iPhone only."))
             BBField(label: String(localized: "File password"), icon: "lock", text: $filePassword, secure: true, id: "import-file-password",
@@ -548,8 +569,8 @@ struct LocalImportView: View {
     private func preview(_ p: ImportPending) -> some View {
         let groups = Dictionary(grouping: p.preview.skipped, by: { $0.reason }).sorted { $0.value.count > $1.value.count || ($0.value.count == $1.value.count && $0.key < $1.key) }
         return VStack(alignment: .leading, spacing: Space.lg) {
-            if !inSettings { LocalHeader(lit: 5, name: "Import") }
-            ScreenTitle(title: p.title, sub: "Read and encrypted on this iPhone. Nothing is sent anywhere.")
+            if !inSettings { LocalHeader(lit: 6, name: "Import") }
+            ScreenTitle(title: p.title, sub: readNote)
             VStack(alignment: .leading, spacing: 8) {
                 sectionLabel("FILE")
                 HStack(spacing: 14) {
@@ -643,6 +664,7 @@ struct LocalImportView: View {
         if let c = p.plan, p.updateMatching {
             sub = String(localized: "\(c.updated) will be updated, \(c.added) added, \(c.unchanged) unchanged")
                 + (c.duplicatesFound > 0 ? String(localized: ". \(c.duplicatesFound) duplicates found, left as they are.") : "")
+                + (c.updated > 0 ? "\n" + ImportCopy.keeps : "")
         } else if p.updateMatching {
             sub = String(localized: "Checking what is already in your vault…")
         } else {
@@ -697,7 +719,7 @@ struct LocalImportView: View {
                     Text("Encrypting \(p.preview.total) \(p.preview.total == 1 ? "item" : "items"). Keep Pass open.")
                 }
             }.font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center).accessibilityIdentifier("import-progress")
-            Text(app.localUnlocked ? "Everything stays on this iPhone. Nothing is sent anywhere." : "Items are encrypted here, then synced to your Beebeeb account.").font(.subheadline).foregroundStyle(t.textTertiary)
+            Text(runNote).font(.subheadline).foregroundStyle(t.textTertiary)
                 .multilineTextAlignment(.center).padding(.top, 4)
             Spacer(); Spacer()
         }.padding(.horizontal, 20)

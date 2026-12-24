@@ -47,6 +47,7 @@ struct AccountView: View {
     @Environment(\.theme) private var t
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .title3) private var avatar: CGFloat = 56
+    @StateObject private var plan = PlanPage()
     var body: some View {
         List {
             Section {
@@ -74,7 +75,7 @@ struct AccountView: View {
             } header: { head("This account uses") } footer: {
                 Text("State on this iPhone. One account and one phrase for every product; each keeps its own encryption keys.").sectionText()
             }
-            PlanSection(store: app.plans)
+            PlanSection(store: app.plans, plan: plan)
             Section {
                 NavigationLink { SecurityView() } label: { AcctRow(icon: "lock.shield", title: "Sign-in and devices") }
                     .accessibilityIdentifier("account-security").listRowBackground(t.card)
@@ -82,45 +83,94 @@ struct AccountView: View {
                     .accessibilityIdentifier("account-approve").listRowBackground(t.card)
             } header: { head("Pass") }
         }
+        .modifier(PlanHost(store: app.plans, plan: plan))
         .accountList(t).navigationTitle("Account").navigationBarTitleDisplayMode(.large)
     }
 }
 
 /// What the server says about the plan and who bills it (`PassSession.applePlanState()`).
 struct PlanState: Equatable {
-    enum Source: String { case apple, web, none }
+    /// `unknown`: the server named no source, or one this version does not know. Nothing is sold, and no biller is named.
+    enum Source: String { case apple, web, none, unknown }
     var plan: String
     var source: Source
     var productID: String?
     var renews: Bool
     var expires: Date?
+    /// The server's mark that Apple could not collect and still tries. An older server does not send it.
+    var billingRetry = false
 
     static func parse(_ json: String) -> PlanState? {
         guard let d = json.data(using: .utf8), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
               let plan = o["plan"] as? String else { return nil }
-        let source = Source(rawValue: o["billing_source"] as? String ?? "") ?? .none
+        let source = Source(rawValue: o["billing_source"] as? String ?? "") ?? .unknown
         let expires = (o["expires_at"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) }
         return PlanState(plan: plan, source: source, productID: o["apple_product_id"] as? String,
-                         renews: o["renews"] as? Bool ?? false, expires: expires)
+                         renews: o["renews"] as? Bool ?? false, expires: expires,
+                         billingRetry: o["billing_retry"] as? Bool ?? false)
     }
 
-    /// "Starter", "Basic", "Pro"; no plan reads "No plan".
+    /// Apple bills a plan that gives no rights now: the payment failed. Also without the mark: "apple" beside no plan.
+    var paymentFailed: Bool { source == .apple && (billingRetry || !hasSync) }
+    /// The plan that failed comes from the product id (io.beebeeb.pass.basic.yearly): `plan` is then what the account may use now.
+    /// nil when the server does not say which plan failed.
+    private var shownPlan: String? {
+        guard paymentFailed else { return plan }
+        guard let parts = productID?.split(separator: "."), parts.count == 5 else { return nil }
+        return String(parts[3])
+    }
+
+    /// "Starter", "Basic", "Pro"; no plan reads "No plan". Empty when it is not known which plan's payment failed.
     var planName: String {
-        switch plan {
+        guard let shownPlan else { return "" }
+        return switch shownPlan {
         case "starter": String(localized: "Starter")
         case "basic": String(localized: "Basic")
         case "pro": String(localized: "Pro")
         case "free": String(localized: "Free")
         case "none", "": String(localized: "No plan")
-        default: plan.capitalized
+        default: shownPlan.capitalized
         }
     }
 
     var period: String? { productID.flatMap { id in ["monthly", "yearly"].first { id.hasSuffix(".\($0)") } } }
 
+    /// Billed by Apple through this app. Apple plans of the Beebeeb Drive app are another subscription, not this one's group.
+    var boughtInPass: Bool { source == .apple && productID?.hasPrefix("io.beebeeb.pass.") == true }
+    /// Starter, Basic, Pro: a plan with sync, sharing and Send.
+    private var hasSync: Bool { !["none", "", "free"].contains(plan) }
+    /// A plan nobody bills yet: the web trial without a card.
+    var isTrial: Bool { source == .none && hasSync }
+
+    /// The plan as the paywall needs it. One bought in Pass blocks a purchase only under another Apple Account
+    /// (`StoreClient.blocking`), so its note says that.
+    var held: HeldPlan? {
+        switch source {
+        case .none, .unknown: return nil   // `unknown` never gets to the paywall: `PassPlanBackend.heldPlan` throws
+        case .web:
+            return HeldPlan(planID: plan, name: planName, note: hasSync
+                ? String(localized: "Managed on the web. Sign in on the web to change it.")
+                : String(localized: "This plan has no sync, sharing or Send. It is managed on the web. Sign in on the web to change it."),
+                manageURL: nil, hasSync: hasSync)
+        case .apple:
+            let note = if paymentFailed {
+                String(localized: "The payment for this plan failed. Fix it in the App Store subscriptions of the Apple Account that bought it.")
+            } else if boughtInPass {
+                String(localized: "This plan was bought with another Apple Account. Sign in to the App Store with that account to change or cancel it.")
+            } else if productID?.hasPrefix("io.beebeeb.drive.") == true {
+                String(localized: "This plan was bought in the Beebeeb Drive app. Change or cancel it in your App Store subscriptions.")
+            } else {
+                String(localized: "Managed by Apple. Change or cancel it in your App Store subscriptions.")
+            }
+            // Apple's page, not the in-app sheet: it lists the subscriptions of every app.
+            return HeldPlan(planID: shownPlan ?? "", name: planName, note: note, manageURL: URL(string: "https://apps.apple.com/account/subscriptions"),
+                            hasSync: !paymentFailed, boughtInApp: boughtInPass, paymentFailed: paymentFailed)
+        }
+    }
+
     /// The other Pass plans of the same period: what "Change plan" offers inside the subscription group.
     func otherProductIDs(in offers: Offers) -> [String] {
-        guard source == .apple, let period else { return [] }
+        guard boughtInPass, let period else { return [] }
         return offers.plans.filter { $0.id != plan }.sorted { $0.sortOrder < $1.sortOrder }
             .compactMap { p in p.periods.first { $0.period == period }?.productID }
     }
@@ -129,10 +179,12 @@ struct PlanState: Equatable {
     func detail(now: Date = Date(), format: (Date) -> String = { $0.formatted(date: .abbreviated, time: .omitted) }) -> String? {
         switch source {
         case .apple:
+            if paymentFailed { return String(localized: "Not active") }
             guard let expires else { return nil }
             return renews ? String(localized: "Renews \(format(expires))") : String(localized: "Ends \(format(expires))")
         case .web: return String(localized: "Managed on the web")
-        case .none: return nil
+        case .none: return isTrial ? String(localized: "Trial") : nil
+        case .unknown: return nil
         }
     }
 }
@@ -249,46 +301,109 @@ struct PendingAccountRows: View {
     }
 }
 
-/// Settings > Account > Plan. Apple plans: "Managed by Apple", Manage subscription, Change plan inside the group. Web
-/// plans: a line only; no purchase button and no link to the web. After a changed plan the server is asked again.
+/// What the Plan section shows. Held by the page: the section draws it, `PlanHost` loads it.
+@MainActor private final class PlanPage: ObservableObject {
+    @Published var state: PlanState?
+    /// Why the plan cannot be changed here; nil when it can.
+    @Published var held: HeldPlan?
+    /// This iPhone's Apple Account pays for the plan: only then "Switch to" is offered.
+    @Published var canSwitch = false
+    @Published var manage = false
+    @Published var choosing = false
+
+    func reload(_ app: AppModel) async {
+        let s = app.session
+        guard let j = try? await Task.detached(operation: { try s.applePlanState() }).value, let new = PlanState.parse(j) else { return }
+        do { held = try await app.plans.blocking(new.held); canSwitch = held == nil } catch { held = nil; canSwitch = false }
+        state = new
+    }
+}
+
+/// Loads the plan and presents the paywall and Apple's sheet, on the list of the page. On the Section SwiftUI gives every row,
+/// the header and the footer its own copy: each loaded the plan and presented the paywall, which then closed by itself.
+private struct PlanHost: ViewModifier {
+    @EnvironmentObject var app: AppModel
+    @ObservedObject var store: StoreClient
+    @ObservedObject var plan: PlanPage
+    @Environment(\.scenePhase) private var phase
+    @State private var opened = false
+
+    func body(content: Content) -> some View {
+        content
+            .manageSubscriptionsSheet(isPresented: $plan.manage)
+            .fullScreenCover(isPresented: $plan.choosing, onDismiss: { if app.error == AppModel.planExpiredCopy, !app.vaults.isEmpty { app.error = nil } }) { Themed { AccountPaywall(app: app, close: { plan.choosing = false }) }.environmentObject(app) }
+            .task {
+                if !opened { opened = true; store.opened() }
+                await plan.reload(app)
+                await store.deliverUnfinished()   // says again what `opened` cleared: a second plan that Apple still renews
+                if store.load == .idle || store.load == .failed || store.undelivered { await store.load() }
+            }
+            .onChange(of: store.delivered) { _, _ in Task { await plan.reload(app) } }
+            .onChange(of: plan.manage) { _, open in if !open { Task { await store.deliverUnfinished(); await plan.reload(app) } } }
+            .onChange(of: plan.choosing) { _, open in app.choosingPlan = open; if !open { Task { await plan.reload(app); await store.deliverUnfinished() } } }
+            // Bought elsewhere since this screen opened. The plan that is shown already is not asked for again.
+            .onChange(of: store.held) { _, held in if held != nil, held != plan.held { Task { await plan.reload(app) } } }
+            .onChange(of: phase) { _, p in if p == .active { Task { await plan.reload(app) } } }          // back from Apple's page
+    }
+}
+
+/// Settings > Account > Plan. Bought in Pass: "Managed by Apple", Manage subscription, Change plan inside the group. Bought
+/// in the Beebeeb Drive app, or in Pass with another Apple Account: Manage subscription only. Web plans: a line only; no purchase button and no link to the web.
+/// No plan, or a trial nobody bills: "Choose a plan". After a changed plan the server is asked again.
 private struct PlanSection: View {
     @EnvironmentObject var app: AppModel
     @ObservedObject var store: StoreClient
+    @ObservedObject var plan: PlanPage
     @Environment(\.theme) private var t
-    @State private var state: PlanState?
-    @State private var manage = false
+    @Environment(\.openURL) private var openURL
+
+    private var waiting: Bool { if case .pending = store.outcome { return true } else { return false } }
 
     var body: some View {
         Section {
-            if let state {
+            if let state = plan.state {
                 AcctRow(icon: "creditcard", title: "Plan", sub: state.detail().map { LocalizedStringResource(stringLiteral: $0) },
-                        value: state.planName, tile: true)
+                        value: state.planName.isEmpty ? nil : state.planName, tile: true)
                     .accessibilityIdentifier("account-plan").listRowBackground(t.card)
                 if state.source == .apple {
-                    Button { manage = true } label: { AcctRow(icon: "gearshape", title: "Manage subscription") }
+                    if !state.paymentFailed, let storage = store.offers.plans.first(where: { $0.id == state.plan }).map({ "\($0.storageAmount) \($0.storageUnit)" }) {
+                        AcctRow(icon: "externaldrive", title: "Storage", sub: "For all your Beebeeb apps", value: storage)
+                            .accessibilityIdentifier("account-plan-storage").listRowBackground(t.card)
+                    }
+                    Button { if let url = plan.held?.manageURL { openURL(url) } else { plan.manage = true } } label: { AcctRow(icon: "gearshape", title: "Manage subscription") }
                         .accessibilityIdentifier("account-plan-manage").listRowBackground(t.card)
-                    ForEach(upgrades(state), id: \.productID) { u in
+                    ForEach(plan.canSwitch ? upgrades(state) : [], id: \.productID) { u in
                         Button { Task { await store.purchase(productID: u.productID) } } label: {
                             AcctRow(icon: "arrow.up.circle", title: LocalizedStringResource(stringLiteral: String(localized: "Switch to \(u.name)")),
                                     value: u.price)
-                        }.disabled(store.buying != nil).accessibilityIdentifier("account-plan-\(u.plan)").listRowBackground(t.card)
+                        }.disabled(store.buying != nil || waiting && !store.askedEarlier).accessibilityIdentifier("account-plan-\(u.plan)").listRowBackground(t.card)
                     }
+                }
+                // A plan on the web and one that Apple still renews: the message below says so, this is where it is cancelled.
+                if store.chargedTwice, state.source != .apple {
+                    Button { plan.manage = true } label: { AcctRow(icon: "gearshape", title: "Manage subscription") }
+                        .accessibilityIdentifier("account-plan-charged-manage").listRowBackground(t.card)
+                }
+                // The message below names this button.
+                if store.undelivered {
+                    Button { Task { await store.restore(); await plan.reload(app) } } label: { AcctRow(icon: "arrow.clockwise", title: "Restore Purchases") }
+                        .disabled(store.restoring || store.buying != nil).accessibilityIdentifier("account-plan-restore").listRowBackground(t.card)
+                }
+                if state.source == .none {
+                    Button { plan.choosing = true } label: {
+                        AcctRow(icon: "arrow.up.circle", title: "Choose a plan", sub: "Sync, sharing and Send come with every plan.")
+                    }.accessibilityIdentifier("account-plan-choose").listRowBackground(t.card)
                 }
             }
         } header: { head("Plan") } footer: {
-            if let state {
-                switch state.source {
-                case .apple: Text("Managed by Apple. Change or cancel it in your App Store subscriptions.").sectionText()
-                case .web: Text("Managed on the web. Sign in on the web to change it.").sectionText()
-                case .none: EmptyView()
-                }
+            // One view: the list draws only the first of several. What needs attention comes first.
+            VStack(alignment: .leading, spacing: 6) {
+                if waiting { Text("Waiting for approval").sectionText().accessibilityIdentifier("account-plan-waiting") }
+                ErrorLine(text: store.message)
+                if let held = plan.held { Text(verbatim: held.note).sectionText().accessibilityIdentifier("account-plan-note") }
+                else if plan.state?.source == .apple { Text("Managed by Apple. Change or cancel it in your App Store subscriptions.").sectionText().accessibilityIdentifier("account-plan-note") }
             }
-            if let m = store.message { ErrorLine(text: m) }
         }
-        .manageSubscriptionsSheet(isPresented: $manage)
-        .task { await reload(); if store.load == .idle { await store.load() } }
-        .onChange(of: store.delivered) { _, _ in Task { await reload() } }
-        .onChange(of: manage) { _, open in if !open { Task { await reload() } } }
     }
 
     /// The other plans of the same period that StoreKit priced.
@@ -297,11 +412,6 @@ private struct PlanSection: View {
             for p in store.offers.plans { if let per = p.periods.first(where: { $0.productID == id }), let price = per.displayPrice { return (id, p.id, p.name, price) } }
             return nil
         }
-    }
-
-    private func reload() async {
-        let s = app.session
-        if let j = try? await Task.detached(operation: { try s.applePlanState() }).value { state = PlanState.parse(j) }
     }
 }
 
@@ -360,9 +470,10 @@ struct SecurityView: View {
         } message: { c in
             // Sign-out wipes Pass's local copy (store.wipe()), so the frames' data sentence (the data stays on the iPhone) is not said.
             // Whole sentences per case: a translator cannot reorder a text that is put together from parts.
-            c == .pass
-                ? Text("This signs out Pass on this iPhone only. Drive, VPN, Chat and Mail stay signed in. Pass removes its copy of your vaults from this iPhone; they stay in your account and come back when you sign in again.")
-                : Text("Drive, Pass, VPN, Chat and Mail on this iPhone are signed out. Pass removes its copy of your vaults from this iPhone; they stay in your account and come back when you sign in again. Your other devices stay signed in.")
+            let what = c == .pass
+                ? String(localized: "This signs out Pass on this iPhone only. Drive, VPN, Chat and Mail stay signed in. Pass removes its copy of your vaults from this iPhone; they stay in your account. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device.")
+                : String(localized: "Drive, Pass, VPN, Chat and Mail on this iPhone are signed out. Pass removes its copy of your vaults from this iPhone; they stay in your account. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device. Your other devices stay signed in.")
+            Text(verbatim: [what, UnsavedLogins.signOutNote].compactMap { $0 }.joined(separator: "\n\n"))
         }
         .task {
             let s = app.session

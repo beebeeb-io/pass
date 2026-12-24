@@ -8,6 +8,25 @@ enum CodeEntry {
         String(s.filter { $0.isASCII && $0.isNumber }.prefix(length))
     }
 
+    /// The code in a text: its first group of exactly `length` digits, spaces and dashes inside allowed. A longer number is
+    /// another code (a backup code, say), never the start of this one.
+    nonisolated static func full(_ s: String, length: Int) -> String? {
+        s.split { !($0.isASCII && $0.isNumber) && $0 != "-" && ($0.isNewline || !$0.isWhitespace) }
+            .map { clean(String($0), length: .max) }.first { $0.count == length }
+    }
+
+    enum Edit: Equatable { case take, replace(String), refuse }
+
+    /// What to do with `new` going into `range` of `text`: take it while the digits fit; past the length only a full code
+    /// counts, and it replaces what is there. Anything else would make a code nobody typed.
+    nonisolated static func edit(_ text: String, _ range: NSRange, _ new: String, length: Int) -> Edit {
+        // Undo after the field was emptied can name a range that is no longer there, and that would crash below.
+        guard NSMaxRange(range) <= (text as NSString).length else { return .refuse }
+        let after = (text as NSString).replacingCharacters(in: range, with: new)
+        if clean(after, length: .max).count <= length { return .take }
+        return full(new, length: length).map(Edit.replace) ?? .refuse
+    }
+
     /// The delete-account code field takes a six-digit code or an eight-digit backup code: a value that is all digits once
     /// spaces and dashes are gone gets those digits; anything else is left as typed (nil).
     nonisolated static func compact(_ s: String) -> String? {
@@ -62,11 +81,36 @@ struct CodeBoxes: View {
     }
 }
 
-/// The UITextField behind `CodeBoxes`. Paste is the only edit-menu action; it reads `board` (the general pasteboard in
-/// the app, a named one in the tests).
+/// pass-ios-launch 162: the one field of the sign-up code (PI-L03): eight boxes are wider than the page. The same
+/// UITextField as behind `CodeBoxes`, with its text and caret drawn; the caller draws the box around it. The field covers
+/// the whole box (the text is inset), so a tap or a hold anywhere in it reaches the field.
+struct CodeField: View {
+    @Binding var code: String
+    @Binding var focused: Bool
+    let length: Int
+    var id = "code"
+    var autoFocus = true
+    var board: UIPasteboard = .general
+    let onComplete: (String) -> Void
+
+    @Environment(\.theme) private var t
+
+    var body: some View {
+        CodeInput(code: $code, focused: $focused, length: length, id: id, autoFocus: autoFocus, board: board,
+                  label: String(localized: "Code"), shown: .init(text: t.text, caret: t.accentDeep, inset: 13),
+                  onComplete: onComplete)
+    }
+}
+
+/// The UITextField behind `CodeBoxes` and `CodeField`. Paste is the only edit-menu action; it reads `board` (the general
+/// pasteboard in the app, a named one in the tests).
 final class CodeTextField: UITextField {
     var board: UIPasteboard = .general
     var onPaste: ((String) -> Void)?
+    var inset: CGFloat = 0
+
+    override func textRect(forBounds bounds: CGRect) -> CGRect { super.textRect(forBounds: bounds).insetBy(dx: inset, dy: 0) }
+    override func editingRect(forBounds bounds: CGRect) -> CGRect { super.editingRect(forBounds: bounds).insetBy(dx: inset, dy: 0) }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         action == #selector(paste(_:)) ? board.hasStrings : false
@@ -83,7 +127,11 @@ private struct CodeInput: UIViewRepresentable {
     let autoFocus: Bool
     let board: UIPasteboard
     let label: String
+    /// Set when the field itself is what the person sees (`CodeField`); nil under the boxes, where it stays clear.
+    var shown: Shown?
     let onComplete: (String) -> Void
+
+    struct Shown { let text: Color; let caret: Color; let inset: CGFloat }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -99,8 +147,15 @@ private struct CodeInput: UIViewRepresentable {
         f.backgroundColor = .clear
         f.borderStyle = .none
         f.font = .monospacedDigitSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .title2).pointSize, weight: .medium)
+        if let shown {
+            f.inset = shown.inset
+            f.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: 15.5, weight: .regular))
+            f.adjustsFontForContentSizeCategory = true
+            paint(f, shown)
+        }
         f.text = code
         f.board = board
+        f.delegate = context.coordinator
         f.accessibilityIdentifier = id
         f.accessibilityLabel = label
         f.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -108,6 +163,9 @@ private struct CodeInput: UIViewRepresentable {
         f.setContentHuggingPriority(.defaultLow, for: .vertical)
         f.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         let c = context.coordinator
+        // A full code already here (the person came back to this step) was handed over before: an edit that leaves it
+        // unchanged, such as a ninth digit, does not send it again.
+        c.submitted = code.count == length ? code : nil
         f.addTarget(c, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
         f.addTarget(c, action: #selector(Coordinator.began), for: .editingDidBegin)
         f.addTarget(c, action: #selector(Coordinator.ended), for: .editingDidEnd)
@@ -116,21 +174,30 @@ private struct CodeInput: UIViewRepresentable {
         return f
     }
 
-    /// As large as the boxes, so a tap or a hold anywhere on them reaches the field.
+    /// As large as the boxes, so a tap or a hold anywhere on them reaches the field. Shown on its own it is as high as a
+    /// form field (44 pt), and grows with large text.
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: CodeTextField, context: Context) -> CGSize? {
-        proposal.replacingUnspecifiedDimensions()
+        var size = proposal.replacingUnspecifiedDimensions()
+        if shown != nil { size.height = max(44, ceil(uiView.font?.lineHeight ?? 0) + 2 * Space.md) }
+        return size
+    }
+
+    private func paint(_ f: CodeTextField, _ s: Shown) {
+        f.textColor = UIColor(s.text)
+        f.tintColor = UIColor(s.caret)
     }
 
     func updateUIView(_ f: CodeTextField, context: Context) {
         context.coordinator.parent = self
         f.board = board
+        if let shown { paint(f, shown) }
         if f.text != code {
             f.text = code
             if code.count < length { context.coordinator.submitted = nil }
         }
     }
 
-    final class Coordinator: NSObject {
+    final class Coordinator: NSObject, UITextFieldDelegate {
         var parent: CodeInput
         /// The full code last handed to `onComplete`, so one code is submitted once however many edits report it.
         var submitted: String?
@@ -141,11 +208,26 @@ private struct CodeInput: UIViewRepresentable {
         @objc func began() { parent.focused = true }
         @objc func ended() { parent.focused = false }
 
-        /// A pasted full code replaces what is there; a part of one is added after it.
+        func textField(_ f: UITextField, shouldChangeCharactersIn range: NSRange, replacementString s: String) -> Bool {
+            switch CodeEntry.edit(f.text ?? "", range, s, length: parent.length) {
+            case .take: return true
+            case .replace(let c): set(c, on: f); return false
+            case .refuse: return false
+            }
+        }
+
+        /// A pasted full code replaces what is there. A part of one goes in at the caret or over the selection when the
+        /// person can see them (`CodeField`), and after what is there under the boxes; one that does not fit is refused.
         func paste(_ s: String, into f: UITextField) {
-            let p = CodeEntry.clean(s, length: parent.length)
+            if let c = CodeEntry.full(s, length: parent.length) { return set(c, on: f) }
+            let p = CodeEntry.clean(s, length: .max)
             guard !p.isEmpty else { return }
-            set(p.count == parent.length ? p : CodeEntry.clean((f.text ?? "") + p, length: parent.length), on: f)
+            let end = f.textRange(from: f.endOfDocument, to: f.endOfDocument)
+            guard let r = (parent.shown != nil ? f.selectedTextRange : nil) ?? end else { return }
+            let at = NSRange(location: f.offset(from: f.beginningOfDocument, to: r.start), length: f.offset(from: r.start, to: r.end))
+            guard CodeEntry.edit(f.text ?? "", at, p, length: parent.length) == .take else { return }
+            f.replace(r, withText: p)
+            set(CodeEntry.clean(f.text ?? "", length: parent.length), on: f)
         }
 
         private func set(_ c: String, on f: UITextField) {

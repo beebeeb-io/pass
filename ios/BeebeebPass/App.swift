@@ -9,6 +9,13 @@ final class PassAppDelegate: NSObject, UIApplicationDelegate {
                      shouldAllowExtensionPointIdentifier extensionPointIdentifier: UIApplication.ExtensionPointIdentifier) -> Bool {
         extensionPointIdentifier != .keyboard
     }
+
+    /// iOS wants the background task registered before the launch ends.
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        BackupEngine.shared.registerBackgroundTask()
+        return true
+    }
 }
 
 @main
@@ -55,6 +62,9 @@ struct BeebeebPassApp: App {
                 }
             }
             .upgradeResumeHost()
+            .backupAskHost()
+            .openBackupHost()
+            .backupDeleteFailedHost()
             .environmentObject(model)
             .environmentObject(autofill)
             .environmentObject(prebuilt)
@@ -62,15 +72,18 @@ struct BeebeebPassApp: App {
             .environmentObject(HealthStore.shared)
             .onChange(of: model.stage) { _, st in if st != .locked { prebuilt.building = false } }
             .onReceive(model.$stage.dropFirst()) { if $0 == .unlocked { LaunchTiming.mark("unlocked"); Signpost.begin("unlocked-to-list") } }   // willSet: the moment the derivation ended
+            .task { BackupEngine.shared.start(model) }
             .task { await autofill.refresh() }
             .task { await DebugSeed.runIfRequested() }
             .task { await LaunchScript.runIfRequested(model) }
             .task { if model.stage == .signedOut { await model.detectDrive() } }
             .modifier(CredentialExchange.ImportHandler(model: model))
             .modifier(AddCodeHost(model: model))
+            .modifier(SessionEndedHost(model: model))
             .onChange(of: phase) { _, p in
                 PrivacyCover.set(p != .active)
                 model.live.setForeground(p == .active)
+                BackupEngine.shared.phase(p)
                 if p == .active { Task { await autofill.refresh(); await model.writeIdentitiesOnForeground() } }
                 if p == .active, model.stage == .signedOut { Task { await model.detectDrive() } }
             }

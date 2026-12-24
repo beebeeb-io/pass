@@ -4,6 +4,7 @@ import XCTest
 final class FakePlanBackend: PlanBackend, @unchecked Sendable {
     var catalogResult: Result<String, Error> = .success("{\"server\":true}")
     var submitResult: Result<Void, Error> = .success(())
+    var plan: HeldPlan?
     var events: [String] = []
     func catalog() async throws -> String { try catalogResult.get() }
     func defaultCatalog() -> String { "{\"default\":true}" }
@@ -11,6 +12,7 @@ final class FakePlanBackend: PlanBackend, @unchecked Sendable {
         Offers(source: source, defaultPlan: catalogJSON, plans: [])
     }
     func accountToken() async throws -> String { UUID().uuidString }
+    func heldPlan() async throws -> HeldPlan? { plan }
     func submit(jws: String) async throws {
         events.append("submit-start")
         try await Task.sleep(nanoseconds: 50_000_000)
@@ -56,10 +58,28 @@ final class StoreClientTests: XCTestCase {
     func testJWSIsNeverFinishedBeforeSubmitReturns() async {
         let b = FakePlanBackend()
         let c = client(b, tmp())
-        let ok = await c.deliver(jws: "jws", product: nil) { b.events.append("finish") }
+        let ok = await c.deliver(jws: "jws") { b.events.append("finish") }
         XCTAssertTrue(ok)
         XCTAssertEqual(b.events, ["submit-start", "submit-end", "finish"])
+        XCTAssertEqual(c.delivered, 0) // taken, but it gave no plan
+        XCTAssertEqual(c.message, StoreClient.noPlanCopy)
+    }
+
+    func testDeliveredCountsAnActivePlan() async {
+        let b = FakePlanBackend(); b.plan = HeldPlan(planID: "basic", name: "Basic", note: "", manageURL: nil, boughtInApp: true)
+        let c = client(b, tmp())
+        _ = await c.deliver(jws: "jws") {}
         XCTAssertEqual(c.delivered, 1)
+        XCTAssertEqual(c.outcome, .active("Basic"))
+    }
+
+    func testPaidTwiceIsSaidOnTheQuietRoute() async {
+        let b = FakePlanBackend(); b.submitResult = .failure(AccountKitError(code: "managed_on_web"))
+        let c = client(b, tmp())
+        let ok = await c.deliver(jws: "jws", report: false) { b.events.append("finish") }
+        XCTAssertFalse(ok)
+        XCTAssertFalse(b.events.contains("finish"))
+        XCTAssertTrue(c.chargedTwice)
     }
 
     func testFailedSubmitNeverFinishes() async {

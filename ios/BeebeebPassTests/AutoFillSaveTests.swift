@@ -1,3 +1,4 @@
+import AuthenticationServices
 import XCTest
 @testable import Beebeeb_Pass
 
@@ -74,16 +75,6 @@ final class AutoFillSaveTests: XCTestCase {
         XCTAssertEqual(AutoFillModel.saveChoice(matches: [only], user: "", password: "new-made-up"), .confirm(only))
     }
 
-    // pass-ios-autofill-save-10
-    func testSameSiteLoginRule() {
-        XCTAssertEqual(AutoFillModel.sameSiteLogin(users: ["Anna"], requestUser: "anna"), 0)
-        XCTAssertEqual(AutoFillModel.sameSiteLogin(users: ["admin", "anna"], requestUser: "ANNA"), 1)
-        XCTAssertEqual(AutoFillModel.sameSiteLogin(users: ["anna"], requestUser: ""), 0)
-        XCTAssertNil(AutoFillModel.sameSiteLogin(users: ["anna", "admin"], requestUser: ""))
-        XCTAssertNil(AutoFillModel.sameSiteLogin(users: ["anna"], requestUser: "bob"))
-        XCTAssertNil(AutoFillModel.sameSiteLogin(users: [], requestUser: "anna"))
-    }
-
     func testNoLoginForTheSiteIsANewLogin() {
         XCTAssertEqual(AutoFillModel.saveChoice(matches: [], user: "anna", password: "new-made-up"), .new)
     }
@@ -95,7 +86,7 @@ final class AutoFillSaveTests: XCTestCase {
         XCTAssertEqual(AutoFillModel.saveChoice(matches: matches, user: "admin", password: "new-made-up"), .confirm(matches[1]))
     }
 
-    private final class MemStore: AutoFillModel.GeneratedLedger.Store {
+    final class MemStore: AutoFillModel.GeneratedLedger.Store {
         var data: Data?
         var writes = 0
         func load() -> Data? { data }
@@ -156,50 +147,262 @@ final class AutoFillSaveTests: XCTestCase {
     }
 
     func testTypedPasswordMakesNoLedgerEntry() {
-        // writeNew only remembers when generated: true (useGenerated); saveNew passes false. Pure check of the request shape:
+        // Only useGenerated remembers a password in the ledger. Pure check of the request shape:
         XCTAssertEqual(AutoFillModel.generatedRequest("x").user, "")
     }
 }
 
-/// 130: a duplicate save request for one sign-up completes without UI. Made-up data only.
+/// 130, 147: which login a sign-up was just saved as. Made-up data only.
 final class SaveMarkerTests: XCTestCase {
-    private func suite() -> UserDefaults {
-        let name = "savemarker-test-\(UUID().uuidString)"
-        let d = UserDefaults(suiteName: name)!
-        d.removePersistentDomain(forName: name)
-        return d
+    private func suite() -> AutoFillSaveTests.MemStore { AutoFillSaveTests.MemStore() }
+    private func isRecent(origin: String, password: String, user: String = "", now: Date = Date(), in d: AutoFillSaveTests.MemStore) -> Bool {
+        SaveMarker.saved(origin: origin, password: password, user: user, now: now, in: d)?.same == true
     }
 
-    func testMarkedSignUpIsRecentForTwoMinutesOnly() {
+    func testMarkedSignUpIsRecentForTenMinutesOnly() {
         let d = suite(), t0 = Date(timeIntervalSince1970: 1_000_000)
         SaveMarker.mark(origin: "https://q-park.example", password: "pw-one", now: t0, in: d)
-        XCTAssertTrue(SaveMarker.isRecent(origin: "https://q-park.example", password: "pw-one", now: t0.addingTimeInterval(119), in: d))
-        XCTAssertFalse(SaveMarker.isRecent(origin: "https://q-park.example", password: "pw-one", now: t0.addingTimeInterval(121), in: d))
+        XCTAssertTrue(isRecent(origin: "https://q-park.example", password: "pw-one", now: t0.addingTimeInterval(599), in: d))
+        XCTAssertFalse(isRecent(origin: "https://q-park.example", password: "pw-one", now: t0.addingTimeInterval(601), in: d))
     }
 
-    /// The marker has no user name: a request with an empty user and one with a name are the same sign-up.
-    func testDuplicateMatchesWhateverTheUserName() {
-        let d = suite(), t0 = Date()
-        SaveMarker.mark(origin: "https://a.example", password: "pw-one", now: t0, in: d)
-        XCTAssertTrue(SaveMarker.isRecent(origin: "https://a.example", password: "pw-one", now: t0, in: d))
+    /// 141: the same or no user name is a duplicate; a user name the login does not have yet is not.
+    func testUserNameDecidesWhatIsADuplicate() {
+        let d = suite(), o = "https://a.example", p = "pw-one"
+        func dup(_ user: String) -> Bool { isRecent(origin: o, password: p, user: user, in: d) }
+        SaveMarker.mark(origin: o, password: p, vault: "v", id: "1", in: d)
+        XCTAssertTrue(dup(""))
+        XCTAssertFalse(dup("anna"))
+        XCTAssertEqual(SaveMarker.saved(origin: o, password: p, in: d)?.named, false)
+        SaveMarker.mark(origin: o, password: p, user: "anna", vault: "v", id: "1", in: d)
+        XCTAssertTrue(dup("Anna"))
+        XCTAssertTrue(dup(""))
+        XCTAssertFalse(dup("bob"))
+        // The same login marked again by a request without a user name still has its name.
+        SaveMarker.mark(origin: o, password: p, vault: "v", id: "1", in: d)
+        XCTAssertTrue(dup("anna"))
+        XCTAssertEqual(SaveMarker.saved(origin: o, password: p, in: d)?.id, "1")
+        XCTAssertEqual(SaveMarker.saved(origin: o, password: p, in: d)?.named, true)
     }
 
     func testAnotherPasswordOrSiteIsNotADuplicate() {
         let d = suite(), t0 = Date()
         SaveMarker.mark(origin: "https://a.example", password: "pw-one", now: t0, in: d)
-        XCTAssertFalse(SaveMarker.isRecent(origin: "https://a.example", password: "pw-two", now: t0, in: d))
-        XCTAssertFalse(SaveMarker.isRecent(origin: "https://b.example", password: "pw-one", now: t0, in: d))
-        XCTAssertFalse(SaveMarker.isRecent(origin: "https://a.example", password: "", now: t0, in: d))
+        XCTAssertFalse(isRecent(origin: "https://a.example", password: "pw-two", now: t0, in: d))
+        XCTAssertFalse(isRecent(origin: "https://b.example", password: "pw-one", now: t0, in: d))
+        XCTAssertFalse(isRecent(origin: "https://a.example", password: "", now: t0, in: d))
     }
 
     func testNoPasswordIsStored() {
         let d = suite()
         SaveMarker.mark(origin: "https://a.example", password: "pw-secret-xyz", in: d)
-        XCTAssertFalse(String(describing: d.dictionaryRepresentation()).contains("pw-secret-xyz"))
+        XCTAssertFalse(String(decoding: d.data ?? Data(), as: UTF8.self).contains("pw-secret-xyz"))
     }
 
     func testSaltChangesTheDigest() {
         XCTAssertNotEqual(SaveMarker.digest(salt: "s1", origin: "o", password: "p"),
                           SaveMarker.digest(salt: "s2", origin: "o", password: "p"))
+    }
+}
+
+/// 141: one website sign-up as iOS sends it (the generated password filled, then the submit), run through the extension's own
+/// model over a throwaway offline vault. Every request opens the vault afresh, as every launch of the extension does.
+/// A sign-up that is not saved, saved twice, or that loses a user name is lost data. Made-up data only.
+@available(iOS 26.2, *)
+@MainActor
+final class SaveSignUpTests: XCTestCase {
+    private var dir: URL!
+    private var oldRoot: URL?
+    private var storage: GroupStorage!
+    private var vault = ""
+    /// A site of its own per test: the just-saved marker is shared by the whole app group.
+    private var host = ""
+    private let password = "made-up-Gen#rated1"
+    private static let vaultPassword = "save-sign-up-pw-1234"
+
+    override func setUp() async throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("save-sign-up-" + UUID().uuidString, isDirectory: true)
+        oldRoot = ItemCache.root
+        ItemCache.root = dir.appendingPathComponent("item-cache", isDirectory: true)
+        host = "s" + UUID().uuidString.lowercased().prefix(8) + ".example"
+        storage = GroupStorage(root: dir.appendingPathComponent("v", isDirectory: true))
+        let s = try PassSession.localCreate(storage: storage, fetch: URLSessionFetch(base: "http://localhost:1"), password: Self.vaultPassword, nowMs: 0)
+        vault = try XCTUnwrap(try Decode.vaults(try s.listVaults()).first).id
+        s.lock()
+    }
+
+    override func tearDown() async throws {
+        ItemCache.root = oldRoot
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    // MARK: what iOS sends, and what the extension then does
+
+    private func request(_ user: String, event: ASSavePasswordRequest.Event = .formDidDisappear, path: String = "/signup") -> ASSavePasswordRequest {
+        ASSavePasswordRequest(serviceIdentifier: ASCredentialServiceIdentifier(identifier: "https://\(host)\(path)", type: .URL),
+                              credential: ASPasswordCredential(user: user, password: password), title: nil, sessionID: "s", event: event)
+    }
+
+    private func open() throws -> PassSession {
+        let s = try PassSession.localOpenPassword(storage: storage, fetch: URLSessionFetch(base: "http://localhost:1"), password: Self.vaultPassword)
+        _ = try s.listVaults()   // the session learns its vaults' keys
+        return s
+    }
+
+    private final class Run { var ended = 0; var model: AutoFillModel! }
+
+    /// The sheet of one request after its unlock, until it shows the outcome or a question. `cached`: the list comes from the
+    /// app's sealed copy, as it does for an account, and that copy can be older than the vault.
+    private func sheet(_ r: ASSavePasswordRequest, cached: Bool = false) async throws -> Run {
+        let run = Run()
+        let m = AutoFillModel(host: host, pick: { _, _ in }, cancel: {})
+        m.path = "/signup"
+        m.mode = .save
+        m.saveRequest = AFSaveRequest(user: r.credential.user, password: r.credential.password, title: r.title,
+                                      interactive: r.event != .generatedPasswordFilled, origin: r.serviceIdentifier.identifier)
+        m.completeSave = { run.ended += 1 }
+        run.model = m
+        await m.adopt(try open(), cached: cached)
+        try await settled(run)
+        return run
+    }
+
+    private func settled(_ run: Run) async throws {
+        for _ in 0..<200 where run.ended == 0 && run.model.phase == .loading { try await Task.sleep(for: .milliseconds(50)) }
+    }
+
+    private func logins() throws -> [(id: String, title: String, user: String, password: String)] {
+        let s = try open()
+        defer { s.lock() }
+        return try PasskeyModel.rows(s).map { r in
+            let f = r.item["fields"] as? [[String: Any]] ?? []
+            func value(_ n: String) -> String { f.first { $0["name"] as? String == n }?["value"] as? String ?? "" }
+            return (r.id, r.item["title"] as? String ?? "", value("username"), value("password"))
+        }
+    }
+
+    private func assertSavedMoment(_ run: Run, user: String, line: UInt = #line) {
+        XCTAssertEqual(run.model.phase, .ready, line: line)
+        XCTAssertEqual(run.model.saveStep, .saved, "the sheet must show Saved", line: line)
+        XCTAssertEqual(run.model.savedEntry?.title, host, line: line)
+        XCTAssertEqual(run.model.savedEntry?.user, user, line: line)
+        XCTAssertEqual(run.ended, 0, "the request ends when the Saved moment closes, not before it shows", line: line)
+        run.model.endSave()
+        XCTAssertEqual(run.ended, 1, line: line)
+    }
+
+    // MARK: (f) the user name left empty
+
+    func testEmptyUserNameSignUpShowsSavedOnceAndAsksNothingAgain() async throws {
+        let filled = request("", event: .generatedPasswordFilled)
+        assertSavedMoment(try await sheet(filled), user: "")
+        assertSavedMoment(try await sheet(request("")), user: "")
+        assertSavedMoment(try await sheet(request("", path: "/welcome")), user: "")   // the page moved on after the submit
+        let l = try logins()
+        XCTAssertEqual(l.map(\.user), [""])
+        XCTAssertEqual(l.map(\.password), [password])
+    }
+
+    /// The site has a login already. A generated password with no user name is a new login: nothing is asked, and the login that
+    /// was there keeps its password, also when the list is old and only the vault itself holds it.
+    private func emptyUserNameBesideAnotherLogin(cached: Bool) async throws {
+        let s = try open()
+        if cached { try ItemCache.pull(session: s, vaultId: vault, shown: nil).persist() }
+        let item = AutoFillModel.newLoginItem(req: AFSaveRequest(user: "anna", password: "anna-old-made-up", title: nil), page: SitePage(host: host, path: ""), now: 1)
+        _ = try s.saveItemMerged(vaultId: vault, itemId: newId(), itemJson: try XCTUnwrap(PasskeyModel.json(item)))
+        s.lock()
+        assertSavedMoment(try await sheet(request("", event: .generatedPasswordFilled), cached: cached), user: "")
+        let l = try logins().sorted { $0.user < $1.user }
+        XCTAssertEqual(l.map(\.user), ["", "anna"])
+        XCTAssertEqual(l.map(\.password), [password, "anna-old-made-up"], "anna's password is not overwritten")
+        assertSavedMoment(try await sheet(request("bob"), cached: cached), user: "bob")
+        XCTAssertEqual(try logins().map(\.user).sorted(), ["anna", "bob"])
+    }
+
+    func testEmptyUserNameBesideAnotherLoginIsANewLogin() async throws { try await emptyUserNameBesideAnotherLogin(cached: false) }
+    func testEmptyUserNameNeverOverwritesALoginTheListLacks() async throws { try await emptyUserNameBesideAnotherLogin(cached: true) }
+
+    // MARK: (a) a password that is saved already
+
+    func testAlreadySavedShowsSavedWithTheLogin() async throws {
+        let s = try open()
+        let item = AutoFillModel.newLoginItem(req: AFSaveRequest(user: "anna", password: password, title: nil), page: SitePage(host: host, path: ""), now: 1)
+        _ = try s.saveItemMerged(vaultId: vault, itemId: newId(), itemJson: try XCTUnwrap(PasskeyModel.json(item)))
+        s.lock()
+        assertSavedMoment(try await sheet(request("anna")), user: "anna")
+        XCTAssertEqual(try logins().count, 1)
+    }
+
+    // MARK: (c) the user name comes later
+
+    /// `cached`: the app's sealed copy of the list was made before the sign-up, so the login is not in it.
+    private func userNameLater(cached: Bool) async throws {
+        if cached {
+            let s = try open()
+            try ItemCache.pull(session: s, vaultId: vault, shown: nil).persist()
+            s.lock()
+        }
+        let first = try await sheet(request("", event: .generatedPasswordFilled), cached: cached)
+        first.model.endSave()
+        assertSavedMoment(try await sheet(request("anna@example.com"), cached: cached), user: "anna@example.com")
+        let l = try logins()
+        XCTAssertEqual(l.map(\.user), ["anna@example.com"], "one login, with the user name")
+        XCTAssertEqual(l.map(\.password), [password])
+    }
+
+    func testUserNameSubmittedLaterIsAddedToTheLogin() async throws { try await userNameLater(cached: false) }
+    func testUserNameSubmittedLaterIsAddedWhenTheListIsOld() async throws { try await userNameLater(cached: true) }
+
+    /// The first save went through the item form (a typed password), the list is old: still one login.
+    func testUserNameAfterASaveFromTheFormIsAddedWhenTheListIsOld() async throws {
+        let s = try open()
+        try ItemCache.pull(session: s, vaultId: vault, shown: nil).persist()
+        s.lock()
+        let first = try await sheet(request(""), cached: true)
+        XCTAssertEqual(first.model.saveStep, .form)
+        let form = try XCTUnwrap(first.model.saveForm), draft = try XCTUnwrap(first.model.saveDraft)
+        let ok = await form.editorSave(draft)
+        XCTAssertTrue(ok)
+        assertSavedMoment(first, user: "")
+        assertSavedMoment(try await sheet(request("anna"), cached: true), user: "anna")
+        XCTAssertEqual(try logins().map(\.user), ["anna"])
+    }
+
+    /// The person typed another user name into the login in Pass before the submit: it is never overwritten.
+    func testAUserNameAddedMeanwhileIsNotOverwritten() async throws {
+        let s = try open()
+        try ItemCache.pull(session: s, vaultId: vault, shown: nil).persist()
+        s.lock()
+        try await sheet(request("", event: .generatedPasswordFilled), cached: true).model.endSave()
+        let e = try open()
+        var row = try XCTUnwrap(try PasskeyModel.rows(e).first)
+        var f = row.item["fields"] as? [[String: Any]] ?? []
+        for i in f.indices where f[i]["name"] as? String == "username" { f[i]["value"] = "typed-in-pass" }
+        row.item["fields"] = f
+        row.item["updated"] = Int64(Date().timeIntervalSince1970 * 1000) + 1
+        _ = try e.saveItemMerged(vaultId: vault, itemId: row.id, itemJson: try XCTUnwrap(PasskeyModel.json(row.item)))
+        e.lock()
+        XCTAssertEqual(try logins().map(\.user), ["typed-in-pass"])
+        try await sheet(request("anna"), cached: true).model.endSave()
+        XCTAssertEqual(try logins().map(\.user).sorted(), ["anna", "typed-in-pass"])
+    }
+
+    /// The login this sign-up was saved as was deleted: the person is asked to save again, never told it is saved.
+    func testADeletedLoginIsNotShownAsSaved() async throws {
+        AutoFillModel.GeneratedLedger.remember(page: SitePage(host: host, path: "/signup"), password: password, vault: vault, id: newId())
+        XCTAssertNotNil(AutoFillModel.GeneratedLedger.recall(page: SitePage(host: host, path: "/signup"), password: password))
+        let run = try await sheet(request(""))
+        XCTAssertEqual(run.model.saveStep, .form)
+        run.model.dropUnlocked()
+    }
+
+    // MARK: nothing readable outside the vault
+
+    func testMarkerHoldsNoPasswordAndNoUserName() async throws {
+        try await sheet(request("", event: .generatedPasswordFilled)).model.endSave()
+        try await sheet(request("zz-user-name")).model.endSave()
+        let all = String(describing: UserDefaults(suiteName: GroupStorage.groupId)?.dictionaryRepresentation() ?? [:])
+        XCTAssertFalse(all.contains(password))
+        XCTAssertFalse(all.contains("zz-user-name"))
     }
 }

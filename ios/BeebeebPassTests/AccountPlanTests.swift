@@ -32,9 +32,9 @@ final class AccountPlanTests: XCTestCase {
         XCTAssertEqual(s?.detail(), "Managed on the web")
     }
 
-    func testNoPlanAndUnknownSourceAreNone() {
+    func testNoPlanAndUnknownSource() {
         XCTAssertEqual(PlanState.parse(#"{"plan":"none","billing_source":"none"}"#)?.source, PlanState.Source.none)
-        XCTAssertEqual(PlanState.parse(#"{"plan":"none","billing_source":"stripe"}"#)?.source, PlanState.Source.none)
+        XCTAssertEqual(PlanState.parse(#"{"plan":"none","billing_source":"stripe"}"#)?.source, PlanState.Source.unknown)
         XCTAssertEqual(PlanState.parse(#"{"plan":"none"}"#)?.planName, "No plan")
         XCTAssertNil(PlanState.parse("{}"))
     }

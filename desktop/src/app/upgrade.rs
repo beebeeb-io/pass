@@ -7,6 +7,7 @@ use super::*;
 use std::cell::OnceCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use beebeeb_pass::patient::Waiting;
 use beebeeb_pass::upgrade::{DuplicateRule, Journal, Progress, Target, UpgradePlan, VerifyReport};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43,15 +44,23 @@ pub struct UpgradeUi {
     /// The person started "Turn on sync" and the sign-in screens are theirs for this purpose.
     pub active: bool,
     pub resume: bool,
-    /// The account's only vault has no live item: Keep separate / Merge is skipped (`run` drops the placeholder).
+    /// The account's only vault has no live item: Keep separate / Merge is skipped.
     pub only_empty: bool,
+    /// The account's own vaults that others are in or invited to.
+    pub shared: Vec<Uuid>,
+    /// The choice puts items into one of those: where they go and its name, for the question before the copy.
+    pub ask_shared: Option<(Target, String)>,
     pub step: UpStep,
     pub account_phrase: TextEdit,
     pub plan: Option<UpgradePlan>,
     pub pick: Option<Pick>,
     pub merge_into: Option<Uuid>,
     pub report: Option<VerifyReport>,
+    /// The last run stopped because Beebeeb could not be reached.
+    pub dropped: bool,
     pub bar: Arc<Bar>,
+    /// Whether the run waits because the server asked it to slow down.
+    pub waiting: Arc<Waiting>,
     /// What the journal on disk says, read once per visit to the intro.
     pub probe: OnceCell<Option<Journal>>,
 }
@@ -67,6 +76,20 @@ impl UpgradeUi {
         self.probe
             .get_or_init(|| flow::upgrade::pending(dir))
             .as_ref()
+    }
+
+    /// The name of the vault `target` writes to that others can read, if any: the one a merge goes into, or one the
+    /// account still has of these vaults, which a separate copy goes back into.
+    fn shared_vault(&self, target: &Target) -> Option<String> {
+        let plan = self.plan.as_ref()?;
+        let goes_into = |id: &Uuid| match target {
+            Target::Merge { into } => id == into,
+            Target::Separate => plan.already_in_account.contains(id),
+        };
+        plan.account_vaults
+            .iter()
+            .find(|v| self.shared.contains(&v.id) && goes_into(&v.id))
+            .map(|v| v.name.clone())
     }
 
     /// Continue is enabled once one card is chosen (and, for Merge, a vault).
@@ -93,8 +116,8 @@ impl UpgradeUi {
     }
 }
 
-/// An account with no vault has nothing to choose between. (An account whose only vault is empty is told apart
-/// by `run`, which drops that placeholder; the plan does not say how full a vault is.)
+/// An account with no vault has nothing to choose between. (An account whose only vault is empty is told apart by
+/// `only_empty`; the plan does not say how full a vault is.)
 pub fn skips_choice(plan: &UpgradePlan) -> bool {
     plan.account_vaults.is_empty()
 }
@@ -125,6 +148,20 @@ pub fn preview_lines(plan: &UpgradePlan) -> (String, Option<String>) {
     (up, hist)
 }
 
+/// The line on the card "Keep as a separate vault".
+pub fn separate_line(plan: &UpgradePlan) -> String {
+    let kept = |v: &&beebeeb_pass::sync::VaultInfo| plan.already_in_account.contains(&v.id);
+    match (plan.account_vaults.iter().find(kept), plan.vaults.len()) {
+        (None, _) => "Your vault is added next to the others.".into(),
+        (Some(v), 1) => format!(
+            "'{}' is already in your account. Your items go into that vault.",
+            v.name
+        ),
+        _ => "Vaults your account already has are updated, not added again.".into(),
+    }
+}
+
+const NOT_FINISHED: &str = "The copy isn't finished. Nothing was removed from this computer.";
 const WRONG_PHRASE: &str = "That phrase doesn't belong to this account. Nothing was uploaded.";
 
 impl State {
@@ -202,6 +239,7 @@ impl State {
         if self.busy || self.upgrade.step != UpStep::Failed {
             return;
         }
+        self.check_pending_upgrade();
         let saved = self.upgrade.pending(&self.dir.clone()).cloned();
         match saved {
             Some(j) if j.target.is_some() => {
@@ -215,21 +253,20 @@ impl State {
         }
     }
 
-    /// Failed > "Start over": the unverified journal goes (and the account vaults this run made), the local vault
+    /// Failed > "Start over": the journal goes, what was copied stays in the account, the local vault
     /// is untouched, and the choices start again from the preview.
     pub fn up_start_over(&mut self) {
         if self.busy || self.upgrade.step != UpStep::Failed {
             return;
         }
-        let keep = self
-            .upgrade
-            .plan
-            .as_ref()
-            .map(|p| p.already_in_account.clone());
-        let (session, dir) = (self.session.clone(), self.dir.clone());
+        self.start_over();
+    }
+
+    fn start_over(&mut self) {
+        let dir = self.dir.clone();
         self.problem = None;
         self.spawn(move || {
-            let result = flow::upgrade::start_over(&session, &dir, keep.as_deref());
+            let result = flow::upgrade::start_over(&dir);
             Done::Apply(Box::new(move |s: &mut State| match result {
                 Ok(()) => {
                     s.check_pending_upgrade();
@@ -301,7 +338,11 @@ impl State {
     fn plan_for(&mut self, target: Option<Target>) {
         let session = self.session.clone();
         self.spawn(move || {
-            let result = flow::upgrade::plan(&session, target.as_ref());
+            let mut shared = Vec::new();
+            let result = flow::upgrade::plan(&session, target.as_ref()).and_then(|p| {
+                shared = flow::upgrade::shared_vaults(&session, &p)?;
+                Ok(p)
+            });
             // Only the first plan with exactly one account vault needs the question; a failed read shows the cards.
             let only_empty = match (&target, &result) {
                 (None, Ok(p)) if p.account_vaults.len() == 1 => {
@@ -312,6 +353,7 @@ impl State {
             };
             Done::Apply(Box::new(move |s: &mut State| {
                 s.upgrade.only_empty = only_empty;
+                s.upgrade.shared = shared;
                 s.plan_done(target, result)
             }))
         });
@@ -333,25 +375,67 @@ impl State {
             None => {
                 self.problem = None;
                 self.upgrade.plan = Some(plan);
-                let saved = self.upgrade.pending(&self.dir.clone()).cloned();
-                match saved.filter(|_| self.upgrade.resume) {
-                    Some(j) if j.target.is_some() => {
-                        let t = j.target.unwrap_or(Target::Separate);
-                        self.start_run(t, j.rule.unwrap_or(DuplicateRule::KeepBoth));
-                    }
-                    _ => self.upgrade.step = UpStep::Preview,
+                match self.resumed() {
+                    // The vault may have been shared since the choice was made.
+                    Some((t, rule)) => match self.upgrade.shared_vault(&t) {
+                        Some(name) => self.upgrade.ask_shared = Some((t, name)),
+                        None => self.start_run(t, rule),
+                    },
+                    None => self.upgrade.step = UpStep::Preview,
                 }
             }
-            // The plan for a merge: duplicates need a rule first.
             Some(t) => {
-                let dups = !plan.duplicates.is_empty();
                 self.upgrade.plan = Some(plan);
-                if dups {
-                    self.upgrade.step = UpStep::Duplicates;
-                } else {
-                    self.start_run(t, DuplicateRule::KeepBoth);
-                }
+                self.chosen(t);
             }
+        }
+    }
+
+    /// What the journal decided, for "Finish turning on sync".
+    fn resumed(&self) -> Option<(Target, DuplicateRule)> {
+        let saved = self.upgrade.pending(&self.dir)?;
+        let target = saved.target.clone().filter(|_| self.upgrade.resume)?;
+        Some((target, saved.rule.unwrap_or(DuplicateRule::KeepBoth)))
+    }
+
+    /// Where the items go is chosen: first the question when others can see that vault.
+    fn chosen(&mut self, target: Target) {
+        match self.upgrade.shared_vault(&target) {
+            Some(name) => self.upgrade.ask_shared = Some((target, name)),
+            None => self.go_on(target),
+        }
+    }
+
+    /// The answer to that question. No: back to the choice, nothing was copied. A resumed run already has its choice: yes
+    /// goes on with it, no drops it.
+    pub fn up_shared(&mut self, yes: bool) {
+        let Some((target, _)) = self.upgrade.ask_shared.take() else {
+            return;
+        };
+        match (self.resumed(), yes) {
+            (Some((t, rule)), true) => self.start_run(t, rule),
+            (Some(_), false) => self.start_over(),
+            (None, true) => self.go_on(target),
+            (None, false) => {}
+        }
+    }
+
+    /// The person ends the wait for the server: the run stops, and Try again goes on where it stopped.
+    pub fn up_stop_waiting(&mut self) {
+        self.upgrade.waiting.stop();
+    }
+
+    /// Duplicates of a merge need a rule first.
+    fn go_on(&mut self, target: Target) {
+        let dups = self
+            .upgrade
+            .plan
+            .as_ref()
+            .is_some_and(|p| !p.duplicates.is_empty());
+        if dups && target != Target::Separate {
+            self.upgrade.step = UpStep::Duplicates;
+        } else {
+            self.start_run(target, DuplicateRule::KeepBoth);
         }
     }
 
@@ -360,9 +444,19 @@ impl State {
         if self.busy {
             return;
         }
-        let skip = self.upgrade.only_empty || self.upgrade.plan.as_ref().is_some_and(skips_choice);
-        if skip {
-            self.start_run(Target::Separate, DuplicateRule::KeepBoth);
+        let plan = self.upgrade.plan.as_ref();
+        // One vault here and an empty one there that only this person can open: they become one, instead of two with
+        // the same name.
+        let empty = plan
+            .filter(|p| self.upgrade.only_empty && p.vaults.len() == 1)
+            .and_then(|p| p.account_vaults.first())
+            .filter(|v| v.role == beebeeb_pass::api::Role::Owner)
+            .filter(|v| !self.upgrade.shared.contains(&v.id))
+            .map(|v| v.id);
+        if let Some(into) = empty {
+            self.chosen(Target::Merge { into });
+        } else if self.upgrade.only_empty || plan.is_some_and(skips_choice) {
+            self.chosen(Target::Separate);
         } else {
             self.upgrade.step = UpStep::Choose;
         }
@@ -392,7 +486,7 @@ impl State {
         }
         match (self.upgrade.pick, self.upgrade.merge_into) {
             (Some(Pick::Merge), Some(into)) => self.plan_for(Some(Target::Merge { into })),
-            _ => self.start_run(Target::Separate, DuplicateRule::KeepBoth),
+            _ => self.chosen(Target::Separate),
         }
     }
 
@@ -408,9 +502,19 @@ impl State {
 
     fn start_run(&mut self, target: Target, rule: DuplicateRule) {
         self.problem = None;
+        self.upgrade.dropped = false;
         self.upgrade.step = UpStep::Running;
         self.upgrade.bar = Arc::new(Bar::default());
         let bar = self.upgrade.bar.clone();
+        self.upgrade.waiting = self
+            .session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .waiting
+            .clone();
+        if let Some(w) = self.waker.clone() {
+            self.upgrade.waiting.on_tick(move || w());
+        }
         let (session, dir, waker) = (self.session.clone(), self.dir.clone(), self.waker.clone());
         self.spawn(move || {
             let result = flow::upgrade::run(&session, &dir, target, rule, &mut |p: Progress| {
@@ -428,6 +532,7 @@ impl State {
         if !self.upgrade.active {
             return;
         }
+        self.check_pending_upgrade();
         match result {
             Ok(r) if r.mismatches.is_empty() => {
                 self.upgrade.report = Some(r);
@@ -441,7 +546,12 @@ impl State {
                 self.upgrade.step = UpStep::Failed;
             }
             Err(f) => {
-                self.problem = Some(f.words());
+                self.upgrade.dropped = f == Fail::NoNetwork;
+                self.problem = Some(match f {
+                    // Their words are about signing in and opening a vault.
+                    Fail::Failed | Fail::Auth | Fail::WrongKey | Fail::NoPassApi => NOT_FINISHED,
+                    f => f.words(),
+                });
                 self.upgrade.step = UpStep::Failed;
             }
         }
@@ -473,7 +583,15 @@ impl State {
                     }
                     s.opened(o);
                 }
-                Err(f) => s.problem = Some(f.words()),
+                Err(f) => {
+                    s.problem = Some(f.words());
+                    // Something may have been saved after the copy: Try again there copies it too.
+                    if f == Fail::Failed {
+                        s.problem = Some(NOT_FINISHED);
+                        s.check_pending_upgrade();
+                        s.upgrade.step = UpStep::Failed;
+                    }
+                }
             }))
         });
     }

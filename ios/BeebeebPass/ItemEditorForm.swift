@@ -22,6 +22,10 @@ import os
     var editorCanScan: Bool { get }
     func editorScanner(_ onCode: @escaping (String) -> Void) -> AnyView?
     nonisolated static var editorConflictCopy: String { get }
+    /// False in an offline vault: what is saved stays on this iPhone.
+    var editorSyncs: Bool { get }
+    /// What a failed read or write says when the session is known to have ended; nil when it has not.
+    var editorSignedOutCopy: String? { get }
     /// pass-ios-launch 124: the form lists the item's files and adds or removes them on Save (the app; not the AutoFill sheet).
     var editorCanAttach: Bool { get }
     /// True when `editorCamera` can take a photo here (a device with a camera, in the app).
@@ -33,6 +37,8 @@ import os
 }
 
 extension EditorBackend {
+    var editorSyncs: Bool { true }
+    var editorSignedOutCopy: String? { nil }
     var editorCanAttach: Bool { false }
     var editorCanTakePhoto: Bool { false }
     func editorCamera(_ onPhoto: @escaping (Data) -> Void) -> AnyView? { nil }
@@ -160,17 +166,31 @@ struct EditorStoredCopy: @unchecked Sendable {
     let revision: UInt64
 }
 
+/// What the editor's read of its item found. `trashed`: it is in Trash (deleted on another device, the usual way); `gone`: the
+/// vault was read and the item is not in it (deleted for good); `unreadable`: the vault could not be read now, which says nothing about the item.
+enum EditorStored: Sendable { case copy(EditorStoredCopy), trashed(EditorStoredCopy), gone, unreadable }
+
 enum EditorStore {
     /// Reads the stored item and its revision. Blocking: call it off the main actor. The item cache keeps no revision
     /// per item, so this is the vault's pull; the editor runs it after it is on screen, never on the tap.
+    /// nil: deleted for good. A full pull names every deleted item as `deleted`; an item it does not name at all means the
+    /// answer came from core's own copy with no network (that copy can be older than the list), so that is a failed read.
     nonisolated static func storedCopy(session s: PassSession, vaultId: String, itemId: String) throws -> EditorStoredCopy? {
         let json = try s.pullItems(vaultId: vaultId, since: 0)
         guard let top = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
               let entries = top["items"] as? [[String: Any]],
-              let e = entries.first(where: { ($0["id"] as? String) == itemId }),
-              (e["deleted"] as? Bool) != true,
-              let raw = e["item"] as? [String: Any] else { return nil }
+              let e = entries.first(where: { ($0["id"] as? String) == itemId }) else {
+            throw FetchError.Network(message: "network: the item is not in the copy on this device")
+        }
+        guard (e["deleted"] as? Bool) != true, let raw = e["item"] as? [String: Any] else { return nil }
         return EditorStoredCopy(raw: raw, revision: (e["revision"] as? NSNumber)?.uint64Value ?? 0)
+    }
+
+    nonisolated static func read(session s: PassSession, vaultId: String, itemId: String) -> EditorStored {
+        do {
+            guard let c = try storedCopy(session: s, vaultId: vaultId, itemId: itemId) else { return .gone }
+            return c.raw["trashed"] is NSNumber ? .trashed(c) : .copy(c)
+        } catch { return .unreadable }
     }
 }
 
@@ -410,8 +430,30 @@ enum EditorDraft {
         if mine.notes != base.notes { r.notes = mine.notes }
         if mine.totp != base.totp { r.totp = mine.totp }
         if mine.urls != base.urls { r.urls = mine.urls }
-        if mine.fields != base.fields { r.fields = rebasedFields(mine.fields, onto: fresh.fields, from: base.fields) }
+        if mine.fields != base.fields {
+            r.fields = rebasedFields(mine.fields, onto: fresh.fields, from: base.fields)
+            // Each copy has its own empty template rows: without this a filled one stands behind an empty one of the same name.
+            layout(&r)
+        }
         return r
+    }
+
+    /// The edit of an item that is in Trash now, on its stored copy with the Trash mark off: saving it takes the item out of
+    /// Trash with the edit in it, in one write.
+    static func untrashed(_ mine: Draft, stored c: EditorStoredCopy, from base: Draft) -> (draft: Draft, original: Draft) {
+        var raw = c.raw
+        raw.removeValue(forKey: "trashed")
+        let fresh = make(raw: raw, itemId: mine.itemId, revision: c.revision, vaultId: mine.vaultId)
+        return (rebased(mine, onto: fresh, from: base), fresh)
+    }
+
+    /// The edit of an item that was deleted on another device, as a new item: everything the editor holds under a new id. The
+    /// files belong to the old item (deleted or in Trash with it), so their entries go.
+    static func asNewItem(_ d: Draft) -> Draft {
+        var n = d
+        n.isNew = true; n.itemId = newId(); n.revision = 0; n.loaded = true
+        n.raw.removeValue(forKey: "attachments"); n.raw.removeValue(forKey: "created")
+        return n
     }
 
     /// The JSON a save seals: `raw` with the editor's keys written over it; every other key stays as stored.
@@ -530,6 +572,10 @@ enum MainStallWatch {
 struct CloseEditorKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
 extension EnvironmentValues { var closeEditor: (() -> Void)? { get { self[CloseEditorKey.self] } set { self[CloseEditorKey.self] = newValue } } }
 
+struct SavedAsNewKey: EnvironmentKey { static let defaultValue: ((String) -> Void)? = nil }
+/// Told the new item's id when the edit of an item that was deleted on another device was saved as a new item.
+extension EnvironmentValues { var savedAsNew: ((String) -> Void)? { get { self[SavedAsNewKey.self] } set { self[SavedAsNewKey.self] = newValue } } }
+
 /// PI-07 / 07f / 07k / 07l / 07m: the editor for a new or an existing item, one system Form (inset grouped) in the
 /// epic's "Editor order": type, title, the type's own fields, website, one-time code, notes, custom fields, vault.
 /// An edit opens from the item on screen; the stored copy for the save is read after the form shows.
@@ -537,6 +583,7 @@ struct EditorForm<B: EditorBackend>: View {
     @EnvironmentObject var app: B
     @Environment(\.dismiss) private var dismiss
     @Environment(\.closeEditor) private var closeEditor
+    @Environment(\.savedAsNew) private var savedAsNew
     @Environment(\.theme) private var t
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var draft: Draft
@@ -550,6 +597,14 @@ struct EditorForm<B: EditorBackend>: View {
     @State private var submitted = false
     @State private var saving = false
     @State private var confirmDiscard = false
+    /// The item was deleted on another device: Save asks what to do with the edit instead of writing it.
+    private enum Deleted { case trashed(EditorStoredCopy), gone }
+    @State private var deleted: Deleted?
+    @State private var askDeleted = false
+    /// The form was shown before: coming back to it (from the paywall) keeps the reason of a failed save.
+    @State private var opened = false
+    /// "Restore and save" was chosen: the next Save writes even when the text has no change of its own.
+    @State private var restoring = false
     @State private var meter: (score: Int, bits: Int)?
     /// pass-ios-launch 124: files picked here (stored on Save) and stored files marked for removal (removed on Save).
     @State private var addedFiles: [PendingFile] = []
@@ -686,7 +741,7 @@ struct EditorForm<B: EditorBackend>: View {
                     }
                 }
             } footer: {
-                Text("Encrypted on this iPhone before it syncs.").frame(maxWidth: .infinity).accessibilityIdentifier("edit-encrypted")
+                Text(app.editorSyncs ? "Encrypted on this iPhone before it syncs." : "Encrypted on this iPhone.").frame(maxWidth: .infinity).accessibilityIdentifier("edit-encrypted")
             }
             filesSection
         }
@@ -721,6 +776,25 @@ struct EditorForm<B: EditorBackend>: View {
         .confirmationDialog("Discard your changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
             Button("Discard changes", role: .destructive) { close() }.accessibilityIdentifier("discard-changes")
             Button("Keep editing", role: .cancel) {}.accessibilityIdentifier("keep-editing")
+        }
+        .alert(deletedCopy, isPresented: $askDeleted) {
+            if inTrash {
+                Button(String(localized: "Restore and save", comment: "Editor: the item being edited is in Trash; takes it out with the edit in it")) { restoreAndSave() }
+                    .accessibilityIdentifier("restore-and-save")
+            }
+            // Never a second Beebeeb Pass entry: the app writes that one itself.
+            if draft.storedType != "account" {
+                Button(String(localized: "Save as new item", comment: "Editor: the item being edited was deleted on another device")) { saveAsNew() }
+                    .accessibilityIdentifier("save-as-new")
+            }
+            Button("Discard changes", role: .destructive) { close() }.accessibilityIdentifier("deleted-discard")
+            Button("Keep editing", role: .cancel) {}.accessibilityIdentifier("deleted-keep-editing")
+        } message: {
+            if inTrash {
+                Text("Your edit is not saved yet. Restore the item with your edit, save it as a new item, or discard it.", comment: "Editor: the item being edited was moved to Trash on another device")
+            } else {
+                Text("Your edit is still here. Save it as a new item, or discard it.", comment: "Editor: the item being edited was deleted on another device")
+            }
         }
         .navigationDestination(isPresented: $showFields) { CustomFieldsView(fields: $draft.fields) }
         .sheet(isPresented: $showGenerator) {
@@ -759,7 +833,8 @@ struct EditorForm<B: EditorBackend>: View {
             if warmUp { return }
             // Only when set: any write to an @Published re-renders every view that observes AppModel (the 1000-row
             // lists behind the sheet too), in the middle of the sheet's presentation.
-            if app.error != nil { app.error = nil }
+            if !opened, app.error != nil { app.error = nil }
+            opened = true
             EditorOpenClock.awaitFirstFrame { openMs = $0 }   // R1: the app's own tap -> first frame (log; DEBUG: the driver)
             startLoad()
         }
@@ -1084,36 +1159,42 @@ struct EditorForm<B: EditorBackend>: View {
             // presentation itself.
             try? await Task.sleep(nanoseconds: 450_000_000)
             if Task.isCancelled { loader = nil; return }
-            let got = await Task.detached(priority: .userInitiated) { try? EditorStore.storedCopy(session: s, vaultId: vault, itemId: id) }.value
+            let got = await Task.detached(priority: .userInitiated) { EditorStore.read(session: s, vaultId: vault, itemId: id) }.value
             loader = nil
             if Task.isCancelled { return }
-            apply(got)
+            switch got {
+            case .copy(let c): apply(c)
+            case .trashed(let c): deleted = .trashed(c)   // said on Save, not while the person only looks
+            case .gone: deleted = .gone
+            case .unreadable: break
+            }
         }
     }
 
     /// The stored copy arrived. Same as what opened: keep the edit, take its raw JSON and revision. Changed elsewhere and
     /// nothing edited yet: show the stored copy. Changed elsewhere after an edit started: the draft stays as typed and the
     /// save is refused by the revision check; its message shows and the text is kept (64 merges).
-    private func apply(_ got: EditorStoredCopy?) {
-        guard let got else { return }
+    private func apply(_ got: EditorStoredCopy) {
         let fresh = EditorDraft.make(raw: got.raw, itemId: draft.itemId, revision: got.revision, vaultId: draft.vaultId)
         (draft, original) = EditorDraft.adopt(stored: fresh, draft: draft, original: original)
     }
 
     private func save() async {
         submitted = true
-        let contentEdit = draft.isNew || EditorDraft.content(original) != EditorDraft.content(draft)
+        let contentEdit = draft.isNew || restoring || EditorDraft.content(original) != EditorDraft.content(draft)
         if !contentEdit && !fileEdits { close(); return }
         guard titleError == nil, totpError == nil, urlError == nil else { return }
+        if deleted != nil { sayDeleted(); return }
         saving = true
         defer { saving = false }
         if contentEdit {
             if !draft.loaded {
                 if loader == nil { startLoad() }
                 await loader?.value
+                if deleted != nil { sayDeleted(); return }
             }
             guard draft.loaded else {
-                app.error = String(localized: "Couldn't read this item to save it. Check your connection and try again.")
+                app.error = app.editorSignedOutCopy ?? String(localized: "Couldn't read this item to save it. Check your connection and try again.")
                 return
             }
             if fileEdits, draft.vaultId == nil { draft.vaultId = app.editorSelectedVaultId }
@@ -1121,10 +1202,15 @@ struct EditorForm<B: EditorBackend>: View {
                 if app.error == B.editorConflictCopy { await rebaseAfterConflict() }
                 return
             }
+            restoring = false
+            if draft.itemId != original.itemId { savedAsNew?(draft.itemId) }   // "Save as new item"
             if !fileEdits { close(); return }
             // The item is stored now: a retry of the files never saves it as new again, and the text is not "changed".
             draft.isNew = false
             original = draft
+        } else {
+            await reloadStored()   // files only: a new file must not go into an item that is in Trash by now
+            if deleted != nil { return }
         }
         if await storeFiles() { close(); return }
         await reloadStored()
@@ -1146,7 +1232,7 @@ struct EditorForm<B: EditorBackend>: View {
                 try await EditorAttachments.remove(session: s, vaultId: vault, itemId: item, attachmentId: id)
                 removedFiles.remove(id); changed = true
             } catch {
-                fileError = EditorAttachments.message(error)
+                fileError = app.editorSignedOutCopy ?? EditorAttachments.message(error)
                 if changed { await app.editorFilesChanged() }
                 return false
             }
@@ -1166,7 +1252,7 @@ struct EditorForm<B: EditorBackend>: View {
                 try await EditorAttachments.upload(session: s, vaultId: vault, itemId: item, file: f)
                 addedFiles.removeAll { $0.id == f.id }; changed = true
             } catch {
-                fileError = EditorAttachments.message(error, size: f.size)
+                fileError = app.editorSignedOutCopy ?? EditorAttachments.message(error, size: f.size)
                 if changed { await app.editorFilesChanged() }
                 return false
             }
@@ -1175,15 +1261,56 @@ struct EditorForm<B: EditorBackend>: View {
         return true
     }
 
-    /// After a file failed: the editor takes the stored copy now (the files already stored are in it, and its revision),
-    /// keeping what the user typed.
+    /// Before files are stored, and after one failed: the editor takes the stored copy now (the files already stored are in it,
+    /// and its revision), keeping what the user typed.
     private func reloadStored() async {
         guard let vault = draft.vaultId ?? app.editorSelectedVaultId else { return }
+        await rebaseOntoStored(vault: vault)
+    }
+
+    /// Puts the draft on the stored copy now, keeping what the user changed; an item that is no longer there is said so.
+    private func rebaseOntoStored(vault: String) async {
         let s = app.editorSession, id = draft.itemId
-        guard let got = try? await Task.detached(operation: { try EditorStore.storedCopy(session: s, vaultId: vault, itemId: id) }).value else { return }
-        let fresh = EditorDraft.make(raw: got.raw, itemId: id, revision: got.revision, vaultId: vault)
-        draft = EditorDraft.rebased(draft, onto: fresh, from: original)
-        original = fresh
+        switch await Task.detached(operation: { EditorStore.read(session: s, vaultId: vault, itemId: id) }).value {
+        case .copy(let got):
+            let fresh = EditorDraft.make(raw: got.raw, itemId: id, revision: got.revision, vaultId: vault)
+            draft = EditorDraft.rebased(draft, onto: fresh, from: original)
+            original = fresh
+        case .trashed(let got): deleted = .trashed(got); sayDeleted()
+        case .gone: deleted = .gone; sayDeleted()
+        case .unreadable: break
+        }
+    }
+
+    private var inTrash: Bool { if case .trashed = deleted { return true } else { return false } }
+
+    private var deletedCopy: String {
+        inTrash ? String(localized: "This item was moved to Trash on another device", comment: "Editor: title of the question when Save finds the item in Trash")
+                : String(localized: "This item was deleted on another device", comment: "Editor: title of the question when Save finds the item gone")
+    }
+
+    /// The banner above the form says what the alert asks, so it still reads right after "Keep editing".
+    private func sayDeleted() { app.error = deletedCopy; fileError = nil; askDeleted = true }
+
+    /// The draft goes onto the copy in Trash, with the mark off (what the stored item has beside the edit is kept too).
+    private func takeFromTrash() {
+        if case .trashed(let c) = deleted { (draft, original) = EditorDraft.untrashed(draft, stored: c, from: original) }
+        deleted = nil
+    }
+
+    private func restoreAndSave() {
+        app.error = nil
+        takeFromTrash()
+        restoring = true
+        Task { await save() }
+    }
+
+    private func saveAsNew() {
+        app.error = nil
+        takeFromTrash()
+        restoring = false; removedFiles = []
+        draft = EditorDraft.asNewItem(draft)
+        Task { await save() }
     }
 
     // MARK: attachments (pass-ios-launch 124)
@@ -1285,11 +1412,7 @@ struct EditorForm<B: EditorBackend>: View {
     /// on the old revision. The message stays up.
     private func rebaseAfterConflict() async {
         guard !draft.isNew, let vault = draft.vaultId ?? app.editorSelectedVaultId else { return }
-        let s = app.editorSession, id = draft.itemId
-        guard let got = try? await Task.detached(operation: { try EditorStore.storedCopy(session: s, vaultId: vault, itemId: id) }).value else { return }
-        let fresh = EditorDraft.make(raw: got.raw, itemId: id, revision: got.revision, vaultId: draft.vaultId)
-        draft = EditorDraft.rebased(draft, onto: fresh, from: original)
-        original = fresh
+        await rebaseOntoStored(vault: vault)
     }
 }
 

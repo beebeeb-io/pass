@@ -2,7 +2,7 @@
 use std::path::{Path, PathBuf};
 
 use beebeeb_pass::error::PassError;
-use beebeeb_pass::store::LocalBackend;
+use beebeeb_pass::store::{file_stamp, lock_folder, LocalBackend, StoreLock};
 
 pub const LOCAL_DIR: &str = "local";
 
@@ -90,6 +90,12 @@ impl LocalBackend for FsBackend {
         all.retain(|n| n.starts_with(prefix));
         all.sort();
         Ok(all)
+    }
+    async fn lock(&self) -> Result<StoreLock, PassError> {
+        lock_folder(&self.root)
+    }
+    async fn stamp(&self, name: &str) -> Option<String> {
+        file_stamp(&self.path(name).ok()?)
     }
 }
 

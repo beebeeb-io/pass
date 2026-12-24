@@ -89,14 +89,8 @@ pub async fn resume<D: HttpDriver>(
     }
     // Probe the token: 401 = the server ended the session. Offline or a server error resumes read-only.
     match auth.driver().request("GET", "/v1/pass/vaults", None).await {
-        Ok((401, _)) => {
-            auth.session_ended();
-            return Err(PassError::Transport(crate::TransportError::Http {
-                status: 401,
-                body: String::new(),
-            }));
-        }
-        Err(crate::TransportError::Http { status: 401, body }) => {
+        // The body goes along: its code tells an ended session from a revoked device.
+        Ok((401, body)) | Err(crate::TransportError::Http { status: 401, body }) => {
             auth.session_ended();
             return Err(PassError::Transport(crate::TransportError::Http {
                 status: 401,

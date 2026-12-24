@@ -8,6 +8,7 @@ private struct FakePlanBackend: PlanBackend {
     func merge(catalogJSON: String, source: String, app: String, products: [StoreProductInfo]) throws -> Offers { Offers() }
     func accountToken() async throws -> String { "" }
     func submit(jws: String) async throws {}
+    func heldPlan() async throws -> HeldPlan? { nil }
 }
 
 /// The fixed Offers sample: Starter 100 GB, Basic 200 GB, Pro 1 TB; Basic yearly is 22 % under twelve months.

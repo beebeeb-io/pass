@@ -54,8 +54,14 @@ struct AddCodeFlow: View {
     @Environment(\.theme) private var t
     @State private var saved: (title: String, secret: String)?
     @State private var replacing: VaultItem?
+    /// The picked login turned out to be in Trash: nothing is written before the person chose.
+    @State private var inTrash: (row: VaultItem, draft: Draft)?
+    /// The picked login is not in the vault any more (deleted for good on another device).
+    @State private var deleted = false
     @State private var creating: Draft?
     @State private var showNew = false
+    /// The paywall is on top of this sheet: "Couldn't save" waits until it is gone, two at once would lose one.
+    @State private var paywallUp = false
 
     private var state: TotpState? { app.totp(link) }
     private var rows: [(row: VaultItem, score: Int)] {
@@ -92,10 +98,27 @@ struct AddCodeFlow: View {
         }
         #endif
         .confirmationDialog("Replace the code on this login?", isPresented: Binding(get: { replacing != nil }, set: { if !$0 { replacing = nil } }), titleVisibility: .visible) {
-            Button("Replace code", role: .destructive) { if let r = replacing { Task { await attach(r) } } }
+            Button("Replace code", role: .destructive) { if let r = replacing { Task { await attach(r, replace: true) } } }
             Button("Cancel", role: .cancel) {}
         }
-        .alert("Couldn't save", isPresented: Binding(get: { app.error != nil }, set: { if !$0 { app.error = nil } })) { Button("OK") {} } message: { Text(app.error ?? "") }
+        .alert(String(localized: "This login is in Trash", comment: "Add verification code: the picked login was moved to Trash on another device"),
+               isPresented: Binding(get: { inTrash != nil }, set: { if !$0 { inTrash = nil } }), presenting: inTrash) { picked in
+            Button(String(localized: "Restore and save", comment: "Add verification code: takes the login out of Trash with the code in it")) {
+                Task { await restore(picked.row, picked.draft) }
+            }.accessibilityIdentifier("addcode-restore")
+            if let st = state { Button("New login") { startNew(st) }.accessibilityIdentifier("addcode-trash-new") }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("The code is not saved yet. Restore the login with the code, or add the code to a new login.", comment: "Add verification code: the picked login is in Trash")
+        }
+        .alert(String(localized: "This login was deleted on another device", comment: "Add verification code: the picked login is gone for good"), isPresented: $deleted) {
+            if let st = state { Button("New login") { startNew(st) }.accessibilityIdentifier("addcode-deleted-new") }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The code is not saved yet. You can add it to a new login.", comment: "Add verification code: the picked login is gone for good")
+        }
+        .alert("Couldn't save", isPresented: Binding(get: { app.error != nil && app.paywallSheet == nil && !paywallUp }, set: { if !$0 { app.error = nil } })) { Button("OK") {} } message: { Text(app.error ?? "") }
+        .paywallAboveSheet(up: $paywallUp)
     }
 
     private func list(_ st: TotpState) -> some View {
@@ -121,7 +144,7 @@ struct AddCodeFlow: View {
                         }
                     }.accessibilityIdentifier("addcode-row-\(r.row.item.title)")
                 }
-                Button { creating = newDraft(st); showNew = true } label: { Label("New login", systemImage: "plus") }.accessibilityIdentifier("addcode-new")
+                Button { startNew(st) } label: { Label("New login", systemImage: "plus") }.accessibilityIdentifier("addcode-new")
             }
         }
     }
@@ -139,6 +162,8 @@ struct AddCodeFlow: View {
         }
     }
 
+    private func startNew(_ st: TotpState) { creating = newDraft(st); showNew = true }
+
     private func newDraft(_ st: TotpState) -> Draft {
         var d = AppModel.newDraft(.login)
         d.title = st.issuer ?? ""
@@ -147,8 +172,24 @@ struct AddCodeFlow: View {
         return d
     }
 
-    private func attach(_ row: VaultItem) async {
-        guard var d = await app.draft(for: row) else { return }
+    /// `replace`: the person agreed to replace the login's code. The stored copy decides whether there is one to ask about:
+    /// a code added on another device may not be in this iPhone's list yet.
+    private func attach(_ row: VaultItem, replace: Bool = false) async {
+        guard let d = await app.draft(for: row) else { deleted = app.error == nil; return }   // nil without an error: deleted for good
+        if !replace, !d.totp.isEmpty, d.totp != link { replacing = row; return }
+        if d.raw["trashed"] is NSNumber { inTrash = (row, d); return }
+        await store(d, in: row)
+    }
+
+    /// Takes the login out of Trash with the code in it, in one write.
+    private func restore(_ row: VaultItem, _ draft: Draft) async {
+        var d = draft
+        d.raw.removeValue(forKey: "trashed")
+        await store(d, in: row)
+    }
+
+    private func store(_ draft: Draft, in row: VaultItem) async {
+        var d = draft
         d.totp = link
         if await app.save(d) { saved = (row.item.title, link) }
     }

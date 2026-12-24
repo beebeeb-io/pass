@@ -1,12 +1,18 @@
 //! Sign-up, recovery, step-up, account deletion. Mirrors wasm `account.rs`.
 
-use std::sync::{Arc, Mutex};
+use std::cell::{Cell, RefCell};
+use std::sync::{Arc, Mutex, MutexGuard};
 
+use beebeeb_core::recovery_flow::unknown_word_positions;
 use beebeeb_pass::account::{self, SignUp};
-use beebeeb_pass::auth::AuthSession;
+use beebeeb_pass::auth::{AuthSession, SignInOutcome};
+use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::password_copy;
+use beebeeb_pass::{PassError, TransportError};
+use zeroize::Zeroizing;
 
 use crate::driver::{HttpFetch, NativeDriver};
+use crate::link::on_worker;
 use crate::session::PassSession;
 use crate::{PassFfiError, block_on};
 
@@ -127,38 +133,299 @@ pub fn sign_up_start(fetch: Arc<dyn HttpFetch>, email: String) -> R<Arc<PassSign
     }))
 }
 
-/// The recovery in progress: its driver and the phrase the user typed (to unlock afterwards).
-static RECOVERING: Mutex<Option<(NativeDriver, zeroize::Zeroizing<String>)>> = Mutex::new(None);
+/// Codes of a [`recover_finish`] that did not end signed in and is not a plain "nothing changed".
+const SECOND_FACTOR: &str = "second_factor_required";
+const CHANGED: &str = "password_changed";
+const UNSURE: &str = "recovery_unsure";
 
-#[uniffi::export]
-pub fn recover_start(fetch: Arc<dyn HttpFetch>, email: String, phrase: String) -> R<()> {
-    RECOVERING.lock().unwrap_or_else(|e| e.into_inner()).take();
-    let driver = NativeDriver::new(fetch);
-    block_on(account::recover_start(&driver, &email, &phrase))?;
-    *RECOVERING.lock().unwrap_or_else(|e| e.into_inner()) =
-        Some((driver, zeroize::Zeroizing::new(phrase)));
-    Ok(())
+/// Where a recovery stands between two calls of the host.
+enum Step {
+    /// Core holds the proven words and takes a password.
+    Ready,
+    /// Core's flow is spent and the password is not changed: the words are proved again first.
+    Restart,
+    /// The new password was sent and no answer came: signing in with it tells.
+    Unsure,
+    /// The password is changed; the account's two-step code comes next.
+    Code(Box<AuthSession<NativeDriver>>),
 }
 
-/// Sets the new password; returns the signed-in, unlocked session. Fails `sign_in_required` when the
-/// account has two-factor on (the password is changed; sign in normally).
+/// The recovery in progress. The words stay until it ends or is cancelled: a retry and the unlock need them.
+struct Recovery {
+    driver: NativeDriver,
+    email: String,
+    phrase: Zeroizing<String>,
+    step: Step,
+}
+
+/// Core keeps its half in a thread-local, so every call here runs on the crate's one worker thread.
+static RECOVERING: Mutex<Option<Recovery>> = Mutex::new(None);
+
+fn recovering() -> MutexGuard<'static, Option<Recovery>> {
+    RECOVERING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+const REGISTER_PATH: &str = "/v1/auth/recover-opaque-register";
+const FINALIZE_PATH: &str = "/v1/auth/recover-with-phrase-finalize";
+
+/// The driver of one `recover_finish`: notes what core's error does not say (did the new password leave, what came
+/// back, was there a connection at all) and the session token.
+struct Watch {
+    driver: NativeDriver,
+    offline: Cell<bool>,
+    /// The answer to the request that changes the password: its status, or None when no answer came.
+    sent: Cell<Option<Option<u16>>>,
+    token: RefCell<Option<Zeroizing<String>>>,
+}
+
+impl HttpDriver for Watch {
+    async fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
+        let r = self.driver.request(method, path, body).await;
+        if path == FINALIZE_PATH {
+            self.sent
+                .set(Some(r.as_ref().ok().map(|(status, _)| *status)));
+        } else if r.is_err() {
+            self.offline.set(true);
+        }
+        // Core takes another password after a refusal of this step, not after a transport error. Nothing changed
+        // on the server either way, so the lost request reads as "unavailable" and the proven words stay good
+        // (the server allows 3 recoveries an hour).
+        if path == REGISTER_PATH && r.is_err() {
+            return Ok((503, String::new()));
+        }
+        r
+    }
+
+    fn set_session_token(&self, token: Option<&str>) {
+        *self.token.borrow_mut() = token.map(|t| Zeroizing::new(t.to_string()));
+        self.driver.set_session_token(token);
+    }
+}
+
+fn is_code(e: &PassError, code: &str) -> bool {
+    matches!(e, PassError::Auth(c) if c == code)
+}
+
+/// What a sign-in with the new password said.
+enum Settled {
+    Open(R<Arc<PassSession>>),
+    Code,
+    /// The server does not know this password.
+    Refused,
+    Unknown,
+}
+
+impl Recovery {
+    fn finish(&mut self, password: &str) -> R<Arc<PassSession>> {
+        if matches!(self.step, Step::Unsure) {
+            match self.settle(password) {
+                Settled::Open(r) => return r,
+                Settled::Code => return Err(PassFfiError::msg(SECOND_FACTOR)),
+                Settled::Unknown => return Err(PassFfiError::msg(UNSURE)),
+                Settled::Refused => self.step = Step::Restart,
+            }
+        }
+        let mut again = false;
+        loop {
+            if !matches!(self.step, Step::Ready) {
+                again = true;
+                self.prove_again()?;
+            }
+            let watch = Watch {
+                driver: self.driver.clone(),
+                offline: Cell::new(false),
+                sent: Cell::new(None),
+                token: RefCell::new(None),
+            };
+            let Err(e) = block_on(account::recover_finish(&watch, password)) else {
+                let mut auth = AuthSession::new(self.driver.clone());
+                match watch.token.borrow().as_ref() {
+                    Some(t) => auth.adopt_session(t),
+                    None => return Err(PassFfiError::msg(CHANGED)),
+                }
+                return self.open(auth);
+            };
+            let expired = is_code(&e, "recovery_expired");
+            match watch.sent.get() {
+                None if watch.offline.get() => {
+                    return Err(PassFfiError::msg("network: no connection"));
+                }
+                None if !again && (expired || is_code(&e, "wrong_state")) => {
+                    self.step = Step::Restart;
+                }
+                None => return Err(e.into()),
+                Some(answer)
+                    if is_code(&e, "sign_in_required")
+                        || answer.is_some_and(|s| (200..300).contains(&s)) =>
+                {
+                    // Changed. With two-step on, or from an older server, there is no session yet.
+                    return match self.settle(password) {
+                        Settled::Open(r) => r,
+                        Settled::Code => Err(PassFfiError::msg(SECOND_FACTOR)),
+                        Settled::Refused | Settled::Unknown => Err(PassFfiError::msg(CHANGED)),
+                    };
+                }
+                Some(answer) if answer.is_none_or(|s| s >= 500) => {
+                    self.step = Step::Unsure;
+                    return match self.settle(password) {
+                        Settled::Open(r) => r,
+                        Settled::Code => Err(PassFfiError::msg(SECOND_FACTOR)),
+                        Settled::Unknown => Err(PassFfiError::msg(UNSURE)),
+                        Settled::Refused => {
+                            self.step = Step::Restart;
+                            Err(e.into())
+                        }
+                    };
+                }
+                Some(_) => {
+                    self.step = Step::Restart;
+                    if again || !expired {
+                        return Err(e.into());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Core's flow is spent: proves the words again. They were right before, so a refusal now is the server's
+    /// limit on recoveries (it answers that as wrong words).
+    fn prove_again(&mut self) -> R<()> {
+        block_on(account::recover_start(
+            &self.driver,
+            &self.email,
+            &self.phrase,
+        ))
+        .map_err(|e| {
+            if is_code(&e, "phrase_not_accepted") {
+                PassFfiError::msg("rate_limited")
+            } else {
+                e.into()
+            }
+        })?;
+        self.step = Step::Ready;
+        Ok(())
+    }
+
+    /// Signs in with the new password. `Code` leaves the half-done sign-in in `step`.
+    fn settle(&mut self, password: &str) -> Settled {
+        let mut auth = AuthSession::new(self.driver.clone());
+        match block_on(auth.sign_in(&self.email, password)) {
+            Ok(SignInOutcome::SignedIn) => Settled::Open(self.open(auth)),
+            Ok(SignInOutcome::SecondFactor) => {
+                self.step = Step::Code(Box::new(auth));
+                Settled::Code
+            }
+            Err(e) if is_code(&e, "invalid_credentials") => Settled::Refused,
+            Err(_) => Settled::Unknown,
+        }
+    }
+
+    /// The password is changed and `auth` signed in: proves the key for this session (a server can refuse vault
+    /// calls without it) and unlocks. A failure is `password_changed`: a normal sign-in goes on from there.
+    fn open(&self, mut auth: AuthSession<NativeDriver>) -> R<Arc<PassSession>> {
+        block_on(async {
+            match auth.unlock_with_phrase_proved(&self.phrase).await {
+                Ok(()) => Ok(()),
+                Err(_) => auth.unlock_with_phrase_proved(&self.phrase).await,
+            }
+        })
+        .map_err(|_| PassFfiError::msg(CHANGED))?;
+        Ok(PassSession::from_auth(auth, self.driver.clone()))
+    }
+}
+
+/// Forgot password, step 1: proves the 12 words for `email`; nothing changes yet. A word that is no master-key word
+/// fails `wrong_words:<position>` before anything is sent.
+#[uniffi::export]
+pub fn recover_start(fetch: Arc<dyn HttpFetch>, email: String, phrase: String) -> R<()> {
+    let phrase = Zeroizing::new(phrase);
+    on_worker(move || {
+        *recovering() = None;
+        let driver = NativeDriver::new(fetch);
+        block_on(account::recover_start(&driver, &email, &phrase)).map_err(|e| {
+            let words: Vec<&str> = phrase.split_whitespace().collect();
+            match unknown_word_positions(&words).first() {
+                Some(i) if is_code(&e, "invalid_phrase") => {
+                    PassFfiError::msg(format!("wrong_words:{}", i + 1))
+                }
+                _ => e.into(),
+            }
+        })?;
+        *recovering() = Some(Recovery {
+            driver,
+            email,
+            phrase,
+            step: Step::Ready,
+        });
+        Ok(())
+    })
+}
+
+/// Step 2: sets the new password; returns the signed-in, unlocked session. After an error the same call can be made
+/// again. The password is NOT changed, except on: `second_factor_required` (changed; go on with
+/// `recover_second_factor`), `password_changed` (changed; sign in normally) and `recovery_unsure` (no answer came: call
+/// again with the SAME password to find out).
 #[uniffi::export]
 pub fn recover_finish(new_password: String) -> R<Arc<PassSession>> {
-    let (driver, phrase) = RECOVERING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .map(|(d, p)| (d.clone(), p.clone()))
-        .ok_or_else(wrong_state)?;
-    let finished = block_on(account::recover_finish(&driver, &new_password));
-    // Success or failure, the phrase must not stay in memory.
-    RECOVERING.lock().unwrap_or_else(|e| e.into_inner()).take();
-    finished?;
-    let mut auth = AuthSession::new(driver.clone());
-    // The driver holds the new session token already.
-    auth.assume_signed_in();
-    auth.unlock_with_recovery_phrase(&phrase)?;
-    Ok(PassSession::from_auth(auth, driver))
+    let password = Zeroizing::new(new_password);
+    on_worker(move || {
+        let mut g = recovering();
+        let s = g.as_mut().ok_or_else(wrong_state)?.finish(&password)?;
+        *g = None;
+        Ok(s)
+    })
+}
+
+/// After `second_factor_required`: the 6-digit or backup code; returns the signed-in, unlocked session. A wrong code
+/// or no connection can be tried again.
+#[uniffi::export]
+pub fn recover_second_factor(code: String) -> R<Arc<PassSession>> {
+    on_worker(move || {
+        let mut g = recovering();
+        let r = g.as_mut().ok_or_else(wrong_state)?;
+        let Step::Code(auth) = &mut r.step else {
+            return Err(wrong_state());
+        };
+        // A code that was right is spent: a retry after a lost connection goes on from the sign-in it gave.
+        if !auth.is_signed_in() {
+            block_on(auth.verify_second_factor(&code))?;
+        }
+        block_on(auth.unlock_with_phrase_proved(&r.phrase))?;
+        match g.take() {
+            Some(Recovery {
+                driver,
+                step: Step::Code(auth),
+                ..
+            }) => Ok(PassSession::from_auth(*auth, driver)),
+            _ => Err(wrong_state()),
+        }
+    })
+}
+
+/// The person left the recovery: forgets the words, here and in core.
+#[uniffi::export]
+pub fn recover_cancel() {
+    /// Core has no cancel call; a start drops the flow it holds before its first request.
+    struct Nowhere;
+    impl HttpDriver for Nowhere {
+        async fn request(
+            &self,
+            _method: &str,
+            _path: &str,
+            _body: Option<String>,
+        ) -> Result<(u16, String), TransportError> {
+            Err(TransportError::Network("cancelled".into()))
+        }
+    }
+    on_worker(|| {
+        *recovering() = None;
+        let _ = block_on(account::recover_start(&Nowhere, "", ""));
+    })
 }
 
 #[uniffi::export]

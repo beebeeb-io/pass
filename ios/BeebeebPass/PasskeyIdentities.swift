@@ -8,19 +8,24 @@ import Foundation
 enum PasskeyIdentities {
     /// One identity per saved passkey of the given vault items.
     static func build(_ items: [VaultItem]) -> [ASPasskeyCredentialIdentity] {
-        var out: [ASPasskeyCredentialIdentity] = []
+        var out: [(made: Int64, id: ASPasskeyCredentialIdentity)] = []
         var skipped = 0
         for row in items {
             for p in row.item.passkeys {
                 guard let cid = decode(p.credentialId), let handle = decode(p.userHandle) else { skipped += 1; continue }
-                out.append(ASPasskeyCredentialIdentity(relyingPartyIdentifier: p.rpId, userName: p.userName, credentialID: cid,
-                                                       userHandle: handle, recordIdentifier: "\(row.vaultId)/\(row.id)/\(p.id)"))
+                out.append((p.created, ASPasskeyCredentialIdentity(relyingPartyIdentifier: p.rpId, userName: p.userName, credentialID: cid,
+                                                                   userHandle: handle, recordIdentifier: "\(row.vaultId)/\(row.id)/\(p.id)")))
             }
         }
         #if DEBUG
         if skipped > 0 { debugLog("passkeys skipped=\(skipped) (credential id or user handle not decodable)") }   // a count, never a value
         #endif
-        return out
+        // Two for the same site and user name (a try the site never took leaves one): the older one goes last and ranks lower.
+        // The newest keeps rank 0 like every other passkey: iOS compares ranks over all user names of a site.
+        out.sort { $0.made > $1.made }
+        var seen: Set<String> = []
+        for e in out where !seen.insert(e.id.relyingPartyIdentifier + "\n" + e.id.userName).inserted { e.id.rank = -1 }
+        return out.map(\.id)
     }
 
     /// One password identity per website of every login-bearing item (`PassItem.isLoginBearing`): `.domain` = the host

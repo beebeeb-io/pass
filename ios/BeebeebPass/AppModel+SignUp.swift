@@ -52,20 +52,7 @@ extension AppModel {
         let f = fetch
         try await kitRun { try recoverStart(fetch: f, email: em, phrase: phrase) }
         email = em
-    }
-
-    /// The new password is set: the session is sealed as at sign-in, then the Face ID offer.
-    func kitRecoverFinish(_ pw: String) async throws {
-        let device = store.deviceId
-        let (s, sealed, sealedSession) = try await kitRun { () -> (PassSession, Data, Data) in
-            let s = try recoverFinish(newPassword: pw)
-            return (s, try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device))
-        }
-        session = s
-        store.save(sealed: sealed, session: sealedSession, email: email)
-        password = ""; showSignIn = false
-        biometryAvailable = KeyStore.biometryAvailable
-        stage = .faceIdOffer
+        typedWords = phrase.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")   // for the entry Beebeeb Pass, once a vault is open
     }
 
     /// `run` that throws the package's error instead of setting `error` (the screen owns the message).

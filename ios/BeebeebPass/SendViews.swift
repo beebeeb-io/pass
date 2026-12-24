@@ -90,7 +90,7 @@ final class SendModel: ObservableObject {
             let kept = titles.filter { known.contains($0.key) }
             if kept.count != titles.count { titles = kept; SendTitles.save(kept) }
         case .failure(let e):
-            error = AppModel.message(e); loaded = true
+            error = Self.shown(AppModel.message(e), app: app); loaded = true
         }
     }
 
@@ -99,8 +99,16 @@ final class SendModel: ObservableObject {
         let s = app.session, id = row.id
         let err: String? = await Task.detached { do { try s.sendRevoke(id: id); return nil } catch { return AppModel.message(error) } }.value
         await refresh(app: app)
-        if let err { error = err; return false }
+        if let err { error = Self.shown(err, app: app); return false }
         return true
+    }
+
+    /// What a refused call shows. These errors stay on the Send screens and never pass `app.error`, so a signed-in account
+    /// whose plan ended gets its text and the plans sheet here (its vault is synced: not "stays offline on this iPhone").
+    private static func shown(_ text: String, app: AppModel) -> String {
+        guard AppModel.refusesPlan(text, stage: app.stage, local: app.localUnlocked) else { return text }
+        app.planRefused = true
+        return AppModel.planExpiredCopy
     }
 
     /// What is sent: free text, or one field of an item. Core's `send_create` seals an item, so the text travels as a
@@ -141,7 +149,7 @@ final class SendModel: ObservableObject {
             return made
         }.value
         switch r {
-        case .failure(let f): return .failure(f)
+        case .failure(let f): return .failure(SendFailure(Self.shown(f.message, app: app)))
         case .success(let c):
             titles[c.id] = title; SendTitles.save(titles)
             await refresh(app: app)
@@ -588,7 +596,8 @@ private struct SendFieldPicker: View {
     let pick: (SendField) -> Void
 
     private var rows: [VaultItem] {
-        let live = app.items.filter { $0.item.trashed == nil && !Self.fields(of: $0.item).isEmpty }
+        // Never the Beebeeb Pass entry: the crate refuses to send it, but a picked field travels in a note it cannot recognise.
+        let live = app.items.filter { $0.item.type != "account" && $0.item.trashed == nil && !Self.fields(of: $0.item).isEmpty }
         let q = query.trimmingCharacters(in: .whitespaces)
         return q.isEmpty ? live : live.filter { $0.item.title.localizedCaseInsensitiveContains(q) }
     }

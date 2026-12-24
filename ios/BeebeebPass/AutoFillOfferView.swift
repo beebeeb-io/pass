@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// PI-S01 / PI-S01b (account first run, "Step 3 of 3") and, with `local`, PI-S02 / PI-S02b (offline create,
-/// step 4 of 5, back to Face ID). Follows `AutoFillStatus.isOn`: off offers Turn on AutoFill and Later, on shows
+/// step 4 of 6, back to Face ID). Follows `AutoFillStatus.isOn`: off offers Turn on AutoFill and Later, on shows
 /// Continue. Ids: autofill-offer, autofill-turn-on, autofill-later, autofill-continue, autofill-back (local).
 struct AutoFillOfferView: View {
     @EnvironmentObject var app: AppModel
@@ -35,7 +35,7 @@ struct AutoFillOfferView: View {
     private var content: some View {
         FillOrScroll { VStack(spacing: 0) {
             if local {
-                StepProgress(step: 4, total: 5, name: String(localized: "AutoFill", comment: "Offline setup: name of step 4")).accessibilityIdentifier("step-bar").frame(minHeight: 44).contentShape(Rectangle())
+                StepProgress(step: 4, total: 6, name: String(localized: "AutoFill", comment: "Offline setup: name of step 4")).accessibilityIdentifier("step-bar").frame(minHeight: 44).contentShape(Rectangle())
                     .padding(.top, Space.md)
             } else {
                 Wordmark().frame(maxWidth: .infinity, alignment: .leading).padding(.top, Space.xl).accessibilityHidden(true)

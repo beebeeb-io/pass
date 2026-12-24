@@ -42,7 +42,7 @@ extension AppModel {
 
     /// No prompt. Sets or clears the card; on a first launch (no Pass account) opens the sign-in with the card, once.
     func detectDrive() async {
-        guard stage == .signedOut, !store.hasAccount, let base = URL(string: Self.apiBase) else { return }
+        guard stage == .signedOut, !store.hasAccount || store.sessionEnded, let base = URL(string: Self.apiBase) else { return }
         guard let acct = seam.detect(base), let mail = try? await seam.email(acct), !mail.isEmpty else {
             driveCard = nil; return
         }
@@ -83,13 +83,13 @@ extension AppModel {
                 // The server session is live but nothing holds it: end it, then forget it here too.
                 if let r = seam.revoke { await r() } else { let f = appFetch; await Task.detached { f.revoke() }.value }
                 s.signOut()
-                store.wipe()   // a half-written linked account does not stay in the keychain
+                store.wipeFailedSignIn()   // a half-written linked account does not stay in the keychain
                 continueState = .failed; return
             }
             email = driveCard?.email ?? email
             continueState = .idle; driveCard = nil; showSignIn = false
             stage = .unlocked      // no Face ID offer after Continue
-            if let open = seam.openVault { await open() } else { loadPeers(); await loadVaults() }
+            if let open = seam.openVault { await open() } else { loadPeers(); await loadVaults(); ensureKeyEntryLater(s) }
         }
     }
 
@@ -108,28 +108,23 @@ extension AppModel {
     /// The lock screen's unlock for a Drive-linked account: the stored secret opens the sealed key.
     func unlockLinked() async {
         guard isLinked, !busy, let sealed = store.sealedLinked, let sealedSession = store.sealedSession else { return }
-        var secret: Data
+        let secret: SecretBox
         switch await store.linkedSecret(reason: String(localized: "Unlock Pass", comment: "Reason shown in the system Face ID or passcode sheet")) {
-        case .secret(let s): secret = s
+        case .secret(let s): secret = SecretBox(s)
         case .cancelled, .failed: faceIdFailed = true; return
         case .gone:
             await signOut()
             error = String(localized: "Sign in again to open Pass", comment: "Notice on the sign-in screen: the Drive link is gone")
             return
         }
-        defer { KeyStore.wipe(&secret) }
+        defer { secret.wipe() }
         faceIdFailed = false
         let s = session, device = store.deviceId, st = store
-        let ok: Bool? = await run {
-            try st.unlockWithSecret(s, slot: .linked, sealed: sealed, secret: secret, sealedSession: sealedSession, deviceId: device)
-            return true
-        }
-        guard ok != nil else {
-            if session.lockState() == "vault_closed" { await signOut() }
-            return
-        }
+        let open: @Sendable (PassSession) throws -> Void = { try st.unlockWithSecret($0, slot: .linked, sealed: sealed, secret: secret.data, sealedSession: sealedSession, deviceId: device) }
+        guard await run({ try open(s); return true }) != nil else { await openAfterRefusal(open); return }
         stage = .unlocked
         loadPeers()
         await loadVaults()
+        ensureKeyEntryLater(s)   // as the other two unlocks of an account
     }
 }

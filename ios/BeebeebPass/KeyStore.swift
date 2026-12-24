@@ -207,8 +207,36 @@ struct KeyStore {
         return id
     }
 
-    func save(sealed: Data, session: Data, email: String) {
+    /// `keyProved`: the kept account's own key opened this session, so its Face ID blob still fits. Without that, and with
+    /// no address known for the kept account, the blob may hold another account's key: it goes.
+    func save(sealed: Data, session: Data, email: String, keyProved: Bool = false) {
+        if !keyProved, (self.email ?? "").isEmpty { disableFaceID() }
+        replacesAccount(with: email)
         put("sealed", sealed); put("sealed-session", session); put("email", Data(email.utf8))
+        del(Self.linkedSecretAccount); del(Self.linkedBlobAccount)   // signed in again with a password: one way in
+        clearSessionEnded()
+    }
+
+    // MARK: ended session (pass-ios-launch 146)
+
+    private static let endedAccount = "session-ended"
+
+    /// The server ended the stored session (30 days after the sign-in, or ended elsewhere). The sealed key and the copies
+    /// stay: the vault opens read-only until a new sign-in writes a new session (`save`, `saveLinked`). Holds no secret.
+    var sessionEnded: Bool { read(Self.endedAccount) != nil }
+    func markSessionEnded() { put(Self.endedAccount, Data([1])) }
+    func clearSessionEnded() { del(Self.endedAccount) }
+
+    /// A sign-in that failed half-way takes back what it wrote, but never the account kept behind an ended session.
+    func wipeFailedSignIn() { if !sessionEnded { wipe() } }
+
+    /// Before a sign-in is written over a kept account. Another address: that account's sealed copies, Face ID blob and
+    /// pins go. An address nobody knows (another device approved the sign-in): the copies go, they are pulled again
+    /// (Face ID: see `save`).
+    private func replacesAccount(with email: String) {
+        guard let before = self.email, before.caseInsensitiveCompare(email) != .orderedSame || email.isEmpty else { return }
+        ItemCache.clear(); VaultRowsCache.clear()
+        if !before.isEmpty, !email.isEmpty { disableFaceID(); del("peers"); del("sent-to") }
     }
 
     // MARK: Face ID
@@ -265,7 +293,7 @@ struct KeyStore {
     func disableFaceID() { del("bio-secret"); del("sealed-bio") }
 
     func wipe() {
-        for a in ["sealed", "sealed-session", "email", "bio-secret", "sealed-bio", "peers", "sent-to", Self.localBioAccount, Self.linkedSecretAccount, Self.linkedBlobAccount] { del(a) }
+        for a in ["sealed", "sealed-session", "email", "bio-secret", "sealed-bio", "peers", "sent-to", Self.localBioAccount, Self.linkedSecretAccount, Self.linkedBlobAccount, Self.endedAccount] { del(a) }
     }
 
     // MARK: Offline vault (local root) Face ID secret
@@ -299,6 +327,13 @@ struct KeyStore {
     }
 
     func localFaceIdDisable() { del(Self.localBioAccount) }
+}
+
+/// A device secret that more than one closure of an unlock reads: they share this box, so `wipe` zeroes the only copy.
+final class SecretBox: @unchecked Sendable {
+    private(set) var data: Data
+    init(_ d: Data) { data = d }
+    func wipe() { KeyStore.wipe(&data) }
 }
 
 // MARK: Drive-linked sign-in (Pass's own unlock copy)
@@ -340,11 +375,7 @@ extension KeyStore {
             do {
                 try await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
             } catch let e as LAError {
-                switch Self.faceIdOutcome(e.code) {
-                case .cancelled: return .cancelled
-                case .failed: return .failed
-                default: return .failed
-                }
+                return Self.linkedOutcome(e.code)
             } catch { return .failed }
             var q = q0
             q[kSecReturnData as String] = true
@@ -362,11 +393,27 @@ extension KeyStore {
         }.value
     }
 
+    /// What a prompt that did not succeed means for a linked account. With no passcode on the iPhone the secret is gone
+    /// (the keychain drops `WhenPasscodeSet` items with the passcode) and only a new sign-in helps.
+    static func linkedOutcome(_ code: LAError.Code) -> LinkedSecretResult {
+        if code == .passcodeNotSet { return .gone }
+        return faceIdOutcome(code) == .cancelled ? .cancelled : .failed
+    }
+
     func saveLinked(session: Data, email: String) {
+        replacesAccount(with: email)
         put("sealed-session", session); put("email", Data(email.utf8))
+        del("sealed"); disableFaceID()   // signed in again without a password: the old one's blobs hold the old session's way in
+        clearSessionEnded()
     }
 
     var hasAccount: Bool { sealed != nil || sealedLinked != nil }
+
+    /// The keychain says that no account is here. Not the opposite of `hasAccount`: on a locked iPhone (a launch in the
+    /// background) the items cannot be read, and that is no answer.
+    var accountMissing: Bool {
+        ["sealed", Self.linkedBlobAccount].allSatisfy { SecItemCopyMatching(base($0).merging([kSecReturnData as String: true]) { $1 } as CFDictionary, nil) == errSecItemNotFound }
+    }
 }
 
 // MARK: Opening a blob sealed under a device secret

@@ -2,7 +2,7 @@
 use std::path::Path;
 
 use beebeeb_core::kdf::MasterKey;
-use beebeeb_pass::api::PassTransport;
+use beebeeb_pass::api::{PassTransport, Role};
 use beebeeb_pass::store::LocalBackend;
 use beebeeb_pass::upgrade::{
     self as up, DuplicateRule, Journal, Progress, Target, UpgradePlan, VerifyReport,
@@ -10,7 +10,7 @@ use beebeeb_pass::upgrade::{
 use zeroize::Zeroizing;
 
 use super::*;
-use crate::local::{erase_local, FsBackend};
+use crate::local::{FsBackend, erase_local};
 use crate::net::block_on;
 
 /// Prove the account key on the signed-in session before anything uploads. `None` proves the local master
@@ -41,30 +41,10 @@ pub fn end_account(s: &Shared) {
     lock(s).end_account();
 }
 
-/// "Start over": delete the unverified journal and, for a Separate copy, the account vaults this run made
-/// (`keep`: vaults the account already had, which are never touched; `None`: the plan is unknown, no vault is removed). The local files are not touched.
-/// Removing the account vaults is best effort: a leftover one is put over by the next run.
-pub fn start_over(s: &Shared, dir: &Path, keep: Option<&[Uuid]>) -> Result<(), Fail> {
-    let b = FsBackend::new(dir);
-    let made: Vec<Uuid> = match load_journal(&b)? {
-        Some(j) if j.target == Some(Target::Separate) => j
-            .done
-            .iter()
-            .filter_map(|k| k.strip_prefix("v:")?.parse().ok())
-            .filter(|v| keep.is_some_and(|k| !k.contains(v)))
-            .collect(),
-        _ => vec![],
-    };
-    if !made.is_empty() {
-        let sess = lock(s);
-        let remote = sess.account_client();
-        if let Ok(rows) = block_on(remote.transport().list_vaults()) {
-            for row in rows.vaults.iter().filter(|r| made.contains(&r.id)) {
-                let _ = block_on(remote.transport().delete_vault(&row.id, row.revision));
-            }
-        }
-    }
-    block_on(up::abort(&b)).map_err(|_| Fail::Failed)?;
+/// "Start over": delete the journal. What was copied stays in the account, where the next run finds it; the local files
+/// are not touched.
+pub fn start_over(dir: &Path) -> Result<(), Fail> {
+    block_on(up::abort(&FsBackend::new(dir))).map_err(|_| Fail::Failed)?;
     Ok(())
 }
 
@@ -74,6 +54,21 @@ pub fn account_vault_empty(s: &Shared, vault: Uuid) -> Result<bool, Fail> {
     let remote = sess.account_client();
     let rows = block_on(remote.transport().list_items(&vault, 0)).map_err(|e| fail(&e.into()))?;
     Ok(!rows.items.iter().any(|r| !r.deleted))
+}
+
+/// The account's own vaults that someone else is in, or invited to.
+pub fn shared_vaults(s: &Shared, plan: &UpgradePlan) -> Result<Vec<Uuid>, Fail> {
+    lock(s)
+        .with_parts(|auth, _| {
+            let mut out = Vec::new();
+            for v in plan.account_vaults.iter().filter(|v| v.role == Role::Owner) {
+                if block_on(beebeeb_pass::share::has_others(auth, &v.id))? {
+                    out.push(v.id);
+                }
+            }
+            Ok(out)
+        })
+        .map_err(|e: PassError| fail(&e))
 }
 
 pub fn plan(s: &Shared, target: Option<&Target>) -> Result<UpgradePlan, Fail> {
@@ -108,7 +103,7 @@ fn save_journal(b: &FsBackend, j: &Journal) -> Result<(), PassError> {
 }
 
 /// Copy the local vaults into the account, journalled in `local/upgrade.json` (every step saved, so a stop
-/// resumes), then verify. A failure leaves the local files and the local session untouched.
+/// resumes), then verify: the report names what is not in the account. A failure leaves the local files and the local session untouched.
 pub fn run(
     s: &Shared,
     dir: &Path,
@@ -118,46 +113,47 @@ pub fn run(
 ) -> Result<VerifyReport, Fail> {
     let b = FsBackend::new(dir);
     let mut sess = lock(s);
-    let mut remote = sess.account_client();
+    let mut remote = sess.patient_client();
     let mut journal = load_journal(&b)?.unwrap_or_default();
-    let report = sess
-        .with_upgrade_parts(|local_root, auth, local| {
-            let account_root = auth.pass_root()?;
-            block_on(up::run_guarded(
-                auth,
-                local,
-                local_root.pass_root(),
-                &mut remote,
-                account_root,
-                &target,
-                rule,
-                &mut journal,
-                &mut |j| save_journal(&b, j),
-                progress,
-            ))?;
-            let r = block_on(up::verify(local, &mut remote, account_root, &mut journal));
-            save_journal(&b, &journal)?;
-            r
-        })
-        .ok_or(Fail::Failed)?
-        .map_err(|e| fail(&e))?;
-    let ok = report.mismatches.is_empty()
-        && report.items_ok == report.items_total
-        && report.attachments_ok == report.attachments_total;
-    if ok && journal.verified {
-        Ok(report)
-    } else {
-        Err(Fail::Failed)
-    }
+    sess.with_upgrade_parts(|local_root, auth, local| {
+        let account_root = auth.pass_root()?;
+        block_on(up::run_guarded(
+            auth,
+            local,
+            local_root.pass_root(),
+            &mut remote,
+            account_root,
+            &target,
+            rule,
+            &mut journal,
+            &mut |j| save_journal(&b, j),
+            progress,
+        ))?;
+        let r = block_on(up::verify(
+            local,
+            local_root.pass_root(),
+            &mut remote,
+            account_root,
+            &mut journal,
+        ));
+        save_journal(&b, &journal)?;
+        r
+    })
+    .ok_or(Fail::Failed)?
+    .map_err(|e| fail(&e))
 }
 
 /// An upgrade was started and not finalized.
 pub fn pending(dir: &Path) -> Option<Journal> {
-    load_journal(&FsBackend::new(dir)).ok().flatten()
+    load_journal(&FsBackend::new(dir))
+        .ok()
+        .flatten()
+        .filter(|j| !j.is_idle())
 }
 
-/// Only with a verified journal: the keybag is written first, then the session becomes the account session
-/// and its snapshot is saved, and only then is `local/` wiped.
+/// Only after a run that verified, and only when [`up::verify`] proves once more that the account has everything: the
+/// keybag is written first, then the session becomes the account session and its snapshot is saved, and only then is
+/// `local/` wiped.
 pub fn finalize(
     s: &Shared,
     dir: &Path,
@@ -181,10 +177,29 @@ fn finalize_with(
     want_hello: bool,
     ask_hello: &mut dyn FnMut() -> Option<Zeroizing<[u8; 32]>>,
 ) -> Result<Opened, Fail> {
-    if !pending(dir).is_some_and(|j| j.verified) {
+    let b = FsBackend::new(dir);
+    let mut journal = pending(dir).filter(|j| j.verified).ok_or(Fail::Failed)?;
+    let mut sess = lock(s);
+    // Proven again, from the server: the browser extension may have saved something after the copy, or the account may
+    // have changed. Nothing is saved here in between from now on, since the session stays locked.
+    let mut remote = sess.patient_client();
+    sess.with_upgrade_parts(|root, auth, local| {
+        let (root, account_root) = (root.pass_root(), auth.pass_root()?);
+        let r = block_on(up::verify(
+            local,
+            root,
+            &mut remote,
+            account_root,
+            &mut journal,
+        ));
+        save_journal(&b, &journal)?;
+        r
+    })
+    .ok_or(Fail::Failed)?
+    .map_err(|e| fail(&e))?;
+    if !journal.verified {
         return Err(Fail::Failed);
     }
-    let mut sess = lock(s);
     let token = sess.token().ok_or(Fail::Failed)?;
     // Hello is asked here (its own prompt); a cancelled or failed prompt means no Hello, never a stuck upgrade.
     let hello = if want_hello { ask_hello() } else { None };
@@ -221,8 +236,8 @@ mod tests {
     use beebeeb_pass::store::LocalTransport;
 
     use super::*;
-    use crate::net::fake::Server;
     use crate::net::Net;
+    use crate::net::fake::Server;
     use std::sync::{Arc, Mutex};
 
     const PW: &str = "correct horse battery staple 91!";
@@ -291,6 +306,31 @@ mod tests {
         assert_eq!(prove(&r.shared, None), Err(Fail::Expired));
     }
 
+    /// The account's attachments, opened.
+    fn files_in_account(r: &Rig) -> Vec<Vec<u8>> {
+        let mut sess = lock(&r.shared);
+        let mut remote = sess.account_client();
+        let ids = sess
+            .with_parts(|auth, _| block_on(remote.list_vaults(auth.pass_root().unwrap())).unwrap());
+        let mut out = Vec::new();
+        for v in ids {
+            for row in block_on(remote.fetch_since(&v.id, 0)).unwrap().1 {
+                for a in row.item.iter().flat_map(|i| i.attachments.clone()) {
+                    out.push(
+                        block_on(beebeeb_pass::attach::download(
+                            &mut remote,
+                            &v.id,
+                            &row.id,
+                            &a.id,
+                        ))
+                        .unwrap(),
+                    );
+                }
+            }
+        }
+        out
+    }
+
     fn blob(n: usize, salt: u8) -> Vec<u8> {
         (0..n)
             .map(|i| (i as u8).wrapping_mul(31).wrapping_add(salt))
@@ -304,13 +344,13 @@ mod tests {
             sess.vaults()[0].0
         };
         let item = Uuid::new_v4();
-        let mut frames: Vec<Vec<u8>> = Vec::new();
+        let mut want: Vec<Vec<u8>> = Vec::new();
         {
             let mut sess = lock(&r.shared);
             sess.put(&vault, item, Item::new(ItemType::Note, "with files", 1))
                 .unwrap();
             for (n, salt) in [(1024usize, 1u8), (300 * 1024, 2)] {
-                let a = block_on(beebeeb_pass::attach::upload(
+                block_on(beebeeb_pass::attach::upload(
                     &mut sess.sync,
                     &vault,
                     &item,
@@ -320,16 +360,7 @@ mod tests {
                     &mut |_, _| {},
                 ))
                 .unwrap();
-                for i in 0..a.chunks {
-                    frames.push(
-                        block_on(
-                            sess.sync
-                                .transport()
-                                .attachment_get_chunk(&vault, &item, &a.id, i),
-                        )
-                        .unwrap(),
-                    );
-                }
+                want.push(blob(n, salt));
             }
         }
         assert_eq!(prove(&r.shared, None), Ok(()));
@@ -363,20 +394,19 @@ mod tests {
         .unwrap();
         assert_eq!((rep.attachments_ok, rep.attachments_total), (2, 2));
         assert_eq!((rep.items_ok, rep.items_total), (1, 1));
-        let mut want = frames;
-        let mut got = r.server.attachment_frames();
+        let mut got = files_in_account(&r);
         want.sort();
         got.sort();
-        assert_eq!(got, want, "the frames are copied byte for byte");
+        assert_eq!(got, want, "every file opens in the account");
     }
 
     #[test]
-    fn two_attachments_upgrade_separate_with_frames_intact() {
+    fn two_attachments_upgrade_separate_with_files_intact() {
         upgrade_with_attachments(false);
     }
 
     #[test]
-    fn two_attachments_upgrade_merge_with_frames_intact() {
+    fn two_attachments_upgrade_merge_with_files_intact() {
         upgrade_with_attachments(true);
     }
 
@@ -491,10 +521,9 @@ mod tests {
     }
 
     #[test]
-    fn a_corrupted_server_row_refuses_finalize_and_keeps_local() {
+    fn a_corrupted_server_row_is_put_in_again() {
         let r = rig(3, true);
         prove(&r.shared, None).unwrap();
-        // Corrupt after the copy, before verify: run once to copy, corrupt, run again (verify only).
         run(
             &r.shared,
             &r.dir,
@@ -511,19 +540,10 @@ mod tests {
             DuplicateRule::KeepBoth,
             &mut |_| {},
         );
-        assert!(e.is_err());
-        assert!(pending(&r.dir).is_some_and(|j| !j.verified));
-        let f = finalize(
-            &r.shared,
-            &r.dir,
-            "http://localhost:3001",
-            "a@b.c",
-            Zeroizing::new(PW.to_string()),
-            false,
-        );
-        assert_eq!(f.err(), Some(Fail::Failed));
+        assert!(e.is_ok());
+        assert!(pending(&r.dir).is_some_and(|j| j.verified));
+        assert_eq!(r.server.item_rows(), 4, "the broken row stays");
         assert!(r.dir.join("local").exists());
-        assert!(Keybag::load(&r.dir).is_none());
     }
 
     #[test]
@@ -539,23 +559,25 @@ mod tests {
     }
 
     #[test]
-    fn start_over_removes_an_unverified_journal_and_refuses_a_verified_one() {
+    fn start_over_removes_the_journal() {
         let r = rig(6, true);
         prove(&r.shared, None).unwrap();
         r.server.offline_after_puts(3);
-        assert!(run(
-            &r.shared,
-            &r.dir,
-            Target::Separate,
-            DuplicateRule::KeepBoth,
-            &mut |_| {}
-        )
-        .is_err());
+        assert!(
+            run(
+                &r.shared,
+                &r.dir,
+                Target::Separate,
+                DuplicateRule::KeepBoth,
+                &mut |_| {}
+            )
+            .is_err()
+        );
         assert!(pending(&r.dir).is_some());
         r.server
             .offline
             .store(false, std::sync::atomic::Ordering::SeqCst);
-        start_over(&r.shared, &r.dir, Some(&[])).unwrap();
+        start_over(&r.dir).unwrap();
         assert!(pending(&r.dir).is_none(), "po-91 #4: the journal is gone");
         // A fresh run with another choice now starts clean.
         run(
@@ -567,8 +589,9 @@ mod tests {
         )
         .unwrap();
         assert!(pending(&r.dir).is_some_and(|j| j.verified));
-        assert_eq!(start_over(&r.shared, &r.dir, None), Err(Fail::Failed));
-        assert!(pending(&r.dir).is_some(), "a verified journal stays");
+        start_over(&r.dir).unwrap();
+        assert!(pending(&r.dir).is_none(), "a verified one goes too");
+        assert!(r.dir.join("local").exists());
     }
 
     fn verified(r: &Rig) {

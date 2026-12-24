@@ -59,8 +59,10 @@ fn owned(g: &mut Inner) -> R<Vec<Uuid>> {
 impl PassSession {
     /// Writes the key entry, or completes it: in local mode the words come from this vault's phrase seal; else
     /// `words` are written once they open the open master key (`master_key_mismatch`, nothing written); else the
-    /// entry keeps the words it has. `account_password` is the Beebeeb account password (account fields are
-    /// optional). Never in a vault with members or a received one. Idempotent: no write when nothing changes.
+    /// entry keeps the words it has. `account_password` is only for an account password Pass generated, never one the
+    /// person typed; `None` keeps what the entry has, unless the entry was another account's. Never in a
+    /// vault with members or a received one.
+    /// Idempotent: no write when nothing changes.
     pub fn ensure_key_entry(
         &self,
         words: Option<String>,

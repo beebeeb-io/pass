@@ -85,6 +85,10 @@ pub enum Fail {
     NoPassApi,
     /// The server call exists but this app cannot make it yet.
     Unavailable,
+    /// Travel mode hides vaults of the account, so nothing can be copied into it.
+    TravelMode,
+    /// Turn on sync: other people can open the vault of the account that this one would go into.
+    SharedVault,
     /// Pass is off for this account (closed beta): 403 `pass_not_enabled`.
     NotEnabled,
 }
@@ -154,6 +158,10 @@ impl Fail {
             Fail::Disk => disk_words(),
             Fail::Failed => "Beebeeb couldn't open the vault. Nothing was unlocked.",
             Fail::NotEnabled => "Pass isn't enabled for your account yet.",
+            Fail::TravelMode => "Travel mode is on in your account. Turn it off, then try again.",
+            Fail::SharedVault => {
+                "That vault is shared with other people, so your vault can't be copied into it."
+            }
             Fail::NoPassApi => {
                 "This Beebeeb server has no Pass API yet, so the vault can't be opened. Your master key was not the problem."
             }
@@ -174,6 +182,13 @@ fn fail(e: &PassError) -> Fail {
             status: 404 | 405 | 501,
             ..
         }) => Fail::NoPassApi,
+        PassError::Auth(c) if c == beebeeb_pass::upgrade::TRAVEL_MODE_ON => Fail::TravelMode,
+        PassError::Auth(c)
+            if c == beebeeb_pass::upgrade::NOT_YOUR_VAULT
+                || c == beebeeb_pass::model::KEY_ENTRY_PROTECTED =>
+        {
+            Fail::SharedVault
+        }
         PassError::Auth(_) => Fail::Auth,
         _ => Fail::Failed,
     }

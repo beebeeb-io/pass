@@ -74,9 +74,14 @@ async fn load_item<T: PassTransport, C: PassCache>(
 /// Encrypts `bytes` into frames for attachment `id`. Returns `(key, frames)`.
 fn seal_all(id: &str, bytes: &[u8]) -> Result<(FileKey, Vec<Vec<u8>>), PassError> {
     let key = FileKey::generate().map_err(crypto)?;
-    let key_copy = FileKey::from_bytes(*key.as_bytes());
+    let frames = seal_frames(FileKey::from_bytes(*key.as_bytes()), id, bytes)?;
+    Ok((key, frames))
+}
+
+/// Encrypts `bytes` under `key` into frames for attachment `id` (every frame binds the id).
+pub(crate) fn seal_frames(key: FileKey, id: &str, bytes: &[u8]) -> Result<Vec<Vec<u8>>, PassError> {
     let mut enc =
-        ChunkEncryptor::for_push_with_file_key(key_copy, id, bytes.len() as u64, CHUNK_SIZE as u64)
+        ChunkEncryptor::for_push_with_file_key(key, id, bytes.len() as u64, CHUNK_SIZE as u64)
             .map_err(crypto)?;
     let n = enc.chunk_plan().chunk_count as usize;
     let mut frames = Vec::with_capacity(n);
@@ -86,11 +91,11 @@ fn seal_all(id: &str, bytes: &[u8]) -> Result<(FileKey, Vec<Vec<u8>>), PassError
         frames.push(enc.push_chunk(&bytes[from..to]).map_err(crypto)?.data);
     }
     enc.finish().map_err(crypto)?;
-    Ok((key, frames))
+    Ok(frames)
 }
 
 /// Opens every frame (in order) of attachment `att` and returns the plaintext. `frame(i)` yields chunk `i`.
-fn open_all(att: &Attachment, frames: &[Vec<u8>]) -> Result<Vec<u8>, PassError> {
+pub(crate) fn open_all(att: &Attachment, frames: &[Vec<u8>]) -> Result<Vec<u8>, PassError> {
     let kb: [u8; 32] = unb64(&att.key)?
         .try_into()
         .map_err(|_| PassError::Decrypt)?;
@@ -364,14 +369,12 @@ pub async fn remove<T: PassTransport, C: PassCache>(
     Ok(())
 }
 
-/// Copies the stored frames of `att` from one transport to another, byte for byte (no key needed).
-pub async fn copy_frames<S: PassTransport, D: PassTransport>(
+/// The stored frames of `att`, as they are.
+pub(crate) async fn read_frames<S: PassTransport>(
     from: &S,
     from_at: (&Uuid, &Uuid),
-    to: &D,
-    to_at: (&Uuid, &Uuid),
     att: &Attachment,
-) -> Result<(), PassError> {
+) -> Result<Vec<Vec<u8>>, PassError> {
     if att.size as usize > MAX_FILE_SIZE || att.chunks as usize > MAX_FILE_SIZE / CHUNK_SIZE + 1 {
         return Err(too_big());
     }
@@ -385,6 +388,18 @@ pub async fn copy_frames<S: PassTransport, D: PassTransport>(
         }
         frames.push(f);
     }
+    Ok(frames)
+}
+
+/// Copies the stored frames of `att` from one transport to another, byte for byte (no key needed).
+pub async fn copy_frames<S: PassTransport, D: PassTransport>(
+    from: &S,
+    from_at: (&Uuid, &Uuid),
+    to: &D,
+    to_at: (&Uuid, &Uuid),
+    att: &Attachment,
+) -> Result<(), PassError> {
+    let frames = read_frames(from, from_at, att).await?;
     let stored: u64 = frames.iter().map(|f| f.len() as u64).sum();
     to.attachment_create(to_at.0, to_at.1, &att.id, stored, att.chunks)
         .await?;

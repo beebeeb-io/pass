@@ -32,7 +32,7 @@ fn worker() -> &'static Mutex<Sender<Job>> {
 }
 
 /// Runs `f` on the link worker thread and waits for its result.
-fn on_worker<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+pub(crate) fn on_worker<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = channel();
     let job: Job = Box::new(move || {
         let _ = tx.send(f());

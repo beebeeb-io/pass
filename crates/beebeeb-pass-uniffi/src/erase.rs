@@ -10,13 +10,17 @@
 //! rest of the run: one paced `DELETE` per item. After [`MAX_REFUSALS`] refusals in a row the rest comes
 //! back as `pending` (not deleted; running the erase again finishes it). An offline vault deletes in
 //! chunks of [`IMPORT_BATCH`], one store write per chunk.
+//!
+//! The Trash screen's Restore and Delete for good live here too: a clean-up or a merge trashes many items at once,
+//! so taking them out again goes through the same paced queues.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
 use beebeeb_pass::api::{BULK_DELETE_MAX_IDS, Role};
 use beebeeb_pass::error::{PassError, TransportError};
+use beebeeb_pass::model::Item;
 use beebeeb_pass::transport::AnyTransport;
 use uuid::Uuid;
 
@@ -95,8 +99,68 @@ fn gone(e: &PassError) -> bool {
     )
 }
 
+/// What a restore from the trash did. Every item asked for that was in the trash is one of these.
+#[derive(uniffi::Record, Debug)]
+pub struct TrashRestoreOutcome {
+    pub restored: u64,
+    pub failed: Vec<SkippedItem>,
+    /// Not restored because the server kept asking to wait. Still in the trash; restoring again finishes it.
+    pub pending: Vec<SkippedItem>,
+}
+
+/// The items of `vault` that are in the trash now and in `item_ids`, after a pull.
+fn in_trash(g: &mut Inner, vault: &Uuid, item_ids: &[String]) -> R<Vec<(Uuid, Item)>> {
+    let want = item_ids
+        .iter()
+        .map(|i| uuid(i))
+        .collect::<R<HashSet<Uuid>>>()?;
+    Ok(live_items(&mut g.client, vault)?
+        .into_iter()
+        .filter(|(id, i)| i.trashed.is_some() && want.contains(id))
+        .collect())
+}
+
 #[uniffi::export]
 impl PassSession {
+    /// Takes `item_ids` of one vault out of the trash, each as it was. Items that are not in the trash (any more)
+    /// are left alone. Paced as an import; works offline too.
+    pub fn trash_restore(
+        &self,
+        vault_id: String,
+        item_ids: Vec<String>,
+        progress: Arc<dyn ImportProgress>,
+    ) -> R<TrashRestoreOutcome> {
+        let vid = uuid(&vault_id)?;
+        let jobs = in_trash(&mut self.g(), &vid, &item_ids)?
+            .into_iter()
+            .map(|(id, mut item)| {
+                item.trashed = None;
+                (id, item, true)
+            })
+            .collect();
+        let pushed = self.push(&vid, jobs, &progress);
+        Ok(TrashRestoreOutcome {
+            restored: pushed.done.len() as u64,
+            failed: pushed.failed,
+            pending: pushed.pending,
+        })
+    }
+
+    /// Deletes `item_ids` of one vault for good. Only items in the trash: one restored meanwhile stays.
+    pub fn trash_delete(
+        &self,
+        vault_id: String,
+        item_ids: Vec<String>,
+        progress: Arc<dyn ImportProgress>,
+    ) -> R<EraseOutcome> {
+        let vid = uuid(&vault_id)?;
+        let jobs = in_trash(&mut self.g(), &vid, &item_ids)?
+            .into_iter()
+            .map(|(id, i)| (vid, id, i.title))
+            .collect();
+        Ok(self.delete_queue(jobs, &progress))
+    }
+
     /// Counts what `erase_items` would delete. `vault_id`: one vault this account owns; `None`: every vault
     /// it owns (vaults shared with it are never in scope).
     pub fn erase_scan(&self, vault_id: Option<String>) -> R<EraseScan> {

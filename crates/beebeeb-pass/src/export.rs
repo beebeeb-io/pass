@@ -36,8 +36,8 @@
 //! trash, UTF-8, `\n` line ends, fields quoted when they hold `,` `"` or a line break (quotes doubled).
 //! `username` and `password` are the item's fields named `Username` (else `User`, `Email`) and `Password`;
 //! `url` is the first URL; `tags` are joined with `;`. Spreadsheet formula injection: a cell that starts
-//! with `=`, `+`, `-`, `@`, tab or CR gets a leading `'`, so a password that starts with `-` is changed in
-//! the CSV. The CSV is lossy by design (custom fields, passkeys and attachments are left out); the
+//! with `=`, `+`, `-`, `@`, tab or CR gets a leading `'`, except the password, which is written as it is: another
+//! app would import a wrong one. The CSV is lossy by design (custom fields, passkeys and attachments are left out); the
 //! encrypted file is the lossless backup. CSV is plaintext, so it needs a step-up confirm token.
 use beebeeb_core::encrypt::{open_raw_with_aad, seal_raw_with_aad};
 use beebeeb_core::kdf::{FileKey, derive_file_subkey, derive_master_key};
@@ -62,6 +62,7 @@ pub const JSON_ENTRY: &str = "beebeeb-pass.json";
 pub const CSV_HEADER: [&str; 9] = [
     "title", "type", "username", "password", "url", "totp", "notes", "tags", "vault",
 ];
+const PASSWORD_COLUMN: usize = 3;
 
 struct ExVault {
     id: Uuid,
@@ -411,8 +412,14 @@ fn csv_of(vaults: &[ExVault]) -> Result<Vec<u8>, PassError> {
                 item.tags.join(";"),
                 v.name.clone(),
             ];
-            w.write_record(row.iter().map(|c| defuse(c)))
-                .map_err(fail)?;
+            let cells = row.iter().enumerate().map(|(n, c)| {
+                if n == PASSWORD_COLUMN {
+                    c.clone()
+                } else {
+                    defuse(c)
+                }
+            });
+            w.write_record(cells).map_err(fail)?;
         }
     }
     w.into_inner().map_err(|e| PassError::Format(e.to_string()))

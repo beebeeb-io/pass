@@ -10,6 +10,8 @@ struct AccPrimaryButton: View {
     var busy = false
     /// White, outlined: the secondary look PI-A02 gives "Sign in" while the Face ID card is the main action.
     var outlined = false
+    /// Its lowest height when that is not the usual one: 44 pt outlined, 50 pt filled.
+    var minHeight: CGFloat?
     var id: String
     let action: () -> Void
     private var live: Bool { enabled || busy }
@@ -27,7 +29,7 @@ struct AccPrimaryButton: View {
             }
             .font(.headline)
             .foregroundStyle(outlined ? t.text.opacity(live ? 1 : 0.55) : label)
-            .frame(maxWidth: .infinity, minHeight: outlined ? 44 : 50)
+            .frame(maxWidth: .infinity, minHeight: minHeight ?? (outlined ? 44 : 50))
             .background(outlined ? t.card : (live ? t.accent : (t.dark ? Color(hex: 0x7c5b00) : t.accentDim)), in: RoundedRectangle(cornerRadius: Radius.xl))
             .overlay { if outlined { RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5) } }
             .contentShape(RoundedRectangle(cornerRadius: Radius.xl))

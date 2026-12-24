@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// The Beebeeb Pass entry in the vault (item type "account", title "Beebeeb Pass"; PI-L07): the 12 master key words
-/// (masked, shown after Face ID or the password; PI-K10's grid), then the account's email, password and server with
-/// "Manage account". Delete lives here only, behind a warning and a typed DELETE. Never a login (`isLoginBearing`).
+/// (masked, shown after Face ID or the password; PI-K10's grid), then the account's email, password (asks the same way)
+/// and server with "Manage account". Delete lives here only, behind a warning and a typed DELETE. Never a login (`isLoginBearing`).
 struct AccountEntryView: View {
     let itemId: String
     @EnvironmentObject var app: AppModel
@@ -21,18 +21,24 @@ struct AccountEntryView: View {
     }
     private var hasAccount: Bool { !(field("Email") ?? "").isEmpty }
 
-    /// Face ID (biometrics only) or the password, then `then`.
-    private func authorize(_ then: @escaping @MainActor () -> Void) {
-        gate = .destructive("reauth-master-key-entry", title: String(localized: "Master key"),
-                            reason: String(localized: "Show your master key", comment: "Face ID prompt reason")) { _ in then() }
+    /// Face ID (biometrics only) or the password, then `then`. Asked every time: nothing is remembered.
+    private func authorize(_ sheetId: String = "reauth-master-key-entry", title: String = String(localized: "Master key"),
+                           reason: String = String(localized: "Show your master key", comment: "Face ID prompt reason"),
+                           _ then: @escaping @MainActor () -> Void) {
+        gate = .destructive(sheetId, title: title, reason: reason) { _ in then() }
     }
-    private func copyWords() {
-        UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: words.joined(separator: " ")]],
+    private func authorizePassword(_ then: @escaping @MainActor () -> Void) {
+        authorize("reauth-account-password", title: String(localized: "Password"),
+                  reason: String(localized: "Show your password", comment: "Face ID prompt reason"), then)
+    }
+    private func copyToClipboard(_ value: String, as id: String) {
+        UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: value]],
                                       options: [.expirationDate: Date().addingTimeInterval(60), .localOnly: true])
-        copied = "words"
+        copied = id
         UIAccessibility.post(notification: .announcement, argument: String(localized: "Copied"))
-        Task { try? await Task.sleep(nanoseconds: 4_000_000_000); if copied == "words" { copied = nil } }
+        Task { try? await Task.sleep(nanoseconds: 4_000_000_000); if copied == id { copied = nil } }
     }
+    private func copyWords() { copyToClipboard(words.joined(separator: " "), as: "words") }
 
     @ViewBuilder private var wordsSection: some View {
         Section {
@@ -85,7 +91,7 @@ struct AccountEntryView: View {
     }
 
     private func row(_ label: String, _ value: String, id: String, mono: Bool = false, copy: String? = nil, hidden: Bool = false,
-                     toggle: Bool = false) -> some View {
+                     secret: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label).font(.footnote.weight(.medium)).foregroundStyle(t.textSecondary)
             HStack(spacing: 10) {
@@ -93,9 +99,10 @@ struct AccountEntryView: View {
                     .font(mono ? .bbMono : .body).lineLimit(2).textSelection(.disabled)
                     .accessibilityLabel(hidden ? Text("Hidden") : Text(verbatim: value)).accessibilityIdentifier(id)
                 Spacer(minLength: 0)
-                if toggle {
-                    IconButton(systemName: reveal ? "eye.slash" : "eye", label: reveal ? Text("Hide password") : Text("Show password"), id: "reveal") { reveal.toggle() }
-                        .foregroundStyle(t.textSecondary)
+                if secret {
+                    IconButton(systemName: reveal ? "eye.slash" : "eye", label: reveal ? Text("Hide password") : Text("Show password"), id: "reveal") {
+                        if reveal { reveal = false } else { authorizePassword { reveal = true } }
+                    }.foregroundStyle(t.textSecondary)
                 }
                 if let copy {
                     if copied == id {
@@ -103,10 +110,9 @@ struct AccountEntryView: View {
                             .accessibilityIdentifier("copied-pill")
                     } else {
                         IconButton(systemName: "doc.on.doc", label: Text("Copy \(label)", comment: "VoiceOver: the copy button of a field; the field's name"), id: "copy-\(id)") {
-                            UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: copy]], options: [.expirationDate: Date().addingTimeInterval(60), .localOnly: true])
-                            copied = id
-                            UIAccessibility.post(notification: .announcement, argument: String(localized: "Copied"))
-                            Task { try? await Task.sleep(nanoseconds: 4_000_000_000); if copied == id { copied = nil } }
+                            // A secret that is not on screen asks first, as the words do.
+                            if secret && !reveal { authorizePassword { copyToClipboard(copy, as: id) } }
+                            else { copyToClipboard(copy, as: id) }
                         }.foregroundStyle(t.textSecondary)
                     }
                 }
@@ -131,12 +137,12 @@ struct AccountEntryView: View {
             Section {
                 row(String(localized: "Email"), field("Email") ?? item?.title ?? "", id: "account-email", copy: field("Email"))
                 if let p = field("Password"), !p.isEmpty {
-                    row(String(localized: "Password"), p, id: "account-password", mono: true, copy: p, hidden: !reveal, toggle: true)
+                    row(String(localized: "Password"), p, id: "account-password", mono: true, copy: p, hidden: !reveal, secret: true)
                 }
                 if !server.isEmpty { row(String(localized: "Server"), server, id: "account-server", mono: true) }
                 if !created.isEmpty { row(String(localized: "Created"), created, id: "account-created", mono: true) }
             } footer: {
-                if field("Password") != nil { Text("Pass made this password for you. Anyone with it can sign in to your account.").sectionText() }
+                if let p = field("Password"), !p.isEmpty { Text("Saved earlier. If you changed your password since, this one no longer works.").sectionText() }
             }
             Section {
                 NavigationLink { AccountView() } label: {

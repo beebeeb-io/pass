@@ -46,7 +46,7 @@ struct ExportView: View {
         .alert("Export as plain text?", isPresented: $confirmCsv) {
             Button("Export CSV", role: .destructive) { Task { await runCsv() } }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("The file holds every password unencrypted. Anyone who gets it can read them. Delete it once you are done.") }
+        } message: { Text("The file holds your passwords unencrypted. Anyone who gets it can read them. It is not a full copy: \(ExportCopy.csvLeavesOut) Delete it once you are done.") }
         .onAppear { ExportFiles.sweep() }
         .identityGate($gate)
         .accessibilityIdentifier("export-screen")
@@ -100,9 +100,11 @@ struct ExportView: View {
             notice("exclamationmark.triangle", String(localized: "Plain text"),
                    String(localized: "A CSV holds every password unencrypted. Prefer the encrypted file unless another app needs a CSV."),
                    id: "export-csv-warning", warn: true)
+            notice("list.bullet.rectangle", String(localized: "Not a full copy"), [ExportCopy.csvHolds, ExportCopy.csvLeavesOut, ExportCopy.csvCells].joined(separator: "\n\n"),
+                   id: "export-csv-omits", warn: false)
             BBField(label: app.localUnlocked ? String(localized: "Your vault password") : String(localized: "Your account password"), icon: "lock",
                     text: $accountPassword, secure: true, id: "export-account-password") { EmptyView() }
-            Text("We ask again because an export contains everything.").font(.subheadline).foregroundStyle(t.textTertiary)
+            Text("We ask again because the file holds your passwords.").font(.subheadline).foregroundStyle(t.textTertiary)
             PrimaryButton(title: String(localized: "Export CSV"), busy: busy, id: "export-csv") { confirmCsv = true }
                 .disabled(!csvReady || busy)
         }
@@ -126,7 +128,7 @@ struct ExportView: View {
 
     private func askExchange() {
         gate = IdentityRequest(sheetId: "reauth-cxf", title: String(localized: "Export to another app"),
-                               message: String(localized: "We ask again because an export contains everything, passkeys included."),
+                               message: String(localized: "We ask again because this hands over your passwords and passkeys."),
                                button: String(localized: "Continue")) { _ in await runExchange() }
     }
 
@@ -177,6 +179,16 @@ struct ExportView: View {
             err = PasswordCheck.isWrongPassword(error) ? String(localized: "Incorrect password. Nothing was exported.") : AppModel.message(error)
         }
     }
+}
+
+/// What a CSV holds and does not hold: core's `export::csv_of`, in words. Keep the two in step.
+enum ExportCopy {
+    static let csvHolds = String(localized: "A CSV has one row per item: its title, type, user name or email, password, first website, one-time code secret, notes, tags and vault.",
+                                 comment: "Export: what a CSV holds")
+    static let csvLeavesOut = String(localized: "It leaves out card details, identity and document details, server addresses and keys, your own fields, further websites, passkeys, files, items in Trash and your Beebeeb Pass entry.",
+                                     comment: "Export: what a CSV leaves out")
+    static let csvCells = String(localized: "Passwords are written exactly as they are. Any other text that starts with = + - or @ gets an apostrophe in front, so a spreadsheet doesn't run it.",
+                                 comment: "Export: how a CSV writes its cells")
 }
 
 /// Export files live in their own temp folder, are written with complete file protection and removed when the share

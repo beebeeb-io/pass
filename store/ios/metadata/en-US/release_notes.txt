@@ -1,0 +1,13 @@
+Your offline vault can now survive a lost iPhone.
+- Back up to your own iCloud, if you say yes. The backup is encrypted first and opens only with your 12 words.
+- Open a backup on iPhone, from iCloud or from a file.
+- Fixed: with an offline vault, a login saved by AutoFill could be overwritten by the app.
+- Fixed: saving a new login with AutoFill now confirms it and shows it under Recently used.
+- Fixed: saving a passkey in an offline vault.
+- With a Beebeeb account, AutoFill now fills your logins without a connection too.
+- Forgot your password? Your 12 words now get you back in to set a new one.
+- Importing again keeps what you added in Pass, and deleted items can be restored from Trash.
+
+Plans and storage now come from your Beebeeb account, so what you bought shows up on every device.
+New sign-in and sign-up screens.
+Fixes and small improvements.

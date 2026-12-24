@@ -3,11 +3,10 @@ import XCTest
 
 /// pass-apple-129: the app side of L27/L28 that is testable without the crate.
 final class AdoptL28Tests: XCTestCase {
-    func testCancelAbortsOnlyBeforeAVerifiedRun() {
-        XCTAssertTrue(UpgradeModel.shouldAbortOnCancel(touched: true, finalized: false, verified: false))
-        XCTAssertFalse(UpgradeModel.shouldAbortOnCancel(touched: true, finalized: false, verified: true))
-        XCTAssertFalse(UpgradeModel.shouldAbortOnCancel(touched: true, finalized: true, verified: true))
-        XCTAssertFalse(UpgradeModel.shouldAbortOnCancel(touched: false, finalized: false, verified: false))
+    func testCancelAbortsOnlyBeforeFinalize() {
+        XCTAssertTrue(UpgradeModel.shouldAbortOnCancel(touched: true, finalized: false))
+        XCTAssertFalse(UpgradeModel.shouldAbortOnCancel(touched: true, finalized: true))
+        XCTAssertFalse(UpgradeModel.shouldAbortOnCancel(touched: false, finalized: false))
     }
 
     func testChoiceSurvivesUserDefaultsLoss() {

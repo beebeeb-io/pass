@@ -1,6 +1,6 @@
 //! Three-way, per-field merge of two edits of one item.
 
-use crate::model::{Field, Item};
+use crate::model::{Item, Section};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MergePolicy {
@@ -11,37 +11,134 @@ pub enum MergePolicy {
     Surface,
 }
 
-fn pick<T: PartialEq + Clone>(
-    name: &str,
-    base: Option<&T>,
-    local: &T,
-    remote: &T,
-    local_newer: bool,
+struct Merge<'a> {
+    base: Option<&'a Item>,
+    local: &'a Item,
+    remote: &'a Item,
     policy: MergePolicy,
-    conflicts: &mut Vec<String>,
-) -> T {
-    if local == remote {
-        return local.clone();
+    conflicts: Vec<String>,
+}
+
+impl Merge<'_> {
+    fn pick<T: PartialEq>(&mut self, name: &str, get: &dyn Fn(&Item) -> T) -> T {
+        let (local, remote) = (get(self.local), get(self.remote));
+        let base = self.base.map(get);
+        if local == remote || base.as_ref() == Some(&local) {
+            return remote;
+        }
+        if base.as_ref() == Some(&remote) {
+            return local;
+        }
+        if self.policy == MergePolicy::Surface {
+            self.conflicts.push(name.to_string());
+            return remote;
+        }
+        if self.local.updated > self.remote.updated {
+            local
+        } else {
+            remote
+        }
     }
-    if base == Some(local) {
-        return remote.clone();
+
+    /// An entry of a list, told apart by its id. Without a shared version an entry only one side has stays.
+    fn entry<T: PartialEq>(&mut self, name: &str, get: &dyn Fn(&Item) -> Option<T>) -> Option<T> {
+        match (self.base, get(self.local), get(self.remote)) {
+            (None, Some(one), None) | (None, None, Some(one)) => Some(one),
+            _ => self.pick(name, get),
+        }
     }
-    if base == Some(remote) {
-        return local.clone();
+
+    /// A list merged entry by entry: the server's order first, then what only the local side has.
+    fn list<T: PartialEq>(
+        &mut self,
+        name: &str,
+        get: &dyn Fn(&Item) -> Vec<T>,
+        id: &dyn Fn(&T) -> &str,
+    ) -> Vec<T> {
+        if let Some(whole) = self.unchanged(get) {
+            return whole;
+        }
+        let mut out = Vec::new();
+        for k in ids(&get(self.local), &get(self.remote), id) {
+            let one = |i: &Item| get(i).into_iter().find(|x| id(x) == k);
+            out.extend(self.entry(&format!("{name}:{k}"), &one));
+        }
+        out
     }
-    match policy {
-        MergePolicy::LastWriterWins => {
-            if local_newer {
-                local.clone()
-            } else {
-                remote.clone()
+
+    /// The list as it is when the sides agree or only one of them changed it.
+    fn unchanged<T: PartialEq>(&self, get: &dyn Fn(&Item) -> Vec<T>) -> Option<Vec<T>> {
+        let (local, remote) = (get(self.local), get(self.remote));
+        let base = self.base.map(get);
+        if local == remote || base.as_ref() == Some(&local) {
+            return Some(remote);
+        }
+        (base.as_ref() == Some(&remote)).then_some(local)
+    }
+
+    fn sections(&mut self) -> Vec<Section> {
+        if let Some(whole) = self.unchanged(&|i| i.sections.clone()) {
+            return whole;
+        }
+        let mut out = Vec::new();
+        for k in ids(&self.local.sections, &self.remote.sections, &|s| &s.id) {
+            let one = |i: &Item| i.sections.iter().find(|s| s.id == k).cloned();
+            let name = format!("section:{k}");
+            if one(self.local).is_none() || one(self.remote).is_none() {
+                out.extend(self.entry(&name, &one));
+                continue;
             }
+            out.push(Section {
+                name: self
+                    .pick(&name, &|i| one(i).map(|s| s.name))
+                    .unwrap_or_default(),
+                fields: self.list(
+                    "field",
+                    &|i| one(i).map(|s| s.fields).unwrap_or_default(),
+                    &|f| &f.id,
+                ),
+                id: k,
+            });
         }
-        MergePolicy::Surface => {
-            conflicts.push(name.to_string());
-            remote.clone()
+        out
+    }
+
+    fn run(mut self) -> (Item, Vec<String>) {
+        let out = Item {
+            v: self.remote.v,
+            item_type: self.pick("type", &|i| i.item_type),
+            title: self.pick("title", &|i| i.title.clone()),
+            fields: self.list("field", &|i| i.fields.clone(), &|f| &f.id),
+            sections: self.sections(),
+            urls: self.list("url", &|i| i.urls.clone(), &|u| u),
+            totp: self.pick("totp", &|i| i.totp.clone()),
+            notes: self.pick("notes", &|i| i.notes.clone()),
+            tags: self.pick("tags", &|i| i.tags.clone()),
+            favorite: self.pick("favorite", &|i| i.favorite),
+            pinned: self.pick("pinned", &|i| i.pinned),
+            archived: self.pick("archived", &|i| i.archived),
+            trashed: self.pick("trashed", &|i| i.trashed),
+            expires: self.pick("expires", &|i| i.expires.clone()),
+            // Entry by entry: one side's whole list would drop a private key or a file added on the other.
+            passkeys: self.list("passkey", &|i| i.passkeys.clone(), &|p| &p.credential_id),
+            attachments: self.list("attachment", &|i| i.attachments.clone(), &|a| &a.id),
+            created: self.local.created.min(self.remote.created),
+            updated: self.local.updated.max(self.remote.updated),
+            extra: self.pick("extra", &|i| i.extra.clone()),
+        };
+        (out, self.conflicts)
+    }
+}
+
+/// The ids in two lists: the server's order first, each once.
+fn ids<T>(local: &[T], remote: &[T], id: &dyn Fn(&T) -> &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for x in remote.iter().chain(local) {
+        if !out.iter().any(|k| k == id(x)) {
+            out.push(id(x).to_string());
         }
     }
+    out
 }
 
 /// `base` is the last synced copy (None if this device never saw one). Returns the merged item, or the
@@ -52,170 +149,17 @@ pub fn merge_items(
     remote: &Item,
     policy: MergePolicy,
 ) -> Result<Item, Vec<String>> {
-    let newer = local.updated > remote.updated;
-    let mut c = Vec::new();
-    let mut out = remote.clone();
-    out.item_type = pick(
-        "type",
-        base.map(|b| &b.item_type),
-        &local.item_type,
-        &remote.item_type,
-        newer,
+    let (out, conflicts) = Merge {
+        base,
+        local,
+        remote,
         policy,
-        &mut c,
-    );
-    out.title = pick(
-        "title",
-        base.map(|b| &b.title),
-        &local.title,
-        &remote.title,
-        newer,
-        policy,
-        &mut c,
-    );
-    out.notes = pick(
-        "notes",
-        base.map(|b| &b.notes),
-        &local.notes,
-        &remote.notes,
-        newer,
-        policy,
-        &mut c,
-    );
-    out.urls = pick(
-        "urls",
-        base.map(|b| &b.urls),
-        &local.urls,
-        &remote.urls,
-        newer,
-        policy,
-        &mut c,
-    );
-    out.totp = pick(
-        "totp",
-        base.map(|b| &b.totp),
-        &local.totp,
-        &remote.totp,
-        newer,
-        policy,
-        &mut c,
-    );
-
-    out.sections = pick(
-        "sections",
-        base.map(|b| &b.sections),
-        &local.sections,
-        &remote.sections,
-        newer,
-        policy,
-        &mut c,
-    );
-    out.tags = pick(
-        "tags",
-        base.map(|b| &b.tags),
-        &local.tags,
-        &remote.tags,
-        newer,
-        policy,
-        &mut c,
-    );
-    out.favorite = pick(
-        "favorite",
-        base.map(|b| &b.favorite),
-        &local.favorite,
-        &remote.favorite,
-        newer,
-        policy,
-        &mut c,
-    );
-    out.pinned = pick(
-        "pinned",
-        base.map(|b| &b.pinned),
-        &local.pinned,
-        &remote.pinned,
-        newer,
-        policy,
-        &mut c,
-    );
-    out.archived = pick(
-        "archived",
-        base.map(|b| &b.archived),
-        &local.archived,
-        &remote.archived,
-        newer,
-        policy,
-        &mut c,
-    );
-    out.trashed = pick(
-        "trashed",
-        base.map(|b| &b.trashed),
-        &local.trashed,
-        &remote.trashed,
-        newer,
-        policy,
-        &mut c,
-    );
-    out.expires = pick(
-        "expires",
-        base.map(|b| &b.expires),
-        &local.expires,
-        &remote.expires,
-        newer,
-        policy,
-        &mut c,
-    );
-    out.passkeys = pick(
-        "passkeys",
-        base.map(|b| &b.passkeys),
-        &local.passkeys,
-        &remote.passkeys,
-        newer,
-        policy,
-        &mut c,
-    );
-    out.attachments = pick(
-        "attachments",
-        base.map(|b| &b.attachments),
-        &local.attachments,
-        &remote.attachments,
-        newer,
-        policy,
-        &mut c,
-    );
-    out.extra = pick(
-        "extra",
-        base.map(|b| &b.extra),
-        &local.extra,
-        &remote.extra,
-        newer,
-        policy,
-        &mut c,
-    );
-
-    // Custom fields by id: remote order first, then fields only the local side has.
-    let mut ids: Vec<&str> = remote.fields.iter().map(|f| f.id.as_str()).collect();
-    for f in &local.fields {
-        if !ids.contains(&f.id.as_str()) {
-            ids.push(&f.id);
-        }
+        conflicts: Vec::new(),
     }
-    let find = |list: &'_ [Field], id: &str| list.iter().find(|f| f.id == id).cloned();
-    let mut fields = Vec::new();
-    for id in ids {
-        let b = base.and_then(|b| find(&b.fields, id));
-        let merged = pick(
-            &format!("field:{id}"),
-            base.map(|_| &b),
-            &find(&local.fields, id),
-            &find(&remote.fields, id),
-            newer,
-            policy,
-            &mut c,
-        );
-        fields.extend(merged);
+    .run();
+    if conflicts.is_empty() {
+        Ok(out)
+    } else {
+        Err(conflicts)
     }
-    out.fields = fields;
-    out.created = local.created.min(remote.created);
-    out.updated = local.updated.max(remote.updated);
-    if c.is_empty() { Ok(out) } else { Err(c) }
 }

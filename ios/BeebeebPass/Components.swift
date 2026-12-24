@@ -269,9 +269,12 @@ struct SkeletonList: View {
     }
 }
 
-/// The one delete confirm text (65): the same wherever an item can be deleted.
+/// The one delete confirm text (65): the same wherever an item can be deleted. `local`: the offline vault, which only this iPhone has.
 enum TrashCopy {
-    static let confirm = String(localized: "Moves to Trash on every device. You can undo it now; after 30 days it is gone.")
+    static func confirm(local: Bool) -> String {
+        local ? String(localized: "Moves to Trash. Items stay there until you delete them for good.")
+              : String(localized: "Moves to Trash on every device. Items stay there until you delete them for good. Beebeeb Pass on the web removes them after 30 days.")
+    }
 }
 
 /// The "Undo" toast after a soft delete: lives 8 seconds, then the item stays in the trash. Read by the vault list, so

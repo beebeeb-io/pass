@@ -13,6 +13,7 @@ mod account;
 mod attach;
 mod billing;
 mod autofill;
+mod backup;
 mod devices;
 mod drive_signin;
 mod driver;
@@ -39,8 +40,14 @@ mod upgrade;
 mod usage;
 mod vault_delete;
 
-pub use account::{PassSignUp, recover_finish, recover_start, sign_up_start};
+pub use account::{
+    PassSignUp, recover_cancel, recover_finish, recover_second_factor, recover_start, sign_up_start,
+};
 pub use attach::AttachProgress;
+pub use backup::{
+    BackupInfoFfi, BackupSecretFfi, local_backup_check_file, local_backup_peek_file,
+    local_backup_restore_file, local_backup_write_file, local_store_fingerprint,
+};
 pub use devices::revoke_with_secret;
 pub use duplicates::{
     DuplicateGroupFfi, DuplicateItemFfi, DuplicateMergeOutcome, DuplicateTrashed, DuplicateUndoOutcome,
@@ -49,7 +56,10 @@ pub use driver::{FetchError, HttpBytesReply, HttpFetch, HttpReply};
 pub use erase::{EraseOutcome, EraseScan};
 pub use health::strength;
 pub use import_push::{ImportClock, ImportProgress};
-pub use local::{LocalCreate, LocalStorage, PasswordCheckFfi, local_exists, local_password_check};
+pub use local::{
+    LocalCreate, LocalStorage, PasswordCheckFfi, local_exists, local_has_secret,
+    local_password_check,
+};
 pub use lock::{AttemptState, pin_valid};
 pub use prove::AccountEntry;
 pub use send::send_open;
@@ -59,8 +69,8 @@ pub use session::{
 };
 pub use tools::*;
 pub use upgrade::{
-    AccountVaultFfi, DowngradePlanFfi, DuplicateFfi, DuplicateRuleFfi, PlanVaultFfi, ProgressSink,
-    SkippedVaultFfi, UpgradePlanFfi, UpgradeTargetFfi, VerifyReportFfi,
+    AccountVaultFfi, DowngradePlanFfi, DuplicateFfi, DuplicateRuleFfi, EraseGuard, PlanVaultFfi,
+    ProgressSink, SkippedVaultFfi, UpgradePlanFfi, UpgradeTargetFfi, VerifyReportFfi,
 };
 
 uniffi::setup_scaffolding!();
@@ -92,6 +102,14 @@ impl PassFfiError {
     }
 }
 
+/// A host callback failed with an error that is not a `PassFfiError` (Swift: a file write on a full disk). Without this,
+/// uniffi panics, and the panic skips the store's rollback.
+impl From<uniffi::UnexpectedUniFFICallbackError> for PassFfiError {
+    fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::msg(e.reason)
+    }
+}
+
 impl From<beebeeb_pass::PassError> for PassFfiError {
     fn from(e: beebeeb_pass::PassError) -> Self {
         match e {
@@ -103,6 +121,8 @@ impl From<beebeeb_pass::PassError> for PassFfiError {
             beebeeb_pass::PassError::Conflict { .. } => Self::Conflict {
                 current_revision: 0,
             },
+            // The host's storage or its lock file. "exception" makes the hosts show their own sentence, not this text.
+            beebeeb_pass::PassError::Cache(e) => Self::msg(format!("storage exception: {e}")),
             e => Self::msg(e),
         }
     }
