@@ -31,10 +31,12 @@ pub mod health;
 mod history;
 mod import;
 mod item;
+pub mod key_entry;
 pub mod link;
 mod list;
 pub mod local;
 mod lock;
+mod plan;
 mod quick;
 pub mod send;
 mod settings;
@@ -51,8 +53,12 @@ pub use import::*;
 pub use item::*;
 pub use list::*;
 pub use lock::*;
+pub use plan::*;
 
 pub type Shared = Arc<Mutex<Session>>;
+
+/// `Fail::Failed` where nothing was being opened: its own words are about opening a vault.
+pub const COULDNT: &str = "Beebeeb couldn't do that. Try again.";
 
 /// Why a job failed, in terms the person can act on.
 #[derive(Debug, PartialEq, Eq)]
@@ -63,6 +69,8 @@ pub enum Fail {
     WrongCode,
     /// The lock screen's password was changed elsewhere and the account has a second step: ask for the code.
     NeedsCode,
+    /// The password was changed elsewhere and the server has no copy to open: ask for the 12 words once.
+    NeedsWords,
     /// Sign-in answered 429 (PM-A21).
     RateLimited,
     /// Sign-in refused because the account was deleted (PM-A63).
@@ -71,6 +79,8 @@ pub enum Fail {
     /// The master key is valid but does not open this account's vault.
     WrongKey,
     NoNetwork,
+    /// The typed password does not open the key on this device, and the server could not be asked whether it was changed.
+    NotChecked,
     /// A change could not reach the server.
     NotSaved,
     Hello(HelloError),
@@ -83,14 +93,26 @@ pub enum Fail {
     Failed,
     /// The server answered 404/405/501 to a Pass call: it has no Pass API (yet). The master key is not at fault.
     NoPassApi,
-    /// The server call exists but this app cannot make it yet.
-    Unavailable,
+    /// The same 404 on a write to an item: the vault was open here, and is gone from the account now.
+    VaultGone,
     /// Travel mode hides vaults of the account, so nothing can be copied into it.
     TravelMode,
-    /// Turn on sync: other people can open the vault of the account that this one would go into.
+    /// Turn on sync: the vault of the account that this one would go into belongs to someone else.
+    NotYourVault,
+    /// Turn on sync: others can open every vault of the account that the 12 words could go into.
     SharedVault,
     /// Pass is off for this account (closed beta): 403 `pass_not_enabled`.
     NotEnabled,
+    /// The plan does not allow this any more: read-only or offline (`beebeeb_pass::access`).
+    PlanEnded,
+    /// The session ended and the account has a second step: ask for the code to sync again.
+    CodeAgain,
+    /// The server refused a change of emergency access because of the plan.
+    NoPlan,
+    /// The entry "Beebeeb Pass" in a vault of someone else.
+    NotYourEntry,
+    /// Not everything that had to be stored first could be stored.
+    Unfinished,
 }
 
 /// Copy that names the platform ("Touch ID", "this Mac") is built once per distinct text and kept, so `words`
@@ -131,7 +153,10 @@ impl Fail {
             Fail::WrongPassword => "That password isn't right.",
             Fail::Auth => "Beebeeb couldn't sign you in. Check your email and password.",
             Fail::WrongCode => "That code isn't right.",
-            Fail::NeedsCode => "Enter the code from your authenticator app.",
+            Fail::NeedsCode | Fail::CodeAgain => "Enter the code from your authenticator app.",
+            Fail::NeedsWords => {
+                "Your password was changed on another device. Enter your 12 words once to open Pass here."
+            }
             Fail::RateLimited => "Too many attempts. Wait a minute, then try again.",
             Fail::AccountDeleted => "This Beebeeb account was deleted.",
             Fail::BadPhrase => {
@@ -141,6 +166,9 @@ impl Fail {
                 "These words don't match your master key. Check them against what you saved."
             }
             Fail::NoNetwork => "Beebeeb can't be reached. Check your connection.",
+            Fail::NotChecked => {
+                "That password doesn't open Pass here, and Beebeeb can't be reached to check it."
+            }
             Fail::NotSaved => "You're offline. That change wasn't saved.",
             Fail::Hello(HelloError::Cancelled) => interned(format!(
                 "{} was cancelled. Use your password instead.",
@@ -154,19 +182,24 @@ impl Fail {
             Fail::WrongPin(1) => "That PIN isn't right. 1 try left.",
             Fail::WrongPin(_) => "That PIN isn't right.",
             Fail::PinGone => "Too many wrong PINs. The PIN was removed; use your password.",
-            Fail::Expired => "Your session ended. Sign out and sign in again.",
+            Fail::Expired => "Your session ended. Lock Pass, then unlock it with your password.",
             Fail::Disk => disk_words(),
             Fail::Failed => "Beebeeb couldn't open the vault. Nothing was unlocked.",
             Fail::NotEnabled => "Pass isn't enabled for your account yet.",
+            Fail::PlanEnded => "Your plan has ended.",
+            Fail::NoPlan => "Pass isn't part of your plan right now, so this can't be changed.",
+            Fail::NotYourEntry => "Only the owner of this vault can change this entry.",
+            Fail::Unfinished => "Pass couldn't finish this. Check your connection, then try again.",
             Fail::TravelMode => "Travel mode is on in your account. Turn it off, then try again.",
-            Fail::SharedVault => {
+            Fail::NotYourVault => {
                 "That vault is shared with other people, so your vault can't be copied into it."
             }
+            Fail::SharedVault => {
+                "Others can open that vault, so your 12 words can't go into it. Make a vault in your account that only you can open, then try again."
+            }
+            Fail::VaultGone => "This vault is no longer available. Nothing was changed.",
             Fail::NoPassApi => {
                 "This Beebeeb server has no Pass API yet, so the vault can't be opened. Your master key was not the problem."
-            }
-            Fail::Unavailable => {
-                "Deleting your account isn't available in this app yet. Nothing was deleted."
             }
         }
     }
@@ -175,6 +208,7 @@ impl Fail {
 fn fail(e: &PassError) -> Fail {
     match e {
         _ if e.is_pass_not_enabled() => Fail::NotEnabled,
+        _ if e.plan_refusal().is_some() => Fail::PlanEnded,
         _ if is_offline(e) => Fail::NoNetwork,
         _ if is_unauthorized(e) => Fail::Expired,
         PassError::Decrypt => Fail::WrongKey,
@@ -182,20 +216,25 @@ fn fail(e: &PassError) -> Fail {
             status: 404 | 405 | 501,
             ..
         }) => Fail::NoPassApi,
-        PassError::Auth(c) if c == beebeeb_pass::upgrade::TRAVEL_MODE_ON => Fail::TravelMode,
         PassError::Auth(c)
-            if c == beebeeb_pass::upgrade::NOT_YOUR_VAULT
-                || c == beebeeb_pass::model::KEY_ENTRY_PROTECTED =>
+            if c == beebeeb_pass::upgrade::TRAVEL_MODE_ON
+                || c == beebeeb_pass::travel::TRAVEL_MODE =>
         {
-            Fail::SharedVault
+            Fail::TravelMode
         }
+        PassError::Auth(c) if c == beebeeb_pass::model::KEY_ENTRY_NOT_YOURS => Fail::NotYourEntry,
+        PassError::Auth(c) if c == beebeeb_pass::model::KEY_ENTRY_OPEN => Fail::Unfinished,
+        PassError::Auth(c) if c == beebeeb_pass::upgrade::NOT_YOUR_VAULT => Fail::NotYourVault,
+        PassError::Auth(c) if c == beebeeb_pass::model::KEY_ENTRY_PROTECTED => Fail::SharedVault,
         PassError::Auth(_) => Fail::Auth,
         _ => Fail::Failed,
     }
 }
 
 fn fail_write(e: &PassError) -> Fail {
-    if is_offline(e) {
+    if e.plan_refusal().is_some() {
+        Fail::PlanEnded
+    } else if is_offline(e) {
         Fail::NotSaved
     } else {
         fail(e)

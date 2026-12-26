@@ -107,6 +107,18 @@ final class VaultIndex: ObservableObject {
     }
 
     /// Drops every decrypted item and search text. Called by lock and sign-out.
+    func forgetHeld() { held = [:] }
+
+    /// Drops the vaults that are not in `ids` at once (travel mode hides a vault, or it was left), without a pull.
+    /// A refresh that is running ends without publishing, because `generation` moved.
+    func keepOnly(_ ids: Set<String>) {
+        guard held.keys.contains(where: { !ids.contains($0) }) || vaults.contains(where: { !ids.contains($0.id) }) else { return }
+        generation += 1
+        let left = vaults.filter { ids.contains($0.id) }
+        let kept = held.filter { ids.contains($0.key) }
+        publish(Self.build(vaults: left, held: kept))
+        if running { again = true }
+    }
     func clear() {
         generation += 1
         all = []; vaults = []; held = [:]; texts = [:]; loading = false; loaded = false
@@ -233,6 +245,10 @@ final class VaultIndex: ObservableObject {
 }
 
 extension AppModel {
+    /// Where something new goes when the person picked no vault: the selected one when it is their own (opening a shared item selects
+    /// its vault), else the first of their own. Never somebody else's.
+    var ownVaultId: String? { (selected?.isOwn == true ? selected : vaults.first(where: \.isOwn))?.id }
+
     /// Makes the row's vault the selected one (and loads it) when it is not. ItemView, the editor and sharing read
     /// `selected`, so an item opened from Home, Search, Health or All items goes through this first.
     /// `focus` without waiting: the vault is selected now and its list loads in the background.

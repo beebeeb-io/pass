@@ -17,6 +17,10 @@ final class DowngradeModel: ObservableObject {
     @Published var step: DowngradeStep = .plan
     @Published var plan: DowngradePlanFfi?
     @Published var report: VerifyReportFfi?
+    /// Names of the files that could not be fetched: they are only in the account.
+    @Published var missing: [String] = []
+    /// A password AutoFill kept while the copy ran: only the account opens it.
+    @Published var lockedInCopy: String?
     @Published var done: UInt64 = 0
     @Published var total: UInt64 = 0
     @Published var words: [String] = []
@@ -38,33 +42,47 @@ final class DowngradeModel: ObservableObject {
         error = nil; busy = true; defer { busy = false }
         let s = session
         do { plan = try await Task.detached { try s.downgradePlan() }.value }
-        catch { self.error = AppModel.message(error) }
+        catch { self.error = Self.sentence(error) }
+    }
+
+    /// `AppModel.message`, with a sentence for the refusal in travel mode (vaults it hides would not be copied).
+    private static func sentence(_ e: Error) -> String {
+        let shown = AppModel.message(e)
+        return shown.contains("travel_mode_on") ? String(localized: "Travel mode is on in your account. Turn it off, then try again.") : shown
     }
 
     /// Password step Continue: runs the copy with progress, then shows the verified report.
     func run(password pw: String, app: AppModel) async {
         // A second tap can land before the button leaves the screen. Its run would fail on the vault the first one made
         // and bring back this step, over the new master key.
-        guard step == .password, let p = plan else { return }
+        guard step == .password, let p = plan, !p.vaults.isEmpty else { return }
         error = nil; step = .running; done = 0; total = UInt64(itemsPlanned)
         let ids = p.vaults.map(\.id), s = session
         let sink = Progress { [weak self] d, t in Task { @MainActor in self?.done = d; self?.total = max(t, 1) } }
         app.offlineCopyBegan()
+        TrashSweep.shared.pause()
+        defer { TrashSweep.shared.resume() }
+        UnsavedLogins.copyBegins()
         do {
             let r = try await Task.detached {
-                // Passwords AutoFill could not save in a vault that is not copied (a shared one) go to the first own vault, all of them.
-                // `handOffToLocal` writes it there with the others.
-                let left = UnsavedLogins.outside(ids, session: s)
+                // This account's passwords that AutoFill could not save. The offline vault opens each by its own key only, so all are
+                // sealed again for it: those of a copied vault for that vault, the others (a shared one) for the first own vault.
+                // `handOffToLocal` then writes them.
+                let mine = UnsavedLogins.outside([], session: s)
                 let r = try s.downgradeRun(storage: GroupStorage.shared, password: pw, vaultIds: ids, progress: sink)
                 // The copied entry "Beebeeb Pass" gets this copy's own 12 words at once, before anything else can stop the app. The
                 // session is the local vault by now, so nothing goes to the account. A failure is made good by the next unlock.
                 _ = try? s.ensureKeyEntry(words: nil, accountPassword: nil)
-                if let vault = ids.first, !left.isEmpty, (try? s.listVaults()) != nil { UnsavedLogins.move(left, to: vault, asNew: true, session: s) }
+                if let first = ids.first, !mine.isEmpty, (try? s.listVaults()) != nil {
+                    for e in mine where ids.contains(e.vaultId) { UnsavedLogins.move([e], to: e.vaultId, asNew: false, session: s) }
+                    UnsavedLogins.move(mine.filter { !ids.contains($0.vaultId) }, to: first, asNew: true, session: s)
+                }
                 return r
             }.value
-            report = r; copiedIds = ids
+            report = r.report; missing = r.missing.map(\.file); copiedIds = ids
             // The session is the new local vault: the account sign-out happens now, not at the end of the flow.
             await app.handOffToLocal()
+            lockedInCopy = await app.lockedInCopyNote()
             guard app.localUnlocked else { return }   // locked meanwhile: this flow is gone, Settings shows the words later
             // The session is the new local vault now: its 12 words are the NEW master key.
             words = (try? s.localPhraseWords()) ?? []
@@ -76,8 +94,9 @@ final class DowngradeModel: ObservableObject {
             var code = ""
             if case PassFfiError.Failed(let m) = error, m == shown { code = m }
             self.error = code.contains("already_exists") ? String(localized: "This iPhone already has an offline vault.")
-                : code.contains("verify") ? note : shown
+                : code.contains("verify") ? note : Self.sentence(error)
             step = .password
+            UnsavedLogins.forgetLockedInCopy()
             app.offlineCopyEnded()
         }
     }

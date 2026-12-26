@@ -41,9 +41,11 @@ pub(super) fn quick(s: &State, t: &Theme) -> El {
     let locked = s.open.is_none();
     let mut list = col().gap(2.0);
     for &i in &matches {
-        let Some((_, item)) = s.open.as_ref().and_then(|o| o.items.get(i)) else {
+        let Some((id, item)) = s.open.as_ref().and_then(|o| o.items.get(i)) else {
             continue;
         };
+        // The buttons keep the item's id: a refresh can move the list under the press.
+        let id = *id;
         let mut line = row()
             .key(format!("quick-{i}"))
             .h(40.0)
@@ -78,6 +80,11 @@ pub(super) fn quick(s: &State, t: &Theme) -> El {
             line = line.child(chip(&format!("quick-{i}-{key}"), &name, t).on_press_tx(
                 move |s: &mut State, tx| {
                     s.touch();
+                    let Some(i) = s.place_of(id) else { return };
+                    if what == QuickCopy::Password && s.is_entry(i) {
+                        s.close_quick(tx);
+                        return s.ask_for_entry(i);
+                    }
                     if let Some(v) = s.quick_value(i, what) {
                         copy_secret(tx, v);
                         crate::usage::record(s, i);
@@ -89,10 +96,14 @@ pub(super) fn quick(s: &State, t: &Theme) -> El {
             ));
         }
         #[cfg(target_os = "macos")]
-        if matches!(item.item_type, ItemType::Login) {
+        if matches!(item.item_type, ItemType::Login)
+            && !beebeeb_pass::entry_guard::is_protected(item)
+        {
             line = line.child(chip(&format!("quick-{i}-fill"), "Fill", t).on_press_tx(
                 move |s: &mut State, tx| {
-                    s.quick_fill(i, tx);
+                    if let Some(i) = s.place_of(id) {
+                        s.quick_fill(i, tx);
+                    }
                 },
             ));
         }
@@ -142,6 +153,13 @@ pub(super) fn quick(s: &State, t: &Theme) -> El {
                 text_input(&s.quick_query, type_::LIST_ITEM)
                     .on_edit(|s: &mut State| &mut s.quick_query)
                     .on_submit(|s: &mut State, tx: &mut rune::Tx| {
+                        // Enter on the key entry opens it and asks who you are; nothing is copied.
+                        if let Some(&i) = s.quick_matches().first()
+                            && s.is_entry(i)
+                        {
+                            s.close_quick(tx);
+                            return s.ask_for_entry(i);
+                        }
                         #[cfg(target_os = "macos")]
                         if let Some(&i) = s.quick_matches().first()
                             && s.open

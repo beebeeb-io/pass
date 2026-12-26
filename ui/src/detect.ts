@@ -13,8 +13,14 @@ export interface FieldInfo {
   credsInForm?: boolean // the form (or page) also holds a password or username-like field (set by the content script)
   splitBox?: boolean // one of a run of 4..8 adjacent single-character inputs (set by the content script)
 }
+/** On a field that asks for the existing account password, hidden or readable: it is typed now, so Beebeeb Pass never fills
+ *  it and never saves what is in it. */
+export const CONFIRM_MARK = 'data-bb-confirm'
 export type Role = 'username' | 'password' | 'new-password' | 'otp' | null
 
+/** Says user name or email itself, so it stays one even where "password" is written on the field as well. */
+const NAMES_USER = /user.?(name|id)|e-?mail|identifier/
+const NAMES_PASSWORD = /passw|passphrase|pwd/
 const hay = (f: FieldInfo) => `${f.name} ${f.id} ${f.placeholder} ${f.label}`.toLowerCase()
 
 export function classify(f: FieldInfo): Role {
@@ -28,10 +34,15 @@ export function classify(f: FieldInfo): Role {
   if (!['text', 'email', 'tel', 'number', ''].includes(f.type)) return null
   if (ac.includes('one-time-code')) return 'otp'
   if (ac.includes('username') || ac.includes('email')) return 'username'
+  // A password made readable with the page's eye is never a user name. Some sites put new-password on the user name itself
+  // to stop the browser from filling it: there the name of the field decides, unless it says password as well.
+  if (ac.includes('current-password')) return null
+  if (ac.includes('new-password') && (NAMES_PASSWORD.test(h) || !NAMES_USER.test(h))) return null
   if (/search|query|coupon|promo|captcha|zip|postal|phone|address|city|name_first|first.?name|last.?name/.test(h) && !/user|login|e-?mail/.test(h)) return null
   if (/otp|totp|2fa|mfa|one.?time|verification.?code|security.?code|auth.?code/.test(h) && (f.maxLength === -1 || f.maxLength <= 8)) return 'otp'
   // Hint-less one-time-code fields: numeric 6..8 digit boxes, and a code split over single-character boxes.
   if (f.splitBox && f.maxLength === 1) return 'otp'
+  if (NAMES_PASSWORD.test(h) && !NAMES_USER.test(h)) return null
   if (/user|login|e-?mail|account|identifier|signin|sign-in/.test(h)) return 'username'
   if (f.inputMode?.toLowerCase() === 'numeric' && f.maxLength >= 6 && f.maxLength <= 8 && !f.credsInForm) return 'otp'
   return null

@@ -1,6 +1,8 @@
 // Import through core (wasm): format registry, dry-run and commit. Bytes are never kept here.
 import type { PassCore } from './core.ts'
-import { bytesOf } from './types.ts'
+import { serialise, wrote } from './items.ts'
+import { noteLost } from './lock.ts'
+import { Locked, bytesOf } from './types.ts'
 import type { ImportFormat, ImportFormatInfo, ImportPreview, ImportResult } from './types.ts'
 
 // `password` is for formats whose registry entry says needsPassword (kdbx, beebeeb); the host passes it on to wasm.
@@ -14,7 +16,14 @@ export async function importPreview(core: PassCore, format: ImportFormat, data: 
 export async function importCommit(core: PassCore, vaultId: string, format: ImportFormat, data: Uint8Array | string, password?: string): Promise<ImportResult> {
   const s = core.s()
   if (!s.importCommit) throw new Error('import unavailable')
-  return (await (s.importCommit as WithPw<NonNullable<typeof s.importCommit>>)(vaultId, format, bytesOf(data), password)) as ImportResult
+  const commit = (s.importCommit as WithPw<NonNullable<typeof s.importCommit>>).bind(s)
+  let r: ImportResult
+  try { r = (await serialise(core, () => commit(vaultId, format, bytesOf(data), password), true)) as ImportResult } finally { wrote(core, vaultId) }
+  if (core.session !== s) { // a lock cut it off: the items after it are only counted as failed
+    if (!core.session) { core.cutWrite = true; await noteLost(core) }
+    throw new Locked()
+  }
+  return r
 }
 export async function importFormats(core: PassCore): Promise<ImportFormatInfo[]> {
   if (!core.env.tools) throw new Error('import unavailable')

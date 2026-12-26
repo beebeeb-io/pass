@@ -14,6 +14,7 @@ test('legacy account without key binding signs in with its 12 words (verify-reco
   const a = await signUpWithVault(page)
   await page.getByRole('button', { name: t('shell.account.menu') }).click()
   await page.getByRole('menuitem', { name: t('shell.menu.signOut') }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: t('account.security.signout'), exact: true }).click()
   await expect(page.getByLabel(t('auth.field.email')).or(page.getByRole('button', { name: t('auth.welcome.signin') }))).toBeVisible()
 
   // Make it a legacy account: no key binding stored. The email is ours (e2e-<random>@example.com), never quoted into SQL from outside.

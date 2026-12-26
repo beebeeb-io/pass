@@ -81,7 +81,11 @@ struct BeebeebPassApp: App {
             .modifier(AddCodeHost(model: model))
             .modifier(SessionEndedHost(model: model))
             .onChange(of: phase) { _, p in
-                PrivacyCover.set(p != .active)
+                if p == .active, model.lockOnReturn {   // not the stage: the watcher on the tabs may have locked already
+                    PrivacyCover.releaseAfterLock(model)   // the cover stays up until the lock screen stands
+                } else {
+                    PrivacyCover.set(p != .active)
+                }
                 model.live.setForeground(p == .active)
                 BackupEngine.shared.phase(p)
                 if p == .active { Task { await autofill.refresh(); await model.writeIdentitiesOnForeground() } }

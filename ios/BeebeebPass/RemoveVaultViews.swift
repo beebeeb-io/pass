@@ -67,14 +67,11 @@ struct RemoveVaultView: View {
                 }.padding(.top, Space.sm)
                 ErrorLine(text: failure)
                 Button { Task { await remove() } } label: {
-                    ZStack {
-                        if working { ProgressView().tint(.white) } else {
-                            HStack(spacing: 8) { Image(systemName: "trash").accessibilityHidden(true); Text("Remove vault").font(.headline) }
-                        }
+                    HStack(spacing: 8) {
+                        if working { ProgressView().tint(.white) } else { Image(systemName: "trash").accessibilityHidden(true) }
+                        Text("Remove vault")
                     }
-                    .padding(.vertical, 6).frame(maxWidth: .infinity).frame(minHeight: 50).foregroundStyle(.white)
-                    .background(Color(red: 0.93, green: 0.25, blue: 0.27).opacity((complete || typedOK) && !working ? 1 : 0.45), in: RoundedRectangle(cornerRadius: Radius.xl))
-                }.disabled(!(complete || typedOK) || working).accessibilityIdentifier("remove-vault-confirm").padding(.top, Space.md)
+                }.buttonStyle(MainButtonStyle(danger: true, busy: working)).disabled(!(complete || typedOK) || working).accessibilityIdentifier("remove-vault-confirm").padding(.top, Space.md)
             }.padding(.horizontal, 16).padding(.bottom, 30)
         }
         .scrollDismissesKeyboard(.interactively)

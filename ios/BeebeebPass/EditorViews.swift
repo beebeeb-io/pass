@@ -24,8 +24,13 @@ extension AppModel {
     /// Seals and saves through the session into the draft's vault, then reloads the list. True on success.
     func save(_ d: Draft) async -> Bool {
         // A failed save always says why (91): these two used to return false with no message.
-        guard let vault = d.vaultId ?? selected?.id else {
+        guard let vault = d.vaultId ?? ownVaultId else {
             error = String(localized: "Couldn't save: no vault is open. Your edit is kept here; open a vault and try again.")
+            return false
+        }
+        // Hidden by travel mode or gone since the form opened: it never goes into another vault instead.
+        if d.isNew, !vaults.contains(where: { $0.id == vault }) {
+            error = String(localized: "Couldn't save: the vault for this item is not on this iPhone now. Your edit is kept here.")
             return false
         }
         Signpost.begin("edit-save")
@@ -48,7 +53,18 @@ extension AppModel {
             else { _ = try s.saveItemMerged(vaultId: vault, itemId: id, itemJson: json) }
         }) != nil else { return false }
         await loadItems()
+        if base != nil, !localUnlocked { pushSharesLater(s, vault: vault, item: id) }
         return true
+    }
+
+    /// After a save of an item: whoever it was shared with one by one gets the new version. Best effort, nobody waits for it:
+    /// the item itself is saved, and its next save sends the copies again.
+    private func pushSharesLater(_ s: PassSession, vault: String, item: String) {
+        let bg = BackgroundWork.begin("pass-share-copies")
+        Task {
+            await Task.detached(priority: .utility) { _ = try? s.pushItemShares(vaultId: vault, itemId: item) }.value
+            BackgroundWork.end(bg)
+        }
     }
 
     /// Soft delete (core `trash_item`): the item goes to the trash on every device and an Undo toast shows for 8 s.
@@ -69,16 +85,6 @@ extension AppModel {
         let s = session
         guard await runDetached({ try s.restoreItem(vaultId: p.vaultId, itemId: p.itemId, baseRevision: p.revision) }) != nil else { return }
         await loadItems()
-    }
-
-    func delete(_ row: VaultItem) async -> Bool {
-        let s = session, vault = row.vaultId, id = row.id
-        // Read the revision fresh so a change made elsewhere is not overwritten blindly.
-        guard let d = await draft(for: row) else { return false }
-        let rev = d.revision
-        guard await runDetached({ try s.deleteItem(vaultId: vault, itemId: id, baseRevision: rev) }) != nil else { return false }
-        await loadItems()
-        return true
     }
 
     func runDetached<T>(_ work: @escaping @Sendable () throws -> T) async -> T? {
@@ -105,8 +111,13 @@ extension AppModel {
 
 /// PI-07g: the new-item sheet. A type list first; each type opens the editor for that type (PI-07 / PI-07l).
 struct NewItemFlow: View {
+    @EnvironmentObject private var app: AppModel
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
+    /// The vault the person opened or picked; nil: one of their own.
+    let vault: String?
+    /// The vault as it was at the choice of a type. The form stays with it when the selected vault changes.
+    @State private var into: String?
     @State private var path: [NewKind] = []
     @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 36
 
@@ -132,16 +143,22 @@ struct NewItemFlow: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
+                if vault == nil, app.ownVaultId == nil, !app.busy {
+                    Section {
+                        Text("None of your own vaults is on this iPhone now. To add an item to a shared vault, open that vault in Vaults first.")
+                            .font(.subheadline).foregroundStyle(t.textSecondary).accessibilityIdentifier("new-no-vault")
+                    }
+                } else {
                 Section {
                     ForEach(NewKind.allCases) { k in
-                        Button { path = [k] } label: {
+                        Button { into = vault ?? app.ownVaultId; path = [k] } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: k.icon).rotationEffect(.degrees(k.icon == "key" ? -45 : 0))
                                     .foregroundStyle(t.textSecondary).frame(width: tile, height: tile)
                                     .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg)).accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(Self.name(k)).font(.body).foregroundStyle(t.text)
-                                    Text(Self.blurb(k)).font(.subheadline).foregroundStyle(t.textSecondary).fitLines()
+                                    Text(Self.blurb(k)).font(.subheadline).foregroundStyle(t.textSecondary).fitLines(2)
                                 }
                                 Spacer()
                                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textTertiary).accessibilityHidden(true)
@@ -149,12 +166,14 @@ struct NewItemFlow: View {
                         }.accessibilityIdentifier("new-\(k.rawValue)")
                     }
                 } footer: {
-                    Text("Anything you add is encrypted on this iPhone before it syncs. Passkeys are saved by the sites that ask for them.")
+                    Text(app.localUnlocked ? "Anything you add is encrypted on this iPhone. Passkeys are saved by the sites that ask for them."
+                                           : "Anything you add is encrypted on this iPhone before it syncs. Passkeys are saved by the sites that ask for them.")
+                }
                 }
             }
             .navigationTitle("New item").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.foregroundStyle(t.text).accessibilityIdentifier("new-cancel") } }
-            .navigationDestination(for: NewKind.self) { NewEditor(initial: $0) }
+            .navigationDestination(for: NewKind.self) { [into] in NewEditor(initial: $0, vault: into) }
         }
         .environment(\.closeEditor) { dismiss() }
         .paywallAboveSheet()
@@ -164,15 +183,15 @@ struct NewItemFlow: View {
 /// The editor of a new item: the same Form; its type picker switches the draft and keeps what was typed.
 private struct NewEditor: View {
     let initial: NewKind
-    var body: some View {
-        ItemEditor(draft: AppModel.newDraft(initial)).navigationBarBackButtonHidden(true)
-    }
+    let vault: String?
+    private var draft: Draft { var d = AppModel.newDraft(initial); d.vaultId = vault; return d }
+    var body: some View { ItemEditor(draft: draft).navigationBarBackButtonHidden(true) }
 }
 
 
 extension AppModel: EditorBackend {
     var editorVaults: [VaultInfo] { vaults }
-    var editorSelectedVaultId: String? { selected?.id }
+    var editorSelectedVaultId: String? { ownVaultId }
     var editorChoosesVault: Bool { false }
     var editorSession: PassSession { session }
     func editorTotp(_ secret: String) -> TotpState? { totp(secret) }
@@ -182,6 +201,12 @@ extension AppModel: EditorBackend {
     func editorScanner(_ onCode: @escaping (String) -> Void) -> AnyView? { AnyView(ScanView(onCode: onCode)) }
     nonisolated static var editorConflictCopy: String { conflictCopy }
     var editorSignedOutCopy: String? { readOnly || !localUnlocked && store.sessionEnded ? Self.sessionEndedCopy : nil }
+    func editorRefusedNotice() -> AnyView? { error == Self.planExpiredCopy ? AnyView(PlanRefusedNotice()) : nil }
+    func editorRefused(_ e: Error) -> Bool {
+        guard Self.message(e) == Self.planExpiredCopy else { return false }
+        error = Self.planExpiredCopy
+        return true
+    }
 }
 
 /// PI-07 / 07f / 07k / 07l / 07m: the editor for a new or an existing item. The form itself is `EditorForm` (ItemEditorForm.swift,

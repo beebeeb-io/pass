@@ -1,6 +1,7 @@
+import { startVault } from '../../../ui/src/pass.ts'
 import type { Vault } from '../../../ui/src/pass.ts'
 import type { PopupView } from '../popup-state.ts'
-import { pass, h, icon, settle, openVaultTab } from './common.ts'
+import { pass, h, icon, settle, openVaultTab, canAdd } from './common.ts'
 import { popover } from './menu.ts'
 
 export const ALL_VAULTS = 'all'
@@ -21,7 +22,7 @@ export function vaultSwitcher(anchor: HTMLElement, o: { vaults: Vault[]; current
     h('div', { class: 'menu-sep', role: 'separator' }),
     h('button', { class: 'pop-item' + (o.current === ALL_VAULTS ? ' on' : ''), type: 'button', role: 'menuitem', onclick: () => { pop?.close(); o.onPick(ALL_VAULTS) } },
       icon('layers', 16), h('span', { class: 'pi-l' }, 'All vaults')),
-    h('button', { class: 'pop-item', type: 'button', role: 'menuitem', onclick: () => { pop?.close(); openVaultTab() } }, icon('plus', 16), h('span', { class: 'pi-l' }, 'New vault')))
+    ...(canAdd() ? [h('button', { class: 'pop-item', type: 'button', role: 'menuitem', onclick: () => { pop?.close(); openVaultTab() } }, icon('plus', 16), h('span', { class: 'pi-l' }, 'New vault'))] : []))
   for (const v of o.vaults) {
     if (o.counts[v.id] !== undefined) continue
     void settle(pass.items(v.id)).then((r) => { if (r.ok) hints.get(v.id)?.replaceChildren(fmt(r.v.filter((x) => !x.item.trashed && !x.item.archived).length)) })
@@ -31,5 +32,5 @@ export function vaultSwitcher(anchor: HTMLElement, o: { vaults: Vault[]; current
 export async function screen(_root: HTMLElement, _v: PopupView): Promise<void> {
   const anchor = document.querySelector?.('.vault-btn') as HTMLElement | null
   const vaults = await pass.vaults()
-  if (anchor) vaultSwitcher(anchor, { vaults, current: vaults[0]?.id ?? '', counts: {}, onPick: () => undefined })
+  if (anchor) vaultSwitcher(anchor, { vaults, current: startVault(vaults)?.id ?? '', counts: {}, onPick: () => undefined })
 }

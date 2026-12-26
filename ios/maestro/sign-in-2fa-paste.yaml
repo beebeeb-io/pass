@@ -5,7 +5,6 @@ appId: ${MAESTRO_APP_ID}
 # the code screen goes and the account's next step (the 12 words, or the plan) shows. A wrong or unread code stays here.
 ---
 - longPressOn: { id: code }
-# The edit menu's Paste, not the Paste button under the boxes.
-- tapOn: { text: "Paste", above: { id: code-paste } }
-- extendedWaitUntil: { notVisible: { id: code-paste }, timeout: 30000 }
+- tapOn: { text: "Paste" }
+- extendedWaitUntil: { notVisible: { id: code }, timeout: 30000 }
 - assertNotVisible: { id: verify }

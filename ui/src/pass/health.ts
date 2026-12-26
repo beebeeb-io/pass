@@ -19,6 +19,7 @@ export async function healthReport(core: PassCore, vaultIds: string[]): Promise<
     missing2fa: list('missing2fa').concat(list('missing_2fa')),
     old: list('old'),
     breached: list('breached'),
+    breachUnavailable: (r as { breach_unavailable?: unknown }).breach_unavailable === true,
   }
 }
 

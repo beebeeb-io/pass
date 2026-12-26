@@ -25,6 +25,7 @@ export const TEMPLATES: Record<ItemType, Spec[]> = {
   api_credential: [['Key ID', 'text'], ['Secret', 'hidden'], ['Endpoint', 'url']],
   document: [],
   passkey: [],
+  account: [], // made by Beebeeb, never as a new item
 }
 /** The types in the new-item menu (PM-07g), in order. */
 export const NEW_TYPES: ItemType[] = ['login', 'password', 'note', 'card', 'identity', 'ssh', 'wifi', 'api_credential', 'passport', 'driver_licence', 'document', 'custom']
@@ -117,6 +118,13 @@ export function prepareItem(draft: Item, now = Date.now()): Item {
   return out
 }
 
+/** `draft` becomes `next` in place (the editors hold on to the object); a key `next` does not have goes. */
+export function adoptDraft(draft: Item, next: Item): void {
+  for (const k of Object.keys(draft)) delete (draft as unknown as Record<string, unknown>)[k]
+  Object.assign(draft, structuredClone(next))
+  draft.sections ??= []
+}
+
 /** Edited since opened? `updated` does not count. */
 export const isDirty = (a: Item, b: Item): boolean => JSON.stringify({ ...a, updated: 0 }) !== JSON.stringify({ ...b, updated: 0 })
 
@@ -129,7 +137,6 @@ export const asFavorite = (item: Item, on: boolean, now = Date.now()): Item => t
 export const asPinned = (item: Item, on: boolean, now = Date.now()): Item => touch(item, now, { pinned: on })
 /** An ssh item whose key the app made on this device (not pasted): the item view shows the "made here" callout only for these. */
 export type Marked = Item & { keyOrigin?: 'generated' }
-export const TRASH_KEEP_MS = 30 * 24 * 3600 * 1000
 
 /** So `https://x.io/login/` and `x.io/login` count as the same saved site. */
 const norm = (u: string) => u.trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/\/+$/, '')

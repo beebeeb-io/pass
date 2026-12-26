@@ -310,6 +310,7 @@ private final class OpenFlow: ObservableObject {
 struct OpenBackupView: View {
     @EnvironmentObject private var app: AppModel
     @Environment(\.theme) private var t
+    @Environment(\.dynamicTypeSize) private var typeSize
     @StateObject private var flow: OpenFlow
     @ObservedObject private var backup = BackupEngine.shared
     @State private var reveal = false
@@ -329,6 +330,8 @@ struct OpenBackupView: View {
     @FocusState private var againFocus: Bool
     /// The height of what `typed` holds.
     @State private var typedHeight: CGFloat = 0
+    /// How much of a typing page shows: enough to keep the focused field in view when `typed` is taller than that.
+    @State private var pageVisible: CGFloat = 0
 
     init(source: BackupSource) { _flow = StateObject(wrappedValue: OpenFlow(source: source)) }
 
@@ -549,9 +552,9 @@ struct OpenBackupView: View {
             ErrorLine(text: exportError)
             Text("Nothing is deleted until the backup opens.").font(.footnote).foregroundStyle(t.textTertiary)
             HStack(spacing: Space.md) {
-                GlassButton(title: String(localized: "Cancel"), id: "open-replace-cancel") { asking = false }
-                Button { confirmReplace() } label: { Text("Replace").font(.headline).frame(maxWidth: .infinity) }
-                    .buttonStyle(.glassProminent).controlSize(.large).tint(t.red).foregroundStyle(.white)
+                QuietButton(title: String(localized: "Cancel"), id: "open-replace-cancel") { asking = false }
+                Button { confirmReplace() } label: { Text("Replace") }
+                    .buttonStyle(.mainDanger)
                     .accessibilityIdentifier("open-replace-confirm")
             }
             .disabled(exporting)
@@ -701,8 +704,9 @@ struct OpenBackupView: View {
 
     private var wordGrid: some View {
         VStack(spacing: 8) {
-            ForEach(0..<4, id: \.self) { r in
-                HStack(spacing: 8) { ForEach(0..<3, id: \.self) { c in box(r * 3 + c) } }
+            let cols = typeSize.isAccessibilitySize ? 1 : 3   // one a row at the largest text sizes: a word fits its box
+            ForEach(0..<12 / cols, id: \.self) { r in
+                HStack(spacing: 8) { ForEach(0..<cols, id: \.self) { c in box(r * cols + c) } }
             }
         }
     }
@@ -715,15 +719,18 @@ struct OpenBackupView: View {
         let set: () -> Void = { if valid { Task { await flow.restore(app: app) } } }
         return page(title: String(localized: "Choose a new password"),
                     sub: String(localized: "Your 12 words opened the backup. This password unlocks Pass on this iPhone."),
-                    typing: newFocus || againFocus) {
-            typed(spacing: Space.md, under: Space.xs) {   // close together: the title stays in sight above the keyboard
+                    typing: newFocus || againFocus,
+                    focused: newFocus ? "open-new-password" : againFocus ? "open-new-password-again" : nil) {
+            typed(spacing: Space.md, under: Space.md) {
                 VStack(alignment: .leading, spacing: Space.sm) {
                     PasswordBox(label: String(localized: "New password"), text: $flow.newPassword, reveal: reveal, id: "open-new-password",
                                 focus: $newFocus) { eye }
+                        .id("open-new-password")
                     strength(minLength: Int(c.minLength), score: Int(c.score))
                 }
                 PasswordBox(label: String(localized: "Confirm password"), text: $flow.newAgain, reveal: reveal, id: "open-new-password-again",
                             focus: $againFocus, onSubmit: set) { EmptyView() }
+                    .id("open-new-password-again")
                 if !flow.newAgain.isEmpty && flow.newPassword != flow.newAgain {
                     Text("The two passwords don't match.").font(.footnote).foregroundStyle(t.redText)
                 }
@@ -797,7 +804,7 @@ struct OpenBackupView: View {
                     }
                     HStack(spacing: 14) {
                         Image(systemName: "cloud").foregroundStyle(t.textSecondary).frame(width: 28).accessibilityHidden(true)
-                        Toggle("Back up to iCloud", isOn: $flow.backUp).tint(t.accent).accessibilityIdentifier("open-back-up")
+                        Toggle("Back up to iCloud", isOn: $flow.backUp).accessibilityIdentifier("open-back-up")
                     }
                     .padding(.horizontal, 16).frame(minHeight: 44)
                 }
@@ -851,9 +858,9 @@ struct OpenBackupView: View {
     }
 
     /// `typing`: a field has the keyboard. iOS brings only that field into view, so the page scrolls on to the end of `typed`
-    /// when that fits; with very large text it does not, and the page is scrolled by hand.
-    private func page<C: View, A: View>(title: String, sub: String? = nil, typing: Bool = false, @ViewBuilder content: () -> C,
-                                        @ViewBuilder actions: () -> A) -> some View {
+    /// when that fits; with very large text it does not, and `focused` (the id of the field with the keyboard) is scrolled to.
+    private func page<C: View, A: View>(title: String, sub: String? = nil, typing: Bool = false, focused: String? = nil,
+                                        @ViewBuilder content: () -> C, @ViewBuilder actions: () -> A) -> some View {
         let fields = content() // `ScrollViewReader` keeps its closure, which `content` may not be captured in.
         return ScrollViewReader { scroll in
             ScrollView {
@@ -866,8 +873,17 @@ struct OpenBackupView: View {
             .onScrollGeometryChange(for: PageRoom.self, of: {
                 PageRoom(visible: $0.containerSize.height - $0.contentInsets.top - $0.contentInsets.bottom, content: $0.contentSize.height)
             }) { old, new in
-                guard typing, new.hidden > 0, new.hidden > old.hidden, typedHeight <= new.visible else { return }
-                withAnimation { scroll.scrollTo(Self.typedID, anchor: .bottom) }
+                pageVisible = new.visible
+                guard typing, new.hidden > 0 else { return }
+                if let focused, typedHeight > new.visible {
+                    withAnimation { scroll.scrollTo(focused, anchor: .center) }
+                } else if new.hidden > old.hidden, typedHeight <= new.visible {
+                    withAnimation { scroll.scrollTo(Self.typedID, anchor: .bottom) }
+                }
+            }
+            .onChange(of: focused) { _, id in
+                guard typing, let id, pageVisible > 0, typedHeight > pageVisible else { return }
+                withAnimation { scroll.scrollTo(id, anchor: .center) }
             }
         }
         .scrollDismissesKeyboard(.interactively)

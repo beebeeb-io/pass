@@ -11,7 +11,6 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
         LocalStep::Password => password(s, t),
         LocalStep::Platform => platform(s, t),
         LocalStep::Phrase => phrase(s, t),
-        LocalStep::Confirm => confirm(s, t),
         LocalStep::Import => import_step(s, t),
         LocalStep::Reveal => reveal(s, t),
         LocalStep::Shown => shown(s, t),
@@ -35,25 +34,6 @@ fn title_long(key: &str, words: &str, t: &Theme) -> El {
         t.text,
     )
     .wrap()
-}
-
-/// A dark underlined link (the frames' "Show the words again").
-fn link_underlined(key: &str, words: &str, t: &Theme) -> El {
-    row()
-        .key(key.to_string())
-        .role("button")
-        .label(words.to_string())
-        .focusable(true)
-        .child(
-            col()
-                .child(label(
-                    &format!("{key}-label"),
-                    words,
-                    type_::CAPTION,
-                    t.text,
-                ))
-                .child(el().h(1.0).fill(t.text)),
-        )
 }
 
 fn lede(key: &str, words: &str, t: &Theme) -> El {
@@ -82,20 +62,21 @@ pub(super) fn lock_icon(t: &Theme) -> El {
         .child(el().w(12.0).h(8.0).radius(2.0).border(1.5, t.text_tertiary))
 }
 
-/// An eye drawn from boxes; `off` strikes it through.
-pub(super) fn eye_icon(off: bool, t: &Theme) -> El {
-    let c = if off { t.text } else { t.text_secondary };
-    row()
-        .w(16.0)
-        .h(10.0)
-        .radius(5.0)
-        .border(1.5, c)
-        .center()
-        .child(el().w(4.0).h(4.0).radius(2.0).fill(c))
-}
-
 /// A labelled field with a padlock in front and an optional control behind (the frames' password fields).
 pub(super) fn icon_field(
+    words: (&str, &str, &str),
+    edit: &TextEdit,
+    t: &Theme,
+    access: impl super::Access,
+    submit: impl Fn(&mut State, &mut rune::Tx) + 'static,
+    trailing: Option<El>,
+) -> El {
+    icon_field_h(36.0, words, edit, t, access, submit, trailing)
+}
+
+/// The same at another height: 28 on the import and export pages, like the plain fields next to it there.
+pub(super) fn icon_field_h(
+    h: f32,
     (key, name, hint): (&str, &str, &str),
     edit: &TextEdit,
     t: &Theme,
@@ -104,7 +85,7 @@ pub(super) fn icon_field(
     trailing: Option<El>,
 ) -> El {
     let mut r = row()
-        .h(36.0)
+        .h(h)
         .px(10.0)
         .gap(8.0)
         .center_y()
@@ -198,7 +179,7 @@ fn primary_off(key: &str, words: &str, t: &Theme) -> El {
         .h(32.0)
         .px(16.0)
         .center()
-        .radius(6.0)
+        .radius(crate::tokens::radius::LG)
         .fill(t.accent.alpha(0.5))
         .child(label(
             &format!("{key}-label"),
@@ -218,9 +199,9 @@ fn meter(password: &str, meets_minimum: bool, t: &Theme) -> El {
     let lit = if level >= 3 {
         t.green
     } else if level == 1 {
-        crate::tokens::red_text(t.dark)
+        t.red
     } else {
-        t.accent
+        t.text_tertiary
     };
     let more = format!(
         "Needs at least 12 characters, {} more.",
@@ -234,24 +215,35 @@ fn meter(password: &str, meets_minimum: bool, t: &Theme) -> El {
         3 => "Good.",
         _ => "Strong.",
     };
+    strength_bar("local-meter", level, lit, words, t)
+}
+
+/// The bar of a password's strength: four segments, `level` of them lit, and the word for it.
+pub(super) fn strength_bar(
+    key: &str,
+    level: usize,
+    lit: rune::Color,
+    words: &str,
+    t: &Theme,
+) -> El {
     let mut bar = row().gap(4.0).h(4.0).grow(1.0);
     for i in 0..4 {
         bar = bar.child(el().grow(1.0).h(4.0).radius(2.0).fill(if i < level {
             lit
         } else {
-            t.hover
+            t.separator
         }));
     }
     row()
-        .key("local-meter")
+        .key(key.to_string())
         .gap(10.0)
         .items_center()
         .child(bar)
         .child(label(
-            "local-meter-label",
+            &format!("{key}-label"),
             words,
-            type_::CAPTION,
-            t.text_secondary,
+            type_::STATUS,
+            t.text_tertiary,
         ))
 }
 
@@ -332,7 +324,7 @@ fn password(s: &State, t: &Theme) -> El {
         .radius(4.0)
         .hover(t.hover)
         .focusable(true)
-        .child(eye_icon(shown, t))
+        .child(super::item::eye_glyph(shown, t))
         .on_press(|s: &mut State| {
             let _ = s;
             set_shown(!shown_now());
@@ -442,7 +434,7 @@ fn primary_hello(key: &str, words: &str, t: &Theme) -> El {
         .px(16.0)
         .gap(8.0)
         .center()
-        .radius(6.0)
+        .radius(crate::tokens::radius::LG)
         .fill(t.accent)
         .focusable(true)
         .child(hello_btn_glyph())
@@ -596,7 +588,7 @@ fn word_grid(words: &[String], t: &Theme) -> El {
                         &format!("local-word-{n}-n"),
                         &n.to_string(),
                         INDEX,
-                        t.text_quaternary,
+                        t.text_tertiary,
                     )))
                     .child(label(
                         &format!("local-word-{n}"),
@@ -631,7 +623,7 @@ fn saved_box(on: bool, t: &Theme) -> El {
                 el().w(2.0)
                     .h(5.0)
                     .radius(1.0)
-                    .fill(t.white)
+                    .fill(t.accent_text_on)
                     .rotate(-0.78)
                     .ml(1.0),
             )
@@ -639,7 +631,7 @@ fn saved_box(on: bool, t: &Theme) -> El {
                 el().w(2.0)
                     .h(9.0)
                     .radius(1.0)
-                    .fill(t.white)
+                    .fill(t.accent_text_on)
                     .rotate(0.78)
                     .ml(2.0),
             );
@@ -665,7 +657,7 @@ fn saved_box(on: bool, t: &Theme) -> El {
         .on_press(|s: &mut State| s.local_toggle_saved())
 }
 
-/// Step 1: the master key. (A vault that already exists, after a downgrade, shows the same words without the step bar.)
+/// Step 1: the master key. (A vault that already exists, after "Go offline", shows its new words without the step bar.)
 fn phrase(s: &State, t: &Theme) -> El {
     let creating = s.local.create.is_some();
     let words = s.local.words.join(" ");
@@ -675,8 +667,13 @@ fn phrase(s: &State, t: &Theme) -> El {
             .child(back_top("local-back", "Welcome", t).on_press(|s: &mut State| s.go_welcome()))
             .child(step_bar(1, "Master key", t));
     }
+    let name = if creating {
+        "Your master key"
+    } else {
+        "Your new master key"
+    };
     c = c
-        .child(title("title", "Your master key", t))
+        .child(title("title", name, t))
         .child(lede(
             "lede",
             "Your master key: 12 words. Your password only unlocks it on this device. Anyone with these words can open your vault; without them, a forgotten password means the data is gone. Beebeeb can't recover it.",
@@ -697,9 +694,7 @@ fn phrase(s: &State, t: &Theme) -> El {
                 .child(
                     icon_button("local-save-file", 1, "Save as file", true, t)
                         .on_press(|s: &mut State| s.local_save_key()),
-                )
-                // Printing has no implementation yet: the button is drawn as in the frames and stays off.
-                .child(icon_button("local-print", 2, "Print", false, t)),
+                ),
         );
     if let Some(note) = &s.local.save_note {
         c = c.child(label("local-save-note", note, type_::STATUS, t.text_secondary).wrap());
@@ -713,84 +708,37 @@ fn phrase(s: &State, t: &Theme) -> El {
         )
         .wrap(),
     );
-    if creating {
-        c = c.child(saved_box(s.local.saved_ack, t).mb(4.0));
-    }
+    c = c.child(saved_box(s.local.saved_ack, t).mb(4.0));
     if s.problem.is_some() {
         c = c.child(problem(s, t));
     }
-    c = if creating && !s.local.saved_ack {
-        c.child(primary_off("local-wrote", "I saved it, verify", t))
-    } else {
+    if s.local.saved_ack && !s.busy {
         c.child(
-            primary("local-wrote", "I saved it, verify", t)
+            primary("local-wrote", "Continue", t)
                 .on_press(|s: &mut State| s.local_phrase_written()),
         )
-    };
-    if !creating {
-        c = c.child(
-            outline("local-later", "Later", t).on_press(|s: &mut State| s.local_phrase_later()),
-        );
+    } else {
+        c.child(primary_off("local-wrote", "Continue", t))
     }
-    c
 }
 
-/// Up to three recovery words that start with what is typed (two letters or more), for the field being typed in.
-fn suggestions(typed: &str) -> Vec<&'static str> {
-    let w = typed.trim().to_lowercase();
-    if w.len() < 2 {
-        return Vec::new();
-    }
-    let all = bip39::Language::English.words_by_prefix(&w);
-    if all.len() == 1 && all[0] == w {
-        return Vec::new();
-    }
-    all.iter().copied().take(3).collect()
-}
-
-/// The field the chips belong to: the last one with letters in it that is not yet a whole word.
-fn chips_for(u: &crate::app::LocalUi) -> Option<(usize, Vec<&'static str>)> {
-    (0..3).rev().find_map(|i| {
-        let sug = suggestions(&u.check[i].text);
-        (!sug.is_empty()).then_some((i, sug))
-    })
-}
-
-fn chip(key: &str, words: &str, t: &Theme) -> El {
-    row()
-        .key(key.to_string())
-        .role("button")
-        .label(words.to_string())
-        .px(12.0)
-        .h(26.0)
-        .center()
-        .radius(13.0)
-        .fill(t.press)
-        .focusable(true)
-        .child(label(&format!("{key}-label"), words, type_::LABEL, t.text))
-}
-
-/// The button icons (copy, download, file-text), exported from PW-K10 / PW-K10-dark: 0 copy, 1 download, 2 print.
+/// The button icons (copy, download), exported from PW-K10 / PW-K10-dark: 0 copy, 1 download.
 fn button_icon(kind: usize, dark: bool) -> El {
     use std::sync::OnceLock;
     type Slot = OnceLock<(rune::ImageCache, rune::Image)>;
-    static SLOTS: [Slot; 6] = [
-        OnceLock::new(),
-        OnceLock::new(),
+    static SLOTS: [Slot; 4] = [
         OnceLock::new(),
         OnceLock::new(),
         OnceLock::new(),
         OnceLock::new(),
     ];
-    let bytes: [&[u8]; 6] = [
+    let bytes: [&[u8]; 4] = [
         include_bytes!("../../assets/btn-copy.png"),
         include_bytes!("../../assets/btn-copy-dark.png"),
         include_bytes!("../../assets/btn-save.png"),
         include_bytes!("../../assets/btn-save-dark.png"),
-        include_bytes!("../../assets/btn-file.png"),
-        include_bytes!("../../assets/btn-file-dark.png"),
     ];
-    let n = kind.min(2) * 2 + usize::from(dark);
+    let n = kind.min(1) * 2 + usize::from(dark);
     let (_, image) = SLOTS[n].get_or_init(|| {
         let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
         let image = cache.load(bytes[n]);
@@ -800,7 +748,7 @@ fn button_icon(kind: usize, dark: bool) -> El {
     el().w(16.0).h(16.0).pixels(image.pixels())
 }
 
-/// An outline button with a leading icon (Copy, Save as file, Print). `on` false: drawn, washed out, no press.
+/// An outline button with a leading icon (Copy, Save as file). `on` false: drawn, washed out, no press.
 fn icon_button(key: &str, icon: usize, words: &str, on: bool, t: &Theme) -> El {
     // Drawn in the same ink as Copy and Save as file whether or not it can be pressed (frame PM-K10).
     let c = t.text;
@@ -819,143 +767,6 @@ fn icon_button(key: &str, icon: usize, words: &str, on: bool, t: &Theme) -> El {
         .focusable(on)
         .child(button_icon(icon, t.dark))
         .child(label(&format!("{key}-label"), words, type_::LIST_ITEM, c))
-}
-
-/// A word field of the confirm step: mono text, red border when the word did not match.
-fn word_field(
-    key: &str,
-    name: &str,
-    edit: &TextEdit,
-    bad: bool,
-    t: &Theme,
-    access: impl super::Access,
-    submit: impl Fn(&mut State, &mut rune::Tx) + 'static,
-) -> El {
-    let r = row()
-        .h(36.0)
-        .px(10.0)
-        .center_y()
-        .radius(6.0)
-        .fill(t.field)
-        .border(
-            if bad { 1.5 } else { 1.0 },
-            if bad {
-                crate::tokens::red_text(t.dark)
-            } else {
-                t.card_border
-            },
-        )
-        .focus_within_ring(2.0, 0.0, crate::tokens::amber())
-        .child(
-            text_input(edit, type_::META_MONO)
-                .caret(t.text, t.accent_wash)
-                .on_edit(access)
-                .on_submit(submit)
-                .key(key.to_string())
-                .label(name.to_string())
-                .single_line()
-                .color(t.text)
-                .grow(1.0),
-        );
-    col()
-        .gap(4.0)
-        .child(label(&format!("{key}-name"), name, type_::CAPTION, t.text))
-        .child(r)
-}
-
-fn confirm(s: &State, t: &Theme) -> El {
-    let u = &s.local;
-    let at: Vec<String> = u.check_at.iter().map(|a| (a + 1).to_string()).collect();
-    let mut c = col().gap(12.0);
-    if u.create.is_some() {
-        c = c
-            .child(
-                back_top("local-confirm-back-top", "Master key", t)
-                    .on_press(|s: &mut State| s.local_back_to_phrase()),
-            )
-            .child(step_bar(1, "Master key", t));
-    }
-    c = c
-        .child(title("title", "Confirm your master key", t))
-        .child(lede(
-            "lede",
-            &format!(
-                "Type words {}, {} and {} of your master key.",
-                at[0], at[1], at[2]
-            ),
-            t,
-        ));
-    let first_bad = u.wrong.iter().position(|b| *b);
-    for (i, at_i) in at.iter().enumerate().take(3) {
-        let name = format!("Word {at_i}");
-        let key = format!("local-check-{i}");
-        let field = match i {
-            0 => word_field(
-                &key,
-                &name,
-                &u.check[0],
-                u.wrong[0],
-                t,
-                |s: &mut State| &mut s.local.check[0],
-                |_: &mut State, _| {},
-            ),
-            1 => word_field(
-                &key,
-                &name,
-                &u.check[1],
-                u.wrong[1],
-                t,
-                |s: &mut State| &mut s.local.check[1],
-                |_: &mut State, _| {},
-            ),
-            _ => word_field(
-                &key,
-                &name,
-                &u.check[2],
-                u.wrong[2],
-                t,
-                |s: &mut State| &mut s.local.check[2],
-                |s: &mut State, _| s.local_confirm(),
-            ),
-        };
-        c = c.child(field);
-        if first_bad == Some(i) {
-            c = c.child(col().px(4.0).child(problem(s, t)));
-        }
-    }
-    let mut chips = row().gap(8.0).items_center();
-    if let Some((at, words)) = chips_for(u) {
-        chips = chips.child(label(
-            "local-suggest-n",
-            "Suggestions:",
-            type_::CAPTION,
-            t.text_secondary,
-        ));
-        for (n, w) in words.into_iter().enumerate() {
-            chips = chips.child(chip(&format!("local-suggest-{n}"), w, t).on_press(
-                move |s: &mut State| {
-                    s.local.check[at] = TextEdit::new(w);
-                },
-            ));
-        }
-    }
-    c = c.child(
-        chips.child(spacer()).child(
-            link_underlined("local-confirm-back", "Show the words again", t)
-                .on_press(|s: &mut State| s.local_back_to_phrase()),
-        ),
-    );
-    if first_bad.is_none() {
-        c = c.child(problem(s, t));
-    }
-    c.child(
-        primary(
-            "local-confirm-go",
-            if s.busy { "Checking…" } else { "Confirm" },
-            t,
-        )
-        .on_press(|s: &mut State| s.local_confirm()),
-    )
 }
 
 /// One import source row: a letter tile, the name, what it exports, a chevron.
@@ -1094,6 +905,8 @@ fn reveal(s: &State, t: &Theme) -> El {
 }
 
 fn shown(s: &State, t: &Theme) -> El {
+    // Not noted as saved yet (Pass closed on the words after "Go offline"): the box is here too, and ends the reminder.
+    let unsaved = s.local.file.as_ref().is_some_and(|f| !f.phrase_saved);
     col()
         .gap(12.0)
         .child(title("title", "Your master key", t))
@@ -1103,5 +916,9 @@ fn shown(s: &State, t: &Theme) -> El {
             t,
         ))
         .child(word_grid(&s.local.words, t))
-        .child(primary("local-shown-done", "Done", t).on_press(|s: &mut State| s.local_finish()))
+        .children(unsaved.then(|| saved_box(s.local.saved_ack, t).mb(4.0)))
+        .child(problem(s, t))
+        .child(
+            primary("local-shown-done", "Done", t).on_press(|s: &mut State| s.local_shown_done()),
+        )
 }

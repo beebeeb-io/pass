@@ -36,7 +36,6 @@ test('the pairing code is shown digit by digit; desktop found needs the host and
 test('sign-in failures are said in plain words', () => {
   expect(signInError(new Error('invalid credentials'))).toBe('That email or password is not right.')
   expect(signInError(new Error('Failed to fetch'))).toMatch(/Cannot reach Beebeeb/)
-  expect(signInError(new Error('not_enabled'))).toMatch(/not on this account/)
 })
 
 test('steps 4-8 are stubs that export step(w); vault.ts mounts #welcome; wizard.css has the 264px rail', () => {

@@ -2,8 +2,14 @@
 // anything is added. Reads the file here, previews through PassApi.importPreview and adds through PassApi.importCommit (the same
 // import as the app); the file bytes live only in this closure and are dropped after the commit.
 import { h, icon } from '../../../ui/src/app/dom.ts'
-import { IMPORT_MAX_BYTES, importCounts, sourceName } from '../../../ui/src/app/model.ts'
-import type { ImportFormatInfo, ImportPreview } from '../../../ui/src/pass/types.ts'
+import { travelNow } from '../../../ui/src/app/travel.ts'
+import { importSentences, importTally, importTitle, type Tally } from '../../../ui/src/app/import.ts'
+import { IMPORT_MAX_BYTES, importCounts, needsPassword, sourceName } from '../../../ui/src/app/model.ts'
+import type { ImportFormatInfo, ImportPreview, PlanState, Vault } from '../../../ui/src/pass/types.ts'
+import { plainError } from '../../../ui/src/app/format.ts'
+import { ownVault } from '../../../ui/src/pass/items.ts'
+import { PLAN_LINE, planRefusalIn } from '../../../ui/src/pass/plan-state.ts'
+import { planOf } from '../plan.ts'
 import type { WizardCtx } from './index.ts'
 
 /** The tiles of the frame: [label, icon, prefix of the registry's manager name]. CSV has no manager: the file decides. */
@@ -36,6 +42,10 @@ export function summaryRows(p: ImportPreview): [string, number][] {
     ...(other ? [['Other items', other] as [string, number]] : [])]
 }
 
+/** A sentence of this step: shown as it is. Any other error gets the app's sentence for it. */
+class Say extends Error {}
+const sentence = (e: unknown): string => (e instanceof Say ? e.message : plainError(e))
+
 export function step(w: WizardCtx): HTMLElement {
   const { pass } = w
   let formats: ImportFormatInfo[] = []
@@ -45,14 +55,19 @@ export function step(w: WizardCtx): HTMLElement {
   let fileName = ''
   let fmt: ImportFormatInfo | undefined
   let prev: ImportPreview | undefined
+  let into: Vault | undefined // where it goes: the first vault of this person, never one that somebody shared
   let busy = false
   let err = ''
+  let out: Tally | undefined // what stayed out, or came in without a part, is told before the next step
+  let ended: PlanState = 'full'
   const main = h('div', { class: 'wz-split' })
   void pass.importFormats().then((f) => { formats = f }).catch(() => {})
+  void planOf(pass).then((p) => { if (p !== 'full') { ended = p; draw() } })
 
-  const forget = () => { bytes = undefined; prev = undefined; fmt = undefined; fileName = '' }
+  const forget = () => { bytes = undefined; prev = undefined; into = undefined; fmt = undefined; fileName = '' }
 
   async function load(f: File): Promise<void> {
+    if (busy) return
     forget(); err = ''
     if (f.size > IMPORT_MAX_BYTES) { err = 'That file is too large to import here.'; return draw() }
     busy = true; draw()
@@ -62,56 +77,85 @@ export function step(w: WizardCtx): HTMLElement {
       try { guess = await pass.guessImportFormat(f.name, data.slice(0, 4096)) } catch { /* the extension decides */ }
       const pool = group.length ? group : formats
       fmt = chooseFormat(pool, f.name, guess) ?? (guess ? formats.find((x) => x.id === guess) : undefined)
-      if (!fmt) throw new Error('Pass does not recognise this file' + (picked ? ' as a ' + picked + ' export.' : '. Pick the manager you are leaving first.'))
-      prev = await pass.importPreview(fmt.id, data)
-      bytes = data; fileName = f.name
-    } catch (e) { forget(); err = (e as Error).message || 'Pass could not read that file.' }
+      if (!fmt) throw new Say('Pass does not recognise this file' + (picked ? ' as a ' + picked + ' export.' : '. Pick the manager you are leaving first.'))
+      if (needsPassword(fmt)) throw new Say('This file has a password. Skip this step and import it later in Pass, from Settings.')
+      const p = await pass.importPreview(fmt.id, data)
+      const all = await pass.vaults()
+      into = ownVault(all)
+      if (!into) throw new Say((await travelNow(pass)) ? 'Travel mode is on and hides your vaults. Turn it off in Pass, then import from Settings.'
+        : all.length ? 'You have no vault of your own yet. Open Pass to make one, then import from Settings.' : 'Pass found no vault to add to. Open Pass first, then import from Settings.')
+      prev = p; bytes = data; fileName = f.name
+    } catch (e) { forget(); err = sentence(e) }
     busy = false; draw()
   }
 
   async function commit(): Promise<void> {
-    if (!bytes || !fmt || busy) return
+    if (!bytes || !fmt || !prev || !into || busy) return
+    const p = prev, vault = into
     busy = true; err = ''; draw()
     try {
-      const vault = (await pass.vaults())[0]
-      if (!vault) throw new Error('No vault to add to.')
       const r = await pass.importCommit(vault.id, fmt.id, bytes)
+      const done = importTally(r.imported, p.skipped, r.failed)
       forget(); w.summary.import = r.imported
-      return w.next()
-    } catch (e) { err = (e as Error).message || 'The import did not finish.' }
+      if (!done.out.length && !done.parts.length) return w.next()
+      out = done
+    } catch (e) {
+      const refused = planRefusalIn((e as Error).message)
+      if (refused) { ended = refused; err = PLAN_LINE[refused] } else err = sentence(e)
+    }
     busy = false; draw()
   }
 
   function draw(): void {
-    const tiles = TILES.map(([label, ic, prefix]) => h('button', { class: 'wz-im-tile' + (picked === label ? ' on' : ''), type: 'button', 'aria-pressed': picked === label ? 'true' : 'false',
+    if (out) {
+      const lines = [...out.out, ...out.parts]
+      const why = [...new Set(lines.map((f) => f.reason))]
+      const go = h('button', { class: 'wz-pbtn', type: 'button', onclick: () => w.next() }, 'Continue')
+      main.replaceChildren(
+        h('div', { class: 'wz-cl' }, h('div', {},
+          h('h1', {}, importTitle(out)),
+          h('div', { class: 'wz-lead', role: 'status' }, ...importSentences(out).map((s) => h('div', {}, s))),
+          ...why.slice(0, 5).map((r) => {
+            const names = lines.filter((f) => f.reason === r).map((f) => f.label || 'No title')
+            return h('p', { class: 'wz-note' }, `${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}: ${r}`)
+          }),
+          ...(why.length > 5 ? [h('p', { class: 'wz-note' }, `And ${why.length - 5} more reasons.`)] : []),
+          h('p', { class: 'wz-why' }, 'Keep the export file until you have checked these. It is not encrypted.'),
+          h('div', { class: 'wz-acts' }, go))),
+        h('div', { class: 'wz-vis' }))
+      return go.focus()
+    }
+    const tiles = TILES.map(([label, ic, prefix]) => h('button', { class: 'wz-im-tile' + (picked === label ? ' on' : ''), type: 'button', disabled: busy, 'aria-pressed': picked === label ? 'true' : 'false',
       onclick: () => { picked = label; group = tileFormats(formats, prefix); forget(); err = ''; draw(); input.click() } }, icon(ic, 18), label))
-    const input = h('input', { type: 'file', 'aria-label': 'Export file' }) as HTMLInputElement
+    const input = h('input', { type: 'file', disabled: busy, 'aria-label': 'Export file' }) as HTMLInputElement
     input.addEventListener('change', () => { const f = input.files?.[0]; if (f) void load(f) })
     const drop = h('label', { class: 'wz-im-drop' }, icon('upload', 18), 'Drop an export file here', input)
     drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over') })
     drop.addEventListener('dragleave', () => drop.classList.remove('over'))
     drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); const f = (e as DragEvent).dataTransfer?.files?.[0]; if (f) void load(f) })
+    const stays = prev?.skipped.filter((s) => !s.kept) ?? []
     const ready = !!prev && prev.total > 0 && !busy
     const side = prev
       ? h('div', { class: 'wz-im-side' },
         h('div', { class: 'wz-im-file' }, h('span', { class: 'ico' }, icon('file', 18)), h('div', {}, h('b', {}, fileName),
           h('small', {}, 'Read on this device. Nothing is uploaded unencrypted.'))),
         h('div', { class: 'wz-im-sum', 'aria-label': 'What will be added' }, ...summaryRows(prev).map(([k, n]) => h('div', {}, k, h('span', {}, String(n))))),
-        ...(prev.skipped.length ? [h('p', { class: 'wz-why' }, prev.skipped.length + ' will be skipped: ' + [...new Set(prev.skipped.map((s) => s.reason))].slice(0, 2).join('; ') + '.')] : []))
+        ...(stays.length ? [h('p', { class: 'wz-why' }, stays.length + ' will be skipped: ' + [...new Set(stays.map((s) => s.reason))].slice(0, 2).join('; ') + '.')] : []))
       : h('div', { class: 'wz-im-side' })
     main.replaceChildren(
       h('div', { class: 'wz-cl' }, h('div', {},
         h('h1', {}, 'Bring your passwords over.'),
         h('p', { class: 'wz-lead' }, 'Pick the manager you are leaving. Pass reads the export on this device.'),
-        h('div', { class: 'wz-im-tiles' }, ...tiles), drop,
+        ...(ended !== 'full' ? [h('p', { class: 'wz-note', role: 'status' }, PLAN_LINE[ended])] : [h('div', { class: 'wz-im-tiles' }, ...tiles), drop]),
         ...(busy ? [h('p', { class: 'wz-note', role: 'status' }, prev ? 'Importing...' : 'Reading the file...')] : []),
         ...(err ? [h('div', { class: 'wz-err', role: 'alert' }, err)] : []),
-        ...(prev && prev.total === 0 ? [h('p', { class: 'wz-note', role: 'status' }, 'Nothing new in this file.')] : []),
-        h('p', { class: 'wz-why' }, 'Duplicates are skipped and the export file stays untouched. Delete it afterwards: it is not encrypted.'),
+        ...(prev && prev.total === 0 ? [h('p', { class: 'wz-note', role: 'status' }, 'Nothing to import in this file.')] : []),
+        ...(ready ? [h('p', { class: 'wz-note' }, `Goes into your vault “${into?.name || 'Vault'}”.`)] : []),
+        h('p', { class: 'wz-why' }, 'The export file stays untouched. Delete it when everything came in: it is not encrypted.'),
         h('div', { class: 'wz-acts' },
-          h('button', { class: 'wz-pbtn', type: 'button', disabled: !ready, onclick: () => void commit() }, 'Import'),
-          h('button', { class: 'wz-ghost', type: 'button', onclick: () => { forget(); w.summary.import = 'skipped'; w.skip() } }, 'Skip for now'),
-          h('button', { class: 'wz-ghost', type: 'button', onclick: () => { forget(); w.back() } }, 'Back')))),
+          ...(ended !== 'full' ? [] : [h('button', { class: 'wz-pbtn', type: 'button', disabled: !ready, onclick: () => void commit() }, 'Import')]),
+          h('button', { class: 'wz-ghost', type: 'button', disabled: busy, onclick: () => { forget(); w.summary.import = 'skipped'; w.skip() } }, 'Skip for now'),
+          h('button', { class: 'wz-ghost', type: 'button', disabled: busy, onclick: () => { forget(); w.back() } }, 'Back')))),
       h('div', { class: 'wz-vis' }, side))
   }
   draw()

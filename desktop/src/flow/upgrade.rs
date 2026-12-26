@@ -2,8 +2,10 @@
 use std::path::Path;
 
 use beebeeb_core::kdf::MasterKey;
+use beebeeb_core::product_keys::ProductKey;
 use beebeeb_pass::api::{PassTransport, Role};
-use beebeeb_pass::store::LocalBackend;
+use beebeeb_pass::cache::PassCache;
+use beebeeb_pass::store::{LocalBackend, STORE_FILE};
 use beebeeb_pass::upgrade::{
     self as up, DuplicateRule, Journal, Progress, Target, UpgradePlan, VerifyReport,
 };
@@ -12,9 +14,10 @@ use zeroize::Zeroizing;
 use super::*;
 use crate::local::{FsBackend, erase_local};
 use crate::net::block_on;
+use crate::session::Client;
 
 /// Prove the account key on the signed-in session before anything uploads. `None` proves the local master
-/// (the local phrase is the account phrase); `Some(phrase)` the account phrase's. On success the session's
+/// (the vault and the account have the same 12 words); `Some(words)` the account's own. On success the session's
 /// auth is unlocked with that master. Whether it is the same root as the local one is core's answer in
 /// `plan` (`same_root`). A refused proof is `WrongKey`.
 pub fn prove(s: &Shared, account_phrase: Option<&str>) -> Result<(), Fail> {
@@ -38,7 +41,8 @@ pub fn prove(s: &Shared, account_phrase: Option<&str>) -> Result<(), Fail> {
 
 /// End only the account sign-in (keys dropped, session revoked); the local vault and its client stay usable.
 pub fn end_account(s: &Shared) {
-    lock(s).end_account();
+    let ended = lock(s).end_account();
+    ended.tell();
 }
 
 /// "Start over": delete the journal. What was copied stays in the account, where the next run finds it; the local files
@@ -48,12 +52,17 @@ pub fn start_over(dir: &Path) -> Result<(), Fail> {
     Ok(())
 }
 
-/// True when the account vault has no live item (a deleted row does not count).
+/// True when the account vault has no item of the person's: a deleted row and the Beebeeb Pass entry do not count.
 pub fn account_vault_empty(s: &Shared, vault: Uuid) -> Result<bool, Fail> {
     let sess = lock(s);
-    let remote = sess.account_client();
-    let rows = block_on(remote.transport().list_items(&vault, 0)).map_err(|e| fail(&e.into()))?;
-    Ok(!rows.items.iter().any(|r| !r.deleted))
+    let root = sess.auth().pass_root().map_err(|e| fail(&e))?;
+    let mut remote = sess.account_client();
+    block_on(remote.list_vaults(root)).map_err(|e| fail(&e))?;
+    let (_, rows) = block_on(remote.fetch_live(&vault, 0)).map_err(|e| fail(&e))?;
+    let own = |i: &Item| !i.is_key_entry();
+    Ok(!rows
+        .iter()
+        .any(|r| !r.deleted && r.item.as_ref().is_none_or(own)))
 }
 
 /// The account's own vaults that someone else is in, or invited to.
@@ -71,18 +80,43 @@ pub fn shared_vaults(s: &Shared, plan: &UpgradePlan) -> Result<Vec<Uuid>, Fail> 
         .map_err(|e: PassError| fail(&e))
 }
 
+/// The Beebeeb Pass entries of the local vaults, as (vault, id). They are copied and checked like any item but are none of
+/// the person's, so the numbers on the screens leave them out. Only those depend on it: what can't be read is not in it.
+fn key_entries(local: &mut Client, root: &ProductKey) -> Vec<(Uuid, Uuid)> {
+    let mut out = Vec::new();
+    for v in block_on(local.list_vaults(root)).unwrap_or_default() {
+        if block_on(local.pull(&v.id)).is_err() {
+            continue;
+        }
+        let rows = local.cache().list_items(&v.id).unwrap_or_default();
+        let own = rows.iter().filter(|(_, c)| c.item.is_key_entry());
+        out.extend(own.map(|(id, _)| (v.id, *id)));
+    }
+    out
+}
+
+/// The plan for the screens: without the Beebeeb Pass entry in its numbers.
 pub fn plan(s: &Shared, target: Option<&Target>) -> Result<UpgradePlan, Fail> {
     let mut sess = lock(s);
-    let mut remote = sess.account_client();
+    let mut remote = sess.patient_client();
     sess.with_upgrade_parts(|local_root, auth, local| {
         let account_root = auth.pass_root()?;
-        block_on(up::plan(
+        let mut plan = block_on(up::plan(
             local,
             local_root.pass_root(),
             &mut remote,
             account_root,
             target,
-        ))
+        ))?;
+        for (vault, id) in key_entries(local, local_root.pass_root()) {
+            let past = block_on(local.transport().item_history(&vault, &id));
+            let past = past.map_or(0, |h| h.revisions.len());
+            if let Some(v) = plan.vaults.iter_mut().find(|v| v.id == vault) {
+                v.items = v.items.saturating_sub(1);
+                v.history_dropped = v.history_dropped.saturating_sub(past);
+            }
+        }
+        Ok(plan)
     })
     .ok_or(Fail::Failed)?
     .map_err(|e| fail(&e))
@@ -104,6 +138,7 @@ fn save_journal(b: &FsBackend, j: &Journal) -> Result<(), PassError> {
 
 /// Copy the local vaults into the account, journalled in `local/upgrade.json` (every step saved, so a stop
 /// resumes), then verify: the report names what is not in the account. A failure leaves the local files and the local session untouched.
+/// The report's numbers leave out the Beebeeb Pass entry; one that is not proven is still in `mismatches`.
 pub fn run(
     s: &Shared,
     dir: &Path,
@@ -137,7 +172,14 @@ pub fn run(
             &mut journal,
         ));
         save_journal(&b, &journal)?;
-        r
+        let mut r = r?;
+        for (_, id) in key_entries(local, local_root.pass_root()) {
+            r.items_total = r.items_total.saturating_sub(1);
+            if !r.mismatches.contains(&id) {
+                r.items_ok = r.items_ok.saturating_sub(1);
+            }
+        }
+        Ok(r)
     })
     .ok_or(Fail::Failed)?
     .map_err(|e| fail(&e))
@@ -149,6 +191,15 @@ pub fn pending(dir: &Path) -> Option<Journal> {
         .ok()
         .flatten()
         .filter(|j| !j.is_idle())
+}
+
+/// For the work that must stay off the vault while an upgrade is half done (emptying the trash): also true when the
+/// journal is there but cannot be read, which [`pending`] calls none.
+pub fn underway(dir: &Path) -> bool {
+    match load_journal(&FsBackend::new(dir)) {
+        Ok(j) => j.is_some_and(|j| !j.is_idle()),
+        Err(_) => true,
+    }
 }
 
 /// Only after a run that verified, and only when [`up::verify`] proves once more that the account has everything: the
@@ -180,6 +231,8 @@ fn finalize_with(
     let b = FsBackend::new(dir);
     let mut journal = pending(dir).filter(|j| j.verified).ok_or(Fail::Failed)?;
     let mut sess = lock(s);
+    // Taken before the check reads the store: another mark later on means that something was written after it.
+    let checked = block_on(b.stamp(STORE_FILE));
     // Proven again, from the server: the browser extension may have saved something after the copy, or the account may
     // have changed. Nothing is saved here in between from now on, since the session stays locked.
     let mut remote = sess.patient_client();
@@ -208,6 +261,14 @@ fn finalize_with(
         Keybag::create(api, email, master, &token, &password, hello.as_deref())
             .map_err(|_| Fail::Failed)?
     };
+    // A second Pass on this computer has its own session. From here until the local files are gone it cannot write to
+    // this vault, and what it wrote since the check above was never copied: then nothing is switched or erased.
+    let _held = block_on(b.lock()).map_err(|_| Fail::Disk)?;
+    if block_on(b.stamp(STORE_FILE)) != checked {
+        journal.verified = false;
+        let _ = save_journal(&b, &journal);
+        return Err(Fail::Failed);
+    }
     let had_bag = Keybag::load(dir).is_some();
     bag.save(dir).map_err(|_| Fail::Disk)?;
     // The account client is built and loaded first; the local session is replaced only when that worked.
@@ -220,8 +281,16 @@ fn finalize_with(
             return Err(fail(&e));
         }
     };
-    snap.save(dir).map_err(|_| Fail::Disk)?;
+    // The account has everything and its session is the open one: a full disk must not stop here. The offline copy is
+    // written again at the next sync.
+    let saved = snap.save(dir).is_ok();
     erase_local(dir);
+    crate::session::forget_trash_watch(dir);
+    if !saved {
+        // The local files are gone, so there may be room now.
+        Snapshot::erase(dir);
+        let _ = snap.save(dir);
+    }
     Ok(Opened {
         vault,
         keybag: Some(bag),

@@ -12,12 +12,18 @@ struct LinkInfo: Equatable {
 }
 
 extension AppModel {
+    /// The vault list kept on this iPhone opens with this session's key: it is the same account.
+    nonisolated static func opensKeptRows(_ s: PassSession) -> Bool {
+        VaultRowsCache.load(into: s)
+        return VaultRowsCache.rows()?.first.map { ((try? s.wrappedVaultKey(vaultId: $0.id)) ?? nil) != nil } ?? false
+    }
+
     // MARK: sign in with another device (PI-A07..A10)
 
     /// The server starts a link only for a signed-in session: password sign-in first, then the QR.
     func signInViaDevice(email: String, password: String) async {
         let s = session
-        guard let r = await run({ try s.signIn(email: email, password: password) }) else { return }
+        guard let r = await run({ try s.signIn(email: email, password: password) }), session === s else { return }
         self.email = email; self.password = password
         if r == .secondFactor { wantsLink = true; stage = .secondFactor; return }
         await beginLink()
@@ -36,7 +42,7 @@ extension AppModel {
         guard let j = await run({ try (anon ? s.linkStartAnon(deviceName: name) : s.linkStart(deviceName: name)) }),
               let o = try? JSONSerialization.jsonObject(with: Data(j.utf8)) as? [String: Any],
               let id = o["link_id"] as? String, let qr = o["qr_svg_path"] as? String,
-              let size = o["size"] as? Int, let code = o["code"] as? String else { return }
+              let size = o["size"] as? Int, let code = o["code"] as? String, session === s else { return }
         link = LinkInfo(id: id, qrPath: qr, size: size, code: code, deadline: Date().addingTimeInterval(300), phase: .waiting, anon: anon,
                         pairing: o["pairing_code"] as? String ?? "")
         linkTask = Task { [weak self] in await self?.pollLink(id) }
@@ -74,13 +80,14 @@ extension AppModel {
     private func finishLink(_ id: String) async {
         if link?.anon == true { await finishLinkDevice(id); return }
         let s = session, pw = password, device = store.deviceId
-        let ok: (Data, Data)? = await run {
+        let ok: (Data, Data, Bool)? = await run {
             let sealed = try s.linkFinish(linkId: id, password: pw)
-            return (sealed, try s.sealSession(deviceId: device))
+            return (sealed, try s.sealSession(deviceId: device), Self.opensKeptRows(s))
         }
-        guard let (sealed, sealedSession) = ok else { await endLink(id, .expired); return }
-        store.save(sealed: sealed, session: sealedSession, email: email)
+        guard let (sealed, sealedSession, same) = ok else { await endLink(id, .expired); return }
+        store.save(sealed: sealed, session: sealedSession, email: email, keyProved: same)
         ensureKeyEntryLater(s)   // account fields only: the words are not on this device
+        copyPassword = (s, pw)
         link?.phase = .approved
     }
 
@@ -93,7 +100,8 @@ extension AppModel {
         let ok: Bool? = await run {
             _ = try s.linkFinishDevice(linkId: id, deviceSecret: throwaway)
             try st.linkedEnable { try s.sealMasterKeySecret(secret: $0) }
-            st.saveLinked(session: try s.sealSession(deviceId: device), email: "")
+            let same = Self.opensKeptRows(s)
+            st.saveLinked(session: try s.sealSession(deviceId: device), email: "", keepCopies: same)
             return true
         }
         throwaway.resetBytes(in: 0..<throwaway.count)
@@ -136,21 +144,22 @@ extension AppModel {
         let s = session, pw = password, device = store.deviceId
         let words = phrase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             .split(whereSeparator: { $0.isWhitespace }).map(String.init)
-        enum Outcome: Sendable { case wrong, done(Data, Data) }
+        enum Outcome: Sendable { case wrong, done(Data, Data, Bool) }
         let r: Outcome? = await run {
             // No proveMasterKey here: it starts a real account recovery (mail, push, 3/h). The unlock proves the words itself.
             do { try s.unlockWithRecoveryPhrase(phrase: words.joined(separator: " ")) }
             catch PassFfiError.MasterKeyMismatch { return .wrong }
             catch let e where Self.isWrongWords(e) { return .wrong }
-            return .done(try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device))
+            return .done(try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device), Self.opensKeptRows(s))
         }
         switch r {
         case .none: return
         case .some(.wrong): wrongWords = true; error = Self.wrongWordsCopy; return
-        case .some(.done(let sealed, let sealedSession)):
+        case .some(.done(let sealed, let sealedSession, let same)):
             wrongWords = false
-            store.save(sealed: sealed, session: sealedSession, email: email)
+            store.save(sealed: sealed, session: sealedSession, email: email, keyProved: same)
             ensureKeyEntryLater(s, words: words.joined(separator: " "))   // the typed words proved themselves in the unlock
+            copyPassword = (s, pw)
             password = ""
             biometryAvailable = KeyStore.biometryAvailable
             stage = .faceIdOffer
@@ -164,30 +173,6 @@ extension AppModel {
     }
 
     static var wrongWordsCopy: String { String(localized: "These words don't match your master key", comment: "K51 banner title") }
-
-    // MARK: forgot password with the master key (PI-K55..K57)
-
-    /// Words are proved with `recoverStart`; nothing changes until `recoverFinish` sets the new password.
-    func recoverVerify(email em: String, phrase: String) async -> Bool {
-        let f = fetch
-        let ok: Bool? = await run { try recoverStart(fetch: f, email: em, phrase: phrase); return true }
-        if ok != nil { email = em }
-        return ok != nil
-    }
-
-    func recoverSetPassword(_ pw: String) async {
-        let device = store.deviceId
-        let r: (PassSession, Data, Data)? = await run {
-            let s = try recoverFinish(newPassword: pw)
-            return (s, try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device))
-        }
-        guard let (s, sealed, sealedSession) = r else { return }
-        session = s
-        store.save(sealed: sealed, session: sealedSession, email: email)
-        password = ""; showSignIn = false
-        biometryAvailable = KeyStore.biometryAvailable
-        stage = .faceIdOffer
-    }
 }
 
 // MARK: approving a sign-in from this (signed-in) device (PI-A12..A17)
@@ -273,7 +258,7 @@ final class ApproveModel: ObservableObject {
         let raw: String
         if case PassFfiError.Failed(let m) = e { raw = m } else if case FetchError.Network(let m) = e { raw = m } else { raw = "\(e)" }
         if raw.contains("key_binding_missing") || raw.contains("403") || raw.contains("forbidden") || raw.contains("not_proven") {
-            return String(localized: "This device can't approve sign-ins yet. Sign in with your password once on this device, then try again.")
+            return String(localized: "You can't sign in a new device from here yet. Sign in with your password once on this device, then try again.")
         }
         if raw.contains("404") || raw.contains("not_found") { return noMatchCopy }
         return AppModel.message(e)

@@ -1,13 +1,15 @@
 //! The emergency area of the screens: trusted contacts (PM-24), the invite form, and a contact's request with
 //! the wait that is left (PM-24b). No logic here: every answer comes from `app::emergency` and `flow::emergency`.
 
+use super::emergency_contact::{codes_card, contact, last_line, notice_line, step_button};
 use super::travel::{callout, card, page, section};
 #[allow(unused_imports)]
 use super::*;
-use crate::app::emergency::Mode;
+use crate::app::emergency::{Ask, Mode, Step};
 use crate::app::now_ms;
 use crate::flow::emergency::{
-    WAITS, date_words, days_left, initials, opens_on, safety_rows, status_words, sub_words,
+    WAITS, date_words, days_left, initials, opens_on, safety_rows, shown_name, status_words,
+    sub_words,
 };
 use beebeeb_pass::emergency::Grant;
 
@@ -50,7 +52,7 @@ fn seg(key: &str, words: &str, on: bool, t: &Theme) -> El {
         ))
 }
 
-fn problem_line(s: &State, t: &Theme) -> El {
+pub(super) fn problem_line(s: &State, t: &Theme) -> El {
     match &s.emergency.problem {
         Some(words) => label(
             "emergency-problem",
@@ -67,8 +69,10 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
     match &s.emergency.mode {
         Mode::List => list(s, t),
         Mode::Add => add(s, t),
-        Mode::Request(id) => match s.emergency.grant(id) {
-            Some(g) => request(s, g, t),
+        // By what the contact's state is now: it may have changed since the page was opened.
+        Mode::Request(id) | Mode::Contact(id) => match s.emergency.grant(id) {
+            Some(g) if g.status == "requested" => request(s, g, t),
+            Some(g) => contact(s, g, t),
             None => list(s, t),
         },
         Mode::Safety(id) => match s.emergency.grant(id) {
@@ -82,88 +86,163 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
     }
 }
 
-fn close(t: &Theme) -> El {
+pub(super) fn close(t: &Theme) -> El {
     outline("emergency-close", "Close", t).on_press(|s: &mut State| s.close_emergency())
 }
 
-fn contact_row(i: usize, g: &Grant, t: &Theme) -> El {
+/// The red text button on the second line of a row. A contact of yours who is confirmed, asked or has access has a page, and
+/// it stands there; a person who trusts you has none, so it is on the row once you accepted.
+fn end_link(key: &str, s: &State, g: &Grant, t: &Theme) -> Option<El> {
+    let (ask, step, words, busy) = match (g.mine, g.status.as_str()) {
+        (true, "active" | "requested" | "released") | (false, "invited") => return None,
+        (true, _) => (Ask::Remove, Step::Remove, "Remove", "Removing…"),
+        (false, _) => (Ask::Stop, Step::Stop, "Stop being a contact", "Stopping…"),
+    };
+    let runs = s.emergency.runs(step, &g.id);
+    let name = if g.mine {
+        format!("Remove {}", shown_name(g))
+    } else {
+        format!("Stop being a contact for {}", shown_name(g))
+    };
     let id = g.id.clone();
-    let mut r = row()
-        .key(format!("contact-{i}"))
-        .items_center()
-        .gap(10.0)
-        .px(10.0)
-        .py(8.0)
-        .child(avatar(
-            &format!("contact-{i}-avatar"),
-            &initials(&g.email),
-            32.0,
+    Some(red_step(
+        red_link(
+            &format!("{key}-end"),
+            if runs { busy } else { words },
+            &name,
             t,
-        ))
+        ),
+        runs,
+        move |s: &mut State| s.emergency_ask_end(ask, id.clone()),
+    ))
+}
+
+/// Two lines: the address with the state and the buttons, and under it what the state means with the red button. Once the
+/// plan has ended, what the server would refuse has no button; ending it always has one.
+fn contact_row(i: usize, g: &Grant, s: &State, t: &Theme) -> El {
+    let ended = s.plan_ended();
+    let key = format!("contact-{i}");
+    let id = g.id.clone();
+    let mut first = row()
+        .w_full()
+        .items_center()
+        .gap(8.0)
         .child(
-            col()
-                .grow(1.0)
-                .child(label(
-                    &format!("contact-{i}-name"),
-                    &g.email,
-                    type_::LIST_ITEM,
-                    t.text,
-                ))
-                .child(label(
-                    &format!("contact-{i}-sub"),
-                    &sub_words(g),
-                    type_::BODY,
-                    t.text_secondary,
-                )),
+            label(
+                &format!("{key}-name"),
+                shown_name(g),
+                type_::LIST_ITEM,
+                t.text,
+            )
+            .wrap_anywhere()
+            .w(0.0)
+            .grow(1.0),
         )
         .child(badge(
-            &format!("contact-{i}-status"),
+            &format!("{key}-status"),
             status_words(&g.status),
             g.status == "active",
             t,
         ));
+    let small = |b: El| b.h(28.0).px(12.0);
     match (g.mine, g.status.as_str()) {
-        (true, "accepted") => {
-            r = r.child(
-                outline(&format!("contact-{i}-confirm"), "Review and confirm", t)
+        (true, "accepted") if !ended => {
+            first = first.child(
+                small(outline(&format!("{key}-confirm"), "Review and confirm", t))
                     .on_press(move |s: &mut State| s.emergency_safety(id.clone())),
             );
         }
-        (true, "requested") => {
-            r = r
-                .role("button")
-                .label(format!("{} asked for access", g.email))
-                .focusable(true)
-                .hover(t.hover)
-                .on_press(move |s: &mut State| s.emergency_show(id.clone()));
-        }
         (false, "invited") => {
-            r = r.child(
-                primary(&format!("contact-{i}-accept"), "Accept", t)
-                    .on_press(move |s: &mut State| s.emergency_accept(id.clone())),
-            );
+            let no = if s.emergency.runs(Step::Decline, &g.id) {
+                "Declining…"
+            } else {
+                "Decline"
+            };
+            let yes = if s.emergency.runs(Step::Accept, &g.id) {
+                "Accepting…"
+            } else {
+                "Accept"
+            };
+            let id2 = g.id.clone();
+            first = first
+                .child(step_button(
+                    small(outline(&format!("{key}-decline"), no, t)),
+                    s,
+                    move |s: &mut State| s.emergency_decline(id2.clone()),
+                ))
+                .children((!ended).then(|| {
+                    step_button(
+                        small(primary(&format!("{key}-accept"), yes, t)),
+                        s,
+                        move |s: &mut State| s.emergency_accept(id.clone()),
+                    )
+                }));
         }
         (false, "accepted") => {
-            r = r.child(
-                outline(&format!("contact-{i}-number"), "Compare numbers", t)
+            first = first.child(
+                small(outline(&format!("{key}-number"), "Compare numbers", t))
                     .on_press(move |s: &mut State| s.emergency_number(id.clone())),
             );
         }
-        (false, "active") => {
-            r = r.child(
-                outline(&format!("contact-{i}-ask"), "Ask for access", t)
+        (false, "active") if !ended => {
+            first = first.child(
+                small(outline(&format!("{key}-ask"), "Ask for access", t))
                     .on_press(move |s: &mut State| s.emergency_request(id.clone())),
             );
         }
         (false, "released") => {
-            r = r.child(
-                outline(&format!("contact-{i}-open"), "Open", t)
+            first = first.child(
+                small(outline(&format!("{key}-open"), "Open", t))
                     .on_press(move |s: &mut State| s.emergency_open(id.clone())),
             );
         }
         _ => {}
     }
-    r
+    let second = row()
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .child(
+            label(
+                &format!("{key}-sub"),
+                &sub_words(g),
+                type_::BODY,
+                t.text_secondary,
+            )
+            .wrap()
+            .w(0.0)
+            .grow(1.0),
+        )
+        .children(end_link(&key, s, g, t));
+    let r = row()
+        .key(key.clone())
+        .items_center()
+        .gap(10.0)
+        .px(10.0)
+        .py(8.0)
+        .child(avatar(
+            &format!("{key}-avatar"),
+            &initials(shown_name(g)),
+            32.0,
+            t,
+        ))
+        .child(col().w(0.0).grow(1.0).gap(2.0).child(first).child(second));
+    let id = g.id.clone();
+    match (g.mine, g.status.as_str()) {
+        (true, "requested") => r
+            .role("button")
+            .label(format!("{} asked for access", shown_name(g)))
+            .focusable(true)
+            .hover(t.hover)
+            .on_press(move |s: &mut State| s.emergency_show(id.clone())),
+        (true, "active" | "released") => r
+            .role("button")
+            .label(format!("{}, {}", shown_name(g), sub_words(g)))
+            .focusable(true)
+            .hover(t.hover)
+            .on_press(move |s: &mut State| s.emergency_contact(id.clone())),
+        _ => r,
+    }
 }
 
 fn list(s: &State, t: &Theme) -> El {
@@ -171,10 +250,13 @@ fn list(s: &State, t: &Theme) -> El {
     let mut body = col().gap(12.0).child(callout(
         "emergency-banner",
         "Someone you trust, if you can't",
-        "A trusted contact can ask to open your vault. They wait out the delay you choose, and you can deny. It is encrypted for them, not recovered by Beebeeb.",
+        "A trusted contact can ask to open your vault, including one-time codes. They wait out the delay you choose, and you can deny it. It is encrypted for them, not recovered by Beebeeb.",
         t.accent_wash,
         t,
-    ));
+    ))
+    // How the last action went stands above the lists, so that it is in view.
+    .children(notice_line(s, t))
+    .children(em.problem.is_some().then(|| problem_line(s, t)));
     // A contact asked for access: said first, above everything, until the grantor answers.
     for (i, g) in em.mine().filter(|g| g.status == "requested").enumerate() {
         let id = g.id.clone();
@@ -215,8 +297,13 @@ fn list(s: &State, t: &Theme) -> El {
     if mine.is_empty() {
         body = body.child(label(
             "emergency-empty",
-            if em.loaded {
+            if em.loaded && s.plan_ended() {
+                "No one yet."
+            } else if em.loaded {
                 "No one yet. Add someone you trust."
+            } else if em.problem.is_some() {
+                // The line below says why the list is not here.
+                "Your contacts could not be loaded."
             } else {
                 "Loading…"
             },
@@ -229,14 +316,14 @@ fn list(s: &State, t: &Theme) -> El {
             if i > 0 {
                 c = c.child(el().h(1.0).fill(t.separator));
             }
-            c = c.child(contact_row(i, g, t));
+            c = c.child(contact_row(i, g, s, t));
         }
         body = body.child(c);
     }
-    body = body.child(
+    body = body.children((!s.plan_ended()).then(|| {
         outline("emergency-add", "Add a trusted contact", t)
-            .on_press(|s: &mut State| s.emergency_add()),
-    );
+            .on_press(|s: &mut State| s.emergency_add())
+    }));
     let theirs: Vec<&Grant> = em.theirs().collect();
     if !theirs.is_empty() {
         body = body.child(section(
@@ -249,7 +336,7 @@ fn list(s: &State, t: &Theme) -> El {
             if i > 0 {
                 c = c.child(el().h(1.0).fill(t.separator));
             }
-            c = c.child(contact_row(100 + i, g, t));
+            c = c.child(contact_row(100 + i, g, s, t));
         }
         body = body.child(c);
     }
@@ -277,12 +364,21 @@ fn list(s: &State, t: &Theme) -> El {
         }
         body = body
             .child(section("released-head", "Opened for you", t))
-            .child(c);
+            .child(c)
+            .child(
+                label(
+                    "released-note",
+                    "To read the items, open Beebeeb Pass on the web or on your iPhone.",
+                    type_::BODY,
+                    t.text_secondary,
+                )
+                .wrap(),
+            );
     }
-    body = body.child(problem_line(s, t)).child(
+    body = body.child(
         label(
             "emergency-foot",
-            "You choose what they can see and how long they wait. Beebeeb can't open your vault for you or for them.",
+            "You choose how long they wait. Beebeeb can't open your vault for you or for them.",
             type_::BODY,
             t.text_secondary,
         )
@@ -318,7 +414,7 @@ fn add(s: &State, t: &Theme) -> El {
             input_submit("emergency-email", "Beebeeb address", "name@example.com", &em.email, t, |s: &mut State| &mut s.emergency.email, |s: &mut State, _| s.emergency_invite()),
         )
         .child(row().items_center().gap(8.0).child(label("emergency-wait-label", "Wait before access opens", type_::LIST_ITEM, t.text)).child(spacer()).child(waits))
-        .child(label("emergency-add-note", "They need a Beebeeb account and must accept. Once they ask, you get an email each day until the wait ends, and you can deny.", type_::BODY, t.text_secondary).wrap())
+        .child(label("emergency-add-note", "They need a Beebeeb account with Pass and must accept. After you confirm them they can ask to open your vault, including one-time codes. You get an email when they ask and a reminder before the wait ends, and you can deny it.", type_::BODY, t.text_secondary).wrap())
         .child(problem_line(s, t))
         .child(
             row()
@@ -365,6 +461,16 @@ fn request(s: &State, g: &Grant, t: &Theme) -> El {
             t.text,
         ));
     let (aid, did) = (g.id.clone(), g.id.clone());
+    let deny = if s.emergency.runs(Step::Deny, &g.id) {
+        "Denying…"
+    } else {
+        "Deny the request"
+    };
+    let allow = if s.emergency.runs(Step::Allow, &g.id) {
+        "Allowing…"
+    } else {
+        "Allow now"
+    };
     let body = col()
         .gap(12.0)
         .child(
@@ -374,12 +480,17 @@ fn request(s: &State, g: &Grant, t: &Theme) -> El {
                 .child(avatar("request-avatar", &initials(&g.email), 40.0, t))
                 .child(
                     col()
-                        .child(label(
-                            "request-who",
-                            &format!("{} asked for emergency access", g.email),
-                            type_::BODY_SEMI,
-                            t.text,
-                        ))
+                        .w(0.0)
+                        .grow(1.0)
+                        .child(
+                            label(
+                                "request-who",
+                                &format!("{} asked for emergency access", g.email),
+                                type_::BODY_SEMI,
+                                t.text,
+                            )
+                            .wrap_anywhere(),
+                        )
                         .child(label(
                             "request-when",
                             &asked,
@@ -403,7 +514,7 @@ fn request(s: &State, g: &Grant, t: &Theme) -> El {
                 label(
                     "request-note",
                     &format!(
-                        "{}-day wait you set for {}. Pass emails you each day until it ends.",
+                        "{}-day wait you set for {}. Pass emails you when they ask and again before it ends.",
                         g.wait_days, g.email
                     ),
                     type_::BODY,
@@ -412,16 +523,20 @@ fn request(s: &State, g: &Grant, t: &Theme) -> El {
                 .wrap(),
             ),
         )
+        .children(codes_card(s, g, t))
+        .children(notice_line(s, t))
         .child(problem_line(s, t))
-        .child(
-            primary("request-deny", "Deny the request", t)
-                .on_press(move |s: &mut State| s.emergency_decide(did.clone(), false)),
-        )
-        .child(
-            outline("request-allow", "Allow now", t)
-                .on_press(move |s: &mut State| s.emergency_decide(aid.clone(), true)),
-        )
-        .child(outline("request-back", "Back", t).on_press(|s: &mut State| s.emergency_back()));
+        .child(step_button(
+            primary("request-deny", deny, t),
+            s,
+            move |s: &mut State| s.emergency_decide(did.clone(), false),
+        ))
+        .child(step_button(
+            outline("request-allow", allow, t),
+            s,
+            move |s: &mut State| s.emergency_decide(aid.clone(), true),
+        ))
+        .child(last_line("request", s, g, t));
     page(
         "emergency",
         "Emergency access",
@@ -455,16 +570,19 @@ fn safety(s: &State, g: &Grant, t: &Theme) -> El {
     let matched = em.safety_matched;
     let mut confirm = primary(
         "safety-confirm",
-        if em.safety_changed {
+        if em.runs(Step::Confirm, &g.id) {
+            "Confirming…"
+        } else if em.safety_changed {
             "Trust the new key and give access"
         } else {
             "Confirm and give access"
         },
         t,
     );
-    if matched {
-        confirm = confirm.on_press(move |s: &mut State| s.emergency_confirm(id.clone()));
-    }
+    // Before "They match" a press says that the numbers have to be compared first.
+    confirm = step_button(confirm, s, move |s: &mut State| {
+        s.emergency_confirm(id.clone())
+    });
     let body = col()
         .gap(12.0)
         .child(label("safety-title", &format!("Is this really {}?", g.email), type_::BODY_SEMI, t.text).wrap())
@@ -475,6 +593,12 @@ fn safety(s: &State, g: &Grant, t: &Theme) -> El {
             type_::BODY,
             t.text_secondary,
         ).wrap())
+        .child(label(
+            "safety-after",
+            "After this they can ask to open your vault, including one-time codes. Your 12 words are not part of it.",
+            type_::BODY,
+            t.text_secondary,
+        ).wrap())
         .child(problem_line(s, t))
         .child(
             row()
@@ -482,7 +606,7 @@ fn safety(s: &State, g: &Grant, t: &Theme) -> El {
                 .child(outline("safety-back", "Back", t).on_press(|s: &mut State| s.emergency_back()))
                 .child(spacer())
                 .child(outline("safety-matches", if matched { "They match ✓" } else { "They match" }, t).on_press(|s: &mut State| s.emergency_safety_matches()))
-                .child(confirm),
+                .children((!s.plan_ended()).then_some(confirm)),
         );
     page(
         "emergency",

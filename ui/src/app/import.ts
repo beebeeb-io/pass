@@ -4,15 +4,41 @@ import { t } from '../i18n.ts'
 import type { ImportFormat, ImportFormatInfo, ImportPreview, ImportResult } from '../pass.ts'
 import type { Ctx } from './ctx.ts'
 import { h, icon } from './dom.ts'
-import { callout, field, pill, segmented } from './ui.ts'
+import { plainError } from './format.ts'
+import { newIn, newVaults } from './plan.ts'
+import { callout, field, menu, pill, segmented } from './ui.ts'
 import { IMPORT_MAX_BYTES, importCounts, importErrorKind, importLine, needsPassword, skippedCsv, sourceName } from './model.ts'
 
 type Step = 'source' | 'file' | 'password' | 'parsing' | 'preview' | 'unsupported' | 'importing' | 'result'
-type Done = { imported: number; total: number; skipped: { label: string; reason: string }[]; failed: boolean }
+type Line = { label: string; reason: string }
+/** What an import did: how many came in, what stayed out, and what came in without a part of it (a file, a passkey). */
+export interface Tally { imported: number; out: Line[]; parts: Line[] }
+type Done = Tally & { plain: boolean }
+
+/** `failed` are errors of a save and get a sentence; a line that begins with "not imported:" already is one. */
+export function importTally(imported: number, skipped: ImportPreview['skipped'], failed: Line[]): Tally {
+  return { imported, parts: skipped.filter((s) => s.kept),
+    out: [...skipped.filter((s) => !s.kept), ...failed.map((f) => ({ label: f.label, reason: f.reason.startsWith('not imported:') ? f.reason : plainError(f.reason) }))] }
+}
+/** An item that misses two files has two lines and is one item. A line without a title counts by itself. */
+const partItems = (parts: Line[]): number => new Set(parts.map((p, i) => p.label || i)).size
+/** The sentences of the result, the same in the app and in the set-up of the extension. */
+export function importSentences(d: Tally): string[] {
+  const say = (key: string, n: number) => t(n === 1 ? `${key}.one` : key, { n })
+  const parts = partItems(d.parts)
+  return [say('import.result.done', d.imported), ...(d.out.length ? [say('import.result.out', d.out.length)] : []), ...(parts ? [say('import.result.parts', parts)] : [])]
+}
+export const importTitle = (d: Tally): string => t(d.out.length ? 'import.result.partial.title' : 'import.result.title')
 
 // A finished import redraws the whole app (the list changed), which rebuilds this panel: the result is carried over.
 let carry: Done | undefined
 const msgOf = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+
+/** The sentence for a failure that says nothing about the file (it never reached the parser), else undefined. */
+function notTheFile(e: unknown): string | undefined {
+  if (msgOf(e) === 'locked') return t('import.err.locked')
+  return (e as { code?: unknown } | undefined)?.code === 'unreachable' ? msgOf(e) : undefined
+}
 
 export function importPanel(ctx: Ctx): HTMLElement {
   const { pass } = ctx
@@ -20,6 +46,7 @@ export function importPanel(ctx: Ctx): HTMLElement {
   let done = carry
   carry = undefined
   let formats: ImportFormatInfo[] = []
+  let unread = '' // why the list of sources is not there
   let query = ''
   let format: ImportFormatInfo | undefined
   let variants: ImportFormatInfo[] = []
@@ -30,7 +57,7 @@ export function importPanel(ctx: Ctx): HTMLElement {
   let guess: ImportFormatInfo | undefined
   let err = ''
   let kind: 'encrypted' | 'format' = 'format'
-  let vaultId = ctx.vault.id
+  let vaultId = newIn(ctx)?.id
   const wrap = h('div', { class: 'panel imp-panel' })
 
   const drop = () => { bytes = undefined; password = ''; file = undefined; preview = undefined; guess = undefined }
@@ -60,6 +87,7 @@ export function importPanel(ctx: Ctx): HTMLElement {
       list.length ? h('ul', { class: 'imp-sources' }, ...list.map(([n, fs]) =>
         h('li', {}, h('button', { class: 'imp-src imp-card', type: 'button', 'aria-label': fs.length > 1 ? n : fs[0]!.label, onclick: () => { variants = fs; format = fs[0]; err = ''; go('file') } },
           h('b', {}, n), h('small', {}, fs.length > 1 ? fs.map(variantOf).join(' \u00b7 ') : t('import.how.' + fs[0]!.id))))))
+        : unread ? h('div', { class: 'error', role: 'alert' }, unread, ' ', h('button', { class: 'link', type: 'button', onclick: readFormats }, t('shell.retry')))
         : h('p', { class: 'sub' }, t('import.source.none')),
       callout({ tone: 'bad', icon: 'alert', title: t('import.warn.title'), body: t('import.warn.body') })]
   }
@@ -88,7 +116,7 @@ export function importPanel(ctx: Ctx): HTMLElement {
 
   const passwordStep = () => {
     const pw = h('input', { type: 'password', class: 'imp-pw', autocomplete: 'off', 'aria-label': t('import.password.label') })
-    const open = () => { password = pw.value; if (password) void parse() }
+    const open = () => { password = pw.value; if (password) void parse(); else pw.focus() }
     pw.addEventListener('keydown', (e) => { if (e.key === 'Enter') open() })
     const fld = field({ label: t('import.password.label'), icon: 'lock', input: pw, error: err || undefined })
     return [backLink(restart), head(t('import.password.title')), h('p', { class: 'sub' }, t('import.password.body')), fld.el,
@@ -97,43 +125,48 @@ export function importPanel(ctx: Ctx): HTMLElement {
 
   const previewStep = () => {
     const p = preview!
-    const vault = ctx.vaults.find((v) => v.id === vaultId) ?? ctx.vault
-    const vname = vault.name || t('vaults.default')
+    const vault = ctx.vaults.find((v) => v.id === vaultId) ?? newIn(ctx)
+    vaultId = vault?.id // what the page names is where it goes
+    const vname = vault ? vault.name || t('vaults.default') : ''
+    const choose = h('button', { class: 'sm', type: 'button', 'aria-haspopup': 'menu', disabled: !newVaults(ctx).length, onclick: () => menu(choose, [newVaults(ctx).map((v) => ({ label: v.name, icon: 'lock', run: () => { vaultId = v.id; draw() } }))], t('import.target.vault')) }, t('import.target.choose'))
     const counts = importCounts(p)
     const reasons = new Map<string, number>()
-    for (const s of p.skipped) reasons.set(s.reason, (reasons.get(s.reason) ?? 0) + 1)
+    const { out: stays, parts } = importTally(0, p.skipped, [])
+    for (const s of stays) reasons.set(s.reason, (reasons.get(s.reason) ?? 0) + 1)
     const row = (ic: string, title: string, sub: string) => h('div', { class: 'imp-row' }, h('span', { class: 'tile' }, icon(ic, 14)), h('span', { class: 'tx' }, h('b', {}, title), h('small', {}, sub)))
-    return [backLink(() => { drop(); go('file') }), head(t('import.preview.title')),
-      h('p', { class: 'sub' }, t('import.preview.caption', { n: p.total, skip: p.skipped.length }) + ` \u00b7 ${format!.label} \u00b7 ${file?.name ?? ''}`),
+    return [backLink(() => { drop(); err = ''; go('file') }), head(t('import.preview.title')),
+      h('p', { class: 'sub' }, t('import.preview.caption', { n: p.total, skip: stays.length }) + ` \u00b7 ${format!.label} \u00b7 ${file?.name ?? ''}`),
       h('div', { class: 'imp-card-box' }, row('check', t('import.preview.ready', { n: p.total }), counts || t('import.nothing')),
-        ...[...reasons].map(([r, n]) => row('info', t('import.preview.skip', { n }), r))),
-      ...(p.skipped.length ? [skipList(p.skipped)] : []),
+        ...[...reasons].map(([r, n]) => row('info', t('import.preview.skip', { n }), r)),
+        ...(parts.length ? [row('info', t('import.preview.part', { n: partItems(parts) }), t('import.preview.part.sub'))] : [])),
+      ...(p.skipped.length ? [skipList([...stays, ...parts])] : []),
+      ...(err ? [h('div', { class: 'error', role: 'alert' }, err)] : []),
+      ...(vault && vault.role !== 'owner' ? [callout({ tone: 'warn', icon: 'users', body: t('import.target.shared', { name: vname }) })] : []),
       h('div', { class: 'imp-into' }, h('span', { class: 't-label' }, t('import.target.vault')),
-        pill(vname),
-        h('button', { class: 'primary sm', type: 'button', disabled: p.total === 0, 'aria-label': importLine(p, vname), onclick: () => void commit() },
+        vault ? pill(vname) : choose,
+        h('button', { class: 'primary sm', type: 'button', disabled: p.total === 0 || !vault, 'aria-label': importLine({ ...p, skipped: stays }, vname), onclick: () => void commit() },
           p.total === 0 ? t('import.nothing') : t('import.commit.short', { n: p.total })))]
   }
 
-  const skipList = (rows: { label: string; reason: string }[]) => h('details', { class: 'skips' }, h('summary', {}, t('import.preview.why')),
+  const skipList = (rows: { label: string; reason: string }[]) => h('details', { class: 'skips' }, h('summary', {}, t('import.preview.list')),
     h('ul', {}, ...rows.slice(0, 50).map((s) => h('li', {}, `${s.label || t('import.preview.notitle')}: ${s.reason}`)),
       ...(rows.length > 50 ? [h('li', {}, t('import.preview.more', { n: rows.length - 50 }))] : [])))
 
   const resultStep = () => {
     const d = done!
-    const partial = d.skipped.length > 0 || d.failed
-    const out: (Node | string)[] = [head(partial ? t('import.result.partial.title') : t('import.result.title')),
-      h(partial ? 'div' : 'p', { class: partial ? 'okmsg' : 'sub', role: 'status' },
-        partial ? t('import.result.partial', { n: d.imported, total: d.total, skip: d.skipped.length })
-          : d.imported === 1 ? t('import.result.done.one') : t('import.result.done', { n: d.imported }))]
-    if (d.skipped.length) {
-      out.push(skipList(d.skipped))
-      const url = URL.createObjectURL(new Blob([skippedCsv(d.skipped)], { type: 'text/csv' }))
+    const rows = [...d.out, ...d.parts]
+    const out: (Node | string)[] = [head(importTitle(d)),
+      h('div', { class: rows.length ? 'okmsg' : 'sub', role: 'status' }, h('div', {}, ...importSentences(d).map((s) => h('div', {}, s))))]
+    if (rows.length) {
+      out.push(skipList(rows))
+      const url = URL.createObjectURL(new Blob([skippedCsv(rows)], { type: 'text/csv' }))
       const a = h('a', { class: 'btn', href: url, download: 'skipped-items.csv' }, icon('import'), t('import.result.csv'))
       a.addEventListener('click', () => setTimeout(() => URL.revokeObjectURL(url), 1000))
       out.push(a, h('p', { class: 'sub' }, t('import.result.csv.note')))
     }
-    out.push(h('div', { class: 'imp-remind', role: 'note' }, icon('trash'), h('span', { class: 'tx' }, h('b', {}, t('import.delete.title')), h('small', {}, t('import.delete.body')))),
-      h('button', { class: 'primary', type: 'button', onclick: () => ctx.go({ k: 'item' }) }, t('import.result.view')),
+    // Only when all of it came in: the file may be the only place that has the rest. And only when it could be read without a password.
+    if (!rows.length && d.plain) out.push(h('div', { class: 'imp-remind', role: 'note' }, icon('trash'), h('span', { class: 'tx' }, h('b', {}, t('import.delete.title')), h('small', {}, t('import.delete.body')))))
+    out.push(h('button', { class: 'primary', type: 'button', onclick: () => ctx.go({ k: 'item' }) }, t('import.result.view')),
       h('button', { type: 'button', onclick: () => { done = undefined; restart() } }, t('import.result.again')))
     return out
   }
@@ -167,7 +200,10 @@ export function importPanel(ctx: Ctx): HTMLElement {
       preview = await (pass.importPreview as (f: ImportFormat, d: Uint8Array, p?: string) => Promise<ImportPreview>)(format!.id, bytes!, password || undefined)
       err = ''; go('preview')
     } catch (e) {
-      err = msgOf(e); preview = undefined
+      preview = undefined
+      const stopped = notTheFile(e)
+      if (stopped) { err = stopped; return go(needsPassword(format) ? 'password' : 'file') }
+      err = msgOf(e)
       if (needsPassword(format) && importErrorKind(err) === 'wrongpw') { err = t('import.password.wrong'); return go('password') }
       kind = importErrorKind(err) === 'encrypted' ? 'encrypted' : 'format'
       try { const g = await pass.guessImportFormat(file?.name ?? '', bytes!.slice(0, 4096)); guess = g && g !== format!.id ? formats.find((f) => f.id === g) : undefined } catch { guess = undefined }
@@ -175,18 +211,22 @@ export function importPanel(ctx: Ctx): HTMLElement {
     }
   }
   const commit = async () => {
-    const p = preview!
-    step = 'importing'; draw()
+    const p = preview!, into = vaultId
+    if (!into) return
+    err = ''; step = 'importing'; draw()
     try {
-      const r = await (pass.importCommit as (v: string, f: ImportFormat, d: Uint8Array, p?: string) => Promise<ImportResult>)(vaultId, format!.id, bytes!, password || undefined)
+      const r = await (pass.importCommit as (v: string, f: ImportFormat, d: Uint8Array, p?: string) => Promise<ImportResult>)(into, format!.id, bytes!, password || undefined)
       drop()
-      carry = { imported: r.imported, total: p.total, skipped: [...p.skipped, ...r.failed], failed: r.failed.length > 0 }
+      carry = { ...importTally(r.imported, p.skipped, r.failed), plain: !needsPassword(format) }
       await ctx.load()
       return ctx.drawAll()
-    } catch (e) { err = ctx.fail(e); go('preview') }
+    } catch (e) { err = notTheFile(e) ?? ctx.fail(e); go('preview') }
   }
 
+  function readFormats() {
+    void pass.importFormats().then((f) => { formats = f; unread = '' }, (e) => { unread = ctx.fail(e) }).then(() => { if (step === 'source') draw() })
+  }
   draw()
-  void pass.importFormats().then((f) => { formats = f; if (step === 'source') draw() }, (e) => { err = ctx.fail(e) })
+  readFormats()
   return wrap
 }

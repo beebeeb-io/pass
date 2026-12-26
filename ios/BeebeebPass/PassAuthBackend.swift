@@ -143,14 +143,20 @@ extension AppModel {
 
     private func keepRecovered(_ pw: String, _ recovered: @escaping @Sendable () throws -> PassSession) async throws {
         let device = store.deviceId
-        let (s, sealed, sealedSession) = try await kitRun { () -> (PassSession, Data, Data) in
+        let (s, sealed, sealedSession, same) = try await kitRun { () -> (PassSession, Data, Data, Bool) in
             let s = try recovered()
             // The password is changed by now: a failure here must not read as "not changed".
-            do { return (s, try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device)) }
+            do {
+                let sealed = try s.sealMasterKey(password: pw)
+                let sealedSession = try s.sealSession(deviceId: device)
+                let same = AppModel.opensKeptRows(s)
+                return (s, sealed, sealedSession, same)
+            }
             catch { throw AccountKitError(code: "password_changed") }
         }
         session = s
-        store.save(sealed: sealed, session: sealedSession, email: email)
+        store.save(sealed: sealed, session: sealedSession, email: email, keyProved: same)
+        copyPassword = (s, pw)
         password = ""
     }
 

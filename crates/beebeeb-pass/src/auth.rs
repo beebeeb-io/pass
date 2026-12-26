@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use zeroize::Zeroizing;
 
+use crate::entry_seal::EntryKeySlot;
 use crate::error::PassError;
 use crate::http::HttpDriver;
 
@@ -43,6 +44,8 @@ pub struct AuthSession<D: HttpDriver> {
     flow: LockFlow,
     /// Set (from any clone of [`Self::end_flag`]) when the server answered 401 to the session token.
     ended: Arc<AtomicBool>,
+    /// Opens the block of the Beebeeb Pass entry. Every client of this session has a clone ([`Self::entry_key`]).
+    entry_key: EntryKeySlot,
 }
 
 fn closed_flow() -> LockFlow {
@@ -76,6 +79,7 @@ impl<D: HttpDriver> AuthSession<D> {
                 app_lock: None,
             }),
             ended: Arc::new(AtomicBool::new(false)),
+            entry_key: EntryKeySlot::default(),
         }
     }
 
@@ -187,6 +191,7 @@ impl<D: HttpDriver> AuthSession<D> {
                 .map_err(|e| PassError::Auth(e.to_string()))?,
         );
         self.master = Some(MasterKey::from_bytes(*master.to_bytes()));
+        self.entry_key.set(master);
         Ok(())
     }
 
@@ -254,6 +259,7 @@ impl<D: HttpDriver> AuthSession<D> {
     pub fn lock(&mut self) {
         self.pass_root = None;
         self.master = None;
+        self.entry_key.clear();
         if self.token.take().is_some() {
             self.driver.set_session_token(None);
         }
@@ -265,6 +271,7 @@ impl<D: HttpDriver> AuthSession<D> {
     pub fn drop_keys(&mut self) {
         self.pass_root = None;
         self.master = None;
+        self.entry_key.clear();
     }
 
     /// The server refused the session token: keys and token are dropped, the lock state is `vault_closed`
@@ -272,6 +279,7 @@ impl<D: HttpDriver> AuthSession<D> {
     pub fn session_ended(&mut self) {
         self.pass_root = None;
         self.master = None;
+        self.entry_key.clear();
         self.token = None;
         self.second_factor = None;
         self.signed_in = false;
@@ -302,6 +310,12 @@ impl<D: HttpDriver> AuthSession<D> {
             return CoreLockState::VaultClosed;
         }
         self.flow.state()
+    }
+
+    /// The slot for a `SyncClient` of this session (`with_entry_key`). It is filled at every unlock and emptied at every
+    /// lock, whichever was made first.
+    pub fn entry_key(&self) -> EntryKeySlot {
+        self.entry_key.clone()
     }
 
     /// The master key while unlocked (for sealing); `None` when locked.
@@ -340,6 +354,11 @@ impl<D: HttpDriver> AuthSession<D> {
 
     pub fn is_signed_in(&self) -> bool {
         self.signed_in
+    }
+
+    /// Signed in, or waiting for the second factor.
+    pub fn has_sign_in(&self) -> bool {
+        self.signed_in || self.second_factor.is_some()
     }
 
     pub fn is_unlocked(&self) -> bool {

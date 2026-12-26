@@ -1,5 +1,7 @@
 // Item history panel: revisions with time and a field-level diff (names, values masked until revealed), view one, restore.
+import { isKeyEntry, mayWrite } from '../pass.ts'
 import type { Item, ItemRow } from '../pass.ts'
+import { itemPanel } from './item.ts'
 import { t } from '../i18n.ts'
 import type { Ctx, Panel } from './ctx.ts'
 import { h, icon, iconBtn, toast } from './dom.ts'
@@ -59,9 +61,10 @@ export function historyPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   const row: ItemRow | undefined = panel && panel.k === 'history' ? panel.row : undefined
   const root = h('div', { class: 'hist' })
   if (!row) return root
+  if (isKeyEntry(row.item)) return itemPanel(ctx, row) // no History for the "Beebeeb Pass" entry
   const vaultId = ctx.vault.id
   const trashed = !!row.item.trashed
-  const canWrite = ctx.vault.role !== 'viewer'
+  const canWrite = ctx.vault.role !== 'viewer' && mayWrite(ctx.plan)
   const list = h('div', { class: 'revs' }, h('p', { class: 'state' }, t('history.loading')))
   const back = () => ctx.go({ k: 'item' })
 

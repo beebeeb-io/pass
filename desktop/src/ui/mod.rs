@@ -20,6 +20,7 @@ mod code_input;
 mod downgrade;
 mod editor;
 mod emergency;
+mod emergency_contact;
 mod export;
 mod gate;
 mod generator;
@@ -27,11 +28,13 @@ mod health;
 mod history;
 mod import;
 mod item;
+mod key_entry;
 mod link;
 mod list;
 mod local;
 mod lock;
 mod onboard;
+mod plan;
 mod quick;
 mod send;
 mod settings;
@@ -51,20 +54,28 @@ use lock::*;
 use quick::*;
 use syncbar::*;
 
+/// Hide revealed words when leaving the 12-words step.
+pub(crate) fn hide_phrase() {
+    local::set_shown(false);
+}
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = theme(s.dark(cx.system_dark()));
-    if s.is_local() && gate::needs_account(s.screen) {
+    // Quick access is the whole window, whatever screen was left open; closing it shows that screen again.
+    let quick_on = s.quick && s.open.is_some();
+    if !quick_on && s.is_local() && gate::needs_account(s.screen) {
         return gate::view(s, &t);
     }
     let body = match s.screen {
-        Screen::Welcome => welcome(&t),
+        _ if quick_on => quick(s, &t),
+        Screen::Welcome => welcome(s, &t),
         Screen::SignIn => sign_in(s, &t),
         Screen::SecondFactor => second_factor(s, &t),
         Screen::Recovery => recovery(s, &t),
         Screen::NotEnabled => not_enabled(s, &t),
         Screen::ExtOffer => onboard::view(s, &t),
         Screen::Locked => locked(s, &t),
-        Screen::Vault if s.quick => quick(s, &t),
+        Screen::Vault if s.no_copy() => plan::no_copy(s, &t),
         Screen::Vault => vault(s, &t),
         Screen::Export => export::view(s, &t),
         Screen::Settings => settings::view(s, &t),
@@ -86,7 +97,23 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(card) = browser::pair_card(s, &t) {
         page = page.child(card);
     }
-    page.child(body)
+    page = page.child(body);
+    if s.screen == Screen::Vault && s.key_ui.asking() {
+        page = page.child(key_entry::confirm_card(s, &t));
+    }
+    if !quick_on && let Some(question) = account::sign_out_dialog(s, &t) {
+        page = page.child(question);
+    }
+    if !quick_on && let Some(question) = emergency_contact::question(s, &t) {
+        page = page.child(question);
+    }
+    if let Some(question) = attachments::remove_dialog(s, &t) {
+        page = page.child(question);
+    }
+    if let Some(sheet) = export::missing_dialog(s, &t) {
+        page = page.child(sheet);
+    }
+    page
 }
 
 // ---------------------------------------------------------------------------
@@ -109,7 +136,7 @@ fn primary(key: &str, words: &str, t: &Theme) -> El {
         .h(32.0)
         .px(16.0)
         .center()
-        .radius(6.0)
+        .radius(crate::tokens::radius::LG)
         .fill(t.accent)
         .focusable(true)
         .child(label(
@@ -128,7 +155,7 @@ fn outline(key: &str, words: &str, t: &Theme) -> El {
         .h(32.0)
         .px(16.0)
         .center()
-        .radius(6.0)
+        .radius(crate::tokens::radius::LG)
         .fill(t.paper)
         .border(1.0, t.card_border)
         .hover(t.hover)
@@ -204,6 +231,7 @@ fn field(input: El, key: &str, name: &str, hint: &str, t: &Theme) -> El {
                         .single_line()
                         .color(t.text)
                         .placeholder(hint.to_string(), t.text_tertiary)
+                        .w(0.0)
                         .grow(1.0),
                 ),
         )
@@ -211,7 +239,13 @@ fn field(input: El, key: &str, name: &str, hint: &str, t: &Theme) -> El {
 
 fn problem(s: &State, t: &Theme) -> El {
     match s.problem {
-        Some(words) => label("problem", words, type_::STATUS, t.red).wrap(),
+        Some(words) => label(
+            "problem",
+            words,
+            type_::STATUS,
+            crate::tokens::red_text(t.dark),
+        )
+        .wrap(),
         None => el().h(0.0),
     }
 }
@@ -227,7 +261,16 @@ fn lockup(t: &Theme) -> El {
         .child(
             col()
                 .gap(2.0)
-                .child(label("wordmark", "beebeeb.io", type_::WORDMARK, t.text))
+                .child(
+                    row()
+                        .child(label("wordmark", "beebeeb", type_::WORDMARK, t.text))
+                        .child(label(
+                            "wordmark-io",
+                            ".io",
+                            type_::WORDMARK,
+                            crate::tokens::amber(),
+                        )),
+                )
                 .child(label(
                     "product",
                     "PASS",

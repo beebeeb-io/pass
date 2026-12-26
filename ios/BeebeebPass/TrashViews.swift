@@ -37,6 +37,11 @@ struct TrashVault: Identifiable, Equatable {
     @Published private(set) var error: String?
 
     var all: [VaultItem] { (vaults ?? []).flatMap(\.items) }
+    /// Without the Beebeeb Pass entry: another device may have put it in Trash, and it can only be restored.
+    var deletable: [VaultItem] { all.filter { $0.item.type != "account" } }
+
+    /// Without a Beebeeb Pass entry in a vault that somebody else owns: only the owner changes it.
+    var restorable: [VaultItem] { let own = (vaults ?? []).map(\.vault); return all.filter { !$0.isOthersEntry(own) } }
 
     /// Reads the Trash of every vault this person can change; a viewer can neither restore nor delete.
     func load(_ app: AppModel) async {
@@ -63,28 +68,42 @@ struct TrashVault: Identifiable, Equatable {
     private func act(_ app: AppModel, _ action: Action, _ rows: [VaultItem]) async {
         guard running == nil, !rows.isEmpty else { return }
         running = action; note = nil; error = nil
+        TrashSweep.shared.pause()
+        defer { TrashSweep.shared.resume() }
         run = EraseRun(total: UInt64(rows.count))
         let bg = BackgroundWork.begin("pass-trash")
         defer { BackgroundWork.end(bg) }
         let s = app.session, total = UInt64(rows.count)
-        var done: UInt64 = 0, left: UInt64 = 0, base: UInt64 = 0
+        // Written down first: what does not get out of Trash now, by a fault, a lock or a closed app, is not emptied later.
+        let kept: TrashWatchFile = app.localUnlocked ? .offline : .account
+        if action == .restore { kept.askRestore(Set(rows.map(\.id))) }
+        var done: UInt64 = 0, left: UInt64 = 0, gone = 0, base: UInt64 = 0
         for (vault, items) in Dictionary(grouping: rows, by: \.vaultId) {
             let ids = items.map(\.id), from = base
             let sink = EraseProgressSink { r in
                 Task { @MainActor in if self.running != nil { self.run = EraseRun(done: from + r.done, total: total, waiting: r.waiting) } }
             }
             do {
-                let o: (done: UInt64, left: Int) = try await Task.detached(priority: .userInitiated) { () throws -> (done: UInt64, left: Int) in
+                let o: (done: UInt64, left: Int, gone: Int, ended: Set<String>) = try await Task.detached(priority: .userInitiated) { () throws -> (done: UInt64, left: Int, gone: Int, ended: Set<String>) in
                     switch action {
                     case .restore:
                         let r = try s.trashRestore(vaultId: vault, itemIds: ids, progress: sink)
-                        return (r.restored, r.failed.count + r.pending.count)
+                        let left = r.failed.count + r.pending.count
+                        if left == 0, Int(r.restored) == ids.count { return (r.restored, 0, 0, Set(ids)) }
+                        // Some failed, or were not in Trash any more: restored on another device, or deleted for good. Only the last is a loss.
+                        let now = (try? s.pullItems(vaultId: vault, since: 0)).flatMap { try? JSONDecoder().decode(TrashReply.self, from: Data($0.utf8)) }
+                        let back = Set((now?.items ?? []).filter { e in !e.deleted && e.item.map { $0.trashed == nil } == true }.map(\.id))
+                        let ended = back.intersection(ids)
+                        guard Int(r.restored) + left < ids.count else { return (r.restored, left, 0, ended) }
+                        return (r.restored, left, now.map { Set(ids).subtracting($0.items.filter { !$0.deleted }.map(\.id)).count } ?? 0, ended)
                     case .delete:
                         let r = try s.trashDelete(vaultId: vault, itemIds: ids, progress: sink)
-                        return (r.deleted, r.failed.count + r.pending.count)
+                        let left = r.failed.count + r.pending.count
+                        return (r.deleted, left, 0, left == 0 ? Set(ids) : [])
                     }
                 }.value
-                done += o.done; left += UInt64(o.left)
+                done += o.done; left += UInt64(o.left); gone += o.gone
+                kept.restoreEnded(o.ended)
             } catch { self.error = app.editorSignedOutCopy ?? AppModel.message(error) }
             base += UInt64(ids.count)
         }
@@ -102,6 +121,11 @@ struct TrashVault: Identifiable, Equatable {
             error = left == 1 ? String(localized: "1 item could not be changed. It is still in Trash; try again.", comment: "Trash: an item failed")
                               : String(localized: "\(left) items could not be changed. They are still in Trash; try again.", comment: "Trash: some items failed")
         }
+        if gone > 0 {
+            let lost = gone == 1 ? String(localized: "1 item was already deleted for good, so it could not be restored.", comment: "Trash: after Restore, an item was gone")
+                                 : String(localized: "\(gone) items were already deleted for good, so they could not be restored.", comment: "Trash: after Restore, some items were gone")
+            error = [error, lost].compactMap { $0 }.joined(separator: " ")
+        }
         await app.loadItems()
         await load(app)
         run = nil; running = nil
@@ -115,6 +139,9 @@ struct TrashView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @StateObject private var m = TrashModel()
+    @ObservedObject private var sweep = TrashSweep.shared
+    /// Nothing is deleted by itself while this screen is open: every row on it can still be restored.
+    @State private var hold: TrashSweep.Hold?
     @State private var question: Question?
     @State private var confirmed: Question?
     @State private var gate: IdentityRequest?
@@ -136,7 +163,7 @@ struct TrashView: View {
                     if m.error == nil {
                         Section {
                             ContentUnavailableView("Trash is empty", systemImage: "trash",
-                                                   description: Text("Items you delete come here first, so you can restore them."))
+                                                   description: Text("Items you delete come here first. You can restore them for 30 days."))
                                 .listRowBackground(Color.clear).accessibilityIdentifier("trash-empty")
                         }
                     }
@@ -147,8 +174,11 @@ struct TrashView: View {
         }
         .bbList(t)
         .navigationTitle("Trash").navigationBarTitleDisplayMode(.inline)
+        .onAppear { if hold == nil { hold = TrashSweep.Hold() } }
+        .onDisappear { hold = nil }
         .task { await m.load(app) }
         .refreshable { await m.load(app) }
+        .onChange(of: sweep.swept) { if !busy { Task { await m.load(app) } } }
         .sheet(item: $question, onDismiss: { if let q = confirmed { confirmed = nil; delete(q) } }) { q in
             DeleteSheet(title: title(q), message: message(q),
                         action: String(localized: "Delete for good"), id: "trash-delete-confirm") {
@@ -159,57 +189,68 @@ struct TrashView: View {
     }
 
     @ViewBuilder private func filled(_ vaults: [TrashVault]) -> some View {
-        Section {
-            Button { Task { await m.restore(app, m.all) } } label: {
-                Text("Restore all (\(m.all.count))", comment: "Trash: restores every item").frame(maxWidth: .infinity, alignment: .leading)
-            }.disabled(busy).accessibilityIdentifier("trash-restore-all")
+        if app.mayWrite, !m.restorable.isEmpty {
+            Section {
+                Button { Task { await m.restore(app, m.restorable) } } label: {
+                    Text("Restore all (\(m.restorable.count))", comment: "Trash: restores every item").frame(maxWidth: .infinity, alignment: .leading)
+                }.disabled(busy).accessibilityIdentifier("trash-restore-all")
+            }
         }
         ForEach(vaults) { v in
             Section {
-                ForEach(v.items) { row($0) }
+                ForEach(v.items) { row($0, others: $0.isOthersEntry([v.vault])) }
             } header: { Text(verbatim: v.vault.name).sectionText() }
         }
-        Section {
-            Button(role: .destructive) { question = Question(rows: m.all, everything: true) } label: {
+        if !app.mayWrite { Section { Text("Restoring an item needs a Beebeeb plan.").font(.footnote).foregroundStyle(t.textSecondary).listRowBackground(Color.clear).accessibilityIdentifier("trash-plan-note") } }
+        else if m.deletable.isEmpty { Section { Text("Restore puts an item back in its vault, as it was.").font(.footnote).foregroundStyle(t.textSecondary).listRowBackground(Color.clear) } }
+        else { Section {
+            Button(role: .destructive) { question = Question(rows: m.deletable, everything: true) } label: {
                 Text("Delete all for good").font(.body.weight(.semibold)).foregroundStyle(t.redText)
                     .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain).disabled(busy).listRowBackground(Color.clear).accessibilityIdentifier("trash-delete-all")
         } header: {
-            Text(app.localUnlocked
-                 ? LocalizedStringKey("Restore puts an item back in its vault, as it was. Items stay in Trash until you delete them for good: swipe one, or delete them all.")
-                 : LocalizedStringKey("Restore puts an item back in its vault, as it was. Items stay here until you delete them for good. Beebeeb Pass on the web removes them after 30 days."))
+            // At least: the days are counted on this iPhone itself, so it can take longer.
+            Text("Restore puts an item back in its vault, as it was. After at least 30 days in Trash an item is deleted for good.")
                 .font(.footnote).textCase(nil).sectionText().accessibilityIdentifier("trash-footer")
-        }
+        } }
     }
 
-    private func row(_ r: VaultItem) -> some View {
-        AdaptiveStack(spacing: Space.md) {
+    /// `others`: the entry of the person who owns this vault, which cannot be restored here.
+    private func row(_ r: VaultItem, others: Bool) -> some View {
+        let entry = r.item.type == "account"
+        return AdaptiveStack(spacing: Space.md) {
             if r.item.type == "card" { IconTile(systemName: "creditcard", tint: t.textSecondary) } else { IconTile(text: String(r.item.title.prefix(1)).uppercased()) }
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: r.item.title.isEmpty ? String(localized: "Untitled") : r.item.title).font(.body.weight(.medium)).fitLines()
                 Text("Deleted \(day(r))", comment: "Trash: when an item was moved to Trash; a date").font(.subheadline).foregroundStyle(t.textSecondary).fitLines()
+                if others { Text(verbatim: AppModel.entryNotYoursCopy).font(.footnote).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true) }
+                else if entry { Text("This entry holds your 12 words, so it can't be deleted.").font(.footnote).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true) }
             }
             Spacer(minLength: 0)
-            Button { Task { await m.restore(app, [r]) } } label: {
-                Text("Restore", comment: "Trash: takes one item out of Trash").font(.caption.weight(.semibold)).foregroundStyle(t.text)
-                    .padding(.horizontal, 10).padding(.vertical, 6).background(t.badge, in: Capsule())
-                    .frame(minHeight: 44).contentShape(Rectangle())
+            if app.mayWrite, !others {
+                Button { Task { await m.restore(app, [r]) } } label: {
+                    Text("Restore", comment: "Trash: takes one item out of Trash").font(.caption.weight(.semibold)).foregroundStyle(t.text)
+                        .padding(.horizontal, 10).padding(.vertical, 6).background(t.badge, in: Capsule())
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless).padding(.vertical, -8).disabled(busy)
+                .accessibilityLabel(Text("Restore \(r.item.title)", comment: "VoiceOver: takes an item out of Trash; its title"))
+                .accessibilityIdentifier("trash-restore-\(r.item.title)")
             }
-            .buttonStyle(.borderless).padding(.vertical, -8).disabled(busy)
-            .accessibilityLabel(Text("Restore \(r.item.title)", comment: "VoiceOver: takes an item out of Trash; its title"))
-            .accessibilityIdentifier("trash-restore-\(r.item.title)")
         }
         .accessibilityElement(children: .contain).accessibilityIdentifier("trash-row-\(r.item.title)")
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             // Not role: .destructive: that removes the row before the question is answered (as in the Vaults list).
-            if !busy { Button("Delete", systemImage: "trash") { ask(r) }.tint(.red) }
+            if app.mayWrite, !busy, !entry { Button("Delete", systemImage: "trash") { ask(r) }.tint(.red) }
         }
         .contextMenu {
-            Button("Restore", systemImage: "arrow.uturn.backward") { Task { await m.restore(app, [r]) } }.disabled(busy)
-            Button("Delete for good", systemImage: "trash", role: .destructive) { ask(r) }.disabled(busy)
+            if app.mayWrite {
+                if !others { Button("Restore", systemImage: "arrow.uturn.backward") { Task { await m.restore(app, [r]) } }.disabled(busy) }
+                if !entry { Button("Delete for good", systemImage: "trash", role: .destructive) { ask(r) }.disabled(busy) }
+            }
         }
-        .accessibilityAction(named: Text("Delete for good")) { if !busy { ask(r) } }
+        .accessibilityActions { if app.mayWrite, !entry { Button("Delete for good") { if !busy { ask(r) } } } }
     }
 
     private func progress(_ r: EraseRun) -> some View {

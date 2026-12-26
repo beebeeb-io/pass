@@ -39,13 +39,13 @@ button.link.back, button.edit { display: inline-flex; align-items: center; gap: 
 .ring svg { position: absolute; inset: 0; } .ring b { font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .ring .trk { fill: none; stroke: var(--line); stroke-width: 2.5; }
 .ring .arc { fill: none; stroke: var(--ink); stroke-width: 2.5; stroke-linecap: round; transition: stroke-dashoffset .9s linear; }
-.ring.low .arc { stroke: var(--red); } .ring.low b { color: var(--red); }
+.ring.low .arc { stroke: var(--red); } .ring.low b { color: var(--red-text); }
 .lockscreen { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 10px; padding-top: 24px; }
 .lockscreen .lockup { align-self: flex-start; }
 .lockscreen form { width: 100%; text-align: left; }
 .lockscreen h1 { margin: 4px 0 0; font-size: 22px; }
-button.health { position: relative; color: var(--red); }
-button.health .badge { position: absolute; top: -4px; right: -4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--red); color: #fff; font-size: 10px; font-weight: 600; line-height: 16px; text-align: center; box-sizing: border-box; }
+button.health { position: relative; color: var(--red-text); }
+button.health .badge { position: absolute; top: -4px; right: -4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--red-fill); color: var(--on-red); font-size: 10px; font-weight: 600; line-height: 16px; text-align: center; box-sizing: border-box; }
 .row.quick > .ic { color: var(--ink-2); flex: none; }
 .gen-out { word-break: break-all; font-family: var(--mono); }
 .screen .gen-body { flex: 1 1 auto; } /* the button row sticks to the bottom of the 600 px popup (frame 27) */
@@ -60,8 +60,6 @@ button.health .badge { position: absolute; top: -4px; right: -4px; min-width: 16
 
 .title-row h1 { margin: 0; }
 .beta-pill { padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; background: rgba(245, 158, 11, 0.16); color: inherit; white-space: nowrap; }
-.not-enabled { display: flex; flex-direction: column; gap: 10px; }
-.not-enabled .email { font-weight: 600; word-break: break-all; }
 .lockscreen .dk-unlock { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; }
 .account { padding: 6px 12px; font-size: 11px; opacity: 0.65; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
@@ -69,7 +67,7 @@ button.health .badge { position: absolute; top: -4px; right: -4px; min-width: 16
 .screen.bare { padding: 0; height: auto; overflow: visible; }
 
 /* Were inline style attributes; the manifest CSP is style-src 'self'. */
-.lockup .io { color: var(--amber-deep, #b8860b); }
+.lockup .io { color: var(--amber); }
 .lockup .product { font-family: var(--mono, monospace); font-size: 10px; letter-spacing: .08em; }
 button.alt.retry { min-height: 32px; margin-top: 12px; }
 button.primary.newbtn { min-height: 26px; height: 26px; padding: 0 10px; font-size: 12px; }
@@ -84,11 +82,11 @@ button.primary.newbtn { min-height: 26px; height: 26px; padding: 0 10px; font-si
 .vl-r:hover { background: var(--sel); }
 
 /* Home (task 21): the bar, the vault title, rows with site tiles, Fill, menus, placeholders. frames 13-16, 28-30. */
-.bar .hb, .bar .sq, .bar .plus-btn { flex: none; width: 36px; height: 36px; min-height: 0; padding: 0; border: 0; border-radius: 12px; position: relative; }
+.bar .hb, .bar .sq, .bar .plus-btn { flex: none; width: 36px; height: 36px; min-height: 0; padding: 0; border: 0; border-radius: var(--r-main); position: relative; }
 .bar .hb, .bar .sq { background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--ink-2); }
 .bar .hb:hover, .bar .sq:hover { background: var(--sel); }
-.bar .plus-btn { background: var(--jewel); color: var(--on-jewel, oklch(0.22 0.01 70)); box-shadow: var(--jewel-glow); }
-.bar .plus-btn:hover { background: var(--jewel-hover); }
+.bar .plus-btn { background: var(--amber); color: var(--on-amber); }
+.bar .plus-btn:hover { background: var(--amber-hover); } .bar .plus-btn:active { background: var(--amber-press); }
 .hb .dot-red { position: absolute; top: 5px; right: 5px; width: 8px; height: 8px; border-radius: 50%; background: var(--red); box-shadow: 0 0 0 2px var(--ground); }
 .hb .dot-red[hidden] { display: none; }
 .bar .vault-btn { flex: 1 1 0; min-width: 0; justify-content: flex-start; gap: 6px; height: 36px; padding: 0 4px; border: 0; background: none; font-size: 16px; font-weight: 600; color: var(--ink); display: inline-flex; align-items: center; }
@@ -98,11 +96,11 @@ button.primary.newbtn { min-height: 26px; height: 26px; padding: 0 10px; font-si
 .row.vl-r { gap: 14px; padding: 0 14px; }
 .row .t { font-size: 15px; line-height: 20px; font-weight: 600; }
 .row .s { font-size: 13px; line-height: 18px; }
-.row .s.new { color: var(--jewel); }
+.row .s.new { color: light-dark(var(--amber-deep), var(--amber)); }
 .vl-r:not(.first)::before { left: 68px; }
 .row.suggest { cursor: pointer; }
-.fill-btn { margin-left: auto; flex: none; min-height: 0; height: 30px; padding: 0 12px; gap: 6px; border: 0; border-radius: 8px; background: var(--jewel); color: var(--on-jewel, oklch(0.22 0.01 70)); font-size: 13px; font-weight: 700; box-shadow: var(--jewel-flat-edge); }
-.fill-btn:hover { background: var(--jewel-hover); } .fill-btn:active { background: var(--jewel-press); }
+.fill-btn { margin-left: auto; flex: none; min-height: 0; height: 30px; padding: 0 12px; gap: 6px; border: 0; border-radius: 8px; background: var(--amber); color: var(--on-amber); font-size: 13px; font-weight: 700; }
+.fill-btn:hover { background: var(--amber-hover); } .fill-btn:active { background: var(--amber-press); }
 .letter { padding: 10px 8px 4px; font-size: 13px; line-height: 14px; font-weight: 400; text-transform: none; letter-spacing: 0; }
 .empty-state { padding: 72px 28px 0; gap: 10px; }
 .empty-state .tile { width: 64px; height: 64px; border-radius: 18px; background: var(--cp-bg); box-shadow: var(--cp-sh); margin-bottom: 14px; }
@@ -110,7 +108,7 @@ button.primary.newbtn { min-height: 26px; height: 26px; padding: 0 10px; font-si
 .empty-state p { font-size: 13px; line-height: 18px; margin-bottom: 8px; }
 .empty-state button { width: 100%; }
 .empty-state button.link { width: auto; }
-button.primary.big { min-height: 48px; border-radius: 12px; font-size: 15px; gap: 8px; background: var(--jewel); border-color: transparent; box-shadow: var(--jewel-glow); }
+button.primary.big { min-height: 48px; font-size: 15px; gap: 8px; }
 /* Menus: the hamburger menu and the vault switcher (glass, like the + menu from ui). */
 .pop { position: fixed; z-index: 60; padding: 6px; border-radius: var(--r-l, 16px); background: var(--glass); box-shadow: var(--glass-sh); backdrop-filter: blur(var(--glass-blur, 20px)); -webkit-backdrop-filter: blur(var(--glass-blur, 20px)); }
 .pop.main-menu { width: 256px; } .pop.vault-menu { width: 250px; }
@@ -120,7 +118,7 @@ button.primary.big { min-height: 48px; border-radius: 12px; font-size: 15px; gap
 .pop-item .pi-l { flex: 1; text-align: left; }
 .pop-item .hint { margin-left: auto; font: 11px var(--mono); color: var(--ink-3); }
 .pop-item.danger { color: var(--ink); }
-.pop-item .pi-badge { margin-left: auto; min-width: 24px; height: 20px; padding: 0 7px; border-radius: 10px; background: var(--red); color: #fff; font-size: 12px; font-weight: 700; line-height: 20px; text-align: center; box-sizing: border-box; }
+.pop-item .pi-badge { margin-left: auto; min-width: 24px; height: 20px; padding: 0 7px; border-radius: 10px; background: var(--red-fill); color: var(--on-red); font-size: 12px; font-weight: 700; line-height: 20px; text-align: center; box-sizing: border-box; }
 .pop .menu-sep { height: 1px; margin: 6px 8px; background: var(--hairline); }
 .pop-account { display: flex; align-items: center; gap: 12px; padding: 8px 12px; }
 .pop-account .ic { margin-left: auto; color: var(--ink-3); }
@@ -148,13 +146,14 @@ button.primary.big { min-height: 48px; border-radius: 12px; font-size: 15px; gap
 .screen .gen-tabs .seg button[aria-pressed="true"] { background: light-dark(var(--card), color-mix(in oklch, var(--ink) 13%, var(--card))); } /* frame 27: the chosen tab is lighter than its track */
 .screen:has(.gen-bottom) { padding-bottom: 0; }
 .screen .gen-bottom { position: sticky; bottom: 0; margin: auto -12px 0; padding: 12px 12px 16px; height: 76px; box-sizing: border-box; background: var(--ground); z-index: 3; flex: none; }
-.screen .gen-bottom .gen-use, .screen .gen-bottom button.primary { width: 100%; min-height: 48px; height: 48px; border-radius: 12px; font-size: 15px; background: var(--jewel); border-color: transparent; box-shadow: var(--jewel-glow); color: var(--on-jewel, oklch(0.22 0.01 70)); }
+.screen .gen-bottom .gen-use, .screen .gen-bottom button.primary { width: 100%; min-height: 48px; height: 48px; font-size: 15px; }
 .ed .ef:has(input.pe-title) { min-height: 72px; }
 .ed input.pe-title { font-size: 20px; line-height: 26px; font-weight: 600; }
 .ed-sites { display: block; width: 100%; }
 .ed-sites .ef { align-items: flex-start; padding-block: 12px; width: 100%; box-sizing: border-box; }
 .ed-sites .ef .col { flex: 1 1 auto; }
 .ed-vault { min-height: 48px; }
+button.ed-vault { width: 100%; border: 0; text-align: left; white-space: normal; }
 .ed-vault .lb { margin: 0; }
 .ed-vault-n { font-size: 14px; line-height: 18px; color: var(--ink); }
 .ed-vault > .ic:last-child { color: var(--ink-3); margin-left: auto; }
@@ -162,3 +161,19 @@ button.primary.big { min-height: 48px; border-radius: 12px; font-size: 15px; gap
 .bar .ib.back:hover, .bar-r .ib:hover { background: var(--sel); }
 .bar-r button.edit { justify-content: center; height: 36px; min-height: 0; padding: 0 16px; border: 0; border-radius: 18px; background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--ink); font-size: 14px; font-weight: 600; }
 .bar-r button.edit:hover { background: var(--sel); }
+/* A question (confirmDialog): its two buttons are as high as the popup's other pairs of buttons. */
+.dlg-foot > button { min-height: var(--btn-lg); font-size: 13px; }
+
+/* Plan has ended (PE-X03, PE-X04): the line above the list, and the popup when Pass no longer syncs. */
+.plan-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex: none; margin: 2px 2px 0; padding: 9px 12px; border-radius: 12px; background: oklch(.5 .01 70/.1); font-size: 12.5px; line-height: 18px; color: var(--ink-2); white-space: nowrap; }
+.plan-line button.link { color: var(--ink); font-weight: 550; text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; flex: none; }
+.no-copy { height: 100%; }
+.no-copy .empty-state { padding: 72px 40px 0; gap: 10px; }
+.no-copy .empty-state .tile { border-radius: 20px; margin-bottom: 12px; }
+.no-copy .empty-state h2 { font-size: 20px; line-height: 26px; }
+.no-copy .empty-state p { font-size: 13.5px; line-height: 20px; margin-bottom: 10px; }
+.no-copy .empty-state button.alt { min-height: 44px; height: 44px; }
+.no-copy .empty-state button.link { margin-top: 16px; font-size: 13.5px; }
+.no-copy .travel-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; margin: 0 0 10px; padding: 10px 12px; border-radius: 12px; background: var(--cp-bg); font-size: 12.5px; line-height: 17px; text-align: left; }
+.no-copy .travel-row span { flex: 1; }
+.no-copy .travel-row button.link { color: var(--ink); font-weight: 550; text-decoration: underline; text-underline-offset: 2px; flex: none; }

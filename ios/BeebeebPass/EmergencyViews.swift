@@ -17,9 +17,13 @@ struct EmergencyGrant: Decodable, Identifiable, Hashable {
     let requestedAt: Int64?
     let releaseAt: Int64?
     let mailPending: Bool
+    /// Own grants: whether the owner included one-time codes; nil when that is not known.
+    let codes: Bool?
+    /// `codes` is not known because travel mode is on.
+    let travel: Bool
 
     enum CodingKeys: String, CodingKey {
-        case id, email, mine, status
+        case id, email, mine, status, codes, travel
         case waitDays = "wait_days", requestedAt = "requested_at", releaseAt = "release_at", mailPending = "mail_pending"
     }
     init(from d: Decoder) throws {
@@ -32,6 +36,8 @@ struct EmergencyGrant: Decodable, Identifiable, Hashable {
         requestedAt = try c.decodeIfPresent(Int64.self, forKey: .requestedAt)
         releaseAt = try c.decodeIfPresent(Int64.self, forKey: .releaseAt)
         mailPending = try c.decodeIfPresent(Bool.self, forKey: .mailPending) ?? false
+        codes = try c.decodeIfPresent(Bool.self, forKey: .codes)
+        travel = try c.decodeIfPresent(Bool.self, forKey: .travel) ?? false
     }
 
     var requested: Date? { requestedAt.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
@@ -54,6 +60,10 @@ struct EmergencyVault: Identifiable, Hashable {
     let id: String
     let name: String
     let items: [VaultItem]
+    /// Ids of the items whose one-time code the owner has not included.
+    var held: Set<String> = []
+    /// Ids of the logins for Beebeeb itself: they come without a password and codes.
+    var account: Set<String> = []
 }
 
 private struct OpenedVault: Decodable {
@@ -69,7 +79,9 @@ private struct OpenedVault: Decodable {
     let vaultId: String
     let name: String
     let items: [Entry]
-    enum CodingKeys: String, CodingKey { case vaultId = "vault_id", name, items }
+    let held: [String]?
+    let account: [String]?
+    enum CodingKeys: String, CodingKey { case vaultId = "vault_id", name, items, held, account }
 }
 
 enum EmergencyOutcome {
@@ -97,8 +109,10 @@ final class EmergencyModel: ObservableObject {
         if !g.email.isEmpty { return g.email }
         return Self.typed[g.id] ?? String(localized: "Invited contact")
     }
+    /// Their address, nil while it is not known here.
+    func address(_ g: EmergencyGrant) -> String? { g.email.isEmpty ? Self.typed[g.id] : g.email }
 
-    nonisolated private static func raw(_ e: Error) -> String {
+    nonisolated static func raw(_ e: Error) -> String {
         switch e {
         case PassFfiError.Failed(let m): return m
         case FetchError.Network(let m): return m
@@ -115,7 +129,7 @@ final class EmergencyModel: ObservableObject {
     func refresh(app: AppModel) async {
         switch await list(app.session) {
         case .success(let l): grants = l; error = nil
-        case .failure(let e): error = AppModel.message(e)
+        case .failure(let e): error = Self.sentence(e)
         }
         loaded = true
     }
@@ -124,7 +138,7 @@ final class EmergencyModel: ObservableObject {
         let s = app.session, before = Set(grants.map(\.id))
         let address = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let err: String? = await Task.detached {
-            do { try s.emergencyInvite(email: address, waitDays: UInt32(waitDays)); return nil } catch { return AppModel.message(error) }
+            do { try s.emergencyInvite(email: address, waitDays: UInt32(waitDays)); return nil } catch { return Self.sentence(error) }
         }.value
         if let err { return err }
         await refresh(app: app)
@@ -149,27 +163,31 @@ final class EmergencyModel: ObservableObject {
         return CompareCodec.pins(j).first { $0.compared && $0.email.caseInsensitiveCompare(g.email) == .orderedSame }
     }
 
-    /// The owner confirms an accepted contact. Core seals only for the key whose fingerprint was compared.
+    /// The owner confirms an accepted contact. Core seals only for the key whose fingerprint was compared. When only the
+    /// one-time codes could not be included, the contact is confirmed and their page offers to include them.
     func confirm(app: AppModel, _ g: EmergencyGrant, info: CompareInfo, compared: Bool) async -> EmergencyOutcome {
         let s = app.session, id = g.id, email = g.email
         let out: EmergencyOutcome = await Task.detached {
             do {
                 if info.changed, compared, let u = info.userId { try s.peerRepin(email: email, userId: u, compared: true, keyFp: info.keyFp) }
-                try s.emergencyConfirm(id: id, compared: compared, keyFp: info.keyFp)
+                _ = try s.emergencyConfirm(id: id, compared: compared, keyFp: info.keyFp)
                 return .done
             } catch {
                 if case .compare(let i)? = CompareCodec.outcome(for: Self.raw(error), pin: nil) { return .compare(i) }
-                return .failed(AppModel.message(error))
+                return .failed(Self.sentence(error))
             }
         }.value
         app.savePeersIfDirty()
-        if case .done = out { await refresh(app: app) }
+        if case .done = out {
+            await refresh(app: app)
+            if app.session === s { await app.loadVaults() }   // the revision of the vaults' own data moved on
+        }
         return out
     }
 
     private func act(app: AppModel, _ work: @escaping @Sendable (PassSession) throws -> Void) async -> String? {
         let s = app.session
-        let err: String? = await Task.detached { do { try work(s); return nil } catch { return AppModel.message(error) } }.value
+        let err: String? = await Task.detached { do { try work(s); return nil } catch { return Self.sentence(error) } }.value
         app.savePeersIfDirty()
         await refresh(app: app)
         return err
@@ -182,6 +200,26 @@ final class EmergencyModel: ObservableObject {
         return await act(app: app) { try $0.emergencyDecide(id: id, approve: approve) }
     }
 
+    /// Ends a grant from either side: your contact goes, you decline, or you stop being one. Not found counts as done.
+    /// Nil when it is gone, else why not. Without a new list: the page closes first, then `forget` takes it out.
+    func remove(app: AppModel, _ g: EmergencyGrant) async -> String? {
+        let s = app.session, id = g.id
+        return await Task.detached {
+            do { try s.emergencyRemove(id: id); return nil } catch {
+                let m = Self.sentence(error)
+                if m == AppModel.offlineCopy { return String(localized: "Pass couldn't reach Beebeeb. Try again when you're online.") }
+                return m == AppModel.calm("") ? AppModel.tryAgainCopy : m   // an answer can get lost: no "nothing was changed"
+            }
+        }.value
+    }
+
+    /// Takes an ended grant out of the lists, whatever the next read says, and reads them again.
+    func forget(app: AppModel, _ g: EmergencyGrant) async {
+        grants.removeAll { $0.id == g.id }
+        Self.typed[g.id] = nil
+        await refresh(app: app)
+    }
+
     /// Opens a released grant: the owner's vaults, decrypted on this device, read-only.
     func open(app: AppModel, _ g: EmergencyGrant) async -> Result<[EmergencyVault], Error> {
         let s = app.session, id = g.id
@@ -192,7 +230,8 @@ final class EmergencyModel: ObservableObject {
                                    // Without the account entry (Beebeeb Pass): it is not a login to use for the owner.
                                    items: v.items.filter { $0.item.trashed == nil && $0.item.type != "account" }
                                        .map { VaultItem(id: $0.id, vaultId: v.vaultId, item: $0.item) }
-                                       .sorted { $0.item.title.localizedCaseInsensitiveCompare($1.item.title) == .orderedAscending })
+                                       .sorted { $0.item.title.localizedCaseInsensitiveCompare($1.item.title) == .orderedAscending },
+                                   held: Set(v.held ?? []), account: Set(v.account ?? []))
                 }
             }
         }.value
@@ -314,21 +353,6 @@ private struct WaitRing: View {
     }
 }
 
-private struct RedButton: View {
-    @Environment(\.theme) private var t
-    let title: String
-    var busy = false
-    let id: String
-    let action: () -> Void
-    var body: some View {
-        Button(role: .destructive, action: action) {
-            ZStack { if busy { ProgressView() } else { Text(title).font(.headline) } }.frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.glassProminent).controlSize(.large).tint(t.red).foregroundStyle(.white)
-        .disabled(busy).accessibilityIdentifier(id)
-    }
-}
-
 // MARK: PI-24 list
 
 struct EmergencyAccessView: View {
@@ -351,9 +375,9 @@ struct EmergencyAccessView: View {
             Section {
                 VStack(spacing: Space.md) {
                     InviteBanner(kind: .warn, title: String(localized: "Someone you trust, if you can't"),
-                                 text: String(localized: "A trusted contact can ask to open your vault. They wait out the delay you choose, and you can deny it. It is encrypted for them, not recovered by Beebeeb."),
+                                 text: String(localized: "A trusted contact can ask to open your vault, including one-time codes. They wait out the delay you choose, and you can deny it. It is encrypted for them, not recovered by Beebeeb."),
                                  id: "emergency-intro")
-                    if let n = model.notice { InviteBanner(kind: n.kind, title: n.title, text: n.text, id: n.id) }
+                    if let n = model.notice, model.error == nil { InviteBanner(kind: n.kind, title: n.title, text: n.text, id: n.id) }
                     if let e = model.error {
                         InviteBanner(kind: .err, title: String(localized: "Couldn't load emergency access"), text: e, id: "emergency-error")
                     }
@@ -363,14 +387,16 @@ struct EmergencyAccessView: View {
             Section {
                 if !model.loaded {
                     ProgressView().frame(maxWidth: .infinity).accessibilityIdentifier("emergency-loading")
-                } else if model.granted.isEmpty {
+                } else if model.granted.isEmpty, model.error == nil {
                     Text("No trusted contacts yet").foregroundStyle(t.textSecondary).accessibilityIdentifier("emergency-empty")
                 }
                 ForEach(model.granted) { g in link(g) }
             } header: { Text("Trusted contacts").sectionText() }
 
             Section {
-                GlassButton(title: String(localized: "Add a trusted contact"), systemImage: "plus", id: "emergency-add") { adding = true }.tint(t.text)
+                if app.mayWrite {
+                    GlassButton(title: String(localized: "Add a trusted contact"), systemImage: "plus", id: "emergency-add") { model.notice = nil; adding = true }.tint(t.text)
+                }
             } footer: {
                 Text("You choose how long they wait. Beebeeb can't open your vault for you or for them.")
                     .font(.footnote).foregroundStyle(t.textSecondary).padding(.top, 6)
@@ -430,7 +456,7 @@ private struct AddContactSheet: View {
                         }.pickerStyle(.segmented).accessibilityIdentifier("emergency-wait")
                     }
                     InviteBanner(kind: .info, title: String(localized: "They get an invite"),
-                                 text: String(localized: "Once they accept, you compare a safety number with them and confirm. After that they can ask for access, and you can deny it until the wait is over."),
+                                 text: String(localized: "They need a Beebeeb account with Pass. Once they accept, you compare a safety number with them and confirm. After that they can ask to open your vault, including one-time codes, and you can deny it until the wait is over."),
                                  id: "emergency-add-note")
                     ErrorLine(text: error)
                     PrimaryButton(title: String(localized: "Send invite"), busy: working, id: "emergency-send") { Task { await send() } }
@@ -463,6 +489,7 @@ struct EmergencyGrantView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @ObservedObject var model: EmergencyModel
     let grantId: String
 
@@ -472,21 +499,34 @@ struct EmergencyGrantView: View {
     @State private var verified: Date??
     @State private var working: String?
     @State private var error: String?
+    /// What failed, for the actions that say so by name.
+    @State private var errorTitle: String?
+    /// The question before a contact goes, or before you stop being one.
+    @State private var ending = false
+    /// The grant that was just ended: the page keeps showing it until it is closed.
+    @State private var ended: EmergencyGrant?
+    @State private var onScreen = false
     @State private var denied: Date?
     @State private var wasOpen = false
     @State private var allowed: Date?
     @State private var asking = false
+    @State private var revoking = false
+    /// What the last change of the one-time codes did.
+    @State private var codesSaid: String?
     @State private var vaults: [EmergencyVault]?
     @State private var openError: String?
+    /// The newest opening of the vaults; the answer of an earlier one is dropped.
+    @State private var opening = 0
     @State private var showVault = false
     @State private var gate: IdentityRequest?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
-                if let g = model.grant(grantId) {
+                if let g = model.grant(grantId) ?? ended {
                     if let denied { deniedBody(g, at: denied) } else if g.mine { ownerBody(g) } else { contactBody(g) }
-                    if let error { InviteBanner(kind: .err, title: String(localized: "That didn't work"), text: error, id: "emergency-action-error") }
+                    if let error { InviteBanner(kind: .err, title: errorTitle ?? String(localized: "That didn't work"), text: error, id: "emergency-action-error") }
+                    if g.mine || g.status != "invited" { endButton(g) }
                 } else {
                     InviteBanner(kind: .info, title: String(localized: "This contact is gone"),
                                  text: String(localized: "It was removed, or the invite was withdrawn."), id: "emergency-gone")
@@ -499,7 +539,9 @@ struct EmergencyGrantView: View {
         .navigationTitle("Emergency access").navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("emergency-grant-screen")
         .identityGate($gate)
-        .refreshable { await model.refresh(app: app) }
+        .refreshable { await reload() }
+        .onAppear { onScreen = true }
+        .onDisappear { onScreen = false }
         .navigationDestination(isPresented: $showVault) {
             if let g = model.grant(grantId) { EmergencyVaultView(owner: model.who(g), vaults: vaults ?? []) }
         }
@@ -543,6 +585,37 @@ struct EmergencyGrantView: View {
         }
     }
 
+    /// PI-50, PI-51e: the quiet red button at the end of the page, in every state and on every plan, with its question.
+    private func endButton(_ g: EmergencyGrant) -> some View {
+        let words = g.mine ? String(localized: "Remove contact") : String(localized: "Stop being a contact")
+        let busy = working == "end"
+        return Button(role: .destructive) { ending = true } label: {
+            HStack(spacing: 8) {
+                if busy { ProgressView() }
+                Text(words).font(.body.weight(.medium)).multilineTextAlignment(.center)
+            }.redWords().frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).disabled(working != nil).padding(.top, 4)
+        .accessibilityLabel(words).accessibilityIdentifier("emergency-end")
+        .alert(Text(verbatim: endQuestion(g)), isPresented: $ending) {
+            Button(words, role: .destructive) { Task { await end(g) } }.accessibilityIdentifier("emergency-end-confirm")
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            if g.mine { Text("They will no longer be able to ask for access to your vault. You can invite them again later.") }
+            else { Text("You can no longer ask for access to their vault.") }
+        }
+    }
+
+    private func endQuestion(_ g: EmergencyGrant) -> String {
+        guard g.mine else { return String(localized: "Stop being a trusted contact for \(other(g))?", comment: "The value is an email address") }
+        return model.address(g).map { String(localized: "Remove \($0)?", comment: "The value is an email address") } ?? String(localized: "Remove this contact?")
+    }
+
+    /// A person who trusts you, inside a sentence.
+    private func other(_ g: EmergencyGrant) -> String {
+        model.address(g) ?? String(localized: "this person", comment: "Stands in for an email address that is not known, inside a sentence")
+    }
+
     // MARK: owner side
 
     @ViewBuilder private func ownerBody(_ g: EmergencyGrant) -> some View {
@@ -555,17 +628,21 @@ struct EmergencyGrantView: View {
                          id: "emergency-state")
         case "accepted":
             heading(g, String(localized: "\(who) accepted your invite"), nil)
-            compareSection(g)
-            InviteBanner(kind: .info, title: String(localized: "Confirm seals your vault key for them"),
-                         text: String(localized: "They can ask for access after that. It opens only after the \(g.waitDays)-day wait, or when you allow it. Beebeeb can't read it."),
-                         id: "emergency-state")
-            PrimaryButton(title: String(localized: "Confirm"), busy: working == "confirm", id: "emergency-confirm") { Task { await confirm(g) } }
-                .disabled(!canConfirm)
+            if app.mayWrite {
+                compareSection(g)
+                InviteBanner(kind: .info, title: String(localized: "Confirm seals your vault key for them"),
+                             text: String(localized: "They can ask for access after that, including one-time codes. It opens only after the \(g.waitDays)-day wait, or when you allow it. Your 12 words are not part of it. Beebeeb can't read it."),
+                             id: "emergency-state")
+                PrimaryButton(title: String(localized: "Confirm"), busy: working == "confirm", id: "emergency-confirm") { Task { await confirm(g) } }
+                    .disabled(!canConfirm)
+            } else {
+                InviteBanner(kind: .info, title: EmergencyModel.noPlanCopy, text: "", id: "emergency-no-plan")
+            }
         case "requested":
             heading(g, String(localized: "\(who) asked for emergency access"),
                     g.requested.map { String(localized: "Asked \(EmergencyFormat.stamp($0))") })
             waitBanner(g) { String(localized: "On \($0), unless you deny it. You can allow it sooner, or deny it at any time.") }
-            ringLine(g, String(localized: "\(g.waitDays)-day wait you set for them. Pass emails you each day until it ends."))
+            ringLine(g, String(localized: "\(g.waitDays)-day wait you set for them. Pass emails you when they ask and again before it ends."))
             PrimaryButton(title: String(localized: "Deny the request"), busy: working == "deny", id: "emergency-deny") { Task { await decide(g, approve: false) } }
                 .disabled(working != nil)
             GlassButton(title: String(localized: "Allow now"), id: "emergency-allow") {
@@ -574,18 +651,35 @@ struct EmergencyGrantView: View {
                                     reason: String(localized: "Allow emergency access")) { _ in await decide(g, approve: true) }
             }
                 .tint(t.text).disabled(working != nil)
+            codesPart(g)
         case "released":
             heading(g, String(localized: "\(who) can open your vault"),
                     allowed.map { String(localized: "Allowed \(EmergencyFormat.stamp($0))") })
             InviteBanner(kind: .ok, title: String(localized: "Access is open"),
-                         text: String(localized: "They can view your vault now, read-only. Pass emailed them."), id: "emergency-state")
-            RedButton(title: String(localized: "Revoke access"), busy: working == "deny", id: "emergency-revoke") { Task { await decide(g, approve: false) } }
+                         text: String(localized: "They can view your vault now, read-only."), id: "emergency-state")
+            PrimaryButton(title: String(localized: "Revoke access"), busy: working == "deny", danger: true, id: "emergency-revoke") { revoking = true }
+                .disabled(working != nil)
+                .confirmationDialog(Text("Revoke \(who)'s access?"), isPresented: $revoking, titleVisibility: .visible) {
+                    Button("Revoke access", role: .destructive) { Task { await decide(g, approve: false) } }
+                        .accessibilityIdentifier("emergency-revoke-confirm")
+                    Button("Cancel", role: .cancel) {}
+                } message: { Text("They can no longer open your vault. They stay your trusted contact and can ask again.") }
+            codesPart(g)
         default:
             heading(g, String(localized: "\(who) is your trusted contact"), nil)
             InviteBanner(kind: .ok, icon: "checkmark.shield", title: String(localized: "Nothing is open"),
                          text: String(localized: "They can ask to open your vault. You get an email at once, and you can deny it during the \(g.waitDays)-day wait."),
                          id: "emergency-state")
+            codesPart(g)
         }
+    }
+
+    /// Whether the contact gets one-time codes, with the button to change it, and what the last change did.
+    @ViewBuilder private func codesPart(_ g: EmergencyGrant) -> some View {
+        EmergencyCodesCard(who: model.who(g), codes: g.codes, travel: g.travel, mayWrite: app.mayWrite, busy: working == "codes", off: working != nil) { allow in
+            Task { await setCodes(g, allow: allow) }
+        }
+        if let codesSaid { InviteBanner(kind: .ok, title: codesSaid, text: "", id: "emergency-codes-said") }
     }
 
     private var canConfirm: Bool { info != nil && working == nil && (phase == .matched || (verified != nil && phase != .mismatch)) }
@@ -613,11 +707,11 @@ struct EmergencyGrantView: View {
             if wasOpen {
                 heading(g, String(localized: "You revoked \(model.who(g))'s access"), String(localized: "Revoked \(EmergencyFormat.stamp(at))"))
                 InviteBanner(kind: .info, title: String(localized: "Access is closed"),
-                             text: String(localized: "They can no longer open your vault. They stay your trusted contact and can ask again. Pass emailed them."), id: "emergency-state")
+                             text: String(localized: "They can no longer open your vault. They stay your trusted contact and can ask again."), id: "emergency-state")
             } else {
                 heading(g, String(localized: "You denied \(model.who(g))'s request"), String(localized: "Denied \(EmergencyFormat.stamp(at))"))
                 InviteBanner(kind: .info, title: String(localized: "Nothing was opened"),
-                             text: String(localized: "They stay your trusted contact and can ask again. Pass emailed them."), id: "emergency-state")
+                             text: String(localized: "They stay your trusted contact and can ask again."), id: "emergency-state")
             }
             PrimaryButton(title: String(localized: "Done"), id: "emergency-done") { dismiss() }
         }
@@ -633,7 +727,18 @@ struct EmergencyGrantView: View {
             InviteBanner(kind: .info, title: String(localized: "If you accept"),
                          text: String(localized: "You can ask to open their vault when they can't. They can deny it during the \(g.waitDays)-day wait. You only ever read it."),
                          id: "emergency-state")
-            PrimaryButton(title: String(localized: "Accept"), busy: working == "accept", id: "emergency-accept") { Task { await run("accept") { await model.accept(app: app, g) } } }
+            if !app.mayWrite { InviteBanner(kind: .info, title: EmergencyModel.noPlanCopy, text: "", id: "emergency-no-plan") }
+            // Side by side; one above the other at the accessibility sizes. Declining works on every plan.
+            let pair = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+            pair {
+                QuietButton(title: String(localized: "Decline"), id: "emergency-decline") { Task { await end(g) } }
+                    .overlay(alignment: .leading) { if working == "end" { ProgressView().padding(.leading, 16) } }
+                    .disabled(working != nil)
+                if app.mayWrite {
+                    PrimaryButton(title: String(localized: "Accept"), busy: working == "accept", id: "emergency-accept") { Task { await run("accept") { await model.accept(app: app, g) } } }
+                        .disabled(working != nil)
+                }
+            }
         case "accepted":
             heading(g, String(localized: "Waiting for \(who) to confirm"), nil)
             numberCard()
@@ -652,10 +757,11 @@ struct EmergencyGrantView: View {
             if let vaults {
                 ForEach(vaults) { v in vaultCard(v) }
                 PrimaryButton(title: String(localized: "Open the vault"), id: "emergency-open") { showVault = true }
-            } else if let openError {
+            }
+            if let openError {
                 InviteBanner(kind: .err, title: String(localized: "Couldn't open the vault"), text: openError, id: "emergency-open-error")
                 GlassButton(title: String(localized: "Try again"), id: "emergency-open-retry") { Task { await openVaults(g) } }.tint(t.text)
-            } else {
+            } else if vaults == nil {
                 ProgressView().frame(maxWidth: .infinity).padding(.vertical, 20).accessibilityIdentifier("emergency-opening")
             }
         default:
@@ -663,12 +769,17 @@ struct EmergencyGrantView: View {
             InviteBanner(kind: .info, title: String(localized: "Ask only in an emergency"),
                          text: String(localized: "They get an email at once. Access opens after the \(g.waitDays)-day wait unless they deny it, and they can allow it sooner."),
                          id: "emergency-state")
-            PrimaryButton(title: String(localized: "Ask for access"), busy: working == "request", id: "emergency-request") { asking = true }
-                .confirmationDialog("Ask to open their vault?", isPresented: $asking, titleVisibility: .visible) {
-                    Button("Ask for access") { Task { await run("request") { await model.request(app: app, g) } } }
-                        .accessibilityIdentifier("emergency-request-confirm")
-                    Button("Cancel", role: .cancel) {}
-                } message: { Text("Pass emails them now. They can deny it.") }
+            if app.mayWrite {
+                PrimaryButton(title: String(localized: "Ask for access"), busy: working == "request", id: "emergency-request") { asking = true }
+                    .disabled(working != nil)
+                    .confirmationDialog("Ask to open their vault?", isPresented: $asking, titleVisibility: .visible) {
+                        Button("Ask for access") { Task { await run("request") { await model.request(app: app, g) } } }
+                            .accessibilityIdentifier("emergency-request-confirm")
+                        Button("Cancel", role: .cancel) {}
+                    } message: { Text("Pass emails them now. They can deny it.") }
+            } else {
+                InviteBanner(kind: .info, title: EmergencyModel.noPlanCopy, text: "", id: "emergency-no-plan")
+            }
         }
     }
 
@@ -703,8 +814,18 @@ struct EmergencyGrantView: View {
 
     // MARK: actions
 
-    private func load() async {
-        guard let g = model.grant(grantId) else { return }
+    /// Pull to refresh: the grant, then what the page read for it. A new status starts `load` by itself.
+    private func reload() async {
+        let before = model.grant(grantId)?.status
+        await model.refresh(app: app)
+        if model.grant(grantId)?.status == before { await load(again: true) }
+    }
+
+    /// `again` also opens vaults that are on the page already: the owner may have changed what is part of them.
+    private func load(again: Bool = false) async {
+        let g = model.grant(grantId)
+        if g?.status != "released" { vaults = nil; openError = nil; opening += 1 }
+        guard let g else { return }
         error = nil
         if g.status == "accepted", info == nil {
             infoFailed = false
@@ -712,26 +833,69 @@ struct EmergencyGrantView: View {
             infoFailed = info == nil
             if g.mine, let pin = await model.comparedBefore(app: app, g) { verified = .some(pin.date) }
         }
-        if !g.mine, g.status == "released", vaults == nil { await openVaults(g) }
+        if !g.mine, g.status == "released", again || vaults == nil { await openVaults(g) }
     }
 
     private func openVaults(_ g: EmergencyGrant) async {
-        openError = nil
-        switch await model.open(app: app, g) {
+        openError = nil; opening += 1
+        let mine = opening, opened = await model.open(app: app, g)
+        guard mine == opening else { return }
+        switch opened {
         case .success(let v): vaults = v
-        case .failure(let e): openError = AppModel.message(e)
+        case .failure(let e): openError = EmergencyModel.sentence(e)
+        }
+    }
+
+    /// A new action takes away what the last one said, also on the list.
+    private func start(_ name: String) {
+        working = name; error = nil; errorTitle = nil; codesSaid = nil; model.notice = nil
+    }
+
+    /// Removes the contact, declines the invite or stops being a contact. Then back to the list, with one line there.
+    private func end(_ g: EmergencyGrant) async {
+        guard working == nil else { return }
+        start("end")
+        let who = model.address(g), declined = !g.mine && g.status == "invited"
+        if let e = await model.remove(app: app, g) {
+            errorTitle = declined ? String(localized: "Couldn't decline the invite from \(other(g))", comment: "The value is an email address")
+                : !g.mine ? String(localized: "Couldn't stop being a contact for \(other(g))", comment: "The value is an email address")
+                : who.map { String(localized: "Couldn't remove \($0)", comment: "The value is an email address") } ?? String(localized: "Couldn't remove this contact")
+            error = e; working = nil
+            return
+        }
+        let done = declined ? String(localized: "Invite declined.")
+            : !g.mine ? String(localized: "You are no longer a trusted contact for \(other(g)).", comment: "The value is an email address")
+            : who.map { String(localized: "\($0) is no longer a trusted contact.", comment: "The value is an email address") } ?? String(localized: "This person is no longer a trusted contact.")
+        ended = g   // `working` stays: nothing more can be done here
+        model.notice = InviteNotice(kind: .ok, title: done, text: "", id: "emergency-notice")
+        if onScreen { dismiss() }
+        // The row goes when the page is gone: taking it away under the open page would close it a second time.
+        let list = model, owner = app
+        Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            await list.forget(app: owner, g)
+            UIAccessibility.post(notification: .announcement, argument: done)
         }
     }
 
     private func run(_ name: String, _ work: () async -> String?) async {
-        working = name; error = nil
+        start(name)
         error = await work()
         working = nil
     }
 
+    private func setCodes(_ g: EmergencyGrant, allow: Bool) async {
+        let who = model.who(g)
+        await run("codes") { await model.codes(app: app, g, allow: allow) }
+        guard error == nil else { return }
+        let done = allow ? String(localized: "One-time codes are included for \(who).") : String(localized: "One-time codes are left out for \(who).")
+        codesSaid = done
+        UIAccessibility.post(notification: .announcement, argument: done)
+    }
+
     private func confirm(_ g: EmergencyGrant) async {
         guard let info, canConfirm else { return }
-        working = "confirm"; error = nil; defer { working = nil }
+        start("confirm"); defer { working = nil }
         switch await model.confirm(app: app, g, info: info, compared: phase == .matched) {
         case .done: break
         case .compare(let i):
@@ -742,7 +906,7 @@ struct EmergencyGrantView: View {
     }
 
     private func decide(_ g: EmergencyGrant, approve: Bool) async {
-        wasOpen = g.status == "released"; working = approve ? "allow" : "deny"; error = nil; defer { working = nil }
+        wasOpen = g.status == "released"; start(approve ? "allow" : "deny"); defer { working = nil }
         if let e = await model.decide(app: app, g, approve: approve) { error = e; return }
         if approve { allowed = Date() } else { denied = Date() }
     }
@@ -766,7 +930,9 @@ struct EmergencyVaultView: View {
                 Section {
                     if v.items.isEmpty { Text("No items").foregroundStyle(t.textSecondary) }
                     ForEach(v.items) { row in
-                        NavigationLink { EmergencyItemView(row: row) } label: { ItemRow(row: row) }
+                        NavigationLink {
+                            EmergencyItemView(row: row, owner: owner, codeHeld: v.held.contains(row.id), beebeebAccount: v.account.contains(row.id))
+                        } label: { ItemRow(row: row) }
                             .accessibilityIdentifier("emergency-item-\(row.item.title)")
                     }
                 } header: { Text(v.name) }
@@ -782,11 +948,19 @@ struct EmergencyVaultView: View {
 struct EmergencyItemView: View {
     @Environment(\.theme) private var t
     let row: VaultItem
+    let owner: String
+    /// The item has a one-time code that the owner has not included.
+    var codeHeld = false
+    /// A login for Beebeeb itself: it comes without its password and codes.
+    var beebeebAccount = false
     /// Ids of the fields shown in clear.
     @State private var revealed: Set<String> = []
     @State private var copied = false
 
     private var item: PassItem { row.item }
+    /// The field whose place the account note takes; nil puts the note after the fields.
+    private var notePlace: String? { beebeebAccount ? item.passwordField?.id : nil }
+    private var shownFields: [ItemField] { item.fields.filter { !$0.value.isEmpty || $0.id == notePlace } }
 
     var body: some View {
         List {
@@ -799,12 +973,14 @@ struct EmergencyItemView: View {
                     }
                 }.accessibilityElement(children: .combine).accessibilityIdentifier("emergency-item-title")
             }
-            if !item.fields.filter({ !$0.value.isEmpty }).isEmpty {
+            if beebeebAccount || !shownFields.isEmpty {
                 Section {
-                    ForEach(item.fields.filter { !$0.value.isEmpty }) { f in fieldRow(f) }
+                    ForEach(shownFields) { f in if f.id == notePlace { accountNote } else { fieldRow(f) } }
+                    if beebeebAccount, notePlace == nil { accountNote }
                 }
             }
             if let secret = item.totp, !secret.isEmpty { Section { codeRow(secret) } }
+            else if codeHeld { Section { EmergencyNote(text: EmergencyNote.codeHeld(owner: owner), id: "emergency-code-held") } }
             if !item.urls.isEmpty {
                 Section { ForEach(item.urls, id: \.self) { u in Text(u).textSelection(.enabled) } } header: { Text("Websites") }
             }
@@ -820,6 +996,8 @@ struct EmergencyItemView: View {
         .accessibilityIdentifier("emergency-item-screen")
         .remaskOnBackground { revealed = [] }
     }
+
+    private var accountNote: some View { EmergencyNote(text: EmergencyNote.beebeebAccount, id: "emergency-account-note") }
 
     /// The one-time code of a stored secret at a moment, from the crate; nil when the secret does not read.
     static func code(_ secret: String, at now: Date) -> TotpState? {

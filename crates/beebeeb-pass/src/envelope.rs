@@ -6,6 +6,7 @@
 use beebeeb_core::encrypt::{open_raw_with_aad, seal_raw_with_aad};
 use beebeeb_core::kdf::FileKey;
 use rand::RngCore;
+use serde_json::{Map, Value};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::PassError;
@@ -249,6 +250,26 @@ pub fn decrypt_vault_meta(
     serde_json::from_slice(&json).map_err(|e| crate::error::json_err(&e))
 }
 
+/// The vault metadata as it stands, with the keys [`VaultMeta`] does not know.
+pub fn open_vault_meta_raw(
+    key: &VaultKey,
+    vault_id: &uuid::Uuid,
+    envelope: &[u8],
+) -> Result<Map<String, Value>, PassError> {
+    let json = open(key.as_bytes(), envelope, &vault_meta_aad(vault_id))?;
+    serde_json::from_slice(&json).map_err(|e| crate::error::json_err(&e))
+}
+
+/// [`encrypt_vault_meta`] for metadata from [`open_vault_meta_raw`].
+pub fn seal_vault_meta_raw(
+    key: &VaultKey,
+    vault_id: &uuid::Uuid,
+    meta: &Map<String, Value>,
+) -> Result<Vec<u8>, PassError> {
+    let json = serde_json::to_vec(meta).map_err(|e| crate::error::json_err(&e))?;
+    seal_random(key.as_bytes(), &json, &vault_meta_aad(vault_id))
+}
+
 /// Wrap a vault key for the personal vault: sealed under `pass_root` with the vault-key AAD.
 /// `pass_root` is `derive_product_key(master, Product::Pass)`.
 pub fn wrap_vault_key(
@@ -419,5 +440,12 @@ mod tests {
         };
         let env = encrypt_vault_meta(&key, &v, &m).unwrap();
         assert_eq!(decrypt_vault_meta(&key, &v, &env).unwrap(), m);
+        // The raw pair keeps a key the struct does not know, in the same envelope.
+        let mut raw = open_vault_meta_raw(&key, &v, &env).unwrap();
+        raw.insert("later".into(), serde_json::json!(["x"]));
+        let env = seal_vault_meta_raw(&key, &v, &raw).unwrap();
+        assert_eq!(open_vault_meta_raw(&key, &v, &env).unwrap(), raw);
+        assert_eq!(decrypt_vault_meta(&key, &v, &env).unwrap(), m);
+        assert!(open_vault_meta_raw(&key, &Uuid::new_v4(), &env).is_err());
     }
 }

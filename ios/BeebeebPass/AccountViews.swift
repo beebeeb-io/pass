@@ -7,10 +7,12 @@ import SwiftUI
 /// List draws the chevron of a NavigationLink and the row separators.
 private struct AcctRow: View {
     @Environment(\.theme) private var t
+    @Environment(\.isEnabled) private var enabled
     let icon: String, title: LocalizedStringResource
     /// `value` is already localised by the caller (a count).
     var sub: LocalizedStringResource?, value: String?, red = false, tile = false
     @ScaledMetric(relativeTo: .body) private var side: CGFloat = 30
+    @ScaledMetric(relativeTo: .body) private var glyph: CGFloat = 22
     var body: some View {
         HStack(spacing: 12) {
             if tile {
@@ -18,7 +20,7 @@ private struct AcctRow: View {
                     .frame(width: side, height: side).background(t.tile, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .accessibilityHidden(true)
             } else {
-                Image(systemName: icon).frame(width: 22).foregroundStyle(red ? t.redText : t.textSecondary)
+                Image(systemName: icon).frame(width: glyph).foregroundStyle(red ? t.redText : t.textSecondary)
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 1) {
@@ -27,7 +29,7 @@ private struct AcctRow: View {
             }
             Spacer()
             if let value { Text(verbatim: value).foregroundStyle(t.textSecondary) }
-        }.frame(minHeight: 44).accessibilityElement(children: .combine)
+        }.opacity(enabled ? 1 : 0.45).frame(minHeight: 44).accessibilityElement(children: .combine)
     }
 }
 
@@ -48,6 +50,8 @@ struct AccountView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .title3) private var avatar: CGFloat = 56
     @StateObject private var plan = PlanPage()
+    /// `entryWords` looks in every vault: the line follows when they are read.
+    @ObservedObject private var index = VaultIndex.shared
     var body: some View {
         List {
             Section {
@@ -62,9 +66,12 @@ struct AccountView: View {
                 }.padding(.vertical, 4).listRowBackground(t.card)
             }
             Section {
-                AcctRow(icon: "key", title: "Master key", sub: "Shown once at sign-up", tile: true).listRowBackground(t.card)
+                AcctRow(icon: "key", title: "Master key", sub: "12 words that open your vault", tile: true).listRowBackground(t.card)
             } header: { head("Recovery") } footer: {
-                Text("We can't show it again. Keep your 12 words on paper or in a password manager.").sectionText()
+                (app.entryWords.words != nil
+                    ? Text("You can see your 12 words in Settings, Master key. Keep them on paper too, away from this iPhone.")
+                    : Text("Your 12 words are not on this iPhone, and Beebeeb can't show them. Keep them on paper."))
+                    .sectionText().accessibilityIdentifier("account-words-note")
             }
             Section {
                 HStack(spacing: 12) {
@@ -73,13 +80,13 @@ struct AccountView: View {
                         .padding(.horizontal, 8).padding(.vertical, 4).background(t.badge, in: Capsule())
                 }.frame(minHeight: 44).listRowBackground(t.card).accessibilityElement(children: .combine)
             } header: { head("This account uses") } footer: {
-                Text("State on this iPhone. One account and one phrase for every product; each keeps its own encryption keys.").sectionText()
+                Text("State on this iPhone. One account and one master key for every product; each keeps its own encryption keys.").sectionText()
             }
             PlanSection(store: app.plans, plan: plan)
             Section {
-                NavigationLink { SecurityView() } label: { AcctRow(icon: "lock.shield", title: "Sign-in and devices") }
+                NavigationLink { SecurityView() } label: { AcctRow(icon: "lock.shield", title: "Sign-in and security") }
                     .accessibilityIdentifier("account-security").listRowBackground(t.card)
-                NavigationLink { ApproveFlowView(app: app) } label: { AcctRow(icon: "iphone.badge.checkmark", title: "Approve a sign-in", sub: "Let another device in") }
+                NavigationLink { ApproveFlowView(app: app) } label: { AcctRow(icon: "iphone.badge.checkmark", title: "Sign in a new device", sub: "Let another device in") }
                     .accessibilityIdentifier("account-approve").listRowBackground(t.card)
             } header: { head("Pass") }
         }
@@ -249,6 +256,7 @@ struct PendingAccountRows: View {
     let email: String
     let finish: () -> Void
     @State private var signedIn = false
+    @State private var confirmSignOut = false
 
     var body: some View {
         Group {
@@ -278,14 +286,20 @@ struct PendingAccountRows: View {
                 }.contentShape(Rectangle()).frame(minHeight: 44)
             }
             .buttonStyle(.plain).accessibilityIdentifier("settings-finish-setup")
-            Button(role: .destructive) { signOut() } label: {
+            Button(role: .destructive) { confirmSignOut = true } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "rectangle.portrait.and.arrow.right").frame(width: 28).accessibilityHidden(true)
                     Text("Sign out")
                     Spacer(minLength: 0)
-                }.contentShape(Rectangle()).frame(minHeight: 44)
+                }.foregroundStyle(t.redText).contentShape(Rectangle()).frame(minHeight: 44)
             }
             .buttonStyle(.plain).accessibilityIdentifier("settings-pending-sign-out")
+            .alert("Sign out?", isPresented: $confirmSignOut) {
+                Button("Sign out", role: .destructive) { signOut() }.accessibilityIdentifier("settings-pending-sign-out-confirm")
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Your offline vault stays on this iPhone. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device.")
+            }
         }
         .task { let s = app.session; signedIn = await Task.detached { s.isSignedIn() }.value }
     }
@@ -415,7 +429,10 @@ private struct PlanSection: View {
     }
 }
 
-/// PI-A52 / A57 / A57a: sign-in and devices, sign out, delete.
+/// What deleting the account does, in the words of every Beebeeb app.
+private let deletePromise: LocalizedStringResource = "We email you a link. Nothing is deleted until you open it and confirm, and then you have 30 days to change your mind."
+
+/// PI-A52 / A57 / A57a: sign-in and security, sign out, delete.
 struct SecurityView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
@@ -425,6 +442,11 @@ struct SecurityView: View {
     /// The delete flow is pushed by this binding, so Done on its last screen can pop the whole flow from here
     /// (the environment's dismiss of the info screen left the "We emailed you a link" screen up on iOS 26.5).
     @State private var deleting = false
+    /// PI-A57-words: the entry that holds the words, when there is one; read off the main thread before the question opens.
+    @State private var wordsEntry: VaultItem?
+    /// Pushed after the question closes and `FocusedItemView` is handed the armed request.
+    @State private var openEntry: VaultItem?
+    @StateObject private var shares = ShareModel()
     enum Confirm: Identifiable { case pass, all; var id: Self { self } }
     var body: some View {
         List {
@@ -449,35 +471,73 @@ struct SecurityView: View {
                 NavigationLink(isActive: $deleting) { DeleteInfoView(close: { deleting = false }) } label: { AcctRow(icon: "trash", title: "Delete your Beebeeb account", red: true) }
                     .accessibilityIdentifier("security-delete").listRowBackground(t.card)
             } header: { head("Delete") } footer: {
-                Text("Permanently destroys your encryption keys and all data. This cannot be undone.").sectionText()
+                Text(deletePromise).sectionText()
             }
         }
-        .accountList(t).navigationTitle("Sign-in and devices").navigationBarTitleDisplayMode(.large)
+        .accountList(t).navigationTitle("Sign-in and security").navigationBarTitleDisplayMode(.large)
+        // PI-A57-words: with the entry that holds the words, Pass's own card at the bottom; without it, the system alert stays.
         .alert(
             confirm == .all ? Text("Sign out of all Beebeeb apps on this iPhone?") : Text("Sign out of Pass?"),
-            isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), presenting: confirm
+            isPresented: Binding(get: { confirm != nil && wordsEntry == nil }, set: { if !$0 { confirm = nil } }), presenting: confirm
         ) { c in
-            Button(role: .destructive) {
-                Task {
-                    if c == .all {
-                        do { try await DeviceSignOut.endDrive() }
-                        catch { err = AppModel.message(error); return }
-                    }
-                    await app.signOut()
-                }
-            } label: { c == .all ? Text("Sign out of all") : Text("Sign out") }.accessibilityIdentifier("security-confirm-confirm")
+            Button(role: .destructive) { runSignOut(c) } label: { c == .all ? Text("Sign out of all") : Text("Sign out") }.accessibilityIdentifier("security-confirm-confirm")
             Button("Cancel", role: .cancel) {}.accessibilityIdentifier("security-confirm-cancel")
         } message: { c in
-            // Sign-out wipes Pass's local copy (store.wipe()), so the frames' data sentence (the data stays on the iPhone) is not said.
-            // Whole sentences per case: a translator cannot reorder a text that is put together from parts.
-            let what = c == .pass
-                ? String(localized: "This signs out Pass on this iPhone only. Drive, VPN, Chat and Mail stay signed in. Pass removes its copy of your vaults from this iPhone; they stay in your account. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device.")
-                : String(localized: "Drive, Pass, VPN, Chat and Mail on this iPhone are signed out. Pass removes its copy of your vaults from this iPhone; they stay in your account. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device. Your other devices stay signed in.")
-            Text(verbatim: [what, UnsavedLogins.signOutNote].compactMap { $0 }.joined(separator: "\n\n"))
+            Text(verbatim: [signOutSentence(c), UnsavedLogins.signOutNote].compactMap { $0 }.joined(separator: "\n\n"))
+        }
+        .overlay {
+            if let c = confirm, let entry = wordsEntry {
+                SignOutQuestionCard(
+                    title: c == .all ? String(localized: "Sign out of all Beebeeb apps on this iPhone?") : String(localized: "Sign out of Pass?"),
+                    text: signOutSentence(c),
+                    note: UnsavedLogins.signOutNote,
+                    confirmTitle: c == .all ? String(localized: "Sign out of all") : String(localized: "Sign out"),
+                    onSeeWords: { seeWords(entry) },
+                    onCancel: { confirm = nil },
+                    onConfirm: { runSignOut(c) }
+                )
+            }
+        }
+        .navigationDestination(item: $openEntry) { e in
+            FocusedItemView(row: e).environmentObject(shares)
         }
         .task {
             let s = app.session
             if let j = try? await Task.detached(operation: { try s.sessions() }).value { count = SessionRow.parse(j).count }
+            let entry = await SignOutWords.entry(app: app)
+            wordsEntry = entry
+        }
+        .onChange(of: app.stage) { _, _ in
+            Task { wordsEntry = await SignOutWords.entry(app: app) }
+        }
+    }
+
+    /// Sign-out wipes Pass's local copy (store.wipe()), so the frames' data sentence (the data stays on the iPhone) is not said.
+    /// Whole sentences per case: a translator cannot reorder a text that is put together from parts.
+    private func signOutSentence(_ c: Confirm) -> String {
+        c == .pass
+            ? app.signOutText(String(localized: "This signs out Pass on this iPhone only. Drive, VPN, Chat and Mail stay signed in. Pass removes its copy of your vaults from this iPhone; they stay in your account. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device."))
+            : String(localized: "Drive, Pass, VPN, Chat and Mail on this iPhone are signed out. Pass removes its copy of your vaults from this iPhone; they stay in your account. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device. Your other devices stay signed in.")
+    }
+
+    private func runSignOut(_ c: Confirm) {
+        confirm = nil
+        Task {
+            if c == .all {
+                do { try await DeviceSignOut.endDrive() }
+                catch { err = AppModel.message(error); return }
+            }
+            await app.signOut()
+        }
+    }
+
+    /// PI-A57-words: close the question first, then open the entry, which asks who you are before it shows the words.
+    private func seeWords(_ entry: VaultItem) {
+        SignOutWordsRequest.arm(entry.id)
+        confirm = nil
+        Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            openEntry = entry
         }
     }
 }
@@ -585,7 +645,7 @@ struct DevicesView: View {
             }.accessibilityIdentifier("devices-others-confirm")
             Button("Cancel", role: .cancel) {}.accessibilityIdentifier("devices-others-cancel")
         } message: {
-            Text("Every other device is signed out the next time it contacts Beebeeb.")
+            Text("Every other device is signed out the next time it contacts Beebeeb. To sign in again on such a device you need your password and either your 12 words or another signed-in device.")
         }
         .alert(
             Text("Sign out \(target?.name ?? "")?", comment: "Alert title; the value is a device name"),
@@ -600,7 +660,7 @@ struct DevicesView: View {
             }.accessibilityIdentifier("device-confirm-confirm")
             Button("Cancel", role: .cancel) {}.accessibilityIdentifier("device-confirm-cancel")
         } message: { _ in
-            Text("Beebeeb on that device is signed out the next time it contacts Beebeeb. Its encrypted data stays on that device until it is removed there.")
+            Text("Beebeeb on that device is signed out the next time it contacts Beebeeb. Its encrypted data stays on that device until it is removed there. To sign in again on that device you need your password and either your 12 words or another signed-in device.")
         }
         .task { await load() }
     }
@@ -634,14 +694,14 @@ struct DeleteInfoView: View {
     @Environment(\.dismiss) private var dismiss
     /// Pops the whole flow from the screen that pushed it; without it the environment's dismiss is used.
     var close: (() -> Void)?
+    /// False without the master key: nothing on this iPhone can be opened, so nothing can be exported.
+    var canExport = true
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var next = false
     private var actions: some View {
         VStack(spacing: 8) {
             // A Button, not a NavigationLink: inside a List a link draws as a row with a chevron, not the red button.
-            Button { next = true } label: {
-                Text("Continue").font(.headline).frame(maxWidth: .infinity)
-            }.buttonStyle(.glassProminent).controlSize(.large).tint(t.red).accessibilityIdentifier("delete-continue")
+            PrimaryButton(title: String(localized: "Continue"), danger: true, id: "delete-continue") { next = true }
             Button { dismiss() } label: { Text("Cancel").font(.headline).foregroundStyle(t.text).frame(maxWidth: .infinity, minHeight: 44) }
                 .buttonStyle(.plain).accessibilityIdentifier("delete-cancel")
         }
@@ -655,7 +715,8 @@ struct DeleteInfoView: View {
                 Text("Delete your Beebeeb\naccount", comment: "Title drawn on two lines; keep the line break where it reads well")
                     .font(.largeTitle.bold())
                     .accessibilityLabel("Delete your Beebeeb account").accessibilityAddTraits(.isHeader)
-                Text("This cannot be undone. Read carefully.").font(.subheadline).foregroundStyle(t.text)
+                Text(deletePromise).font(.subheadline).foregroundStyle(t.text)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             // Top and bottom room: with none, the row's rounded corners cut into the first letters of both lines.
             .listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 8, leading: 4, bottom: 8, trailing: 4))
@@ -666,8 +727,8 @@ struct DeleteInfoView: View {
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         // The frame draws the banner title in the text colour at the banner's small size; only the icon is red.
-                        Text("Nothing can be recovered afterwards").font(.footnote.weight(.semibold)).foregroundStyle(t.text)
-                        Text("Within 30 days your encrypted data is permanently shredded. After that, not you, not us and not a court order can get it back.")
+                        if canExport { Text("Export what you want to keep first").font(.footnote.weight(.semibold)).foregroundStyle(t.text) }
+                        Text("After those 30 days nobody can bring it back, not even Beebeeb.")
                             .font(.footnote).foregroundStyle(t.text)
                     }
                 }.listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16)).listRowBackground(t.redTint)
@@ -675,9 +736,9 @@ struct DeleteInfoView: View {
             }
             Section {
                 AcctRow(icon: "folder", title: "Every product's data", sub: "Drive, Pass, VPN, Chat and Mail").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-                AcctRow(icon: "link", title: "Shared links", sub: "Stop working at once").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-                AcctRow(icon: "person.2", title: "Team access", sub: "Memberships revoked").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
-                AcctRow(icon: "iphone", title: "Every device", sub: "Signed out at next contact").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                AcctRow(icon: "link", title: "Shared links", sub: "Stop working").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                AcctRow(icon: "person.2", title: "Team access", sub: "Memberships end").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                AcctRow(icon: "iphone", title: "Every device", sub: "Signed out").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
             } header: { head("What gets deleted") } footer: { Text("Audit logs are kept for 12 months (GDPR Art. 17).").sectionText() }
             if typeSize.isAccessibilitySize {
                 actions.listRowBackground(Color.clear).listRowSeparator(.hidden)
@@ -685,7 +746,7 @@ struct DeleteInfoView: View {
         }
         .accountList(t).listSectionSpacing(.compact).navigationTitle("").navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
-        // Done on the emailed screen closes the whole flow, back to Sign-in and devices.
+        // Done on the emailed screen closes the whole flow, back to Sign-in and security.
         .navigationDestination(isPresented: $next) { DeleteConfirmView(onDone: { if let close { close() } else { dismiss() } }) }
         .safeAreaInset(edge: .bottom) {
             // At the accessibility sizes the buttons are the last rows of the list, so they never cover the card.
@@ -716,19 +777,15 @@ private struct DeleteField<Content: View>: View {
 
 /// The red full-width button of the delete steps; dimmed when disabled, as PI-A59 draws it.
 private struct DeleteButton: View {
-    @Environment(\.theme) private var t
-    @Environment(\.isEnabled) private var isEnabled
     let id: String
+    var busy = false
     let action: () -> Void
     var body: some View {
-        Button(action: action) {
-            Text("Delete account").font(.headline).foregroundStyle(.white).frame(maxWidth: .infinity, minHeight: 50)
-                .background(t.red.opacity(isEnabled ? 1 : 0.45), in: RoundedRectangle(cornerRadius: Radius.xl))
-        }.buttonStyle(.plain).accessibilityIdentifier(id)
+        PrimaryButton(title: String(localized: "Delete account"), busy: busy, danger: true, id: id, action: action)
     }
 }
 
-/// PI-A59: type DELETE, tick that the data cannot be recovered, then the password step-up on the next screen.
+/// PI-A59: type DELETE, tick that the data is gone after the 30 days, then the password step-up on the next screen.
 struct DeleteConfirmView: View {
     @Environment(\.theme) private var t
     var onDone: () -> Void = {}
@@ -753,7 +810,7 @@ struct DeleteConfirmView: View {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: understood ? "checkmark.square.fill" : "square").font(.title3)
                             .foregroundStyle(understood ? t.accent : t.textTertiary).accessibilityHidden(true)
-                        Text("I understand my data is encrypted and cannot be recovered after deletion.")
+                        Text("I understand that after those 30 days nobody can bring my data back, not even Beebeeb.")
                             .font(.footnote).foregroundStyle(t.textSecondary).multilineTextAlignment(.leading)
                     }.frame(minHeight: 44, alignment: .top).contentShape(Rectangle())
                 // A tick box: with the toggle trait VoiceOver reads the value 1/0 as on/off.
@@ -780,16 +837,17 @@ struct DeleteConfirmView: View {
     }
 }
 
-/// PI-A60 / A61: password step-up, then the code step for an account with two-step sign-in, then the emailed link.
+/// PI-A60 / A61: password step-up, then the code step for an account with two-factor, then the emailed link.
 /// The server only emails a link: nothing is deleted or signed out until it is opened, so the device stays signed in
 /// and keeps its keys. PI-A62 is drawn as "Your account was deleted"; that is not true at this point, so its layout
-/// carries the emailed text. A live subscription stops the flow at "Cancel your subscription first".
+/// carries the emailed text. A web subscription stops the flow at "Cancel your subscription first"; a plan paid through
+/// Apple first says that deleting does not stop it, and the person may go on. The server decides both.
 /// NEEDS DATA PI-A60: "Confirm with Face ID instead": the app has no step-up by Face ID (stepUp takes the password).
 struct DeletePasswordView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     var onDone: () -> Void = {}
-    enum Stage: Equatable { case password, code, subscription(apple: Bool), emailed }
+    enum Stage: Equatable { case password, code, subscription(apple: Bool), storeRenewal, emailed }
     @State private var stage = Stage.password
     @State private var password = ""
     @State private var code = ""
@@ -797,6 +855,10 @@ struct DeletePasswordView: View {
     @State private var err: String?
     @State private var busy = false
     @State private var manage = false
+    /// "I know, go on" was tapped: true for the rest of this one delete, false again when the flow is reopened.
+    @State private var storeRenewalKnown = false
+    /// The confirm token the server did not use: only its question about the Apple plan leaves one.
+    @State private var unusedToken: String?
     @FocusState private var focus: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
@@ -805,6 +867,7 @@ struct DeletePasswordView: View {
             case .password: passwordStep
             case .code: codeStep
             case .subscription(let apple): subscriptionView(apple: apple)
+            case .storeRenewal: storeRenewalView
             case .emailed: emailedView
             }
         }
@@ -812,7 +875,7 @@ struct DeletePasswordView: View {
             .navigationBarBackButtonHidden(stage == .emailed).toolbar(stage == .emailed ? .hidden : .automatic, for: .navigationBar)
             .toolbar(.hidden, for: .tabBar)
             .manageSubscriptionsSheet(isPresented: $manage)
-            // Back from Apple's sheet: the flow resumes where it was (an Apple plan that no longer renews lets it on).
+            // Back from Apple's sheet: the flow asks the server again.
             .onChange(of: manage) { _, open in if !open { Task { await go() } } }
     }
     /// A step with a field (A60 / A61, and the code step drawn the same way), the red button pinned at the bottom.
@@ -825,14 +888,14 @@ struct DeletePasswordView: View {
                     Text(verbatim: err).font(.footnote).foregroundStyle(t.redText).padding(.leading, 4).accessibilityIdentifier("delete-error")
                 }
                 if typeSize.isAccessibilitySize {
-                    DeleteButton(id: "delete-confirm-password") { Task { await go() } }.disabled(disabled).padding(.top, 8)
+                    DeleteButton(id: "delete-confirm-password", busy: busy) { Task { await go() } }.disabled(disabled).padding(.top, 8)
                 }
             }.padding(.horizontal, 20).padding(.top, 4).padding(.bottom, typeSize.isAccessibilitySize ? 16 : 0)
         }
         .navigationTitle(Text(title)).navigationBarTitleDisplayMode(.large)
         .safeAreaInset(edge: .bottom) {
             if !typeSize.isAccessibilitySize {
-                DeleteButton(id: "delete-confirm-password") { Task { await go() } }.disabled(disabled)
+                DeleteButton(id: "delete-confirm-password", busy: busy) { Task { await go() } }.disabled(disabled)
                     .padding(.horizontal, 16).padding(.bottom, 8)
                     .background(t.bg)   // text that scrolls under the button is covered, not drawn through it
             }
@@ -840,7 +903,7 @@ struct DeletePasswordView: View {
         .onAppear { focus = true }
     }
     private var passwordStep: some View {
-        step("Confirm it's you", "Enter your password to permanently delete your account. This cannot be undone.",
+        step("Confirm it's you", "Enter your password. Then we email you the link to delete your account.",
              disabled: password.isEmpty || busy) {
             DeleteField(label: "Password", focused: focus, failed: err != nil) {
                 HStack(spacing: 10) {
@@ -860,9 +923,9 @@ struct DeletePasswordView: View {
             }
         }
     }
-    /// Two-step sign-in is on: the server asks for the authenticator code (or a backup code) with the request.
+    /// Two-factor is on: the server asks for the authenticator code (or a backup code) with the request.
     private var codeStep: some View {
-        step("Enter your code", "Two-step sign-in is on. Enter the code from your authenticator app, or a backup code.",
+        step("Enter your code", "Two-factor authentication is on. Enter the code from your authenticator app, or a backup code.",
              disabled: code.trimmingCharacters(in: .whitespaces).isEmpty || busy) {
             DeleteField(label: "Code", focused: focus, failed: err != nil) {
                 HStack(spacing: 10) {
@@ -885,7 +948,7 @@ struct DeletePasswordView: View {
     }
     /// PI-A62's layout: a tile, a centred title and text, one button (or two) at the bottom.
     private func outcome<B: View>(icon: String, title: LocalizedStringResource, id: String, text: LocalizedStringResource, @ViewBuilder buttons: () -> B) -> some View {
-        VStack(spacing: 14) {
+        let page = VStack(spacing: 14) {
             Spacer()
             Image(systemName: icon).font(.title).foregroundStyle(t.textSecondary)
                 .frame(width: 72, height: 72).background(t.tile, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -899,17 +962,22 @@ struct DeletePasswordView: View {
             Spacer()
             buttons()
         }.padding(.horizontal, 24).padding(.bottom, 12)
+        // As drawn while it fits; it scrolls when the text size makes it taller than the screen.
+        return ViewThatFits(in: .vertical) {
+            page
+            ScrollView { page }.scrollBounceBehavior(.basedOnSize)
+        }
     }
     private func cardButton(_ title: LocalizedStringResource, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title).font(.headline).foregroundStyle(t.text).frame(maxWidth: .infinity, minHeight: 50)
-                .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+                .background(t.card, in: RoundedRectangle(cornerRadius: Radius.main))
+                .overlay(RoundedRectangle(cornerRadius: Radius.main).stroke(t.cardBorder, lineWidth: 0.5))
         }.buttonStyle(.plain).accessibilityIdentifier(id)
     }
     private var emailedView: some View {
         outcome(icon: "envelope", title: "We emailed you a link", id: "delete-emailed-title",
-                text: "Open it to start the 30-day countdown. Until then nothing is deleted, and you stay signed in. The link works for 24 hours.") {
+                text: "Open it within 24 hours and confirm. Until then nothing is deleted and you stay signed in. After that you have 30 days to change your mind with the same link.") {
             cardButton("Done", id: "delete-done") { onDone() }
         }
     }
@@ -922,14 +990,28 @@ struct DeletePasswordView: View {
                     : "Your plan is managed on the web. Sign in on the web to cancel it, then come back here. Nothing was deleted.") {
             VStack(spacing: 8) {
                 if apple {
-                    Button { manage = true } label: {
-                        Text("Manage subscription").font(.headline).frame(maxWidth: .infinity)
-                    }.buttonStyle(.glassProminent).controlSize(.large).tint(t.accent).accessibilityIdentifier("delete-manage-subscription")
+                    PrimaryButton(title: String(localized: "Manage subscription"), id: "delete-manage-subscription") { manage = true }
                 }
                 cardButton("Continue", id: "delete-subscription-continue") { Task { await go() } }
                     .disabled(busy)
                 Button { onDone() } label: { Text("Cancel").font(.headline).foregroundStyle(t.text).frame(maxWidth: .infinity, minHeight: 44) }
                     .buttonStyle(.plain).accessibilityIdentifier("delete-subscription-cancel")
+            }
+        }
+    }
+    /// The plan is paid through Apple and goes on after the delete: only the person can stop it.
+    private var storeRenewalView: some View {
+        outcome(icon: "creditcard", title: "Your account is not deleted yet.", id: "delete-store-title",
+                text: "Your plan is paid through Apple. Deleting your account doesn't stop it: only you can, in your App Store subscriptions. Until you do, Apple keeps charging you.") {
+            VStack(spacing: 8) {
+                TextAction(title: String(localized: "Open App Store subscriptions"), id: "delete-store-open", color: t.accentDeep) {
+                    if let u = URL(string: "https://apps.apple.com/account/subscriptions") { UIApplication.shared.open(u) }
+                }
+                PrimaryButton(title: String(localized: "I know, go on"), busy: busy, danger: true, id: "delete-store-continue") {
+                    storeRenewalKnown = true; Task { await go() }
+                }
+                Button { onDone() } label: { Text("Cancel").font(.headline).foregroundStyle(t.text).frame(maxWidth: .infinity, minHeight: 44) }
+                    .buttonStyle(.plain).accessibilityIdentifier("delete-store-cancel")
             }
         }
     }
@@ -950,20 +1032,24 @@ struct DeletePasswordView: View {
         busy = true; defer { busy = false }
         let s = app.session, pw = password
         let c: String? = stage == .code ? code.trimmingCharacters(in: .whitespaces) : nil
-        // An Apple plan that will renew: cancel it first. Asked here as well as answered by the server (409
-        // `managed_by_apple`), so the person never gets a link they cannot use. A plan that ends does not block.
-        if let j = try? await Task.detached(operation: { try s.applePlanState() }).value, let p = PlanState.parse(j),
-           p.source == .apple, p.renews {
-            err = nil; stage = .subscription(apple: true); return
-        }
+        let known = storeRenewalKnown, kept = unusedToken
+        unusedToken = nil
+        var token = ""
         do {
-            // The confirm token is single use: every try takes a fresh step-up with the password kept on this screen.
-            let token = try await Task.detached { try s.stepUp(password: pw) }.value
-            _ = try await Task.detached { try s.requestAccountDelete(confirmToken: token, code: c) }.value
+            // The confirm token is single use: every try takes a fresh step-up with the password kept on this screen, except
+            // after the question about the Apple plan, which leaves the token unused.
+            if let kept { token = kept } else { token = try await Task.detached { try s.stepUp(password: pw) }.value }
+            let sent = token
+            _ = try await Task.detached { try s.requestAccountDelete(confirmToken: sent, code: c, storeRenewalKnown: known) }.value
             password = ""; code = ""; err = nil; stage = .emailed
         } catch {
             let raw = Self.raw(error)
-            if raw.contains("second_factor_required") {
+            if raw.contains("store_renewal_unconfirmed") {
+                unusedToken = token; err = nil; stage = .storeRenewal
+            } else if kept != nil, raw.contains("confirmation_required") {
+                // The token ran out while the question was open.
+                password = ""; err = String(localized: "Enter your password again. Nothing was deleted."); stage = .password
+            } else if raw.contains("second_factor_required") {
                 err = nil; stage = .code
             } else if raw.contains("invalid_totp_code") {
                 err = String(localized: "That code is not right. Nothing was deleted."); stage = .code
@@ -978,7 +1064,11 @@ struct DeletePasswordView: View {
             } else if raw.contains("delete_email_failed") {
                 err = String(localized: "The email could not be sent. Nothing was deleted. Try again later.")
             } else if Self.isWrongPassword(raw) {
-                err = String(localized: "Incorrect password. Nothing was deleted."); stage = .password
+                // A session that was ended elsewhere gives the same answer as a wrong password: the sessions tell them apart.
+                let ended = await Task.detached { () -> Bool in
+                    do { _ = try s.sessions(); return false } catch { return "\(error)".contains("http 401") }
+                }.value
+                err = ended ? AppModel.sessionEndedCopy : String(localized: "Incorrect password. Nothing was deleted."); stage = .password
             } else {
                 err = AppModel.message(error)
             }

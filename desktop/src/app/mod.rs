@@ -36,10 +36,11 @@ mod auth;
 mod browser;
 mod lock;
 pub use downgrade::{DELETE_WORD, DownStep};
-pub use local::{LocalStep, LocalUi};
-pub use lock::{LockUi, Step, auto_lock_words};
+pub use local::LocalStep;
+pub use lock::{CUT_SAVE, LockUi, Step, auto_lock_words};
+pub use plan::SAVE_REFUSED;
 mod list;
-pub use list::{View, actions_for, counts, groups, tags};
+pub use list::{View, actions_for, counts, groups, in_view, tags};
 pub mod account;
 mod attachments;
 mod backup;
@@ -52,6 +53,7 @@ pub mod health;
 mod history;
 mod import;
 mod item;
+mod key_entry;
 pub mod link;
 mod local;
 #[cfg(test)]
@@ -59,6 +61,7 @@ mod local_tests;
 #[cfg(target_os = "macos")]
 #[path = "../macos/menu.rs"]
 pub mod menu;
+mod plan;
 pub mod quick;
 pub mod send;
 pub mod settings;
@@ -70,6 +73,7 @@ pub mod upgrade;
 pub mod window;
 
 pub use export::{ExportKind, GenMode};
+pub use key_entry::{KeyUi, Want};
 
 /// "Get Beebeeb": the pricing page, opened in the browser.
 pub const GET_BEEBEEB_URL: &str = "https://beebeeb.io/pricing";
@@ -102,11 +106,11 @@ const MAIN_SIZE: (f32, f32) = (960.0, 640.0);
 pub enum Screen {
     Welcome,
     SignIn,
-    /// The account has two-factor sign-in: the code.
+    /// The account has two-factor authentication: the code.
     SecondFactor,
     /// The master key (12 words), once per PC.
     Recovery,
-    /// Pass is off for this account (closed beta): "Check again" or "Sign out".
+    /// Pass is off for this account: "Read only", "Choose a plan", "Check again" or "Sign out".
     NotEnabled,
     /// After the first vault open on this PC: offer the browser extension once.
     ExtOffer,
@@ -155,9 +159,10 @@ pub enum Pane {
 
 /// What a worker thread hands back.
 pub enum Done {
-    Auth(Result<SignInOutcome, Fail>),
-    /// "Does this account have Pass?" came back.
-    Pass(Result<bool, Fail>),
+    /// The sign-in came back, with the `State::live_gen` it started under.
+    Auth(u64, Result<SignInOutcome, Fail>),
+    /// "Does this account have Pass?" came back, with the `State::live_gen` it started under.
+    Pass(u64, Result<bool, Fail>),
     /// A sign-in or unlock finished: the vault opens.
     Opened(Result<Opened, Fail>),
     /// A save, delete, import or sync finished: the open vault is replaced.
@@ -192,10 +197,14 @@ pub struct State {
     pub phrase: TextEdit,
     pub open: Option<OpenVault>,
     pub problem: Option<&'static str>,
-    /// A line for the sidebar: offline copy, a failed delete or import.
+    /// A line above the list (in the banner of an offline copy): "Moved to Trash", or why a change failed.
     pub note: Option<String>,
+    /// Why the open vault is the offline copy: what its banner says while there is no `note`.
+    pub offline_why: Option<&'static str>,
     /// The signed-in session, shared with the worker threads.
     pub session: Shared,
+    /// The session's own wait, here too so that nobody on the window's thread has to wait for the session.
+    pub waiting: Arc<beebeeb_pass::patient::Waiting>,
     pub dir: PathBuf,
     pub api: String,
     /// What is on disk for this account: present once the first sign-in finished.
@@ -209,6 +218,8 @@ pub struct State {
     pub ext_probe: fn() -> Option<crate::browsers::Browser>,
     /// A job is running on a worker thread.
     pub busy: bool,
+    /// Signed out while that job ran: what it still wrote of the account goes when its answer comes.
+    pub outlived: bool,
     /// The live socket while an account vault is unlocked (never for the local vault, never in tests).
     pub live: Option<crate::live::Live>,
     /// Vault changes the socket announced while a job was running; pulled when it ends.
@@ -219,6 +230,8 @@ pub struct State {
     pub live_running: bool,
     /// Bumped on lock and sign-out: a live pull started before it lands as a no-op.
     pub live_gen: u64,
+    /// When the trash is looked at again for items that are 30 days old (seconds on the frame clock).
+    pub trash_next: f64,
     pub inbox: Arc<Mutex<Vec<Done>>>,
     pub waker: Option<Waker>,
     /// The same waker, for the browser service's threads (set once in `setup`).
@@ -234,7 +247,10 @@ pub struct State {
     /// Ids of hidden fields the person revealed; cleared on lock and when another item is picked.
     pub revealed: HashSet<String>,
     pub draft: Draft,
-    pub confirm_delete: bool,
+    /// The key entry: the confirm card, and its secrets while shown.
+    pub key_ui: KeyUi,
+    /// The delete question that is open. The screens read it through `delete_question`, which checks its item.
+    pub confirm_delete: Option<item::DeleteAsk>,
     pub gen_opts: GeneratorOptions,
     pub gen_out: String,
     pub import_format: Format,
@@ -265,6 +281,8 @@ pub struct State {
     /// Seconds on the frame clock at the last sign of the person, and now.
     pub last_activity: f64,
     pub now: f64,
+    /// Wall-clock seconds at that sign: the frame clock stands still while the computer sleeps.
+    pub(crate) last_seen: u64,
     /// Wall-clock seconds, refreshed every frame the vault shows a one-time code.
     pub unix: u64,
     /// A secret copy may still be on the clipboard: clear it at the next frame.
@@ -276,6 +294,9 @@ pub struct State {
     pub local: local::LocalUi,
     pub upgrade: upgrade::UpgradeUi,
     pub downgrade: downgrade::DowngradeUi,
+    /// The same `Net` the session speaks through, for what the window asks the server itself.
+    pub wire: Net,
+    pub plan: plan::PlanUi,
     pub backup: backup::BackupUi,
     /// Debug demo `hello`: the Hello keybag is made and opened against a sample vault, with no server.
     #[cfg(debug_assertions)]
@@ -322,6 +343,7 @@ impl State {
     pub fn with(dir: PathBuf, net: Net, api: String, hello_ok: bool) -> Self {
         let keybag = Keybag::load(&dir);
         let acct = account::Acct::load(&dir);
+        let auto_lock = acct.prefs.auto_lock;
         let mut email = TextEdit::default();
         if let Some(k) = &keybag {
             email.text = k.email.clone();
@@ -338,8 +360,15 @@ impl State {
         } else {
             None
         };
+        let known = keybag.is_some() || local_file.is_some();
+        let wire = net.clone();
+        if let Some(k) = &keybag {
+            // The lock screen knows the state too, before anything opens.
+            wire.set_access(crate::access::load(&dir, &k.email));
+        }
+        let session = Session::new(net);
         State {
-            screen: if keybag.is_some() || local_file.is_some() {
+            screen: if known {
                 Screen::Locked
             } else {
                 Screen::Welcome
@@ -349,9 +378,16 @@ impl State {
             code: TextEdit::default(),
             phrase: TextEdit::default(),
             open: None,
-            problem: None,
+            // Welcome says it when there is a vault here that cannot be read.
+            problem: if known {
+                None
+            } else {
+                local::unreadable_words(&dir)
+            },
             note: None,
-            session: Arc::new(Mutex::new(Session::new(net))),
+            offline_why: None,
+            waiting: session.waiting.clone(),
+            session: Arc::new(Mutex::new(session)),
             dir,
             api,
             keybag,
@@ -363,6 +399,7 @@ impl State {
                 crate::browsers::offer_target
             },
             busy: false,
+            outlived: false,
             inbox: Arc::new(Mutex::new(Vec::new())),
             waker: None,
             wake: Arc::new(std::sync::OnceLock::new()),
@@ -374,7 +411,8 @@ impl State {
             pane: Pane::Detail,
             revealed: HashSet::new(),
             draft: Draft::blank(),
-            confirm_delete: false,
+            key_ui: KeyUi::default(),
+            confirm_delete: None,
             gen_opts: GeneratorOptions::default(),
             gen_out: String::new(),
             import_format: Format::BitwardenJson,
@@ -394,8 +432,9 @@ impl State {
             quick_query: TextEdit::default(),
             quick_gen: String::new(),
             search: TextEdit::default(),
-            auto_lock: 1,
+            auto_lock,
             last_activity: 0.0,
+            last_seen: unix_now(),
             now: 0.0,
             unix: unix_now(),
             files: attachments::Files::default(),
@@ -409,6 +448,8 @@ impl State {
             },
             upgrade,
             downgrade: downgrade::DowngradeUi::default(),
+            wire,
+            plan: plan::PlanUi::default(),
             backup: backup::BackupUi::default(),
             #[cfg(debug_assertions)]
             demo_hello: false,
@@ -417,11 +458,13 @@ impl State {
             live_resync: false,
             live_running: false,
             live_gen: 0,
+            trash_next: 0.0,
         }
     }
 
     pub fn touch(&mut self) {
         self.last_activity = self.now;
+        self.last_seen = self.unix;
     }
 
     pub fn go_sign_in(&mut self) {
@@ -468,20 +511,34 @@ impl State {
         for d in done {
             if !matches!(d, Done::Browser(_) | Done::Quiet(_)) {
                 self.busy = false;
+                if !matches!(d, Done::Link)
+                    && std::mem::take(&mut self.outlived)
+                    && self.keybag.is_none()
+                {
+                    Keybag::erase(&self.dir);
+                    crate::pins::erase_in(&self.dir);
+                    Snapshot::erase(&self.dir);
+                }
             }
             match d {
-                Done::Auth(Ok(SignInOutcome::SignedIn)) => {
+                Done::Auth(generation, _) | Done::Pass(generation, _)
+                    if self.locked_since(generation) =>
+                {
+                    self.sign_in_over()
+                }
+                Done::Auth(..) | Done::Pass(..) if self.sign_in_left() => self.drop_sign_in(),
+                Done::Auth(_, Ok(SignInOutcome::SignedIn)) => {
                     self.problem = None;
                     self.check_pass();
                 }
-                Done::Pass(Ok(true)) => self.pass_on(),
-                Done::Pass(Ok(false)) => self.not_enabled(),
-                Done::Pass(Err(f)) => self.problem = Some(f.words()),
-                Done::Auth(Ok(SignInOutcome::SecondFactor)) => {
+                Done::Pass(_, Ok(true)) => self.pass_on(),
+                Done::Pass(_, Ok(false)) => self.not_enabled(),
+                Done::Pass(_, Err(f)) => self.problem = Some(f.words()),
+                Done::Auth(_, Ok(SignInOutcome::SecondFactor)) => {
                     self.problem = None;
                     self.screen = Screen::SecondFactor;
                 }
-                Done::Auth(Err(f)) => {
+                Done::Auth(_, Err(f)) => {
                     self.signin_password = None;
                     self.problem = Some(f.words());
                 }
@@ -502,6 +559,27 @@ impl State {
                 Done::Quiet(f) => f(self),
             }
         }
+        if changed && !self.busy && self.downgrade.owed && self.screen == Screen::Downgrade {
+            self.load_downgrade_plan();
+        }
+        // These pages opened while another job ran: what they show is read now.
+        if changed && !self.busy {
+            match self.screen {
+                Screen::Emergency if self.emergency.owed => self.load_emergency(),
+                Screen::Share => self.read_if_waiting(),
+                Screen::Account
+                    if self.acct.section == account::Section::Devices
+                        && self.acct.sessions.is_none()
+                        && self.acct.problem.is_none() =>
+                {
+                    self.load_sessions()
+                }
+                _ => {}
+            }
+        }
+        if changed && let Some(said) = self.wire.take_refusal() {
+            self.plan_refused(said);
+        }
         if changed
             && !self.busy
             && !self.live_running
@@ -516,7 +594,7 @@ impl State {
 
     /// Keep one socket open while an account vault is unlocked; the local vault never opens one.
     pub(crate) fn live_start(&mut self) {
-        if self.is_local() || self.live.is_some() || cfg!(test) {
+        if self.is_local() || self.live.is_some() || self.plan_offline() || cfg!(test) {
             return;
         }
         let (session, inbox, wake) = (self.session.clone(), self.inbox.clone(), self.wake.clone());
@@ -570,11 +648,15 @@ impl State {
             self.keybag = o.keybag;
         }
         self.signin_password = None;
+        // A "Sign out?" on the lock screen does not come along into the vault.
+        self.acct.confirm = None;
+        let missed = self.lock_ui.missed.take();
         self.lock_ui.opened();
         self.phrase.clear();
         self.code.clear();
         self.open = Some(o.vault);
-        self.note = o.note.map(str::to_string);
+        self.note = missed.or_else(|| o.note.map(str::to_string));
+        self.offline_why = o.note;
         self.selected = None;
         self.filter = None;
         let chosen = self.list.vault;
@@ -588,16 +670,21 @@ impl State {
             self.offer_extension();
         }
         self.touch();
+        // No clock ran on the lock screen.
+        self.last_seen = unix_now();
         self.live_start();
+        self.trash_next = list::TRASH_JUST_OPENED;
         self.browsers_open();
         self.land_pending_upgrade();
         if std::mem::take(&mut self.quick_pending) {
             self.quick = true;
             self.quick_query.clear();
         }
+        self.plan_opened();
     }
 
-    /// A write or sync came back. Dropped when the vault locked meanwhile: nothing to show it in.
+    /// A write or sync came back. Dropped when the vault locked meanwhile: nothing to show it in. A save that failed is
+    /// said on the lock screen.
     fn changed(
         &mut self,
         result: Result<OpenVault, Fail>,
@@ -606,21 +693,24 @@ impl State {
         saved: bool,
     ) {
         if self.open.is_none() {
+            if saved && result.is_err() {
+                self.cut_off(lock::CUT_SAVE);
+            }
             return;
         }
         match result {
             Ok(vault) => {
-                self.selected =
-                    select.and_then(|id| vault.items.iter().position(|(i, _)| *i == id));
                 self.open = Some(vault);
                 self.keep_vault();
+                self.selected = select.and_then(|id| self.place_of(id));
                 if self.pane == Pane::Import {
                     // The import pane shows its own line ("Importing N items…"); it must end on the result too.
                     self.import_note = note.clone();
                 }
                 self.note = note;
                 self.problem = None;
-                self.confirm_delete = false;
+                self.confirm_delete = None;
+                self.list.menu = None;
                 self.revealed.clear();
                 if saved || self.pane == Pane::Import {
                     self.draft = Draft::blank();
@@ -629,18 +719,42 @@ impl State {
                     }
                 }
             }
-            Err(Fail::NotEnabled) => self.not_enabled(),
-            Err(f) => {
-                // An edit stays open with the reason; anything else is a line in the sidebar.
-                if self.pane == Pane::Edit {
-                    self.problem = Some(f.words());
+            Err(Fail::NotEnabled | Fail::PlanEnded) => {
+                // The plan refused it: the vault stays open and the change stays here, for a plan or a copy.
+                if saved && self.pane == Pane::Edit {
+                    self.problem = Some(plan::SAVE_REFUSED);
                 } else {
                     if self.pane == Pane::Import {
-                        self.import_note = Some(f.words().to_string());
+                        self.import_note = Some(Fail::PlanEnded.words().to_string());
                     }
-                    self.note = Some(f.words().to_string());
+                    self.note = Some(Fail::PlanEnded.words().to_string());
                 }
-                self.confirm_delete = false;
+                self.confirm_delete = None;
+            }
+            Err(f) => {
+                let words = if f == Fail::Failed {
+                    // Its own words are about opening a vault.
+                    flow::COULDNT
+                } else if saved && f == Fail::NoPassApi {
+                    Fail::VaultGone.words()
+                } else {
+                    f.words()
+                };
+                // Try again on an offline copy found out more than that the network was away.
+                if f == Fail::Expired && self.open.as_ref().is_some_and(|o| !o.online) {
+                    self.offline_why = Some(words);
+                }
+                // A save that failed keeps the edit open with the reason; anything else is a line above the list, also
+                // when the person is in the editor by now.
+                if saved && self.pane == Pane::Edit {
+                    self.problem = Some(words);
+                } else {
+                    if self.pane == Pane::Import {
+                        self.import_note = Some(words.to_string());
+                    }
+                    self.note = Some(words.to_string());
+                }
+                self.confirm_delete = None;
             }
         }
     }
@@ -672,7 +786,31 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         s.close_quick(tx);
         return true;
     }
+    // The 12 words step after a changed-elsewhere unlock: Escape is its Back.
+    if ev.key == rune::Key::Escape
+        && s.screen == Screen::Recovery
+        && s.keybag.is_some()
+        && !s.is_local()
+    {
+        s.leave_words();
+        return true;
+    }
+    if ev.key == rune::Key::Escape && settings_can_close(s) {
+        s.leave_settings();
+        return true;
+    }
     false
+}
+
+/// Settings and Account: Escape goes back to the vault, only when nothing is open or on its way there.
+fn settings_can_close(s: &State) -> bool {
+    matches!(s.screen, Screen::Settings | Screen::Account)
+        && s.acct.confirm.is_none()
+        && s.acct.step.is_none()
+        && !s.acct.sending
+        && !s.busy
+        && !s.remove_is_open()
+        && s.pair_prompt().is_none()
 }
 
 fn setup(s: &mut State, waker: Waker) {
@@ -683,8 +821,12 @@ fn setup(s: &mut State, waker: Waker) {
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let mut changed = s.drain();
     changed |= s.tick(now, unix_now());
+    changed |= s.key_sweep(tx);
+    changed |= s.delete_sweep();
     #[cfg(target_os = "macos")]
     sync_panel(s, tx);
+    #[cfg(any(target_os = "macos", windows))]
+    sync_frame(s);
     if std::mem::take(&mut s.clear_clip) {
         tx.clear_secret_clipboard();
         tx.resize_window(MAIN_SIZE);
@@ -707,11 +849,96 @@ fn sync_panel(s: &State, tx: &mut Tx) {
     }
 }
 
-pub fn run() {
+/// macOS: what the person chose, None for the system. The window tells the app its own look as the system's, so the
+/// system's look can't be read back while a choice stands.
+#[cfg(target_os = "macos")]
+type FrameLook = Option<bool>;
+/// Windows: dark or not, and what the system says. When the system changes, the window goes along by itself, so the
+/// choice is set again.
+#[cfg(windows)]
+type FrameLook = (bool, bool);
+
+// The window's frame, on the UI thread only (like `APP`).
+#[cfg(any(target_os = "macos", windows))]
+thread_local! {
+    /// The look the frame was last given; None: not yet, or to be given again.
+    static FRAME: std::cell::Cell<Option<FrameLook>> = const { std::cell::Cell::new(None) };
+}
+#[cfg(windows)]
+thread_local! {
+    /// `system_dark` as the view last read it.
+    static SYSTEM_DARK: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// The look the frame should have; None before the first view on Windows.
+#[cfg(target_os = "macos")]
+fn frame_look(s: &State) -> Option<FrameLook> {
+    Some(match s.acct.prefs.theme {
+        settings::ThemePref::System => None,
+        settings::ThemePref::Light => Some(false),
+        settings::ThemePref::Dark => Some(true),
+    })
+}
+#[cfg(windows)]
+fn frame_look(s: &State) -> Option<FrameLook> {
+    SYSTEM_DARK.get().map(|system| (s.dark(system), system))
+}
+
+/// Gives the window's frame the look of the app when that changed. No window yet: again at the next poll.
+#[cfg(any(target_os = "macos", windows))]
+fn sync_frame(s: &State) {
+    let look = frame_look(s);
+    let Some(want) = look.filter(|_| FRAME.get() != look) else {
+        return;
+    };
     #[cfg(target_os = "macos")]
-    let view: fn(&State, &mut rune::Cx<State>) -> rune::El = window::view;
+    let done = window::set_appearance(want);
+    #[cfg(windows)]
+    let done = set_frame_dark(want.0);
+    if done {
+        FRAME.set(look);
+    }
+}
+
+/// The title bar of this thread's active window, dark or light. False when none of its windows is active.
+#[cfg(windows)]
+fn set_frame_dark(dark: bool) -> bool {
+    use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+    let win = unsafe { GetActiveWindow() };
+    if win.is_invalid() {
+        return false;
+    }
+    let on = i32::from(dark);
+    // A Windows that doesn't know the attribute refuses it and keeps its light bar: asking again changes nothing.
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            win,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const on).cast(),
+            size_of::<i32>() as u32,
+        )
+    };
+    true
+}
+
+/// The whole window. A change of light or dark is seen here first: it asks for the poll that gives the frame its look.
+fn window_view(s: &State, cx: &mut rune::Cx<State>) -> rune::El {
+    #[cfg(windows)]
+    SYSTEM_DARK.set(Some(cx.system_dark()));
+    #[cfg(any(target_os = "macos", windows))]
+    if FRAME.get() != frame_look(s)
+        && let Some(wake) = &s.waker
+    {
+        wake();
+    }
+    #[cfg(target_os = "macos")]
+    return window::view(s, cx);
     #[cfg(not(target_os = "macos"))]
-    let view: fn(&State, &mut rune::Cx<State>) -> rune::El = crate::ui::view;
+    crate::ui::view(s, cx)
+}
+
+pub fn run() {
     let spec = AppSpec::<State> {
         fonts: FONTS,
         families: FAMILIES,
@@ -724,11 +951,21 @@ pub fn run() {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        ..AppSpec::new("Beebeeb Pass", MAIN_SIZE, State::new, view)
+        ..AppSpec::new("Beebeeb Pass", MAIN_SIZE, State::new, window_view)
     };
     let app = App::new(spec);
     #[cfg(target_os = "macos")]
     let app = menu::install(app);
+    let app = app.on_focus(|s, focused, _| {
+        s.key_focus(focused);
+        if focused {
+            // Windows may have set the title bar back after a change of its own settings.
+            #[cfg(windows)]
+            FRAME.set(None);
+            s.ask_plan(plan::AskPlan::Quiet);
+            s.travel_look_now();
+        }
+    });
     let app = app.global_shortcut(crate::platform::quick_shortcut(), on_global_shortcut);
     APP.with(|a| *a.borrow_mut() = Some(app.handle()));
     app.run();
@@ -970,7 +1207,8 @@ mod tests {
         s.email.text = "anna@northwind.studio".into();
         s.signin_password = Some(Zeroizing::new("hunter2".into()));
         s.screen = Screen::SignIn;
-        s.spawn(|| Done::Auth(Ok(SignInOutcome::SignedIn)));
+        let generation = s.live_gen;
+        s.spawn(move || Done::Auth(generation, Ok(SignInOutcome::SignedIn)));
         settle(&mut s);
         assert_eq!(s.screen, Screen::NotEnabled, "{:?}", s.problem);
         assert_eq!(s.account_email(), "anna@northwind.studio");
@@ -982,7 +1220,7 @@ mod tests {
     }
 
     #[test]
-    fn a_403_pass_not_enabled_on_a_write_shows_not_enabled_and_keeps_the_keybag() {
+    fn a_refusal_of_the_plan_keeps_the_vault_open() {
         let dir = temp_dir();
         let (mut s, gate) = gated(&dir, true);
         s.session.lock().unwrap().adopt_session("tok-1");
@@ -1005,16 +1243,16 @@ mod tests {
             Uuid::new_v4(),
             Item::new(ItemType::Note, "n", 1),
         );
-        assert_eq!(r.err(), Some(Fail::NotEnabled));
+        assert_eq!(r.err(), Some(Fail::PlanEnded));
         s.spawn(move || Done::Changed {
-            result: Err(Fail::NotEnabled),
+            result: Err(Fail::PlanEnded),
             note: None,
             select: None,
             saved: false,
         });
         settle(&mut s);
-        assert_eq!(s.screen, Screen::NotEnabled);
-        assert!(s.open.is_none());
+        assert_eq!(s.screen, Screen::Vault);
+        assert!(s.open.is_some());
         assert!(
             s.keybag.is_some() && Keybag::load(&dir).is_some() && Snapshot::load(&dir).is_some()
         );
@@ -1130,6 +1368,40 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_unlock_leaves_the_session_locked() {
+        let (s, server, dir, _) = signed_in();
+        drop(s);
+        // The password is right, but there is no network and no copy to open.
+        Snapshot::erase(&dir);
+        server.offline.store(true, Ordering::SeqCst);
+        let mut s = app(&server, &dir);
+        unlock_with(&mut s, "hunter2");
+        assert_eq!(s.screen, Screen::Locked);
+        assert_eq!(s.problem, Some(Fail::NoNetwork.words()));
+        assert!(!s.session.lock().unwrap().is_unlocked());
+        // The same for the last synced copy.
+        let bag = s.keybag.clone().unwrap();
+        let r = flow::open_copy(&s.session, &dir, &bag, "hunter2");
+        assert!(matches!(r, Err(Fail::Expired)));
+        assert!(!s.session.lock().unwrap().is_unlocked());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn escape_leaves_settings_only_when_nothing_is_open_there() {
+        let (mut s, _server, dir, _) = signed_in();
+        assert!(!settings_can_close(&s), "the vault itself has no way back");
+        s.open_settings();
+        assert!(settings_can_close(&s));
+        s.ask(account::Confirm::ThisApp);
+        assert!(!settings_can_close(&s), "the question stays");
+        s.cancel_confirm();
+        s.busy = true;
+        assert!(!settings_can_close(&s), "a request is on its way");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn an_ended_session_still_opens_the_offline_copy() {
         let (s, server, dir, _) = signed_in();
         drop(s);
@@ -1239,12 +1511,19 @@ mod tests {
         );
         s.selected = titles.iter().position(|t| t.starts_with("Router"));
         s.delete_item();
-        assert_eq!(
-            s.open.as_ref().unwrap().items.len(),
-            6,
-            "the first press only arms the delete"
-        );
         s.delete_item();
+        assert!(!s.busy, "a second press outside the question does nothing");
+        assert!(s.delete_question().is_some_and(|a| !a.forever));
+        s.delete_confirmed();
+        settle(&mut s);
+        assert_eq!(s.note.as_deref(), Some("Moved to Trash"));
+        assert_eq!(s.open.as_ref().unwrap().items.len(), 6);
+        s.set_view(View::Trash);
+        assert_eq!(s.visible().len(), 1);
+        s.pick(s.visible()[0]);
+        s.delete_item();
+        assert!(s.delete_question().is_some_and(|a| a.forever));
+        s.delete_confirmed();
         settle(&mut s);
         assert_eq!(s.open.as_ref().unwrap().items.len(), 5);
         let _ = std::fs::remove_dir_all(dir);
@@ -1442,7 +1721,8 @@ mod tests {
         s.email.text = "anna@northwind.studio".into();
         s.signin_password = Some(Zeroizing::new("hunter2".into()));
         s.screen = Screen::SignIn;
-        s.spawn(|| Done::Auth(Ok(SignInOutcome::SignedIn)));
+        let generation = s.live_gen;
+        s.spawn(move || Done::Auth(generation, Ok(SignInOutcome::SignedIn)));
         settle(&mut s);
         assert_eq!(s.screen, Screen::NotEnabled);
         assert!(s.ext_browser.is_none());
@@ -1484,6 +1764,7 @@ mod tests {
                 s.pane = pane;
             }
             if pane == Pane::Edit {
+                s.pane = Pane::Detail;
                 s.edit_item();
             }
             if pane == Pane::Generator {

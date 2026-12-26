@@ -2,7 +2,10 @@
 
 #[allow(unused_imports)]
 use super::*;
-use crate::app::{actions_for, counts, groups, tags, View};
+use crate::app::account::Confirm;
+use crate::app::{View, actions_for, counts, groups, in_view, tags};
+use beebeeb_pass::api::Role;
+use uuid::Uuid;
 
 pub(super) const FILTERS: [(&str, Option<ItemType>); 6] = [
     ("All items", None),
@@ -52,6 +55,8 @@ pub(super) enum Ic {
     Server,
     Card,
     Ident,
+    /// Head and shoulders: the Beebeeb Pass entry.
+    Person,
     Fav,
     Archive,
     Trash,
@@ -67,7 +72,7 @@ pub(super) enum Ic {
     Gear,
     Search,
     SignOut,
-    #[allow(dead_code)] // drawn, not placed yet
+    /// Two people: a vault that somebody else shares.
     People,
     #[allow(dead_code)]
     Globe,
@@ -133,6 +138,10 @@ pub(super) fn icon(k: Ic, c: rune::Color) -> El {
                 .child(ring(4.0, c))
                 .child(bar(4.0, c)),
         ),
+        Ic::Person => b
+            .gap(1.0)
+            .child(ring(7.0, c))
+            .child(boxr(12.0, 7.0, 3.5, c)),
         Ic::Fav => b.child(glyph("\u{2605}", c)),
         Ic::Archive => b
             .child(boxr(14.0, 4.0, 1.0, c))
@@ -198,8 +207,9 @@ fn initials_of(email: &str) -> String {
 /// The account address, or a plain name for the local vault, which has none.
 fn shown_email(s: &State) -> String {
     let e = s.account_email();
-    if e.trim().is_empty() {
-        "This computer".to_string()
+    // After Go offline the address of the earlier account is still in the sign-in box.
+    if s.is_local() || e.trim().is_empty() {
+        crate::platform::device_name_cap()
     } else {
         e.to_string()
     }
@@ -250,13 +260,12 @@ fn side_nav(key: &str, ic: Ic, words: &str, n: Option<usize>, on: bool, t: &Them
         .hover(t.hover)
         .focusable(true)
         .child(icon(ic, t.text_secondary))
-        .child(label(
-            &format!("{key}-label"),
-            words,
-            type_::LIST_ITEM,
-            t.text,
-        ))
-        .child(spacer());
+        .child(
+            label(&format!("{key}-label"), words, type_::LIST_ITEM, t.text)
+                .truncate()
+                .w(0.0)
+                .grow(1.0),
+        );
     if let Some(n) = n {
         r = r.child(label(
             &format!("{key}-count"),
@@ -326,12 +335,29 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
         )
         .child(chips(s, t))
         .child(match s.list.menu {
-            Some(i) => menu(s, i, t),
+            Some(id) => menu(s, id, t),
             None => el().h(0.0),
         })
+        .children(
+            s.only_look()
+                .then(|| list_line("list-can-view", "Can view", t)),
+        )
+        .children(note_line(s, t))
+        .children(
+            (s.list.view == View::Trash && !visible.is_empty()).then(|| {
+                // The days are counted on the device, so it can take longer.
+                list_line(
+                    "trash-line",
+                    "Items in Trash are deleted after at least 30 days.",
+                    t,
+                )
+            }),
+        )
         .child(
             row()
                 .grow(1.0)
+                // Without it the row is as tall as all items together, and nothing scrolls.
+                .min_h(0.0)
                 .child(
                     col()
                         .grow(1.0)
@@ -371,6 +397,7 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
                         .key("vault-search".to_string())
                         .label("Search Pass".to_string())
                         .single_line()
+                        .caret(t.text, t.accent_wash)
                         .color(t.text)
                         .placeholder("Search Pass".to_string(), t.text_tertiary)
                         .grow(1.0)
@@ -379,7 +406,15 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
                 .children(search_hint(t)),
         )
         .child(spacer())
-        .child(
+        .children(
+            (s.plan_ended() && open.may_share() && !open.vault_id.is_nil()).then(|| {
+                outline("top-people", "Who has access", t)
+                    .h(28.0)
+                    .px(12.0)
+                    .on_press(|s: &mut State| s.open_share())
+            }),
+        )
+        .children((!s.plan_ended() && !open.only_look()).then(|| {
             row()
                 .key("top-new".to_string())
                 .role("button")
@@ -388,7 +423,7 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
                 .px(12.0)
                 .gap(6.0)
                 .items_center()
-                .radius(6.0)
+                .radius(crate::tokens::radius::LG)
                 .fill(t.accent)
                 .focusable(true)
                 .child(
@@ -402,10 +437,9 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
                     type_::BUTTON,
                     t.accent_text_on,
                 ))
-                .on_press(|s: &mut State| s.new_item()),
-        )
+                .on_press(|s: &mut State| s.new_item())
+        }))
         .child(round_avatar("top-avatar", &email, 30.0, t));
-    let _ = open;
     row()
         .w_full()
         .h_full()
@@ -417,6 +451,7 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
                 .grow(1.0)
                 .h_full()
                 .child(top)
+                .child(super::plan::plan_line(s, t))
                 .child(offline_banner(s, t))
                 .child(content_row(
                     row()
@@ -427,30 +462,61 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
                         .child(pane),
                 )),
         )
+        .children(delete_dialog(s, t))
+        .children(super::plan::plan_menu(s, t))
 }
 
-/// The vault part of the sidebar. One owned vault: its name, as before. More than one: the vaults with their item
-/// counts, the open one marked; a press opens that vault. Local mode adds the offline label, "Turn on sync" and,
-/// from 10 items while the phrase is not saved, the phrase reminder.
+/// A quiet line between the chips and the list.
+fn list_line(key: &str, words: &str, t: &Theme) -> El {
+    row().px(12.0).py(4.0).child(
+        label(key, words, type_::STATUS, t.text_secondary)
+            .wrap()
+            .w(0.0)
+            .grow(1.0),
+    )
+}
+
+/// How the last change went ("Moved to Trash", or why it failed). An offline copy says it in its banner, the importer
+/// in its own pane.
+fn note_line(s: &State, t: &Theme) -> Option<El> {
+    let words = s.note.as_deref()?;
+    let open = s.open.as_ref()?;
+    let here = (open.online || s.plan_offline() || open.nothing) && s.pane != Pane::Import;
+    here.then(|| list_line("list-note", words, t))
+}
+
+/// The vault part of the sidebar. One vault: its name, as before. More than one: the vaults with their item counts, your
+/// own first and those of others under them, the open one marked; a press opens that vault. Local mode adds the offline label, "Turn on sync" and,
+/// from 10 items while the master key is not saved, the reminder to save it.
 fn vault_section(s: &State, t: &Theme) -> Vec<El> {
     let Some(open) = &s.open else { return vec![] };
     let vaults = s.vault_list();
     let mut out = vec![];
     if vaults.len() > 1 {
-        for (i, (id, name, n)) in vaults.into_iter().enumerate() {
+        for (i, (id, name, n, role)) in vaults.into_iter().enumerate() {
             let key = format!("side-vault-{i}");
             let on = id == open.vault_id;
+            let ic = if role == Role::Owner {
+                Ic::Login
+            } else {
+                Ic::People
+            };
             out.push(
-                side_nav(&key, Ic::Login, &name, Some(n), on, t)
+                side_nav(&key, ic, &name, Some(n), on, t)
                     .on_press(move |s: &mut State| s.switch_vault(id)),
             );
         }
     } else {
         out.push(side_nav(
             "side-vault-name",
-            Ic::Login,
+            if open.received { Ic::People } else { Ic::Login },
             &open.name,
-            Some(open.items.len()),
+            Some(
+                open.items
+                    .iter()
+                    .filter(|(_, i)| i.trashed.is_none())
+                    .count(),
+            ),
             false,
             t,
         ));
@@ -458,7 +524,7 @@ fn vault_section(s: &State, t: &Theme) -> Vec<El> {
     if s.is_local() {
         out.push(row().px(36.0).child(label(
             "side-local-label",
-            "Offline, on this computer only",
+            &format!("Offline, on {} only", crate::platform::device_name()),
             type_::STATUS,
             t.text_tertiary,
         )));
@@ -471,7 +537,7 @@ fn vault_section(s: &State, t: &Theme) -> Vec<El> {
                 side_nav(
                     "side-phrase",
                     Ic::Login,
-                    "Save your recovery phrase",
+                    "Save your master key",
                     None,
                     false,
                     t,
@@ -512,6 +578,7 @@ fn item_tile(i: usize, item: &beebeeb_pass::model::Item, t: &Theme) -> El {
         ItemType::Card => Some(Ic::Card),
         ItemType::Note | ItemType::Document => Some(Ic::Note),
         ItemType::Identity => Some(Ic::Ident),
+        ItemType::Account => Some(Ic::Person),
         _ => None,
     };
     match ic {
@@ -552,7 +619,7 @@ pub(super) fn subtitle(item: &beebeeb_pass::model::Item) -> String {
         }
     }
     let plain =
-        |f: &&beebeeb_pass::model::Field| f.kind != FieldKind::Hidden && !f.value.is_empty();
+        |f: &&beebeeb_pass::model::Field| !crate::draft::is_secret(f.kind) && !f.value.is_empty();
     let named = |f: &&beebeeb_pass::model::Field| {
         let n = f.name.to_lowercase();
         ["username", "user", "email", "host", "url", "website"]
@@ -570,6 +637,7 @@ pub(super) fn subtitle(item: &beebeeb_pass::model::Item) -> String {
         )
 }
 
+/// Give each page its own key: Rune keeps the scroll position by it, and a new page starts at the top.
 pub(super) fn pane_frame(t: &Theme) -> El {
     col()
         .w(0.0)
@@ -619,21 +687,35 @@ fn chips(s: &State, t: &Theme) -> El {
 fn rows(s: &State, visible: &[usize], t: &Theme) -> Vec<El> {
     let Some(open) = &s.open else { return vec![] };
     if visible.is_empty() {
-        let (title, hint) = if !s.search.text.trim().is_empty() {
+        let (title, hint) = if open.vault_id.is_nil() && !open.nothing {
+            // `Session::travel_empty`: the vaults are there, only hidden.
+            (
+                "Travel mode is on",
+                "It hides your vaults until you turn it off. They aren't deleted.".to_string(),
+            )
+        } else if !s.search.text.trim().is_empty() {
             (
                 "No results",
                 format!("Nothing matches \u{201c}{}\u{201d}.", s.search.text.trim()),
             )
-        } else if open.items.is_empty() {
+        } else if open.only_look() && open.items.iter().all(|(_, i)| i.trashed.is_some()) {
+            ("This vault is empty", String::new())
+        } else if s.list.view != View::Trash && open.items.iter().all(|(_, i)| i.trashed.is_some())
+        {
             (
                 "Your vault is empty",
-                "Add your first item, or import from another manager.".to_string(),
+                if s.plan_ended() {
+                    String::new()
+                } else {
+                    "Add your first item, or import from another manager.".to_string()
+                },
             )
         } else {
             match s.list.view {
                 View::Trash => (
                     "Trash is empty",
-                    "Deleted items wait here until you remove them.".to_string(),
+                    "Items you delete stay here for at least 30 days. Until then you can restore them."
+                        .to_string(),
                 ),
                 View::Archive => (
                     "Nothing archived",
@@ -641,19 +723,28 @@ fn rows(s: &State, visible: &[usize], t: &Theme) -> Vec<El> {
                 ),
                 View::Favorites => (
                     "No favourites yet",
-                    "Right-click an item to add it.".to_string(),
+                    if s.plan_ended() || open.only_look() {
+                        String::new()
+                    } else {
+                        "Right-click an item to add it.".to_string()
+                    },
                 ),
                 _ => ("Nothing here", "No items match this view.".to_string()),
             }
         };
-        return vec![col()
-            .w_full()
-            .px(20.0)
-            .py(40.0)
-            .gap(6.0)
-            .items_center()
-            .child(label("empty-title", title, type_::TITLE, t.text).wrap())
-            .child(label("empty-hint", &hint, type_::BODY, t.text_secondary).wrap())];
+        return vec![
+            col()
+                .w_full()
+                .px(20.0)
+                .py(40.0)
+                .gap(6.0)
+                .items_center()
+                .child(label("empty-title", title, type_::TITLE, t.text).wrap())
+                .children(
+                    (!hint.is_empty())
+                        .then(|| label("empty-hint", &hint, type_::BODY, t.text_secondary).wrap()),
+                ),
+        ];
     }
     let mut out = vec![];
     for (letter, idx) in groups(&open.items, visible) {
@@ -692,7 +783,8 @@ fn rows(s: &State, visible: &[usize], t: &Theme) -> Vec<El> {
 }
 
 fn item_row(s: &State, i: usize, t: &Theme) -> El {
-    let item = &s.open.as_ref().expect("open vault").items[i].1;
+    let (id, item) = &s.open.as_ref().expect("open vault").items[i];
+    let id = *id;
     let on = s.selected == Some(i);
     row()
         .key(format!("row-{i}"))
@@ -735,18 +827,18 @@ fn item_row(s: &State, i: usize, t: &Theme) -> El {
             el().h(0.0)
         })
         .children(chevron(i, t))
-        .on_press(move |s: &mut State| s.pick(i))
+        .on_press(move |s: &mut State| s.pick_id(id))
         // The in-app menu on every platform: the native NSMenu popup was not visible on the signed
         // .app (QA mac-23), and this one is drawn in the list, so it always shows.
-        .on_secondary_press(move |s: &mut State, _press, _tx| s.open_menu(i))
+        .on_secondary_press(move |s: &mut State, _press, _tx| s.open_menu(id))
 }
 
 /// The right-click menu of a row, drawn at the top of the list.
-fn menu(s: &State, i: usize, t: &Theme) -> El {
+fn menu(s: &State, id: Uuid, t: &Theme) -> El {
     let Some(item) = s
         .open
         .as_ref()
-        .and_then(|o| o.items.get(i))
+        .and_then(|o| o.items.iter().find(|(i, _)| *i == id))
         .map(|(_, it)| it)
     else {
         return el().h(0.0);
@@ -760,7 +852,7 @@ fn menu(s: &State, i: usize, t: &Theme) -> El {
         .fill(t.surface)
         .children(actions_for(item).into_iter().map(|a| {
             nav(&format!("menu-{a:?}"), a.label(), false, t)
-                .on_press(move |s: &mut State| s.row_action(i, a))
+                .on_press(move |s: &mut State| s.row_action(id, a))
         }))
         .child(nav("menu-close", "Close", false, t).on_press(|s: &mut State| s.close_menu()))
 }
@@ -780,7 +872,7 @@ fn rail(s: &State, visible: &[usize], t: &Theme) -> El {
         .items_center()
         .justify_center()
         .children(g.into_iter().map(|(letter, idx)| {
-            let first = idx[0];
+            let first = open.items[idx[0]].0;
             row()
                 .key(format!("rail-{letter}"))
                 .role("button")
@@ -795,7 +887,7 @@ fn rail(s: &State, visible: &[usize], t: &Theme) -> El {
                     type_::STATUS,
                     t.text_tertiary,
                 ))
-                .on_press(move |s: &mut State| s.pick(first))
+                .on_press(move |s: &mut State| s.pick_id(first))
         }))
 }
 
@@ -828,7 +920,7 @@ fn sidebar(s: &State, t: &Theme) -> El {
             Some(k) => open
                 .items
                 .iter()
-                .filter(|(_, it)| it.item_type == k)
+                .filter(|(_, it)| it.item_type == k && in_view(it, &View::All))
                 .count(),
         };
         scroll = scroll.child(
@@ -840,7 +932,11 @@ fn sidebar(s: &State, t: &Theme) -> El {
                 on_detail && s.list.view == View::All && s.filter == kind,
                 t,
             )
-            .on_press(move |s: &mut State| s.set_filter(kind)),
+            .on_press(move |s: &mut State| {
+                // Also the way back from Trash, Archive, Favourites and a tag.
+                s.set_view(View::All);
+                s.set_filter(kind);
+            }),
         );
     }
     let entries: [(&str, Ic, &str, usize, View); 3] = [
@@ -849,6 +945,10 @@ fn sidebar(s: &State, t: &Theme) -> El {
         ("view-trash", Ic::Trash, "Trash", bin, View::Trash),
     ];
     for (key, ic, words, n, view) in entries {
+        // What is in Trash can only be put back or deleted, and neither is for who may only look.
+        if view == View::Trash && open.only_look() {
+            continue;
+        }
         let on = s.list.view == view && on_detail;
         scroll = scroll.child(
             side_nav(key, ic, words, Some(n), on, t)
@@ -892,6 +992,9 @@ fn sidebar(s: &State, t: &Theme) -> El {
         ("nav-export", Ic::Export, "Export", false),
     ];
     for (key, ic, words, on) in tools {
+        if key == "nav-import" && (s.plan_ended() || open.only_look()) {
+            continue;
+        }
         let r = side_nav(key, ic, words, None, on, t);
         scroll = scroll.child(match key {
             "nav-generator" => r.on_press(|s: &mut State| s.open_generator()),
@@ -951,7 +1054,7 @@ fn sidebar(s: &State, t: &Theme) -> El {
                 // A local vault has no account to sign out of: Lock now only (as iOS).
                 .children((!s.is_local()).then(|| {
                     icon_btn("sign-out", "Sign out", Ic::SignOut, t)
-                        .on_press(|s: &mut State| s.sign_out())
+                        .on_press(|s: &mut State| s.ask(Confirm::ThisApp))
                 }))
                 .child(
                     icon_btn("nav-settings", "Settings", Ic::Gear, t)
@@ -977,11 +1080,13 @@ fn search_hint(t: &Theme) -> Vec<El> {
     } else {
         "Ctrl K"
     };
-    vec![row()
-        .h(20.0)
-        .px(6.0)
-        .radius(5.0)
-        .center()
-        .fill(t.selection_row)
-        .child(label("search-kbd", words, type_::KBD, t.text_tertiary))]
+    vec![
+        row()
+            .h(20.0)
+            .px(6.0)
+            .radius(5.0)
+            .center()
+            .fill(t.selection_row)
+            .child(label("search-kbd", words, type_::KBD, t.text_tertiary)),
+    ]
 }

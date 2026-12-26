@@ -2,28 +2,12 @@
 
 #[allow(unused_imports)]
 use super::*;
+use beebeeb_pass_import::Skipped;
 
 #[cfg(target_os = "macos")]
-const PATH_HINT: &str = "~/Downloads/export.json";
+const PATH_HINT: &str = "/Users/you/Downloads/export.json";
 #[cfg(not(target_os = "macos"))]
 const PATH_HINT: &str = "C:\\Users\\you\\Downloads\\export.json";
-
-/// The eye of the other password fields (the local vault's), drawn from boxes; shown, it is struck through.
-fn eye_icon(shown: bool, t: &Theme) -> El {
-    let c = if shown { t.text } else { t.text_secondary };
-    let eye = row()
-        .w(16.0)
-        .h(10.0)
-        .radius(5.0)
-        .border(1.5, c)
-        .center()
-        .child(el().w(4.0).h(4.0).radius(2.0).fill(c));
-    if shown {
-        eye.child(el().w(1.5).h(16.0).fill(c).rotate(0.8))
-    } else {
-        eye
-    }
-}
 
 /// A source chip: the board's dark filled pill when chosen, so the amber Preview stays the one primary.
 fn chip(key: &str, words: &str, on: bool, t: &Theme) -> El {
@@ -45,8 +29,62 @@ fn chip(key: &str, words: &str, on: bool, t: &Theme) -> El {
         ))
 }
 
+/// The first 20 of `list`, each with its reason, and how many more there are.
+fn lines(body: El, key: &str, list: &[&Skipped], t: &Theme) -> El {
+    let body = body.child(
+        col()
+            .w_full()
+            .gap(2.0)
+            .children(list.iter().take(20).enumerate().map(|(n, k)| {
+                label(
+                    &format!("imp-{key}-{n}"),
+                    &format!("{}: {}", k.label, k.reason),
+                    type_::BODY,
+                    t.text_secondary,
+                )
+                .wrap_anywhere()
+                .w_full()
+            })),
+    );
+    if list.len() <= 20 {
+        return body;
+    }
+    body.child(label(
+        &format!("imp-{key}-more"),
+        &format!("and {} more", list.len() - 20),
+        type_::CAPTION,
+        t.text_secondary,
+    ))
+}
+
+/// Which vault the import goes into. Nothing when there is no vault to show.
+fn goes_into(s: &State, t: &Theme) -> Option<El> {
+    let open = s.open.as_ref().filter(|o| !o.vault_id.is_nil())?;
+    let words = if open.received {
+        format!(
+            "Goes into \u{201c}{}\u{201d}. That vault belongs to somebody else, and everybody in it can read what you import.",
+            open.name
+        )
+    } else {
+        format!("Goes into your vault \u{201c}{}\u{201d}.", open.name)
+    };
+    Some(
+        label("imp-vault", &words, type_::BODY, t.text)
+            .wrap_anywhere()
+            .w_full(),
+    )
+}
+
 pub(super) fn import(s: &State, t: &Theme) -> El {
-    let mut body = pane_frame(t)
+    let mut body = col()
+        .key("import-page")
+        .w_full()
+        .gap(12.0)
+        .shrink()
+        .min_h(0.0)
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        })
         .child(label("imp-title", "Import", type_::TITLE, t.text))
         .child(label(
             "imp-lede",
@@ -54,6 +92,7 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
             type_::BODY,
             t.text_secondary,
         ).wrap().w_full())
+        .children(goes_into(s, t))
         .child(
             row().gap(6.0).flex_wrap().w_full().children(FORMATS.iter().enumerate().map(|(n, f)| {
                 let f = *f;
@@ -84,39 +123,14 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
                 })),
         );
     if s.import_format.needs_password() {
-        // Whether the file password shows its characters: `LockUi::show_import_password`, reset on open and on lock.
-        let shown = s.lock_ui.show_import_password;
-        // The reveal is the view's alone: the copy shows the characters, the state's edit stays masked.
-        let mut pw = s.data.import_password.clone().secure();
-        pw.set_revealed(shown);
-        let eye = row()
-            .key("imp-eye")
-            .role("button")
-            .label(
-                if shown {
-                    "Hide password"
-                } else {
-                    "Show password"
-                }
-                .to_string(),
-            )
-            .w(24.0)
-            .h(24.0)
-            .center()
-            .radius(4.0)
-            .hover(t.hover)
-            .focusable(true)
-            .child(eye_icon(shown, t))
-            .on_press(|s: &mut State| {
-                s.lock_ui.show_import_password = !s.lock_ui.show_import_password;
-            });
-        body = body.child(super::local::icon_field(
-            ("imp-password", "File password", "The password of this file"),
-            &pw,
+        body = body.child(file_password_field(
+            "imp",
+            "The password of this file",
+            s,
+            &s.data.import_password,
             t,
             |s: &mut State| &mut s.data.import_password,
             |s: &mut State, _| s.preview_import(),
-            Some(eye),
         ));
     }
     body = body.child(
@@ -127,15 +141,10 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
         )
         .on_press(|s: &mut State| s.preview_import()),
     );
-    if let Some(note) = &s.import_note {
-        body = body.child(
-            label("imp-note", note, type_::STATUS, t.text_secondary)
-                .wrap()
-                .w_full(),
-        );
-    }
     if let Some(p) = &s.import_preview {
         let pv = &p.preview;
+        // A line with `kept` is no item: that item comes in, only a part of it does not.
+        let (parts, out): (Vec<&Skipped>, Vec<&Skipped>) = pv.skipped.iter().partition(|k| k.kept);
         body = body
             .child(label(
                 "imp-counts",
@@ -152,38 +161,80 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
             ))
             .child(label(
                 "imp-skipped",
-                &format!("{} skipped", pv.skipped.len()),
+                &format!("{} skipped", out.len()),
                 type_::CAPTION,
                 t.text_secondary,
             ));
-        body = body.child(
-            col()
-                .gap(2.0)
-                .children(pv.skipped.iter().take(20).enumerate().map(|(n, k)| {
-                    label(
-                        &format!("imp-skip-{n}"),
-                        &format!("{}: {}", k.label, k.reason),
-                        type_::BODY,
-                        t.text_secondary,
-                    )
-                })),
-        );
-        if pv.skipped.len() > 20 {
+        body = lines(body, "skip", &out, t);
+        if !parts.is_empty() {
             body = body.child(label(
-                "imp-more",
-                &format!("and {} more", pv.skipped.len() - 20),
+                "imp-parts",
+                &format!("{} without a part", parts.len()),
                 type_::CAPTION,
                 t.text_secondary,
             ));
+            body = lines(body, "part", &parts, t);
         }
         if pv.total() > 0 {
-            body = body.child(
-                primary("imp-confirm", &format!("Import {} items", pv.total()), t)
-                    .on_press(|s: &mut State| s.confirm_import()),
-            );
+            body = body.child(super::emergency_contact::step_button(
+                primary("imp-confirm", &format!("Import {} items", pv.total()), t),
+                s,
+                |s: &mut State| s.confirm_import(),
+            ));
         }
     }
-    body.scroll(rune::ScrollSpec {
-        stick_bottom: false,
-    })
+    // Under the part that scrolls, so that what went wrong is in view.
+    let note = s.import_note.as_ref().map(|note| {
+        label("imp-note", note, type_::STATUS, t.text_secondary)
+            .wrap()
+            .w_full()
+    });
+    pane_frame(t).child(body).children(note)
+}
+
+/// "File password" with the padlock and the eye, on the import and the export page. Whether it shows its characters:
+/// `LockUi::show_file_password`, reset on open, on close and on lock.
+pub(super) fn file_password_field(
+    key: &str,
+    hint: &str,
+    s: &State,
+    typed: &TextEdit,
+    t: &Theme,
+    access: impl super::Access,
+    submit: impl Fn(&mut State, &mut rune::Tx) + 'static,
+) -> El {
+    let shown = s.lock_ui.show_file_password;
+    // The reveal is the view's alone: the copy shows the characters, the state's edit stays masked.
+    let mut pw = typed.clone().secure();
+    pw.set_revealed(shown);
+    let eye = row()
+        .key(format!("{key}-eye"))
+        .role("button")
+        .label(
+            if shown {
+                "Hide password"
+            } else {
+                "Show password"
+            }
+            .to_string(),
+        )
+        .w(24.0)
+        .h(24.0)
+        .center()
+        .radius(4.0)
+        .hover(t.hover)
+        .focusable(true)
+        .child(super::item::eye_glyph(shown, t))
+        .on_press(|s: &mut State| {
+            s.lock_ui.show_file_password = !s.lock_ui.show_file_password;
+        });
+    super::local::icon_field_h(
+        28.0,
+        (&format!("{key}-password"), "File password", hint),
+        &pw,
+        t,
+        access,
+        submit,
+        Some(eye),
+    )
 }

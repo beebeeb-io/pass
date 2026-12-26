@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { applyFilter, expiryState, listSections, matchesQuery, purgeable, railLetters, typeCounts } from '../src/list.ts'
+import { applyFilter, expiryState, listSections, matchesQuery, railLetters, typeCounts, typeWord } from '../src/list.ts'
 import type { Item, ItemRow } from '../src/pass.ts'
 import { offsetsOf, visibleRange } from '../src/app/vlist.ts'
 
@@ -74,11 +74,6 @@ test('expiry rule: card and ID within 60 days or past', () => {
   expect(c('nonsense')).toBeUndefined()
   expect(expiryState(row('x', { type: 'card' }).item, NOW)).toBeUndefined()
 })
-test('purge: trashed more than 30 days only', () => {
-  expect(ids(purgeable(rows, NOW))).toEqual(['Gone'])
-  expect(purgeable([row('e', { trashed: NOW - 30 * DAY })], NOW)).toEqual([])
-})
-
 test('windowed list: offsets are prefix sums and the visible range is the rows that touch the viewport plus overscan', () => {
   const o = offsetsOf([32, 46, 46, 50, 32, 46]) // header, 3 rows, header, row
   expect(o).toEqual([0, 32, 78, 124, 174, 206, 252])
@@ -96,4 +91,9 @@ test('filtering with a query is case-insensitive over cached text and keeps titl
   const rs = [row('beta site'), row('Alpha'), row('alphabet soup', { urls: ['https://beta.example'] })]
   expect(ids(applyFilter(rs, { q: 'BETA' }))).toEqual(['alphabet soup', 'beta site'])
   expect(ids(applyFilter(rs, { q: 'beta' }))).toEqual(['alphabet soup', 'beta site'])
+})
+
+test('typeWord: the kind of an item inside a sentence', () => {
+  expect(['login', 'ssh', 'wifi', 'api_credential', 'driver_licence', 'custom'].map((k) => typeWord(k as Item['type'])))
+    .toEqual(['login', 'server', 'Wi-Fi network', 'API credential', 'driver licence', 'custom item'])
 })

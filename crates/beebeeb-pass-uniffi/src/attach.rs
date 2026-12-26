@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use beebeeb_pass::attach;
 
-use crate::session::{PassSession, json, uuid};
+use crate::key_entry::settle;
+use crate::session::{Inner, PassSession, json, uuid};
 use crate::{PassFfiError, block_on};
 
 type R<T> = Result<T, PassFfiError>;
@@ -13,6 +14,15 @@ type R<T> = Result<T, PassFfiError>;
 #[uniffi::export(with_foreign)]
 pub trait AttachProgress: Send + Sync {
     fn on_progress(&self, done_chunks: u32, total_chunks: u32);
+}
+
+/// Before a file goes on or off an item: a Beebeeb Pass entry that was not looked at yet is written in its own envelope first,
+/// else the save after the upload would be refused.
+fn ready(g: &mut Inner, vault_id: &str, item_id: &str) -> R<()> {
+    let (vault, item) = (uuid(vault_id)?, uuid(item_id)?);
+    block_on(g.client.pull(&vault))?;
+    settle(g, &vault, &item)?;
+    Ok(())
 }
 
 #[uniffi::export]
@@ -30,6 +40,7 @@ impl PassSession {
         let mut cb = |done: u32, total: u32| progress.on_progress(done, total);
         let mut g = self.g();
         let g = &mut *g;
+        ready(g, &vault_id, &item_id)?;
         let entry = if g.is_local() {
             block_on(attach::upload(
                 &mut g.client,
@@ -83,6 +94,7 @@ impl PassSession {
     pub fn attach_delete(&self, vault_id: String, item_id: String, attachment_id: String) -> R<()> {
         let mut g = self.g();
         let g = &mut *g;
+        ready(g, &vault_id, &item_id)?;
         if g.is_local() {
             return Ok(block_on(attach::remove(
                 &mut g.client,

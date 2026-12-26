@@ -1,6 +1,7 @@
 //! Screenshot states for design checks (debug builds only): `BEEBEEB_PASS_DEMO=<name>` opens the window straight
 //! on one screen with sample data and no network. Nothing here is compiled into a release build.
 
+use beebeeb_pass::access::{PassAccess, PassState};
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType};
 use uuid::Uuid;
 
@@ -44,6 +45,17 @@ fn sample() -> OpenVault {
         .map(|i| (Uuid::new_v4(), i))
         .collect();
     OpenVault::new("Personal".into(), Uuid::new_v4(), items, true)
+}
+
+/// The offline state of an ended plan: reads work for an hour, nothing syncs, and the open vault is an offline copy.
+fn plan_offline(s: &mut State) {
+    if let Some(o) = s.open.as_mut() {
+        o.online = false;
+    }
+    s.wire.set_access(Some(PassAccess {
+        state: PassState::Offline,
+        sync_ends_at: Some("2027-02-19T10:00:00Z".into()),
+    }));
 }
 
 /// Apply the named screen to a fresh state. Unknown names leave it alone.
@@ -108,7 +120,7 @@ pub fn apply(s: &mut State, name: &str) {
         }
         "vault-confirm-delete" => {
             vault(s);
-            s.confirm_delete = true;
+            s.delete_item();
         }
         "edit" => {
             vault(s);
@@ -127,7 +139,7 @@ pub fn apply(s: &mut State, name: &str) {
             s.open_import();
         }
         // Emergency, travel and health (PM-24..26): sample data in the state, no network and no job.
-        "emergency" | "emergency-request" => {
+        "emergency" | "emergency-request" | "emergency-contact" | "emergency-released" => {
             vault(s);
             let ms = |d: i64| 1_793_609_400_000 + d * 86_400_000;
             let g = |id: &str, email: &str, status: &str, req: Option<i64>| {
@@ -141,6 +153,8 @@ pub fn apply(s: &mut State, name: &str) {
                     wait_started_at: None,
                     release_at: None,
                     mail_pending: false,
+                    codes: Some(false),
+                    travel: false,
                 }
             };
             s.emergency.grants = vec![
@@ -152,6 +166,13 @@ pub fn apply(s: &mut State, name: &str) {
                 s.emergency.grants[0].requested_at =
                     Some(crate::app::now_ms() - ms(0) % 86_400_000 - 2 * 86_400_000);
                 s.emergency.mode = crate::app::emergency::Mode::Request("g1".into());
+            }
+            if name == "emergency-contact" || name == "emergency-released" {
+                if name == "emergency-released" {
+                    s.emergency.grants[0].status = "released".into();
+                    s.emergency.grants[0].codes = Some(true);
+                }
+                s.emergency.mode = crate::app::emergency::Mode::Contact("g1".into());
             }
             s.emergency.loaded = true;
             s.screen = Screen::Emergency;
@@ -180,9 +201,17 @@ pub fn apply(s: &mut State, name: &str) {
             vault(s);
             let v = s.open.as_ref().unwrap().vault_id;
             s.travel.vaults = vec![
-                (v, "Personal".into()),
-                (Uuid::new_v4(), "Studio team".into()),
-                (Uuid::new_v4(), "Northwind Studio".into()),
+                (v, "Personal".into(), beebeeb_pass::api::Role::Owner),
+                (
+                    Uuid::new_v4(),
+                    "Studio team".into(),
+                    beebeeb_pass::api::Role::Owner,
+                ),
+                (
+                    Uuid::new_v4(),
+                    "Northwind Studio".into(),
+                    beebeeb_pass::api::Role::Owner,
+                ),
             ];
             s.travel.safe.insert(v);
             s.travel.on = true;
@@ -192,6 +221,53 @@ pub fn apply(s: &mut State, name: &str) {
         "quick" => {
             vault(s);
             s.quick = true;
+        }
+        // A plan that has ended (PM-X01..X06): the access is set directly, no network and no job.
+        "plan-read-only" => {
+            vault(s);
+            s.wire.set_access(Some(PassAccess {
+                state: PassState::ReadOnly,
+                sync_ends_at: Some("2027-02-19T10:00:00Z".into()),
+            }));
+        }
+        "plan-offline" => {
+            vault(s);
+            plan_offline(s);
+        }
+        "plan-offline-menu" => {
+            vault(s);
+            plan_offline(s);
+            s.plan_menu();
+        }
+        "plan-refused" => {
+            vault(s);
+            s.edit_item();
+            s.wire.set_access(Some(PassAccess {
+                state: PassState::ReadOnly,
+                sync_ends_at: Some("2027-02-19T10:00:00Z".into()),
+            }));
+            s.problem = Some(crate::app::SAVE_REFUSED);
+        }
+        "plan-no-copy" => {
+            s.open = Some(OpenVault::nothing());
+            s.screen = Screen::Vault;
+            s.selected = None;
+            s.wire.set_access(Some(PassAccess {
+                state: PassState::Offline,
+                sync_ends_at: Some("2027-02-19T10:00:00Z".into()),
+            }));
+        }
+        "plan-export-missing" => {
+            vault(s);
+            plan_offline(s);
+            s.open_export();
+            s.data.export_kind = crate::app::ExportKind::Encrypted;
+            s.data.missing = vec!["Lease.pdf".into(), "Floorplan.png".into()];
+        }
+        "plan-sign-out" => {
+            vault(s);
+            plan_offline(s);
+            s.ask(crate::app::account::Confirm::ThisApp);
         }
         _ => {}
     }

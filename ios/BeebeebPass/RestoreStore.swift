@@ -13,7 +13,10 @@ enum RestoreStore {
     static func restore(file: URL, secret: BackupSecret, newPassword: String?) async throws -> BackupInfo {
         guard let live else { throw BackupError.ioFailed }
         return try await Task.detached(priority: .userInitiated) {
-            try live.restore(file: file, secret: secret, newPassword: newPassword)
+            let info = try live.restore(file: file, secret: secret, newPassword: newPassword)
+            TrashWatchFile.forget([.offline])   // what is in this Trash gets its 30 days here
+            UnsavedLogins.forgetLockedInCopy()   // this vault was not made by a copy
+            return info
         }.value
     }
 

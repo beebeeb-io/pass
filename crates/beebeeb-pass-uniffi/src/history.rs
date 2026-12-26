@@ -24,7 +24,7 @@ impl PassSession {
         json(&rows)
     }
 
-    /// Saves an old revision as a new one. JSON `{item, revision}`.
+    /// Saves an old revision as a new one. The Beebeeb Pass entry is refused (`key_entry_protected`). JSON `{item, revision}`.
     pub fn restore_revision(&self, vault_id: String, item_id: String, revision: u64) -> R<String> {
         let mut g = self.g();
         let saved = block_on(history::restore_revision(
@@ -32,7 +32,8 @@ impl PassSession {
             &uuid(&vault_id)?,
             &uuid(&item_id)?,
             revision,
-        ))?;
+        ))
+        .map_err(crate::key_entry::ffi_err)?;
         json(&serde_json::json!({"item": saved.item, "revision": saved.revision}))
     }
 }

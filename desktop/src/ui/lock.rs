@@ -4,28 +4,39 @@
 use super::*;
 use crate::app::Step;
 
-/// The lock screen: one centred column with the lockup above the form.
+/// The lock screen: one centred column with the lockup above the form. What doesn't fit scrolls from the top: the
+/// spacers only take room that is left.
 pub(super) fn lock_card(t: &Theme, content: El) -> El {
     col()
         .w_full()
         .h_full()
-        .center()
+        .items_center()
+        .py(16.0)
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(spacer())
         .child(col().w(340.0).gap(14.0).child(lockup(t)).child(content))
+        .child(spacer())
 }
+
+/// Why the lock screen asks to sign in again, and what stays.
+const SIGNED_OUT: &str = crate::platform::by_device(
+    "Your session ended, or this Mac was signed out from another device. The vault is still encrypted here. Sign in to open it.",
+    "Your session ended, or this PC was signed out from another device. The vault is still encrypted here. Sign in to open it.",
+);
 
 /// A notice card on the lock screen: a bold line and a plain one. `bad` paints it as a failure.
 fn notice(key: &str, title: &str, body: &str, bad: bool, t: &Theme) -> El {
     let fill = if bad {
-        crate::tokens::red_fill()
+        crate::tokens::red_fill().alpha(0.12)
     } else {
         t.hover
     };
-    col()
+    let words = col()
+        .w(0.0)
+        .grow(1.0)
         .gap(2.0)
-        .px(12.0)
-        .py(10.0)
-        .radius(8.0)
-        .fill(fill)
         .child(label(&format!("{key}-title"), title, type_::LABEL, t.text).wrap())
         .child(
             label(
@@ -35,7 +46,53 @@ fn notice(key: &str, title: &str, body: &str, bad: bool, t: &Theme) -> El {
                 t.text_secondary,
             )
             .wrap(),
+        );
+    row()
+        .w_full()
+        .gap(10.0)
+        .px(12.0)
+        .py(10.0)
+        .radius(8.0)
+        .fill(fill)
+        .children(bad.then(|| failed_ring(key, t)))
+        .child(words)
+}
+
+/// The red ring with an "i" before a failure (PM-02b).
+fn failed_ring(key: &str, t: &Theme) -> El {
+    const I: TextStyle = TextStyle::new(10.0, 600.0).lh(12.0);
+    col()
+        .w(15.0)
+        .h(15.0)
+        .mt(1.0)
+        .radius(7.5)
+        .border(1.2, t.red)
+        .center()
+        .child(label(
+            &format!("{key}-i"),
+            "i",
+            I,
+            crate::tokens::red_text(t.dark),
+        ))
+}
+
+/// What a job could not finish because Pass locked meanwhile.
+fn missed_line(s: &State, t: &Theme) -> Option<El> {
+    let words = s.lock_ui.missed.as_deref()?;
+    let after = if words == crate::app::CUT_SAVE {
+        " Check it after you unlock."
+    } else {
+        ""
+    };
+    Some(
+        label(
+            "lock-missed",
+            &format!("{words}{after}"),
+            type_::STATUS,
+            t.text,
         )
+        .wrap(),
+    )
 }
 
 /// The lock screen: password, the platform unlock and PIN where this device and account have them.
@@ -43,7 +100,7 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
     let u = &s.lock_ui;
     match u.step {
         Some(Step::Offer) => return hello_offer(s, t),
-        Some(Step::Unavailable) => return hello_unavailable(t),
+        Some(Step::Unavailable) => return hello_unavailable(s, t),
         None => {}
     }
     if s.is_local() {
@@ -61,15 +118,10 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
             "Your vault is encrypted on this device.",
             type_::BODY,
             t.text_secondary,
-        ));
+        ))
+        .children(missed_line(s, t));
     if u.ended {
-        c = c.child(notice(
-            "ended",
-            "You were signed out",
-            "Your session ended. The vault is still encrypted here. Sign in to open it.",
-            false,
-            t,
-        ));
+        c = c.child(notice("ended", "You were signed out", SIGNED_OUT, false, t));
     } else if u.hello_paused() {
         c = c.child(notice(
             "paused",
@@ -92,17 +144,24 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
     }
     let pin = u.pin_mode && u.has_pin && !u.ended;
     if u.code_pw.is_some() {
-        c = c
-            .child(notice(
-                "code-needed",
+        let (title, body) = if u.code_again {
+            (
+                "You were signed out",
+                format!(
+                    "{SIGNED_OUT} Enter the code from your authenticator app (or a backup code). Back opens your last synced copy."
+                ),
+            )
+        } else {
+            (
                 "Your password was changed on another device",
-                "Enter the code from your authenticator app (or a backup code) to open the vault with the new password.",
-                false,
-                t,
-            ))
+                "Enter the code from your authenticator app (or a backup code) to open the vault with the new password.".to_string(),
+            )
+        };
+        c = c
+            .child(notice("code-needed", title, &body, false, t))
             .child(input_submit(
                 "unlock-code",
-                "Code",
+                "Two-factor code",
                 "6-digit or backup code",
                 &u.code,
                 t,
@@ -111,12 +170,16 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
             ))
             .child(problem(s, t))
             .child(
-                primary("unlock-code-submit", if s.busy { "Unlocking…" } else { "Unlock" }, t)
-                    .on_press(|s: &mut State| s.submit_lock_code()),
+                primary(
+                    "unlock-code-submit",
+                    if s.busy { "Unlocking…" } else { "Unlock" },
+                    t,
+                )
+                .on_press(|s: &mut State| s.submit_lock_code()),
             )
             .child(
                 outline("unlock-code-back", "Back", t)
-                    .on_press(|s: &mut State| s.cancel_lock_code()),
+                    .on_press(|s: &mut State| s.leave_lock_code()),
             );
         return lock_card(t, c);
     }
@@ -131,6 +194,7 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
                 |s: &mut State| &mut s.lock_ui.pin,
                 |s: &mut State, _| s.submit_pin(),
             ))
+            .child(forgot_password(t))
             .child(problem(s, t))
             .child(
                 primary(
@@ -163,6 +227,7 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
                 |s: &mut State, _| s.submit_unlock(),
                 None,
             ))
+            .child(forgot_password(t))
             .child(problem(s, t))
             .child(
                 primary("unlock-submit", if s.busy { "Unlocking…" } else { go }, t)
@@ -195,7 +260,10 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
             );
         }
     }
-    c = c.child(outline("unlock-sign-out", "Sign out", t).on_press(|s: &mut State| s.sign_out()));
+    c = c.child(
+        outline("unlock-sign-out", "Sign out", t)
+            .on_press(|s: &mut State| s.ask(crate::app::account::Confirm::ThisApp)),
+    );
     lock_card(t, c)
 }
 
@@ -214,13 +282,14 @@ fn local_locked(s: &State, t: &Theme) -> El {
             "Your vault is encrypted on this device.",
             type_::BODY,
             t.text_secondary,
-        ));
+        ))
+        .children(missed_line(s, t));
     if u.forgot {
         c = c
             .child(input_submit(
                 "recover-phrase",
-                "Recovery phrase",
-                "12 words",
+                "Master key",
+                "12 words, separated by spaces",
                 &u.phrase,
                 t,
                 |s: &mut State| &mut s.lock_ui.phrase,
@@ -287,11 +356,11 @@ fn local_locked(s: &State, t: &Theme) -> El {
         row()
             .key("unlock-forgot")
             .role("button")
-            .label("Forgot your password? Use your recovery phrase".to_string())
+            .label("Forgot your password? Use your master key".to_string())
             .focusable(true)
             .child(label(
                 "unlock-forgot-label",
-                "Forgot your password? Use your recovery phrase",
+                "Forgot your password? Use your master key",
                 type_::CAPTION,
                 t.text_secondary,
             ))
@@ -302,6 +371,11 @@ fn local_locked(s: &State, t: &Theme) -> El {
 
 /// "Turn on" the platform unlock: the password once, then the key is bound to this device.
 fn hello_offer(s: &State, t: &Theme) -> El {
+    let hint = if s.is_local() {
+        "Your vault password"
+    } else {
+        "Your Beebeeb password"
+    };
     lock_card(
         t,
         col()
@@ -317,7 +391,7 @@ fn hello_offer(s: &State, t: &Theme) -> El {
                 .wrap(),
             )
             .child(
-                input_submit("hello-password", "Password", "Your Beebeeb password", &s.password, t, |s: &mut State| &mut s.password, |s: &mut State, _| s.turn_on_hello()),
+                input_submit("hello-password", "Password", hint, &s.password, t, |s: &mut State| &mut s.password, |s: &mut State, _| s.turn_on_hello()),
             )
             .child(problem(s, t))
             .child(primary("hello-on", &if s.busy { "Turning on…".to_string() } else { format!("Turn on {}", crate::platform::unlock_name()) }, t).on_press(|s: &mut State| s.turn_on_hello()))
@@ -326,7 +400,8 @@ fn hello_offer(s: &State, t: &Theme) -> El {
 }
 
 /// &format!("{} isn't available", crate::platform::unlock_name()): back to the password.
-fn hello_unavailable(t: &Theme) -> El {
+fn hello_unavailable(s: &State, t: &Theme) -> El {
+    let password = if s.is_local() { "vault" } else { "account" };
     lock_card(
         t,
         col()
@@ -335,7 +410,7 @@ fn hello_unavailable(t: &Theme) -> El {
             .child(
                 label(
                     "hello-off-lede",
-                    &format!("{} has no {} set up, or Pass isn't allowed to use it. Unlock with your account password.", crate::platform::device_name_cap(), crate::platform::unlock_name()),
+                    &format!("{} has no {} set up, or Pass isn't allowed to use it. Unlock with your {password} password.", crate::platform::device_name_cap(), crate::platform::unlock_name()),
                     type_::BODY,
                     t.text_secondary,
                 )

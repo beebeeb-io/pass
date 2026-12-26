@@ -99,7 +99,7 @@ try {
     const t0 = Date.now()
     for (const f of readdirSync(OUT)) if (f === `_failed-${s.id}.png` || f.startsWith(`${s.id}-`) && /^-(light|dark)-\d+\.png$/.test(f.slice(s.id.length))) rmSync(join(OUT, f))
     try {
-      if (prevSession && prevSession !== s.session && prevSession !== 'a' && prevSession !== 'c-stub') await closeSession(prevSession)
+      if (prevSession && prevSession !== s.session && prevSession !== 'a') await closeSession(prevSession)
       if (prevSession === 'signup' && s.session !== 'signup') await closeSession('signup')
       let l = live.get(s.session)
       if (!l || s.session === 'anon') { if (l) await closeSession('anon'); l = await open(s.session); live.set(s.session, l) }

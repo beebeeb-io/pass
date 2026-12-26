@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
 import { isPasskeyCancel, isPasskeyNoPrf, offerView } from '../src/app/lockscreen.ts'
-import { PASSKEY_SIGNIN } from '../src/app/auth.ts'
 import { en } from '../src/i18n/lockscreen.ts'
 
 const g = globalThis as any
@@ -30,5 +29,3 @@ test('cancelling the system prompt is not an error', () => {
   expect(isPasskeyCancel(c)).toBe(true)
   expect(isPasskeyCancel(new Error('passkey_no_prf'))).toBe(false)
 })
-
-test('sign-in screen has no passkey button', () => { expect(PASSKEY_SIGNIN).toBe(false) })

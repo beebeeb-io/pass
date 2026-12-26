@@ -61,7 +61,7 @@ export function showChoose(k: Kit, m: { rp: string; options: { id: string; user:
 export function showVerify(k: Kit, m: { rp: string }, say: (a: PkIn) => void): Card {
   let fin!: (v: boolean) => void
   const result = new Promise<boolean>((r) => { fin = r })
-  const c = card(k, m.rp, 'Confirm it is you', [info(k, 'Verify', 'This site needs you to confirm it is you. Beebeeb Pass asks for your master password in its own window.')],
+  const c = card(k, m.rp, 'Confirm it is you', [info(k, 'Verify', 'This site needs you to confirm it is you. Beebeeb Pass asks for your account password in its own window.')],
     ['Verify in Beebeeb Pass', () => { say({ t: 'ok' }); fin(true) }], ['Use another way', () => { say({ t: 'cancel' }); fin(false) }])
   return { result, close: c.close }
 }

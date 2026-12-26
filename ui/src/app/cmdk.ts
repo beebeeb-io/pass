@@ -1,12 +1,14 @@
 // Command palette (PM-03i): fuzzy search over the items already on the device plus commands. No network, no innerHTML.
 import type { Ctx, Panel } from './ctx.ts'
+import { isKeyEntry } from '../pass.ts'
 import type { Item, ItemRow, ItemType } from '../pass.ts'
+import { keyTile, openKeyEntry } from './key-entry.ts'
 import { copyText } from './clipboard.ts'
 import { h, icon, tile, toast } from './dom.ts'
-import { TYPE_LABEL } from '../list.ts'
-import { subtitle } from '../list.ts'
+import { subtitle, typeWord } from '../list.ts'
 import { emptyState } from './ui.ts'
 import { t } from '../i18n.ts'
+import { writable } from './plan.ts'
 
 /** Subsequence match score, higher is better; -1 = no match. Prefix and word-start hits rank first. */
 export function fuzzy(q: string, text: string): number {
@@ -39,13 +41,13 @@ export function openCmdk(ctx: Ctx): void {
   const commands = (): Entry[] => {
     const mk = (key: string, title: string, ic: string, run: () => void | Promise<void>): Entry => ({ key, title, sub: '', ic, run, score: 0 })
     return [
-      ...(ctx.vault.role === 'viewer' || ctx.vault.role === 'reader' || ctx.vault.role === 'read' ? [] : NEW_TYPES).map((ty) => mk('new:' + ty, t('cmdk.new', { type: TYPE_LABEL[ty] ?? ty }), 'plus', () => go({ k: 'edit', type: ty }))),
+      ...(writable(ctx) ? NEW_TYPES : []).map((ty) => mk('new:' + ty, t('cmdk.new', { type: typeWord(ty) }), 'plus', () => go({ k: 'edit', type: ty }))),
       mk('lock', t('cmdk.lock'), 'lock', async () => { await ctx.pass.lock(); await ctx.render() }),
       mk('generator', t('cmdk.generator'), 'gen', () => go({ k: 'generator' })),
       mk('settings', t('cmdk.settings'), 'gear', () => go({ k: 'settings' })),
       ...ctx.vaults.filter((v) => v.id !== ctx.vault.id).map((v) => mk('vault:' + v.id, t('cmdk.vault', { name: v.name }), 'vault', () => ctx.setVault(v))),
       mk('tool:health', t('cmdk.tool.health'), 'key', () => go({ k: 'health' })),
-      ...(ctx.vault.role === 'viewer' || ctx.vault.role === 'reader' || ctx.vault.role === 'read' ? [] : [mk('tool:import', t('cmdk.tool.import'), 'import', () => go({ k: 'import' }))]),
+      ...(writable(ctx) ? [mk('tool:import', t('cmdk.tool.import'), 'import', () => go({ k: 'import' }))] : []),
       mk('tool:export', t('cmdk.tool.export'), 'import', () => go({ k: 'export' })),
       mk('tool:send', t('cmdk.tool.send'), 'copy', () => go({ k: 'send' })),
       mk('tool:share', t('cmdk.tool.share'), 'identity', () => go({ k: 'shared' })),
@@ -94,9 +96,9 @@ export function openCmdk(ctx: Ctx): void {
       if (i === nItems) kids.push(h('div', { class: 'cmdk-sec', role: 'presentation' }, t('cmdk.commands')))
       kids.push(h('div', { class: 'cmdk-row', role: 'option', id: 'cmdk-o' + i, 'aria-selected': String(i === sel),
         onclick: () => void run(e), onmousemove: () => { if (sel !== i) { sel = i; mark() } } },
-        e.row ? tile(e.row.item) : h('span', { class: 'tile' }, icon(e.ic, 16)),
+        e.row ? (isKeyEntry(e.row.item) ? keyTile(undefined, 'tile') : tile(e.row.item)) : h('span', { class: 'tile' }, icon(e.ic, 16)),
         h('span', { class: 'cmdk-txt' }, h('span', { class: 't' }, e.title),
-          ...(e.sub ? [h('span', { class: e.row && e.row.item.type !== 'login' ? 's mono' : 's' }, e.sub)] : [])),
+          ...(e.sub ? [h('span', { class: e.row && e.row.item.type !== 'login' && !isKeyEntry(e.row.item) ? 's mono' : 's' }, e.sub)] : [])),
         h('span', { class: 'kbd cmdk-enter', 'aria-hidden': 'true' }, '↵')))
     })
     if (!shown.length) kids.push(h('div', { class: 'cmdk-empty', role: 'presentation' },
@@ -121,6 +123,8 @@ export function openCmdk(ctx: Ctx): void {
   async function copy(what: 'password' | 'username') {
     const e = shown[sel]
     if (!e?.row) return
+    // Its password is not here: open it with the confirm card, copy nothing.
+    if (what === 'password' && isKeyEntry(e.row.item)) { const id = e.row.id; close(); ctx.setFilter?.({}); return openKeyEntry(ctx, id) }
     const f = what === 'password' ? fieldOf(e.row.item, ['password'], ['hidden']) : fieldOf(e.row.item, ['username', 'user', 'email'], ['email'])
     if (!f) { toast(t('cmdk.noField', { what: t('cmdk.' + what) })); return }
     close()

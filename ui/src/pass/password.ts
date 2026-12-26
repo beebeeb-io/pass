@@ -19,7 +19,7 @@ export async function tryCopy(core: PassCore, password: string): Promise<boolean
   const s = core.session
   if (!s?.openPasswordCopy || !s.isSignedIn()) return false
   try { if (!(await s.openPasswordCopy(password))) return false } catch { return false }
-  if (!s.isUnlocked()) return false
+  if (core.session !== s || !s.isUnlocked()) return false // locked or signed out meanwhile: nothing is written
   // The key is open. Sealing it on this device is best effort: without it the next password unlock simply asks the server again.
   try { await keepSealed(core, s.sealUnlocked!(password)) } catch { /* the copy stays the way in */ }
   return true
@@ -31,7 +31,12 @@ export async function tryCopy(core: PassCore, password: string): Promise<boolean
 export function ensureCopy(core: PassCore, password: string): void {
   const s = core.session
   if (!s?.ensurePasswordCopy || !password) return
-  void (async () => { try { await s.ensurePasswordCopy!(password) } catch { /* silent */ } })()
+  void (async () => {
+    try { await s.ensurePasswordCopy!(password) } catch (e) {
+      const code = e instanceof Error ? e.message.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/gi, '…').replace(/[^\s@]+@[^\s@]+/g, '…') : ''
+      console.warn('password copy not stored:', code)
+    }
+  })()
 }
 
 /** Changes the account password here. Core's codes pass through unchanged and a failed change leaves `sealed` as it was. The

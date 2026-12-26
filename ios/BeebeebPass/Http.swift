@@ -8,6 +8,16 @@ final class URLSessionFetch: HttpFetch {
     private let lock = NSLock()
     private var lastToken: String?
     private var retired: String?   // taken for sign-out: a late request with it must not become `lastToken` again
+    /// The `Date` of the server's last answer, and when it came by a clock that runs on in sleep and that nobody can set.
+    private var served: (ms: Int64, at: ContinuousClock.Instant)?
+
+    /// The sign from the contract (contracts/pass-plan.md in repos/server): this Pass knows the offline state. Here and nowhere else.
+    static let planSign = (name: "X-Beebeeb-Capabilities", value: "pass-offline")
+    static func sign(_ r: inout URLRequest) { r.setValue(Self.planSign.value, forHTTPHeaderField: Self.planSign.name) }
+    /// Set once by the app: true = answered here, as the server does in offline. AutoFill leaves both nil, its `FillFetch` does this itself.
+    var stops: (@Sendable (_ method: String, _ path: String) -> Bool)?
+    /// The server refused because of the plan. Runs on the thread of the request while the session is locked: never call a session in it.
+    var refused: (@Sendable (_ said: PassState, _ method: String, _ path: String) -> Void)?
 
     init(base: String) {
         self.base = base
@@ -20,6 +30,7 @@ final class URLSessionFetch: HttpFetch {
     private func send(_ method: String, _ path: String, body: Data?, contentType: String?, token: String?,
                       headers: [String: String]) throws -> (UInt16, Data) {
         if let token { lock.lock(); if token != retired { lastToken = token }; lock.unlock() }
+        if path.hasPrefix("/v1/pass/"), stops?(method, path) == true { return (403, Data(#"{"error":"pass_sync_stopped"}"#.utf8)) }
         guard let url = URL(string: base + path) else { throw FetchError.Network(message: "bad url") }
         var req = URLRequest(url: url)
         req.httpMethod = method
@@ -27,15 +38,44 @@ final class URLSessionFetch: HttpFetch {
         if let ct = contentType { req.setValue(ct, forHTTPHeaderField: "Content-Type") }
         if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        if path.hasPrefix("/v1/pass/") { Self.sign(&req) }
         let sem = DispatchSemaphore(value: 0)
         var result: Result<(UInt16, Data), Error> = .failure(FetchError.Network(message: "no response"))
         session.dataTask(with: req) { data, resp, err in
             if let err { result = .failure(FetchError.Network(message: err.localizedDescription)) }
-            else if let http = resp as? HTTPURLResponse { result = .success((UInt16(http.statusCode), data ?? Data())) }
+            else if let http = resp as? HTTPURLResponse {
+                self.noteTime(http, from: url)
+                result = .success((UInt16(http.statusCode), data ?? Data()))
+            }
             sem.signal()
         }.resume()
         sem.wait()
-        return try result.get()
+        let out = try result.get()
+        if path.hasPrefix("/v1/pass/"), out.0 == 403, let said = planRefusal(status: 403, body: String(decoding: out.1, as: UTF8.self), known: nil) {
+            refused?(said, method, path)
+        }
+        return out
+    }
+
+    private static let httpDate: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = TimeZone(identifier: "GMT")
+        f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return f
+    }()
+
+    /// Only our own server's word: not of a host an answer was redirected to.
+    private func noteTime(_ r: HTTPURLResponse, from asked: URL) {
+        guard r.url?.host == asked.host, let d = r.value(forHTTPHeaderField: "Date").flatMap(Self.httpDate.date(from:)) else { return }
+        lock.lock(); served = (ms: Int64(d.timeIntervalSince1970 * 1000), at: ContinuousClock.now); lock.unlock()
+    }
+
+    /// The server's time now, from an answer of the last hour; the clock of the iPhone has no part in it.
+    var serverNowMs: Int64? {
+        lock.lock(); defer { lock.unlock() }
+        guard let served else { return nil }
+        let gone = served.at.duration(to: ContinuousClock.now)
+        return gone < .seconds(3600) ? served.ms + gone.components.seconds * 1000 : nil
     }
 
     func request(method: String, path: String, body: String?, token: String?) throws -> HttpReply {

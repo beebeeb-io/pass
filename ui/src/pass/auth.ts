@@ -5,29 +5,38 @@
 import { attachSnapshot } from './snapshot.ts'
 import type { PassCore } from './core.ts'
 import { ensureCopy, tryCopy } from './password.ts'
-import { NotSignedIn } from './types.ts'
-import type { Env, PassState } from './types.ts'
+import { Locked, NotSignedIn } from './types.ts'
+import type { Env, PassState, SessionLike } from './types.ts'
+import { askPlan, askSoon, loadPlan } from './plan.ts'
+import { planRefusalIn } from './plan-state.ts'
 
-/** Hooks a host may add to Env (web: wasm free `revokeWithSecret`, the BroadcastChannel). Both optional, both best effort. */
+/** Hooks a host may add to Env (web: wasm free `revokeWithSecret`, the BroadcastChannel). All optional, all best effort. */
 type EnvX = Env & {
   revokeWithSecret?(deviceId: string, secretB64: string): Promise<void>
   broadcast?(msg: { t: 'signed-out' }): void
+  /** Another account took this device over (extension: the desktop pairing of the first one ends). */
+  accountLeft?(): void
+  /** A signed-in session now waits for its master key (extension: the worker that holds it must stay). */
+  keepAwake?(): void
 }
-const KEY_LIST = ['ended', 'email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'revoke', 'inviteEmails', 'emergencyEmails']
-const SETTING_LIST = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer', 'siteIcons', 'lockOnSleep', 'askMasterKey']
+const KEY_LIST = ['ended', 'email', 'device_id', 'sealed', 'session', 'pin', 'passkey', 'snapshot', 'plan', 'revoke', 'inviteEmails', 'emergencyEmails', 'trash_watch']
+const SETTING_LIST = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'neverOffer', 'siteIcons', 'lockOnSleep']
 const stale = new WeakMap<PassCore, boolean>()
 /** The password of the sign-in that just happened, only while no key is open yet (the phrase step follows). Memory only, bound to
  *  the session that proved it: a lock or sign-out drops the session and so the password; used once; 10 minutes at most. */
 const HELD_MS = 10 * 60_000
 const held = new WeakMap<PassCore, { pw: string; session: object; at: number }>()
 function hold(core: PassCore, pw: string) {
-  if (core.session && !core.session.isUnlocked()) held.set(core, { pw, session: core.session, at: Date.now() })
-  else held.delete(core)
+  if (!core.session || core.session.isUnlocked()) return void held.delete(core)
+  held.set(core, { pw, session: core.session, at: Date.now() })
+  ;(core.env as EnvX).keepAwake?.()
 }
 function peekHeld(core: PassCore): string | undefined {
   const h = held.get(core)
   return h && h.session === core.session && Date.now() - h.at < HELD_MS ? h.pw : undefined
 }
+/** Signed in with a password and waiting for the 12 words, for as long as that password is held. */
+export const awaitsKey = (core: PassCore): boolean => peekHeld(core) !== undefined
 const registered = new WeakSet<object>() // sessions (one token each) already bound to this device
 /** The session's token changed (password change): the next registerDevice binds this device to the new one. */
 export function forgetRegistered(s: object): void { registered.delete(s) }
@@ -37,24 +46,16 @@ export async function state(core: PassCore, recheck = false): Promise<PassState>
   await core.loadAutoLock()
   if (!core.session || !core.session.isSignedIn()) {
     // A reload or a lock drops the wasm session; `sealed` + `session` + email in KV still mean a locked device, not a signed-out one.
-    // A failed refresh may have wiped the wasm session while the 403 flag stands: still not enabled, never "locked".
-    if (core.session && core.notEnabled) return 'not-enabled'
     const kv = await core.env.local.get(['sealed', 'session', 'email', 'ended'])
     // `ended` (a write got a 401) keeps the locked screen, in its ended view, also after a reload.
     // A device linked by QR has `session` + `email` but no `sealed` (no password was typed): still locked; unlock falls back to a full sign-in.
     return kv.email && ((kv.sealed && (kv.session || kv.ended)) || kv.session) ? 'locked' : 'signed-out'
   }
-  if (core.notEnabled && recheck) {
-    await checkProducts(core, true)
-    // /auth/me may list pass while the Pass routes still answer 403: probe one read-only route that needs the token only
-    // (listVaults needs the key, which not-enabled dropped; emergencyList is a plain GET /v1/pass/emergency); the 403 watcher sets the flag again.
-    if (!core.notEnabled) { try { await core.session.emergencyList?.() } catch { /* the watcher decides */ } }
-  }
-  if (core.notEnabled) { dropKeys(core); return 'not-enabled' }
+  if (recheck) await askPlan(core)
   return core.session.isUnlocked() ? 'unlocked' : 'locked'
 }
 
-/** Pass is off for this account: no key may stay in memory. The token stays so "Check again" and Sign out still work. */
+/** No key may stay in memory (the words did not open, or the vaults did not open). The token stays, so Sign out and a new try still work. */
 function dropKeys(core: PassCore) {
   const s = core.session
   if (s?.isUnlocked()) { try { (s.dropKeys ?? s.lock).call(s) } catch { /* already gone */ } }
@@ -62,24 +63,19 @@ function dropKeys(core: PassCore) {
   core.env.cancelLock()
 }
 
-/** Asks the account's products. Pass missing sets the flag; Pass present clears it when `clear`. Best effort: a failed
- *  call (offline, old server) changes nothing, and a server that does not report products counts as having Pass. */
-async function checkProducts(core: PassCore, clear = false): Promise<void> {
-  const s = core.session
-  if (!s?.products) { if (clear) core.notEnabled = false; return }
-  try {
-    const has = (await s.products()).includes('pass')
-    if (!has) core.notEnabled = true
-    else if (clear) core.notEnabled = false
-  } catch { /* keep what we know */ }
-}
-
 export const email = (core: PassCore): Promise<string> => core.email()
+
+/** A sign-in that a lock or a sign-out overtook: its token ends on the server too, and nothing of it stays here. */
+function discard(s: SessionLike): void {
+  const gone = () => { try { s.signOut(); s.free?.() } catch { /* already gone */ } }
+  void (async () => s.signOutRemote())().then(gone, gone)
+}
 
 export async function signIn(core: PassCore, email: string, password: string): Promise<'signed_in' | 'second_factor'> {
   core.dropSession()
   held.delete(core)
   stale.delete(core)
+  const at = core.drops
   const session = core.watch(await core.env.makeSession(core.driver))
   let out: string
   try {
@@ -88,17 +84,20 @@ export async function signIn(core: PassCore, email: string, password: string): P
     session.free?.()
     throw e
   }
+  if (core.drops !== at) { discard(session); throw new Locked() }
   core.session = session
   attachSnapshot(core)
+  await leaveOther(core, email)
+  await loadPlan(core, email)
+  if (core.drops !== at) throw new Locked()
   await core.env.local.set({ email })
   if (out === 'second_factor') {
     core.pendingPassword = password
     return out
   }
-  await checkProducts(core)
-  if (core.notEnabled) { dropKeys(core); return 'signed_in' }
   await openSealed(core, password)
   hold(core, password)
+  askSoon(core)
   return 'signed_in'
 }
 
@@ -106,6 +105,7 @@ export async function signIn(core: PassCore, email: string, password: string): P
  *  The server has accepted the password here. A sealed key it cannot open is therefore stale (the password changed
  *  elsewhere): discard it and stay signed in so the phrase screen can follow. A typo never gets this far. */
 async function openSealed(core: PassCore, password: string) {
+  const at = core.drops
   const sealed = await core.sealedBytes()
   let opened = false
   if (sealed && core.session) { try { core.session.unlockSealed(sealed, password); opened = true } catch { /* stale: the server copy next */ } }
@@ -116,7 +116,9 @@ async function openSealed(core: PassCore, password: string) {
     return
   }
   // No sealed key here, or it does not open: the server's copy (password change made elsewhere, new device) before the phrase step.
-  if (core.session && await tryCopy(core, password)) {
+  const copied = !!core.session && await tryCopy(core, password)
+  if (core.drops !== at) throw new Locked()
+  if (copied) {
     stale.delete(core)
     core.touch()
     await registerDevice(core)
@@ -135,6 +137,7 @@ export async function registerDevice(core: PassCore): Promise<string | undefined
   const s = core.session
   core.deviceError = undefined
   if (!s) return undefined
+  core.lostWrite = core.cutWrite = core.cutExport = false
   try { await core.env.local.remove(['ended']) } catch { /* best effort */ }
   const errs: string[] = []
   let id: string | undefined
@@ -145,11 +148,19 @@ export async function registerDevice(core: PassCore): Promise<string | undefined
     if (s.registerDevice && !registered.has(s)) {
       const secret = b64(await s.registerDevice(id!))
       registered.add(s)
+      if (core.session !== s && (await core.env.local.get(['device_id'])).device_id !== id) return undefined // signed out meanwhile: nothing goes back
       await core.env.local.set({ revoke: secret })
     }
-  } catch (e) { errs.push('register: ' + (e instanceof Error ? e.message : String(e))) }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    if (!planRefusalIn(msg)) errs.push('register: ' + msg) // a plan refusal is no error: the device is bound as far as the server lets it
+  }
   try {
-    if (id && s.sealSession && s.isUnlocked()) await core.env.local.set({ session: s.sealSession(id) })
+    if (id && s.sealSession && s.isUnlocked()) {
+      const blob = s.sealSession(id)
+      await core.env.local.set({ session: blob })
+      core.stored = blob
+    }
   } catch (e) { errs.push('seal: ' + (e instanceof Error ? e.message : String(e))) }
   core.deviceError = errs.length ? errs.join('; ') : undefined
   return core.deviceError
@@ -187,9 +198,24 @@ export async function verifySecondFactor(core: PassCore, code: string): Promise<
   }
   const pw = core.pendingPassword
   core.pendingPassword = undefined
-  await checkProducts(core)
-  if (core.notEnabled) return dropKeys(core)
   if (pw) { await openSealed(core, pw); hold(core, pw) }
+  askSoon(core)
+}
+
+/** A failed unlock with the words: only the keys go. The sign-in and its held password wait for the next try, so the worker
+ *  stays awake for them (dropKeys also cancels that). */
+function keepSignIn(core: PassCore): void {
+  dropKeys(core)
+  if (peekHeld(core) !== undefined) (core.env as EnvX).keepAwake?.()
+}
+
+/** The server ended this session (a 401; wasm then answers `wrong_state` to everything): drop it, so every screen signs in again
+ *  instead of trying a dead one. Any other error comes back as it is. */
+function orEnded(core: PassCore, e: unknown): unknown {
+  if (!/wrong[_ ]state|\bhttp 401\b/i.test((e as Error)?.message ?? '')) return e
+  held.delete(core)
+  core.dropSession()
+  return new NotSignedIn()
 }
 
 export async function unlockWithPhrase(core: PassCore, phrase: string, password: string): Promise<void> {
@@ -201,22 +227,25 @@ export async function unlockWithPhrase(core: PassCore, phrase: string, password:
     password = pw
   }
   if (!core.env.sealMasterKey) throw new Error('sealing unavailable')
-  await checkProducts(core)
-  if (core.notEnabled) return dropKeys(core) // closed beta: the screen shows it, the phrase was never judged
-  await core.session.unlockWithRecoveryPhrase(phrase) // async in wasm (proves the key first): never overlap it with the next call
+  // async in wasm (proves the key first): never overlap it with the next call
+  try { await core.session.unlockWithRecoveryPhrase(phrase) } catch (e) { throw orEnded(core, e) }
   let sealed: Uint8Array
   try {
     sealed = await core.env.sealMasterKey(phrase, password) // only after the proof; rejects an invalid phrase
   } catch (e) {
-    core.session.lock()
+    keepSignIn(core)
     throw e
   }
   try {
-    await core.session.listVaults() // a wrong phrase derives another key: the vault keys fail to unwrap
-  } catch {
-    if (core.notEnabled) return dropKeys(core) // a 403 from the Pass API is not a wrong phrase
-    core.session.lock()
-    throw new Error('That recovery phrase does not open this account.')
+    await core.session.listVaults()
+  } catch (e) {
+    // The words are proved by now, so this is never "wrong words". A plan refusal closes nothing: the unlock goes on, the key
+    // is sealed. Any other error: only the keys go, the sign-in stays for the next try.
+    const msg = e instanceof Error ? e.message : String(e)
+    if (!planRefusalIn(msg)) {
+      keepSignIn(core)
+      throw orEnded(core, e)
+    }
   }
   const em = (await core.email()).toLowerCase()
   await core.env.local.set({ sealed: { email: em, b64: b64(sealed) } })
@@ -225,6 +254,7 @@ export async function unlockWithPhrase(core: PassCore, phrase: string, password:
   core.touch()
   await registerDevice(core)
   ensureCopy(core, password)
+  askSoon(core)
 }
 
 /** Unlocking re-runs the password sign-in; the sealed key then opens. Without one, the phrase is needed first. */
@@ -240,8 +270,34 @@ export async function lock(core: PassCore): Promise<void> {
   core.dropSession()
 }
 
+/** This device was locked on another account than `email`, which the server has just accepted: that account is signed out here.
+ *  Call it before the first record of the new account is written. `email` itself is overwritten, not removed: removing it also
+ *  drops the live token (signOutClears), which is the new account's by now. */
+export async function leaveOther(core: PassCore, email: string): Promise<void> {
+  const env = core.env as EnvX
+  const kv = await env.local.get(['email', 'device_id', 'revoke'])
+  const was = String(kv.email ?? '').trim().toLowerCase()
+  if (!was || was === email.trim().toLowerCase()) return
+  if (kv.device_id && kv.revoke && env.revokeWithSecret) void env.revokeWithSecret(kv.device_id, kv.revoke).catch(() => undefined)
+  const recent = ((await env.local.keys?.()) ?? []).filter((k) => k.startsWith('recent:'))
+  await env.local.remove([...KEY_LIST.filter((k) => k !== 'email'), ...recent])
+  try { env.accountLeft?.() } catch { /* best effort */ }
+  try { env.broadcast?.({ t: 'signed-out' }) } catch { /* no other tab to tell */ }
+}
+
 /** Remote revoke (the token while signed in, else the stored secret), then every key leaves KV except the settings. */
 export async function signOut(core: PassCore): Promise<void> {
+  core.leaving = true
+  core.drops++ // now, not after the server's answer
+  try { await endHere(core) } finally { core.leaving = false; core.lostWrite = core.cutWrite = core.cutExport = false }
+}
+/** `p`, or an error after `ms`: a server that does not answer never keeps the vault open here. */
+export async function within<T>(ms: number, p: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try { return await Promise.race([p, new Promise<never>((_ok, no) => { timer = setTimeout(() => no(new Error('network: no answer')), ms) })]) } finally { clearTimeout(timer) }
+}
+const ANSWER_MS = 5000
+async function endHere(core: PassCore): Promise<void> {
   const env = core.env as EnvX
   const s = core.session
   try {
@@ -249,16 +305,19 @@ export async function signOut(core: PassCore): Promise<void> {
     if (s?.isUnlocked() && s.pinRemove) {
       try {
         const id = (await env.local.get(['device_id'])).device_id
-        if (id) await s.pinRemove(id)
+        if (id) await within(ANSWER_MS, s.pinRemove(id))
       } catch { /* best effort */ }
     }
-    if (s && s.isSignedIn()) await s.signOutRemote()
-    else {
+    let told = false
+    // It is not queued: a call that is running holds the session, and the stored secret ends it then.
+    if (s && s.isSignedIn()) try { await s.signOutRemote(); told = true } catch { /* below */ }
+    if (!told) {
       const kv = await env.local.get(['device_id', 'revoke'])
-      if (kv.device_id && kv.revoke && env.revokeWithSecret) await env.revokeWithSecret(kv.device_id, kv.revoke)
+      if (kv.device_id && kv.revoke && env.revokeWithSecret) await within(ANSWER_MS, env.revokeWithSecret(kv.device_id, kv.revoke))
     }
   } catch { /* best effort: the wipe below is what protects this device */ }
   core.dropSession()
+  core.plan = undefined
   held.delete(core)
   stale.delete(core)
   const recent = ((await env.local.keys?.()) ?? []).filter((k) => k.startsWith('recent:'))

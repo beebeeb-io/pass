@@ -1,4 +1,4 @@
-//! The Beebeeb Pass entry and the account password: one the person typed is never written, one Pass
+//! The Beebeeb Pass entry and the account password (Guus 12-22): one the person typed is never written, one Pass
 //! generated is saved when the account is made, and one that is in the entry stays. The fake server runs core's own
 //! OPAQUE server half and keeps the uploaded vaults.
 

@@ -2,6 +2,7 @@
 import type { PassCore } from './core.ts'
 import type { ItemRevision, PassApi } from './types.ts'
 import { mapConflict } from '../edit.ts'
+import { serialise, wrote } from './items.ts'
 
 /** Revisions of one item, newest first. */
 export async function itemHistory(core: PassCore, ...[vaultId, itemId]: Parameters<PassApi['itemHistory']>): ReturnType<PassApi['itemHistory']> {
@@ -36,5 +37,5 @@ export function normaliseRevisions(raw: unknown[]): NumberedRevision[] {
 export async function restoreRevision(core: PassCore, ...[vaultId, itemId, revision]: Parameters<PassApi['restoreRevision']>): ReturnType<PassApi['restoreRevision']> {
   const s = core.s()
   if (!s.restoreRevision) throw new Error('Restoring a version is not available.')
-  try { return await s.restoreRevision(vaultId, itemId, revision) } catch (e) { throw mapConflict(e) }
+  try { return await serialise(core, () => s.restoreRevision!(vaultId, itemId, revision), true) } catch (e) { throw mapConflict(e) } finally { wrote(core, vaultId) }
 }

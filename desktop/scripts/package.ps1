@@ -26,6 +26,15 @@ function Sign-File([string]$file) {
   if ($LASTEXITCODE -ne 0) { throw "signing $file failed ($LASTEXITCODE)" }
 }
 
+# The C runtime is built in: a Windows without Microsoft's Visual C++ package has no VCRUNTIME140.dll and starts nothing.
+if (-not $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS) {
+  $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
+}
+function Assert-OwnRuntime([string]$file) {
+  $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($file))
+  if ($text -match '(?i)vcruntime140|msvcp140') { throw "$file still needs the Visual C++ runtime ($($Matches[0]))" }
+}
+
 if ($Release -and -not $SignCommand) { throw '-Release needs -SignCommand: release builds are always signed (no dev-unsigned)' }
 
 Invoke-Checked 'build app' { cargo build -p beebeeb-pass-desktop @flags }
@@ -36,6 +45,7 @@ if (Test-Path $payload) { Remove-Item -Recurse -Force $payload }
 New-Item -ItemType Directory -Force $payload | Out-Null
 foreach ($exe in 'beebeeb-pass.exe', 'beebeeb-pass-nm.exe') {
   Copy-Item (Join-Path $targetDir "$profileDir\$exe") $payload
+  Assert-OwnRuntime (Join-Path $payload $exe)
   Sign-File (Join-Path $payload $exe)
 }
 
@@ -47,5 +57,6 @@ try {
 }
 $setup = Join-Path $OutDir 'beebeeb-pass-setup.exe'
 Copy-Item (Join-Path $targetDir "$profileDir\beebeeb-pass-setup.exe") $setup -Force
+Assert-OwnRuntime $setup
 Sign-File $setup
 Write-Output "packaged: $setup"

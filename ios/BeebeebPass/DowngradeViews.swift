@@ -62,7 +62,7 @@ private struct BackItem: ToolbarContent {
 
 /// A step that fills the screen as drawn while it fits, and scrolls when the text size makes it taller than the
 /// screen: nothing is cut and the button at the end stays reachable.
-private struct FitOrScroll<Content: View>: View {
+struct FitOrScroll<Content: View>: View {
     @ViewBuilder var content: () -> Content
     var body: some View {
         ViewThatFits(in: .vertical) {
@@ -84,22 +84,27 @@ private struct DowngradePlanView: View {
     var body: some View {
         FitOrScroll { VStack(alignment: .leading, spacing: Space.lg) {
             StepProgress(step: 1, total: 4, name: String(localized: "Plan", comment: "Go offline, name of step 1"))
-            Title(title: "Go offline", sub: "A copy of your vaults is kept on this iPhone, locked with a new password. Then you are signed out of your account here.")
+            Title(title: "Go offline", sub: "A copy of your vaults is kept on this iPhone, locked with a new password. Then you are signed out of your account here. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device.")
             if let p = model.plan {
-                VStack(spacing: 0) {
-                    ForEach(Array(p.vaults.enumerated()), id: \.element.id) { i, v in
-                        if i > 0 { Divider().overlay(t.separator) }
-                        HStack {
-                            Image(systemName: "lock").frame(width: 22).foregroundStyle(t.textSecondary).accessibilityHidden(true)
-                            Text(verbatim: v.name).font(.body)
-                            Spacer()
-                            Text("^[\(Int(v.items)) item](inflect: true)").font(.subheadline).foregroundStyle(t.textSecondary)
-                        }.padding(.horizontal, 14).frame(minHeight: 46).accessibilityElement(children: .combine)
+                if p.vaults.isEmpty {
+                    Text("You have no vault of your own to copy.").font(.body).foregroundStyle(t.textSecondary)
+                        .accessibilityIdentifier("downgrade-plan-empty")
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(p.vaults.enumerated()), id: \.element.id) { i, v in
+                            if i > 0 { Divider().overlay(t.separator) }
+                            HStack {
+                                Image(systemName: "lock").frame(width: 22).foregroundStyle(t.textSecondary).accessibilityHidden(true)
+                                Text(verbatim: v.name).font(.body)
+                                Spacer()
+                                Text("^[\(Int(v.items)) item](inflect: true)").font(.subheadline).foregroundStyle(t.textSecondary)
+                            }.padding(.horizontal, 14).frame(minHeight: 46).accessibilityElement(children: .combine)
+                        }
                     }
+                    .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+                    .accessibilityIdentifier("downgrade-plan-vaults")
                 }
-                .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-                .accessibilityIdentifier("downgrade-plan-vaults")
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "person.2").foregroundStyle(t.textSecondary).frame(width: 22).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
@@ -114,7 +119,7 @@ private struct DowngradePlanView: View {
             ErrorLine(text: model.error)
             Spacer()
             PrimaryButton(title: String(localized: "Continue"), busy: false, id: "downgrade-continue") { model.error = nil; model.step = .password }
-                .disabled(model.plan == nil)
+                .disabled(model.plan?.vaults.isEmpty ?? true)
         }
         .padding(.top, Space.md) }
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancel).accessibilityIdentifier("downgrade-cancel") } }
@@ -226,6 +231,14 @@ private struct DowngradeReportView: View {
                 }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
                 .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
                 .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+            }
+            if !model.missing.isEmpty {
+                Text(verbatim: MissingFiles.copyText(model.missing)).font(.body).foregroundStyle(t.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("downgrade-report-missing")
+            }
+            if let locked = model.lockedInCopy {
+                Text(verbatim: locked)
+                    .font(.body).foregroundStyle(t.textSecondary).accessibilityIdentifier("downgrade-report-locked")
             }
             Text("The offline copy has a new 12-word master key. Write it down next.").font(.body).foregroundStyle(t.textSecondary)
             Spacer()

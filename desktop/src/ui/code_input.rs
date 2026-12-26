@@ -1,4 +1,4 @@
-//! Six separate digit boxes for the second-step code (PM-A26). The state stays one `TextEdit` (`State::code`): a
+//! Six separate digit boxes for the two-factor code (PM-A26). The state stays one `TextEdit` (`State::code`): a
 //! transparent input sits over the boxes and takes typing, paste and Backspace; the boxes only show its digits.
 //! `normalize` keeps digits only (so a pasted "482 091" fills all six boxes) and caps the length; deleting
 //! the last digit moves the active box back one. `tidy` runs when the field is handed out for an edit, so before
@@ -96,13 +96,16 @@ pub(super) fn code_boxes(
         boxes = boxes.child(b);
     }
     let w = BOX_W * LEN as f32 + GAP * (LEN as f32 - 1.0);
+    // The active box shows where the next digit goes: the input over it draws no caret and no selection of its own.
+    let clear = rune::oklch(0.0, 0.0, 0.0).alpha(0.0);
     let capture = text_input(edit, type_::LIST_ITEM)
+        .caret(clear, clear)
         .on_edit(|s: &mut State| tidy(&mut s.code))
         .on_submit(submit)
         .key("code-input")
-        .label("Code".to_string())
+        .label("Two-factor code".to_string())
         .single_line()
-        .color(rune::oklch(0.0, 0.0, 0.0).alpha(0.0))
+        .color(clear)
         .autofocus()
         .absolute(0.0, 0.0)
         .w(w)

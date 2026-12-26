@@ -25,7 +25,8 @@
 //!   `archived` / `trashed` stamps travel with them). `item.attachments[].key` is the key of the server
 //!   blob and is obsolete in the file: an importer uploads the bytes again under a new key.
 //! * `attachments/<item id>/<n>`: the plaintext bytes of `item.attachments[n]`, `n` counted from 0 in the
-//!   order of that array (so no name from the data ever becomes a path).
+//!   order of that array (so no name from the data ever becomes a path); absent when the file could not be
+//!   fetched; `n` never shifts.
 //!
 //! Item ids are unique per file; an importer should still create fresh ids. Unknown JSON keys must be
 //! ignored (and `Item.extra` is kept), so later versions can add keys.
@@ -42,6 +43,7 @@
 use beebeeb_core::encrypt::{open_raw_with_aad, seal_raw_with_aad};
 use beebeeb_core::kdf::{FileKey, derive_file_subkey, derive_master_key};
 use rand::RngCore;
+use serde::Serialize;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -49,7 +51,7 @@ use crate::api::PassTransport;
 use crate::attach;
 use crate::auth::AuthSession;
 use crate::cache::PassCache;
-use crate::error::PassError;
+use crate::error::{PassError, TransportError};
 use crate::health;
 use crate::http::HttpDriver;
 use crate::model::Item;
@@ -283,6 +285,65 @@ pub fn check_file_password(file_password: &str) -> Result<(), PassError> {
     Ok(())
 }
 
+/// One attachment that could not be fetched for an export: vault name, item title, file name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MissingFile {
+    pub vault: String,
+    pub item: String,
+    pub file: String,
+}
+
+/// The encrypted Pass file with the files that could not be fetched named.
+#[derive(Debug)]
+pub struct ExportReport {
+    pub file: Vec<u8>,
+    pub missing: Vec<MissingFile>,
+}
+
+/// What an export that goes on lost, and how many silent failures came in a row.
+#[derive(Default)]
+pub(crate) struct Lost {
+    pub(crate) missing: Vec<MissingFile>,
+    pub(crate) short: Vec<Uuid>,
+    silent: u8,
+}
+
+impl Lost {
+    pub(crate) fn came(&mut self) {
+        self.silent = 0;
+    }
+
+    /// A file that failed. Some errors end the whole export, some are named and the export goes on.
+    pub(crate) fn note(&mut self, e: PassError, file: MissingFile) -> Result<(), PassError> {
+        if e.plan_refusal().is_some()
+            || matches!(e, PassError::Transport(TransportError::Http { status: 401, .. }))
+        {
+            return Err(e);
+        }
+        match &e {
+            PassError::Transport(
+                TransportError::Network(_)
+                | TransportError::Http {
+                    status: 429 | 500..=599,
+                    ..
+                },
+            ) => {
+                self.silent = self.silent.saturating_add(1);
+                if self.silent >= 3 {
+                    return Err(e);
+                }
+                self.missing.push(file);
+            }
+            PassError::Transport(_) | PassError::Decrypt | PassError::Limit(_) => {
+                self.silent = 0;
+                self.missing.push(file);
+            }
+            _ => return Err(e),
+        }
+        Ok(())
+    }
+}
+
 /// The encrypted Pass file (see the module docs) for `vault_ids`, protected by `file_password`.
 pub async fn export_encrypted<D: HttpDriver, T: PassTransport, C: PassCache>(
     auth: &AuthSession<D>,
@@ -290,14 +351,57 @@ pub async fn export_encrypted<D: HttpDriver, T: PassTransport, C: PassCache>(
     vault_ids: &[Uuid],
     file_password: &str,
 ) -> Result<Vec<u8>, PassError> {
+    export_encrypted_inner(auth, client, vault_ids, file_password, None).await
+}
+
+/// Like [`export_encrypted`], naming the files that could not be fetched instead of stopping.
+pub async fn export_encrypted_report<D: HttpDriver, T: PassTransport, C: PassCache>(
+    auth: &AuthSession<D>,
+    client: &mut SyncClient<T, C>,
+    vault_ids: &[Uuid],
+    file_password: &str,
+) -> Result<ExportReport, PassError> {
+    let mut lost = Lost::default();
+    let file = export_encrypted_inner(auth, client, vault_ids, file_password, Some(&mut lost)).await?;
+    Ok(ExportReport {
+        file,
+        missing: lost.missing,
+    })
+}
+
+async fn export_encrypted_inner<D: HttpDriver, T: PassTransport, C: PassCache>(
+    auth: &AuthSession<D>,
+    client: &mut SyncClient<T, C>,
+    vault_ids: &[Uuid],
+    file_password: &str,
+    mut lost: Option<&mut Lost>,
+) -> Result<Vec<u8>, PassError> {
     check_file_password(file_password)?;
     let vaults = collect(auth.pass_root()?, client, vault_ids).await?;
     let mut out = archive(&vaults, file_password)?;
     for v in &vaults {
         for (item_id, item) in &v.items {
             for (n, att) in item.attachments.iter().enumerate() {
-                let bytes = attach::attach_download(auth, client, &v.id, item_id, &att.id).await?;
-                out.attachment(item_id, n, &bytes)?;
+                let got = attach::attach_download(auth, client, &v.id, item_id, &att.id).await;
+                match got {
+                    Ok(bytes) => {
+                        if let Some(l) = lost.as_deref_mut() {
+                            l.came();
+                        }
+                        out.attachment(item_id, n, &bytes)?;
+                    }
+                    Err(e) => match lost.as_deref_mut() {
+                        None => return Err(e),
+                        Some(l) => l.note(
+                            e,
+                            MissingFile {
+                                vault: v.name.clone(),
+                                item: item.title.clone(),
+                                file: att.name.clone(),
+                            },
+                        )?,
+                    },
+                }
             }
         }
     }
@@ -321,14 +425,58 @@ pub async fn export_encrypted_local<T: PassTransport, C: PassCache>(
     vault_ids: &[Uuid],
     file_password: &str,
 ) -> Result<Vec<u8>, PassError> {
+    export_encrypted_local_inner(root, client, vault_ids, file_password, None).await
+}
+
+/// [`export_encrypted_report`] for a local (offline) vault set.
+pub async fn export_encrypted_local_report<T: PassTransport, C: PassCache>(
+    root: &ProductKey,
+    client: &mut SyncClient<T, C>,
+    vault_ids: &[Uuid],
+    file_password: &str,
+) -> Result<ExportReport, PassError> {
+    let mut lost = Lost::default();
+    let file =
+        export_encrypted_local_inner(root, client, vault_ids, file_password, Some(&mut lost)).await?;
+    Ok(ExportReport {
+        file,
+        missing: lost.missing,
+    })
+}
+
+async fn export_encrypted_local_inner<T: PassTransport, C: PassCache>(
+    root: &ProductKey,
+    client: &mut SyncClient<T, C>,
+    vault_ids: &[Uuid],
+    file_password: &str,
+    mut lost: Option<&mut Lost>,
+) -> Result<Vec<u8>, PassError> {
     check_file_password(file_password)?;
     let vaults = collect(root, client, vault_ids).await?;
     let mut out = archive(&vaults, file_password)?;
     for v in &vaults {
         for (item_id, item) in &v.items {
             for (n, att) in item.attachments.iter().enumerate() {
-                let bytes = attach::download(client, &v.id, item_id, &att.id).await?;
-                out.attachment(item_id, n, &bytes)?;
+                let got = attach::download(client, &v.id, item_id, &att.id).await;
+                match got {
+                    Ok(bytes) => {
+                        if let Some(l) = lost.as_deref_mut() {
+                            l.came();
+                        }
+                        out.attachment(item_id, n, &bytes)?;
+                    }
+                    Err(e) => match lost.as_deref_mut() {
+                        None => return Err(e),
+                        Some(l) => l.note(
+                            e,
+                            MissingFile {
+                                vault: v.name.clone(),
+                                item: item.title.clone(),
+                                file: att.name.clone(),
+                            },
+                        )?,
+                    },
+                }
             }
         }
     }

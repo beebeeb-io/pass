@@ -313,7 +313,6 @@ mod tests {
         s.local.pending = Some(zeroize::Zeroizing::new("pending-pw".into()));
         s.local.password.text = "pw".into();
         s.local.confirm.text = "pw".into();
-        s.local.check[0].text = "word".into();
         s.upgrade.account_phrase.text = "account words".into();
         s.backup.password.text = "bp".into();
         s.backup.phrase.text = "bph".into();
@@ -321,10 +320,10 @@ mod tests {
         s.downgrade.confirm.text = "dp".into();
         s.downgrade.typed.text = "DELETE".into();
         s.phrase.text = "typed remove words".into();
-        s.lock_ui.show_import_password = true;
+        s.lock_ui.show_file_password = true;
         s.lock();
         assert!(s.local.words.is_empty() && s.local.pending.is_none() && s.local.create.is_none());
-        assert!(s.local.password.text.is_empty() && s.local.check[0].text.is_empty());
+        assert!(s.local.password.text.is_empty());
         assert!(s.upgrade.account_phrase.text.is_empty());
         assert!(s.backup.password.text.is_empty() && s.backup.phrase.text.is_empty());
         assert!(s.downgrade.password.text.is_empty() && s.downgrade.confirm.text.is_empty());
@@ -335,12 +334,12 @@ mod tests {
     #[test]
     fn lock_and_open_import_hide_the_file_password_again() {
         let mut s = fresh();
-        s.lock_ui.show_import_password = true;
+        s.lock_ui.show_file_password = true;
         s.open_import();
-        assert!(!s.lock_ui.show_import_password, "open resets it");
-        s.lock_ui.show_import_password = true;
+        assert!(!s.lock_ui.show_file_password, "open resets it");
+        s.lock_ui.show_file_password = true;
         s.lock();
-        assert!(!s.lock_ui.show_import_password, "lock resets it");
+        assert!(!s.lock_ui.show_file_password, "lock resets it");
     }
 
     #[test]
@@ -432,14 +431,8 @@ mod platform_step {
             false,
         );
         s.start_local();
-        let words: Vec<String> = s.local.words.iter().cloned().collect();
         s.local_toggle_saved();
         s.local_phrase_written();
-        for i in 0..3 {
-            let w = words[s.local.check_at[i]].clone();
-            s.local.check[i].replace_text(w);
-        }
-        s.local_confirm();
         s.local.password.replace_text(PASSWORD.to_string());
         s.local.confirm.replace_text(PASSWORD.to_string());
         s.local_password_next();
@@ -637,11 +630,11 @@ mod platform_step {
     }
 
     /// po-95: the first steps of the real check's step A (offline-probe-final-a.txt), pressed where they are drawn on a
-    /// fresh data dir: welcome-offline, the twelve local-word-N, local-saved, local-wrote, then local-check-0..2 named
-    /// "Word N" and local-confirm-go. A step-A run that stops before local-check-0 while this passes is not the app
+    /// fresh data dir: welcome-offline, the twelve local-word-N, local-saved, local-wrote, then the password fields.
+    /// A step-A run that stops before local-password while this passes is not the app
     /// (11-25: a Windows Security prompt left on the VM's desktop took the clicks).
     #[test]
-    fn step_a_first_steps_pressed_where_they_are_drawn_reach_the_confirm_fields() {
+    fn step_a_first_steps_pressed_where_they_are_drawn_reach_the_password() {
         let root = std::env::temp_dir().join(format!("bbpass-po95-{}", Uuid::new_v4()));
         let s = State::with(
             root.join("data"),
@@ -671,7 +664,7 @@ mod platform_step {
             })
             .collect();
         assert_eq!(words, *rt.state.local.words, "the ids are not the words");
-        // The box comes first: unticked, "I saved it, verify" is drawn off and a press changes nothing.
+        // The box comes first: unticked, "Continue" is drawn off and a press changes nothing.
         tap(&mut rt, "local-wrote");
         assert_eq!(rt.state.local.step, LocalStep::Phrase);
         tap(&mut rt, "local-saved");
@@ -680,21 +673,6 @@ mod platform_step {
             "the press on local-saved did nothing"
         );
         tap(&mut rt, "local-wrote");
-        assert_eq!(rt.state.local.step, LocalStep::Confirm);
-        // uia-words:local-check-:local-word- reads "Word N" from each field and types word N.
-        for i in 0..3 {
-            let key = format!("local-check-{i}");
-            assert!(bounds(&rt, &key).is_some(), "no {key} on the screen");
-            let label = name(&rt, &key).unwrap_or_else(|| panic!("{key} has no name"));
-            let n: usize = label
-                .strip_prefix("Word ")
-                .and_then(|n| n.parse().ok())
-                .unwrap_or_else(|| panic!("{key} is named {label:?}, not \"Word N\""));
-            assert_eq!(n, rt.state.local.check_at[i] + 1, "{key}");
-            rt.state.local.check[i].replace_text(words[n - 1].clone());
-        }
-        frames(&mut rt);
-        tap(&mut rt, "local-confirm-go");
         assert_eq!(
             rt.state.local.step,
             LocalStep::Password,

@@ -19,7 +19,7 @@ pub struct Files {
     /// An upload is running; the chunks done and the chunks in all.
     pub uploading: bool,
     pub progress: Arc<(AtomicU32, AtomicU32)>,
-    /// The attachment whose remove button was pressed once.
+    /// The attachment the open remove question is about.
     pub confirm: Option<String>,
 }
 
@@ -80,7 +80,7 @@ impl State {
     /// Encrypt the file at the typed path and upload it.
     pub fn add_attachment(&mut self) {
         self.touch();
-        if self.busy {
+        if self.busy || self.entry_shown() {
             return;
         }
         let path = self.files.path.text.trim().trim_matches('"').to_string();
@@ -118,6 +118,10 @@ impl State {
                 &mut tick,
             );
             let usage = result.is_ok().then(|| flow::usage(&session).ok()).flatten();
+            let pulled = result
+                .is_err()
+                .then(|| flow::after_failure(&session, vault))
+                .flatten();
             Done::Apply(Box::new(move |s: &mut State| {
                 s.files.uploading = false;
                 match result {
@@ -133,7 +137,13 @@ impl State {
                             s.files.usage = usage;
                         }
                     }
-                    Err(words) => s.files_fail(words),
+                    Err(_) if s.open.is_none() => s.cut_off(CUT_SAVE),
+                    Err(words) => {
+                        s.show_pulled(pulled);
+                        if !s.left_without_item() {
+                            s.files_fail(words);
+                        }
+                    }
                 }
             }))
         });
@@ -165,24 +175,52 @@ impl State {
         });
     }
 
-    /// Remove asks twice, like deleting an item.
+    /// Remove only opens the question, like deleting an item; the button inside it removes (`remove_confirmed`).
     pub fn remove_attachment(&mut self, att: String) {
+        self.touch();
+        if self.busy || self.entry_shown() || self.writable().is_none() {
+            return;
+        }
+        self.files.confirm = Some(att);
+    }
+
+    /// The name of the file the open question is about, while that file is still on the item on screen.
+    pub fn remove_question(&self) -> Option<&str> {
+        let ask = self.files.confirm.as_ref()?;
+        if self.screen != Screen::Attachments || self.quick {
+            return None;
+        }
+        let files = &self.shown_item()?.attachments;
+        files.iter().find(|a| a.id == *ask).map(|a| a.name.as_str())
+    }
+
+    /// "Keep it", or Escape.
+    pub fn remove_keep(&mut self) {
+        self.touch();
+        self.files.confirm = None;
+    }
+
+    /// The button inside the question: the file goes for good.
+    pub fn remove_confirmed(&mut self) {
         self.touch();
         if self.busy {
             return;
         }
-        if self.files.confirm.as_deref() != Some(att.as_str()) {
-            self.files.confirm = Some(att);
+        let there = self.remove_question().is_some() && !self.entry_shown();
+        let Some(att) = self.files.confirm.take().filter(|_| there) else {
             return;
-        }
+        };
         let (Some(vault), Some(item)) = (self.writable(), self.selected_id()) else {
             return;
         };
-        self.files.confirm = None;
         let (session, dir) = (self.session.clone(), self.dir.clone());
         self.spawn(move || {
             let result = flow::delete_attachment(&session, &dir, vault, item, &att);
             let usage = result.is_ok().then(|| flow::usage(&session).ok()).flatten();
+            let pulled = result
+                .is_err()
+                .then(|| flow::after_failure(&session, vault))
+                .flatten();
             Done::Apply(Box::new(move |s: &mut State| match result {
                 Ok(v) => {
                     s.apply_vault(v, item);
@@ -192,17 +230,26 @@ impl State {
                         s.files.usage = usage;
                     }
                 }
-                Err(words) => s.files_fail(words),
+                Err(words) => {
+                    s.show_pulled(pulled);
+                    if !s.left_without_item() {
+                        s.files_fail(words);
+                    }
+                }
             }))
         });
     }
 
-    /// Replace the open vault with what a job brought back, keeping `item` selected.
+    /// Replace the open vault with what a job about `item` brought back. An item that was picked while the job ran stays
+    /// selected.
     pub(super) fn apply_vault(&mut self, vault: OpenVault, item: Uuid) {
         if self.open.is_none() {
             return;
         }
-        self.selected = vault.items.iter().position(|(i, _)| *i == item);
+        let picked = self.selected_id().unwrap_or(item);
         self.open = Some(vault);
+        self.keep_vault();
+        self.list.menu = None;
+        self.selected = self.place_of(picked);
     }
 }

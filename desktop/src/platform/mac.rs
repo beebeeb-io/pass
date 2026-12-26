@@ -15,3 +15,7 @@ pub fn data_dir() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
         .join("Beebeeb Pass")
 }
+
+pub fn local_offset_secs(at_ms: i64) -> i64 {
+    super::unix_offset_secs(at_ms)
+}

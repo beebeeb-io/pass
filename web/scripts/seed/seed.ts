@@ -4,7 +4,7 @@
 //                        check), favourites, trash, history, an attachment, a vault + an item shared by B, an emergency contact (B),
 //                        a pending emergency invite, a contact (E) who has asked for access, one used-up Send link
 //   B  pf-b@example.com  owns "Studio" (shared whole with A) and "Solo" (one item shared with A)
-//   C  pf-c@example.com  plain account; the local API grants Pass to everyone (BB_PASS_FOR_ALL), see the README for not-enabled
+//   C  pf-c@example.com  plain account; the local API grants Pass to everyone (BB_PASS_FOR_ALL)
 import '../../fidelity/guard.ts'
 import { chromium, expect, type Browser, type Page } from '@playwright/test'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -271,7 +271,7 @@ try {
       { id: 'A', ...as.a, note: 'Pass user: vaults Personal, Work, Family; shared items from B; B is the emergency contact' },
       { id: 'B', ...bs.b, note: 'shares item + vault Studio with A; emergency contact of A' },
       { id: 'E', ...e, note: 'emergency contact of A whose access request is waiting (grantor view of a requested grant)' },
-      { id: 'C', ...c, note: 'plain account (the local API grants Pass to all; stub /pass 403 for the not-enabled screen)' },
+      { id: 'C', ...c, note: 'plain account (the local API grants Pass to all)' },
     ],
   }, null, 2), { mode: 0o600 })
   log(`wrote ${OUT}`)

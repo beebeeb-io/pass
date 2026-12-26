@@ -27,39 +27,66 @@ pub(super) fn civil(ts: i64) -> (i64, u32, u32, u32, u32) {
     )
 }
 
-/// "12 Sep 2026, 14:20 UTC".
+/// "12 Sep 2026, 14:20" on this computer's clock, from a Unix time in seconds or milliseconds.
 pub(super) fn when(ts: i64) -> String {
+    let ms = if ts > 100_000_000_000 { ts } else { ts * 1000 };
+    when_at(ms, crate::platform::local_offset_secs(ms))
+}
+
+/// The same for milliseconds, on a clock `offset` seconds ahead of UTC.
+fn when_at(ms: i64, offset: i64) -> String {
     const M: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let (y, m, d, h, min) = civil(ts);
+    let (y, m, d, h, min) = civil(ms.div_euclid(1000) + offset);
     format!(
-        "{d} {} {y}, {h:02}:{min:02} UTC",
+        "{d} {} {y}, {h:02}:{min:02}",
         M[(m as usize).saturating_sub(1) % 12]
     )
 }
 
 pub(super) fn view(s: &State, t: &Theme) -> El {
     let title = s.shown_item().map(|i| i.title.clone()).unwrap_or_default();
-    let mut pane = pane_frame(t).child(
-        row()
-            .gap(12.0)
-            .items_center()
-            .child(outline("history-back", "Back", t).on_press(|s: &mut State| s.close_history()))
-            .child(label(
-                "history-title",
-                &format!("History: {title}"),
-                type_::TITLE,
-                t.text,
-            ))
-            .child(spacer()),
+    // A body of the page column, like Attachments: without the width it would be 0 wide.
+    let mut pane = pane_frame(t)
+        .key("history-page")
+        .w_full()
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(
+            row()
+                .gap(12.0)
+                .items_center()
+                .child(
+                    outline("history-back", "Back", t).on_press(|s: &mut State| s.close_history()),
+                )
+                .child(label(
+                    "history-title",
+                    &format!("History: {title}"),
+                    type_::TITLE,
+                    t.text,
+                ))
+                .child(spacer()),
+        );
+    let kept = if s.is_local() {
+        format!(
+            "Pass keeps the last {} versions on {}.",
+            beebeeb_pass::store::HISTORY_KEEP,
+            crate::platform::device_name()
+        )
+    } else {
+        "Beebeeb keeps the last 30 versions for a year.".to_string()
+    };
+    pane = pane.child(
+        label(
+            "history-note",
+            &format!("{kept} Restoring saves an old version as a new one; nothing is lost."),
+            type_::CAPTION,
+            t.text_secondary,
+        )
+        .wrap(),
     );
-    pane = pane.child(label(
-        "history-note",
-        "Beebeeb keeps the last 30 versions for a year. Restoring saves an old version as a new one; nothing is lost.",
-        type_::CAPTION,
-        t.text_secondary,
-    ).wrap());
     if let Some(words) = &s.hist.failed {
         pane = pane.child(
             label(
@@ -90,7 +117,10 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
             t.text_secondary,
         ));
     }
-    let can_restore = s.open.as_ref().is_some_and(|o| o.online) && !s.busy;
+    let can_restore = s.open.as_ref().is_some_and(|o| o.online)
+        && !s.busy
+        && !s.plan_ended()
+        && !s.only_look();
     let mut list = col().radius(8.0).fill(t.paper).border(1.0, t.card_border);
     for (n, r) in revs.iter().enumerate() {
         let parts = crate::flow::changed_parts(&r.item, live);
@@ -149,7 +179,8 @@ mod tests {
         let secs = 1_789_222_800;
         assert_eq!(civil(secs), (2026, 9, 12, 14, 20));
         assert_eq!(civil(secs * 1000), (2026, 9, 12, 14, 20));
-        assert_eq!(when(0), "1 Jan 1970, 00:00 UTC");
+        assert_eq!(when_at(0, 0), "1 Jan 1970, 00:00");
+        assert_eq!(when_at(secs * 1000, 2 * 3600), "12 Sep 2026, 16:20");
         assert_eq!(civil(951_782_400), (2000, 2, 29, 0, 0));
     }
 }

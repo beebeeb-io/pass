@@ -3,21 +3,42 @@
 #[allow(unused_imports)]
 use super::*;
 use crate::net::block_on;
+use crate::session::Brought;
+use beebeeb_pass::attach;
+use beebeeb_pass::entry_guard::is_protected;
+use beebeeb_pass_import::ImportFile;
+use std::collections::HashSet;
 
 /// How an import ended.
 pub struct Imported {
     pub added: usize,
+    /// Items that were already in this vault and stay as they are.
+    pub here: usize,
+    /// Files of saved items that could not be added; the same file again tries these once more.
+    pub files_failed: usize,
     /// Items that did not reach the server (rate limit that outlasted the retries, offline, rejected).
     pub failed: usize,
+    /// Why a key entry in the file was not imported, in a few words ("travel mode is on"); each reason once.
+    pub left_out: Vec<&'static str>,
     pub vault: Result<OpenVault, Fail>,
 }
 
 /// An id that is the same for the same item in the same vault, so importing a file again (or retrying after a
-/// lost answer) rewrites the item it made before instead of adding a copy. Timestamps are left out of it.
+/// lost answer) rewrites the item it made before instead of adding a copy. Timestamps and the ids of its fields are left out of it.
 fn import_id(vault: &Uuid, item: &Item) -> Uuid {
     let mut plain = item.clone();
     plain.created = 0;
     plain.updated = 0;
+    // The reader makes these up each time it reads the file: ids of fields and passkeys, and the time where the file has none.
+    for f in &mut plain.fields {
+        f.id.clear();
+    }
+    for p in &mut plain.passkeys {
+        p.id.clear();
+        p.created = 0;
+    }
+    plain.archived = plain.archived.map(|_| 0);
+    plain.trashed = plain.trashed.map(|_| 0);
     let mut data = vault.as_bytes().to_vec();
     data.extend(serde_json::to_vec(&plain).unwrap_or_default());
     let digest = beebeeb_core::hash::sha256(&data);
@@ -28,19 +49,16 @@ fn import_id(vault: &Uuid, item: &Item) -> Uuid {
     Uuid::from_bytes(b)
 }
 
-fn put_with_backoff(
-    sess: &mut Session,
-    vault: &Uuid,
-    id: Uuid,
-    item: &Item,
+fn with_backoff<R>(
     wait: &dyn Fn(u64),
-) -> Result<(), PassError> {
+    mut job: impl FnMut() -> Result<R, PassError>,
+) -> Result<R, PassError> {
     let policy = RetryPolicy::DEFAULT;
     let mut attempts = 0;
     loop {
         attempts += 1;
-        let e = match sess.put(vault, id, item.clone()) {
-            Ok(()) => return Ok(()),
+        let e = match job() {
+            Ok(r) => return Ok(r),
             Err(e) => e,
         };
         // Only a 429 is waited out here; offline and the rest surface to the caller as they always did.
@@ -57,10 +75,72 @@ fn put_with_backoff(
     }
 }
 
-/// Save many items. A 429 is retried with core's backoff; nothing is skipped silently: the result counts what
-/// went through and what did not. Ids are stable per item, so a second import adds no duplicates.
-pub fn import(s: &Shared, dir: &Path, vault: Uuid, items: Vec<Item>) -> Imported {
-    import_with(s, dir, vault, items, &|ms| {
+/// Upload the files of an imported item, leaving out what the item already has (same name, same size). Returns how many
+/// could not be added; one that fails does not stop the others.
+fn add_files(
+    sess: &mut Session,
+    vault: &Uuid,
+    id: &Uuid,
+    files: Vec<ImportFile>,
+    offline: &mut bool,
+    wait: &dyn Fn(u64),
+) -> usize {
+    let Ok(Some(item)) = sess.full_item(vault, id) else {
+        return files.len();
+    };
+    let mut has: Vec<(String, u64)> = item
+        .attachments
+        .iter()
+        .map(|a| (safe_name(&a.name), a.size))
+        .collect();
+    let mut failed = 0;
+    for f in files {
+        let name = safe_name(&f.name);
+        let size = f.bytes.len() as u64;
+        // Each one it has stands for one of the file's: an item may hold two files that look the same from outside.
+        if let Some(n) = has.iter().position(|(h, s)| *h == name && *s == size) {
+            has.swap_remove(n);
+            continue;
+        }
+        if *offline {
+            failed += 1;
+            continue;
+        }
+        let mime = if f.mime.is_empty() {
+            mime_for(&name)
+        } else {
+            f.mime.as_str()
+        };
+        let done = with_backoff(wait, || {
+            block_on(attach::upload(
+                &mut sess.sync,
+                vault,
+                id,
+                &name,
+                mime,
+                &f.bytes,
+                &mut |_, _| {},
+            ))
+        });
+        if let Err(e) = done {
+            *offline = is_offline(&e) || e.plan_refusal().is_some();
+            failed += 1;
+        }
+    }
+    failed
+}
+
+/// Save many items, then add their files (`files`: one list per item, or none at all). A 429 is retried with core's
+/// backoff; nothing is skipped silently: the result counts what went through and what did not. Ids are stable per item,
+/// so a second import adds no duplicates.
+pub fn import(
+    s: &Shared,
+    dir: &Path,
+    vault: Uuid,
+    items: Vec<Item>,
+    files: Vec<Vec<ImportFile>>,
+) -> Imported {
+    import_with(s, dir, vault, items, files, &|ms| {
         std::thread::sleep(std::time::Duration::from_millis(ms))
     })
 }
@@ -70,27 +150,61 @@ fn import_with(
     dir: &Path,
     vault: Uuid,
     items: Vec<Item>,
+    files: Vec<Vec<ImportFile>>,
     wait: &dyn Fn(u64),
 ) -> Imported {
     let mut sess = lock(s);
-    let (mut added, mut failed) = (0, 0);
+    let (mut added, mut here, mut failed) = (0, 0, 0);
+    // What this import saved, and the items whose files come after it.
+    let mut fresh = HashSet::new();
+    let mut with_files = Vec::new();
+    let mut files = files.into_iter();
     let mut offline = false;
+    // Asked before anything is written, and only when the file holds the key entry.
+    let entries: Vec<Item> = items.iter().filter(|i| is_protected(i)).cloned().collect();
+    let mut kept_out = Vec::new();
+    if !entries.is_empty() {
+        kept_out = sess
+            .keep_entries_out(&vault, &entries)
+            .unwrap_or_else(|_| vec![Some("couldn't check your vaults"); entries.len()]);
+    }
+    let mut kept_out = kept_out.into_iter();
+    let mut left_out = Vec::new();
     // A local vault is written once for the whole import, not once per item.
     let batched = sess.with_parts(|_, c| match c.transport().local() {
         Some(l) => l.begin_batch().is_ok(),
         None => false,
     });
     for item in items {
+        let its_files = files.next().unwrap_or_default();
+        if is_protected(&item)
+            && let Some(why) = kept_out.next().flatten()
+        {
+            if !left_out.contains(&why) {
+                left_out.push(why);
+            }
+            continue;
+        }
         if offline {
             failed += 1;
             continue;
         }
-        match put_with_backoff(&mut sess, &vault, import_id(&vault, &item), &item, wait) {
-            Ok(()) => added += 1,
-            Err(e) => {
-                offline = is_offline(&e);
-                failed += 1;
+        let id = import_id(&vault, &item);
+        match with_backoff(wait, || sess.put_imported(&vault, id, item.clone())) {
+            // The file names it twice: the second is no item that was here before.
+            Ok(Brought::Here) if !fresh.contains(&id) => here += 1,
+            Ok(_) => {
+                fresh.insert(id);
+                added += 1;
             }
+            Err(e) => {
+                offline = is_offline(&e) || e.plan_refusal().is_some();
+                failed += 1;
+                continue;
+            }
+        }
+        if !its_files.is_empty() {
+            with_files.push((id, its_files));
         }
     }
     if batched {
@@ -99,14 +213,36 @@ fn import_with(
             None => true,
         });
         if !flushed {
-            // The write rolled back: nothing of this import is on disk.
+            // The write rolled back: nothing of this import is on disk. The cache goes back to what is, or a second import
+            // would find every item "here" and write none of them.
+            let _ = sess.with_parts(|_, c| {
+                block_on(async {
+                    let (revision, rows) = c.fetch_live(&vault, 0).await?;
+                    c.record_full_fetch(&vault, revision, &rows)
+                })
+            });
             failed += added;
             added = 0;
+            with_files.retain(|(id, _)| !fresh.contains(id));
         }
+    }
+    let mut files_failed = 0;
+    if !with_files.is_empty() && !offline {
+        // Another device may have added files since: what is there now decides which ones still have to go up.
+        offline = block_on(sess.sync.pull(&vault)).is_err_and(|e| is_offline(&e));
+    }
+    for (id, its_files) in with_files {
+        // Let go between two items, so that a lock does not wait for every file.
+        drop(sess);
+        sess = lock(s);
+        files_failed += add_files(&mut sess, &vault, &id, its_files, &mut offline, wait);
     }
     Imported {
         added,
+        here,
+        files_failed,
         failed,
+        left_out,
         vault: persist(dir, sess.current(true)),
     }
 }
@@ -135,5 +271,180 @@ mod tests {
             import_id(&v, &item("Mail", 1)),
             import_id(&Uuid::new_v4(), &item("Mail", 1))
         );
+    }
+
+    /// A login read twice from the same file is one item: the fields get other ids at each reading.
+    #[test]
+    fn a_login_read_twice_from_a_file_is_the_same_item() {
+        let csv = b"folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n,,login,Mail,,,0,https://mail.example,mara,one-two-three,\n,,login,Bank,,,0,https://bank.example,mara,four-five-six,\n";
+        let read = |at| {
+            beebeeb_pass_import::import(beebeeb_pass_import::Format::BitwardenCsv, csv, at, None)
+                .unwrap()
+                .items
+        };
+        let v = Uuid::new_v4();
+        let ids = |at| {
+            read(at)
+                .iter()
+                .map(|i| import_id(&v, i))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(1).len(), 2);
+        assert_eq!(ids(1), ids(99));
+        assert_ne!(ids(1)[0], ids(1)[1]);
+    }
+
+    /// The same file twice: what the item got in Pass in between is not written over.
+    #[test]
+    fn a_second_import_leaves_the_item_as_it_is_now() {
+        let dir = std::env::temp_dir().join(format!("bbpass-import-{}", Uuid::new_v4()));
+        let s: Shared = std::sync::Arc::new(std::sync::Mutex::new(crate::session::Session::new(
+            crate::net::Net::live("http://127.0.0.1:9"),
+        )));
+        let pw = Zeroizing::new("correct horse battery staple 42".to_string());
+        let v = local::create(&s, &dir, pw, false, 1_000)
+            .unwrap()
+            .vault
+            .vault_id;
+        let file = || vec![item("Mail", 1), item("Bank", 1)];
+        assert_eq!(import(&s, &dir, v, file(), vec![]).added, 2);
+
+        let id = import_id(&v, &item("Mail", 1));
+        let mut mine = lock(&s).full_item(&v, &id).unwrap().unwrap();
+        mine.notes = "changed in Pass".into();
+        lock(&s).put(&v, id, mine.clone()).unwrap();
+        let again = import(&s, &dir, v, file(), vec![]);
+        assert_eq!((again.added, again.here, again.failed), (0, 2, 0));
+        let now = lock(&s).full_item(&v, &id).unwrap().unwrap();
+        assert_eq!(now.notes, "changed in Pass");
+
+        // From Trash it comes back, with what it had.
+        mine.trashed = Some(5);
+        lock(&s).put(&v, id, mine).unwrap();
+        let again = import(&s, &dir, v, file(), vec![]);
+        assert_eq!((again.added, again.here), (1, 1));
+        let back = lock(&s).full_item(&v, &id).unwrap().unwrap();
+        assert!(back.trashed.is_none());
+        assert_eq!(back.notes, "changed in Pass");
+        assert_eq!(lock(&s).full_items(&v).unwrap().len(), 2);
+
+        // In the trash of the file itself: it goes to Trash, and stays there the second time.
+        let gone = || {
+            let mut i = item("Old", 1);
+            i.trashed = Some(7);
+            vec![i]
+        };
+        import(&s, &dir, v, gone(), vec![]);
+        import(&s, &dir, v, gone(), vec![]);
+        let old = import_id(&v, &gone()[0]);
+        assert!(
+            lock(&s)
+                .full_item(&v, &old)
+                .unwrap()
+                .unwrap()
+                .trashed
+                .is_some()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Our own export brings the files along, and the same file again adds none a second time.
+    #[test]
+    fn the_same_export_twice_leaves_one_copy_of_each_file() {
+        let dir = std::env::temp_dir().join(format!("bbpass-import-{}", Uuid::new_v4()));
+        let s: Shared = std::sync::Arc::new(std::sync::Mutex::new(crate::session::Session::new(
+            crate::net::Net::live("http://127.0.0.1:9"),
+        )));
+        let pw = Zeroizing::new("correct horse battery staple 42".to_string());
+        let v = local::create(&s, &dir, pw, false, 1_000)
+            .unwrap()
+            .vault
+            .vault_id;
+        let first = Uuid::new_v4();
+        lock(&s).put(&v, first, item("Papers", 1)).unwrap();
+        for (name, body) in [("a.pdf", "one"), ("b.txt", "three")] {
+            let path = dir.join(name);
+            std::fs::write(&path, body).unwrap();
+            upload(&s, &dir, v, first, &path, &mut |_, _| {}).unwrap();
+        }
+        let secret = "a long file password 77?";
+        let out = dir.join("out.beebeeb");
+        let kind = crate::app::ExportKind::Encrypted;
+        let done = export(&s, &dir, v, kind, secret, &out, None, None);
+        assert!(out.is_file(), "{}", done.note);
+
+        let read = || {
+            let path = out.to_string_lossy();
+            crate::importer::read_and_parse(
+                beebeeb_pass_import::Format::Beebeeb,
+                &path,
+                Some(secret),
+            )
+            .unwrap()
+        };
+        let file = read();
+        assert!(
+            file.preview.skipped.is_empty(),
+            "every file comes along, so no line says that one stays out"
+        );
+        let id = import_id(&v, &file.items[0]);
+        let r = import(&s, &dir, v, file.items, file.item_files);
+        assert_eq!((r.added, r.here, r.files_failed), (1, 0, 0));
+        let has = |n: usize| {
+            let i = lock(&s).full_item(&v, &id).unwrap().unwrap();
+            let mut names: Vec<_> = i.attachments.iter().map(|a| a.name.clone()).collect();
+            names.sort();
+            assert_eq!(names, ["a.pdf", "b.txt"], "after import {n}");
+            i.attachments
+        };
+        let file = read();
+        let r = import(&s, &dir, v, file.items, file.item_files);
+        assert_eq!((r.added, r.here, r.files_failed), (0, 1, 0));
+        let atts = has(2);
+        // One file taken out since: only that one goes up again.
+        delete_attachment(&s, &dir, v, id, &atts[0].id).unwrap();
+        let file = read();
+        import(&s, &dir, v, file.items, file.item_files);
+        for a in has(3) {
+            let path = download(&s, v, id, &a.id, &a.name, &dir).unwrap();
+            let want = if a.name == "a.pdf" { "one" } else { "three" };
+            assert_eq!(std::fs::read(path).unwrap(), want.as_bytes());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The vault file could not be written: nothing came in, and the same file again really saves it.
+    #[cfg(unix)]
+    #[test]
+    fn an_import_after_a_failed_write_saves_every_item() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("bbpass-import-{}", Uuid::new_v4()));
+        let s: Shared = std::sync::Arc::new(std::sync::Mutex::new(crate::session::Session::new(
+            crate::net::Net::live("http://127.0.0.1:9"),
+        )));
+        let pw = Zeroizing::new("correct horse battery staple 42".to_string());
+        let v = local::create(&s, &dir, pw, false, 1_000)
+            .unwrap()
+            .vault
+            .vault_id;
+        let may_write = |yes: bool| {
+            let mode = if yes { 0o700 } else { 0o500 };
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let file = || vec![item("Mail", 1), item("Bank", 1)];
+        may_write(false);
+        let first = import(&s, &dir, v, file(), vec![]);
+        may_write(true);
+        if first.failed == 0 {
+            return; // run as root: the folder can't be closed
+        }
+        assert_eq!((first.added, first.failed), (0, 2));
+        assert_eq!(lock(&s).full_items(&v).unwrap().len(), 0);
+        assert_eq!(import(&s, &dir, v, file(), vec![]).added, 2);
+        let on_disk = lock(&s)
+            .with_parts(|_, c| block_on(c.fetch_live(&v, 0)))
+            .unwrap();
+        assert_eq!(on_disk.1.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

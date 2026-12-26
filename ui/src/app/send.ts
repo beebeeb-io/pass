@@ -1,7 +1,8 @@
 // Send links (PM-23..23c): the list, the new-link form, the link-ready dialog, and the recipient's viewer for /s/<id>.
 // Every key step runs in wasm through PassApi; the link key only ever lives in the URL fragment.
-import type { Item, ItemRow, PassApi, SendInfo } from '../pass.ts'
+import { mayWrite, type Item, type ItemRow, type PassApi, type SendInfo } from '../pass.ts'
 import { t } from '../i18n.ts'
+import { tooMany, tooManyUntil } from '../rate-limit.ts'
 import { copyText } from './clipboard.ts'
 import type { Ctx, Panel } from './ctx.ts'
 import { h, icon, lockup, toast } from './dom.ts'
@@ -59,7 +60,7 @@ export function sendPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
   const root = h('section', { class: 'panel send', 'aria-label': t('send.title') },
     h('div', { class: 'sd-head' },
       h('div', {}, h('h1', {}, t('send.title')), h('p', { class: 'sd-muted' }, t('send.sub'))),
-      h('button', { class: 'primary sm', type: 'button', onclick: () => openForm() }, icon('plus', 14), t('send.new'))),
+      ...(mayWrite(ctx.plan) ? [h('button', { class: 'primary sm', type: 'button', onclick: () => openForm() }, icon('plus', 14), t('send.new'))] : [])),
     list)
   let dlg: { close(): void } | undefined
   const show = (title: string, body: Node[], actions: HTMLButtonElement[], focusFirst?: HTMLElement) => {
@@ -79,7 +80,7 @@ export function sendPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
     const revoked = store(REVOKED)
     const act = rows.filter((r) => !isFinished(r, now)).sort((a, b) => a.expiresAt - b.expiresAt)
     const fin = rows.filter((r) => isFinished(r, now)).sort((a, b) => b.expiresAt - a.expiresAt)
-    if (!rows.length) return void list.replaceChildren(h('p', { class: 'sd-muted' }, t('send.empty')))
+    if (!rows.length) return void list.replaceChildren(h('p', { class: 'sd-muted' }, t(mayWrite(ctx.plan) ? 'send.empty' : 'send.emptyRead')))
     const name = (r: SendInfo) => r.itemTitle || titleOf(r.id) || t('send.untitled')
     const rowEl = (r: SendInfo, live: boolean) => {
       const left = r.maxViews > 0 ? r.maxViews - r.views : 0
@@ -99,12 +100,13 @@ export function sendPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
     list.replaceChildren(...group(t('send.active'), act, true), ...group(t('send.finished'), fin, false), h('p', { class: 'sd-note' }, t('send.revokeHint')))
   }
   async function revoke(r: SendInfo) {
-    if (!await confirmDialog({ title: t('send.revokeTitle'), body: t('send.revokeConfirm'), confirm: t('send.revoke'), danger: true })) return
+    if (!await confirmDialog({ title: t('send.revokeTitle'), body: t('send.revokeConfirm'), confirm: t('send.revoke'), cancel: t('share.cancel'), danger: true })) return
     try { await revokeSendLink(ctx, r.id); toast(t('send.revoked')); await draw() } catch (e) { toast(ctx.fail(e)) }
   }
 
   function openForm(itemId?: string) {
-    const items = ctx.rows.filter((r) => !r.item.trashed)
+    if (!mayWrite(ctx.plan)) return
+    const items = ctx.rows.filter((r) => !r.item.trashed && !(r.item.type === 'account' || r.item.bb_account === true)) // never a link for the "Beebeeb Pass" entry
     if (!items.length) return show(t('send.form.title'), [h('p', {}, t('send.form.noItem'))], [h('button', { type: 'button', onclick: close }, t('send.form.close'))])
     let chosen = items.find((r) => r.id === (itemId ?? ctx.sel)) ?? items[0]!
     const nameOf = (r: ItemRow) => r.item.title || t('send.untitled')
@@ -196,7 +198,7 @@ export async function sendViewer(root: HTMLElement, key: string, open?: Opener):
       if (/password_required/.test(m)) return prompt()
       if (/\b404\b|not found/i.test(m)) return state(t('send.view.unavailable'), t('send.view.unavailableSub'))
       if (/410|used up|expired|gone/i.test(m)) return gone(m)
-      if (/429|too many|locked/i.test(m)) return prompt(t('send.view.pwLocked'))
+      if (/429|too many|locked/i.test(m)) return prompt(tooMany(m) ?? tooManyUntil())
       if (/401|403|password/i.test(m)) return prompt(pw ? t('send.view.pwWrong') : undefined)
       return state(t('send.view.error'), t('send.view.errorSub'))
     }

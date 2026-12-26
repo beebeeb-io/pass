@@ -121,14 +121,14 @@ test('sign-in after a 401 (new session token) calls register again', async () =>
   expect(calls.registered).toBe(2)
 })
 
-test('sign-out leaves no key in KV and revokes once even when the call rejects', async () => {
+test('sign-out leaves no key in KV; a call that rejects is followed by the stored secret, once', async () => {
   const { e, local, calls } = env({ remoteRejects: true })
   const p = new Pass(e)
   await setup(p)
   await e.local.set({ autoLockMin: 5, 'recent:x': 1 })
   await p.signOut()
   expect(calls.signOutRemote).toBe(1)
-  expect(calls.revokeWithSecret).toBe(0)
+  expect(calls.revokeWithSecret).toBe(1) // the session was held by another call
   expect(calls.broadcast).toBe(1)
   expect(Object.keys(local.d)).toEqual(['autoLockMin']) // settings only: no email, sealed, session, revoke, device_id, pin, snapshot, recent
   expect(await p.state()).toBe('signed-out')
@@ -208,7 +208,7 @@ test('phraseFailure: only a words error is "wrong words"; a thrown runtime error
   const { phraseFailure } = await import('../src/app/auth.ts')
   expect(phraseFailure(new Error('wrong_words'))).toBe('words')
   expect(phraseFailure(new Error('auth: wrong_words'))).toBe('words')
-  expect(phraseFailure(new Error('That recovery phrase does not open this account.'))).toBe('words')
+  expect(phraseFailure(new Error('That master key does not open this account.'))).toBe('words')
   expect(phraseFailure(new TypeError('WebAssembly.instantiate(): Wasm code generation disallowed by embedder'))).toBe('other')
   expect(phraseFailure(new Error('Beebeeb Pass is not responding'))).toBe('other')
   expect(phraseFailure(new Error('auth: server (403)'))).toBe('other')

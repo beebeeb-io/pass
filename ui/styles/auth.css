@@ -21,9 +21,7 @@
 .authshell .field .inp > .ic { margin-top: -18px; }
 .authshell .field .inp:focus-within, .authshell .field > input:focus { border-color: var(--amber-deep); }
 .authshell .field .inp[aria-invalid=true] { border-color: var(--red); }
-.authshell button.primary.lg, .signup button.primary { min-height: 48px; height: 48px; border-radius: 12px; font-weight: 600; color: #1A1714; border: 0;
-  background: var(--amber); box-shadow: 0 6px 22px color-mix(in oklch, var(--amber) 32%, transparent); }
-.authshell button.primary.lg:disabled, .signup button.primary:disabled { box-shadow: none; }
+.authshell button.primary.lg, .signup button.primary { min-height: 48px; height: 48px; font-weight: 600; border: 0; }
 .auth-links { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 4px 10px; color: var(--ink-3); font-size: var(--fs-sub); }
 .auth-links button.link { font-size: var(--fs-sub); font-weight: 400; color: var(--ink-2); text-decoration: underline; }
 .authshell-back { align-self: flex-start; gap: 4px; margin-bottom: 4px; }
@@ -84,15 +82,16 @@
 .auth .auth-phrase-sub { font-size: var(--fs-cap); line-height: var(--lh-cap); }
 .auth .auth-phrase-sub button.text { display: inline; min-height: 0; font-size: inherit; line-height: inherit; }
 .auth-list a.row { text-decoration: none; color: var(--ink); }
-.auth-list a.row.danger-row, .auth-list a.row.danger-row .ic { color: var(--red); }
+.auth-list a.row.danger-row, .auth-list a.row.danger-row .ic { color: var(--red-text); }
 .auth-list a.row > svg:last-child, .auth-list a.row.danger-row > svg:last-child { color: var(--ink-4); }
-.beta-pill { margin-left: 2px; padding: 1px 8px; border-radius: 999px; background: var(--amber); color: var(--ink); font-size: 11px; font-weight: 600; letter-spacing: .02em; line-height: 16px; }
-.notenabled-title { font-size: var(--fs-h1); line-height: var(--lh-h1); text-wrap: balance; margin: 0; }
-.notenabled-acts { display: flex; flex-direction: column; gap: 8px; }
-.notenabled-acts button { width: 100%; }
-.notenabled-still { margin: 0; color: var(--amber-deep); font-size: var(--fs-sub); }
-.notenabled-account { align-self: flex-start; margin-top: 4px; font-size: var(--fs-body); }
-.notenabled-who { margin: 0; font-size: var(--fs-cap); line-height: var(--lh-cap); color: var(--ink-3); }
+.beta-pill { margin-left: 2px; padding: 1px 8px; border-radius: 999px; background: var(--amber); color: var(--on-amber); font-size: 11px; font-weight: 600; letter-spacing: .02em; line-height: 16px; }
+/* WB-X04: a browser without a copy; the column is authShell's, the travel row only when travel mode is on. */
+.nocopy-acts { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.nocopy-acts button { width: 100%; min-height: 36px; height: 36px; }
+.nocopy-acts button.link { width: auto; height: auto; min-height: 0; align-self: center; margin-top: 4px; color: var(--ink); font-size: var(--fs-body); font-weight: 500; text-decoration: underline; text-underline-offset: 2px; }
+.nocopy-travel { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 12px; background: var(--paper-3); font-size: 12.5px; line-height: 17px; color: var(--ink); }
+.nocopy-travel > span { flex: 1; min-width: 0; }
+.nocopy-travel button.link { flex: none; color: var(--ink); font-size: 12.5px; line-height: 17px; font-weight: 500; text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
 .auth-signin .auth-actions { display: flex; flex-direction: column; gap: 10px; }
 .auth-spin { display: inline-block; width: 14px; height: 14px; margin-right: 8px; vertical-align: -2px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: auth-spin .8s linear infinite; }
 @keyframes auth-spin { to { transform: rotate(360deg); } }

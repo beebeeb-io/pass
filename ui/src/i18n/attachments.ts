@@ -18,7 +18,7 @@ export const en: Record<string, string> = {
   'attachments.cancel': 'Cancel',
   'attachments.cancelled': 'Upload cancelled',
   'attachments.preview': 'Preview of {name}',
-  'attachments.tooBig': '{name} is larger than {max} MiB.',
+  'attachments.tooBig': '{name} is larger than {max} MB.',
   'attachments.overQuota': 'Not enough storage left for {name}. Free up space or upgrade your plan.',
   'attachments.failed': 'Could not upload {name}: {why}',
   'attachments.meter': '{used} of {limit} used',
@@ -27,4 +27,5 @@ export const en: Record<string, string> = {
   'attachments.unit.KB': '{n} KB',
   'attachments.unit.MB': '{n} MB',
   'attachments.unit.GB': '{n} GB',
+  'attachments.unit.TB': '{n} TB',
 }

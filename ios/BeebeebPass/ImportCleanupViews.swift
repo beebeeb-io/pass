@@ -17,14 +17,17 @@ struct ImportCleanupView: View {
     @State private var typed = ""
     @State private var result: String?
     @State private var error: String?
+    /// The vault this page was opened for. It stays the same when the selected vault changes.
+    @State private var vault: VaultInfo?
+    @Environment(\.dismiss) private var dismiss
 
-    private var vaultName: String { app.selected?.name ?? "" }
+    private var vaultName: String { (vault ?? app.selected)?.name ?? "" }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
                 ScreenTitle(title: String(localized: "Delete imported items"),
-                            sub: String(localized: "Removes what an import added to \"\(vaultName)\", for example before importing again. Items are moved to Trash. You can restore them there: Vaults, then Trash."))
+                            sub: String(localized: "Removes what an import added to \"\(vaultName)\", for example before importing again. Items are moved to Trash. You can restore them there for 30 days: Vaults, then Trash."))
                 if let s = scan {
                     option(id: "cleanup-marked", title: String(localized: "Imported items"),
                            detail: s.marked == 0
@@ -48,12 +51,16 @@ struct ImportCleanupView: View {
             }.padding(.horizontal, 20).padding(.bottom, 24)
         }
         .navigationBarTitleDisplayMode(.inline)
-        .task { await load() }
+        .task { if vault == nil { vault = app.selected }; await load() }
+        // Its vault went away (travel mode, left): the page closes with its question.
+        .onChange(of: app.vaults.contains { $0.id == vault?.id }) { was, here in
+            if was, !here, app.stage == .unlocked { pending = nil; dismiss() }
+        }
         .alert(pending == "all" ? String(localized: "Delete every item?") : String(localized: "Delete these items?"),
                isPresented: Binding(get: { pending != nil && pending != "all" }, set: { if !$0 { pending = nil } })) {
             Button("Move to Trash", role: .destructive) { if let p = pending { Task { await run(p) } } }.accessibilityIdentifier("cleanup-confirm")
             Button("Cancel", role: .cancel) { pending = nil }
-        } message: { Text("They are moved to Trash in \"\(vaultName)\". You can restore them there.") }
+        } message: { Text("They are moved to Trash in \"\(vaultName)\". You can restore them there for 30 days.") }
         .sheet(isPresented: Binding(get: { pending == "all" }, set: { if !$0 { pending = nil } })) { typedConfirm }
     }
 
@@ -62,7 +69,7 @@ struct ImportCleanupView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.headline)
             Text(detail).font(.callout).foregroundStyle(t.textTertiary).fixedSize(horizontal: false, vertical: true)
-            Button(role: .destructive, action: action) { Text(button).frame(maxWidth: .infinity, minHeight: 36) }
+            Button(role: .destructive, action: action) { Text(button).frame(maxWidth: .infinity, minHeight: 36).redWords() }
                 .buttonStyle(.bordered).disabled(count == 0 || busy).accessibilityIdentifier(id)
         }.padding(16).frame(maxWidth: .infinity, alignment: .leading).card(t)
     }
@@ -71,11 +78,11 @@ struct ImportCleanupView: View {
     private var typedConfirm: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
             Text("Delete every item?").font(.title2.weight(.bold))
-            Text("Type \"\(vaultName)\" or DELETE to move all \(scan?.total ?? 0) items to Trash.").font(.body).foregroundStyle(t.textSecondary)
+            Text("Type \"\(vaultName)\" or DELETE to move all \(scan?.total ?? 0) items to Trash. You can restore them there for 30 days.").font(.body).foregroundStyle(t.textSecondary)
             TextField("", text: $typed).textFieldStyle(.roundedBorder).autocorrectionDisabled().textInputAutocapitalization(.never)
                 .accessibilityIdentifier("cleanup-typed")
-            Button(role: .destructive) { Task { await run("all") } } label: { Text("Move all to Trash").frame(maxWidth: .infinity, minHeight: 40) }
-                .buttonStyle(.borderedProminent).tint(.red).foregroundStyle(.white).disabled(!matches || busy).accessibilityIdentifier("cleanup-all-confirm")
+            Button(role: .destructive) { Task { await run("all") } } label: { Text("Move all to Trash") }
+                .buttonStyle(MainButtonStyle(danger: true, busy: busy)).disabled(!matches || busy).accessibilityIdentifier("cleanup-all-confirm")
             Button("Cancel") { pending = nil }.frame(maxWidth: .infinity)
             Spacer()
         }.padding(20).presentationDetents([.medium])
@@ -87,13 +94,13 @@ struct ImportCleanupView: View {
     }
 
     private func load() async {
-        guard let vid = app.selected?.id else { return }
+        guard let vid = vault?.id else { return }
         let s = app.session
         scan = try? await Task.detached { try s.importCleanupScan(vaultId: vid) }.value
     }
 
     private func run(_ scope: String) async {
-        guard let vid = app.selected?.id, !busy else { return }
+        guard let vid = vault?.id, !busy else { return }
         busy = true; pending = nil; error = nil; result = nil
         let s = app.session
         do {
@@ -163,7 +170,7 @@ struct EraseItemsView: View {
             }
             Section {
                 Button(role: .destructive) { confirm = true } label: {
-                    Text("Erase all items…").frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Erase all items…").frame(maxWidth: .infinity, alignment: .leading).redWords(busy: busy)
                 }.disabled(count == 0 || busy || scan == nil).accessibilityIdentifier("erase-start")
             } footer: { Text("Deletes for good, for example before importing everything again. This cannot be undone.").sectionText() }
             if let r = run {
@@ -224,7 +231,7 @@ struct EraseItemsView: View {
                         gate = .destructive("reauth-erase", title: String(localized: "Erase all items"),
                                             reason: String(localized: "Erase all items")) { _ in typing = false; await erase() }
                     } label: {
-                        Text("Erase \(count) items").frame(maxWidth: .infinity)
+                        Text("Erase \(count) items").frame(maxWidth: .infinity).redWords()
                     }.disabled(typed.trimmingCharacters(in: .whitespaces) != "ERASE").accessibilityIdentifier("erase-confirm")
                 }
             }

@@ -1,6 +1,6 @@
 import type { PopupView } from '../popup-state.ts'
 import { pass, h, icon, openVaultTab } from './common.ts'
-import { render } from './router.ts'
+import { render, signOutAsked, openWordsOnSignOut } from './router.ts'
 import { capCount } from './format.ts'
 
 /** A small popover under its anchor: closes on an outside press, Escape or a pick. */
@@ -44,7 +44,7 @@ export function menuScreen(anchor: HTMLElement, o: { account: string; health: nu
   const status = h('span', { class: 'ac-sub' }, ' ')
   void (async () => {
     const st = pass.desktopStatus ? await pass.desktopStatus().catch(() => undefined) : undefined
-    status.textContent = st?.paired ? 'Paired with Pass for Mac' : 'Not paired with the desktop app'
+    status.textContent = st?.paired ? 'Paired with the desktop app' : 'Not paired with the desktop app'
   })()
   const acct = h('div', { class: 'pop-account' },
     h('span', { class: 'avatar-i' }, (o.account.trim()[0] ?? '?').toUpperCase()),
@@ -57,7 +57,7 @@ export function menuScreen(anchor: HTMLElement, o: { account: string; health: nu
     popItem('open', 'Larger window', run(openLarger)),
     popItem('lock', 'Lock now', run(async () => { await pass.lock(); await render() }), { hint: 'Ctrl+Shift+L' }),
     h('div', { class: 'menu-sep', role: 'separator' }),
-    popItem('x', 'Sign out', run(async () => { await pass.signOut(); await render() })))
+    popItem('x', 'Sign out', run(() => signOutAsked(openWordsOnSignOut))))
 }
 
 /** The menu file is also a screen: it opens over the list. */

@@ -95,7 +95,7 @@ pub(crate) fn import(
                     format!("{line}\n{}", item.notes)
                 };
             }
-            b.skip(
+            b.part(
                 label,
                 "email alias itself not imported (address kept in the note)",
             );

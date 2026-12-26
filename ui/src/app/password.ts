@@ -9,10 +9,11 @@ import { readablePassword } from './pwtext.ts'
 import { copyText } from './clipboard.ts'
 import { DEFAULT_GEN } from '../pass.ts'
 import { addCatalog, t } from '../i18n.ts'
+import { tooMany } from '../rate-limit.ts'
 
 addCatalog('en', {
   'password.title': 'Change password',
-  'password.sub': 'Your vault is re-encrypted on this device. Beebeeb never sees either password.',
+  'password.sub': 'Your master key stays the same: only the password that unlocks it changes. Beebeeb never sees either password.',
   'password.current': 'Current password',
   'password.new': 'New password',
   'password.repeat': 'Repeat new password',
@@ -39,9 +40,8 @@ addCatalog('en', {
   'password.err.breached': 'This password appears in a known data breach. Choose another.',
   'password.err.same': 'The new password is the same as the current one.',
   'password.err.mismatch': "The two new passwords don't match.",
-  'password.err.rate': 'Too many tries. Wait a minute, then try again.',
   'password.err.other': "The password wasn't changed. {why}",
-  'password.done': 'Password changed. Your other devices need only the new password.',
+  'password.done': 'Password changed. Your other devices ask for the new password, and may ask for your 12 words.',
   'password.done.device': "This device couldn't be registered again: {why}. Sign in again if Pass asks.",
   'account.signin': 'Sign-in',
   'account.changePassword': 'Change password',
@@ -168,7 +168,8 @@ export function passwordPanel(ctx: Ctx): HTMLElement {
 
   const classify = (e: unknown) => {
     const r = raw(e)
-    if (/rate_?limit|too many|429/.test(r)) setErr(errCur, fCur, t('password.err.rate'))
+    const limited = tooMany(e)
+    if (limited) setErr(errCur, fCur, limited)
     else if (/wrong_password|wrong password|invalid_credentials|incorrect/.test(r)) setErr(errCur, fCur, t('password.err.wrong'))
     else if (/same_password|same as/.test(r)) setErr(errNew, fNew, t('password.err.same'))
     else if (/breach/.test(r)) setErr(errNew, fNew, t('password.err.breached'))

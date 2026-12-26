@@ -74,7 +74,9 @@ enum ItemCache {
     static func clear() {
         gate.lock(); defer { gate.unlock() }
         generation += 1; keys = [:]
+        UnsavedLogins.forgetAccount()
         if let root { try? FileManager.default.removeItem(at: root) }
+        if let u = PassKnown.fileURL { try? FileManager.default.removeItem(at: u) }
     }
 
     // MARK: one item (AutoFill)
@@ -138,10 +140,16 @@ enum ItemCache {
     }
 
     /// An item this iPhone just moved to the trash leaves the copy.
-    static func drop(vaultId: String, itemId: String) {
+    static func drop(vaultId: String, itemId: String) { drop(vaultId: vaultId, itemIds: [itemId]) }
+
+    /// The same for several items of one vault, with one read and one write.
+    static func drop(vaultId: String, itemIds: Set<String>) {
         let g = currentGeneration()
-        guard var st = read(vaultId), let i = st.ids.firstIndex(of: itemId) else { return }
-        st.ids.remove(at: i); st.blobs.remove(at: i)
+        guard !itemIds.isEmpty, var st = read(vaultId) else { return }
+        let stay = st.ids.indices.filter { !itemIds.contains(st.ids[$0]) }
+        guard stay.count < st.ids.count else { return }
+        let ids = stay.map { st.ids[$0] }, blobs = stay.map { st.blobs[$0] }
+        st.ids = ids; st.blobs = blobs
         write(st, generation: g)
     }
 
@@ -162,7 +170,7 @@ enum ItemCache {
         do {
             let news = try rows(try reply(s, vaultId, since: copy?.revision ?? 0, live: live)).rows
             if let row = news.first(where: { $0.id == itemId }) { found = row }
-        } catch { guard !live, isOffline(error) || isDown(error), copy != nil else { throw error } }
+        } catch { guard !live, keepsCopy(error), copy != nil else { throw error } }
         return found.map { r in
             let trashed = r.json.flatMap { try? JSONDecoder().decode(PassItem.self, from: Data($0.utf8)) }?.trashed != nil
             return r.deleted || trashed ? Row(id: itemId, deleted: true, json: nil) : r
@@ -189,9 +197,24 @@ enum ItemCache {
         }
     }
 
-    /// The server answered 5xx: it is down, so the copy counts as with no network.
-    private static func isDown(_ e: Error) -> Bool {
-        if case PassFfiError.Failed(let m) = e { return m.hasPrefix("http 5") }
+    /// The server refused for the plan (`plan_refusal_in`), as the crate words it.
+    static func isPlan(_ e: Error) -> Bool {
+        guard case PassFfiError.Failed(let m) = e else { return false }
+        return planRefusalIn(message: m, known: nil) != nil
+    }
+
+    /// The server says it is gone: 403 or 404, and not a refusal for the plan.
+    static func isGone(_ e: Error) -> Bool {
+        if isPlan(e) { return false }
+        if case PassFfiError.Failed(let m) = e { return m.hasPrefix("http 403") || m.hasPrefix("http 404") }
+        return false
+    }
+
+    /// The copy still counts and must be kept: no answer, or any refusal but a signed-out one (401), and not gone.
+    static func keepsCopy(_ e: Error) -> Bool {
+        if isOffline(e) { return true }
+        if isGone(e) { return false }
+        if case PassFfiError.Failed(let m) = e { return m.hasPrefix("http ") && !m.hasPrefix("http 401") }
         return false
     }
 
@@ -204,7 +227,7 @@ enum ItemCache {
         if let base = shown ?? load(session: s, vaultId: vaultId) {
             let json: String
             do { json = try reply(s, vaultId, since: base.revision, live: live) }
-            catch where !live && isDown(error) {
+            catch where !live && keepsCopy(error) {
                 return Pulled(revision: base.revision, items: base.items, changed: shown == nil) {}
             }
             let d = try rows(json)
@@ -220,6 +243,12 @@ enum ItemCache {
     /// Everything, with no cache read. `cache: false` (the offline vault, whose store is already on this iPhone) also writes none.
     static func full(session s: PassSession, vaultId: String, cache: Bool) throws -> Pulled {
         try full(session: s, vaultId: vaultId, cache: cache, generation: currentGeneration())
+    }
+
+    /// All of a vault from the start, as the server has it now; no network and any refusal throw, and nothing is written
+    /// until `persist()`.
+    static func everything(session s: PassSession, vaultId: String) throws -> Pulled {
+        try full(session: s, vaultId: vaultId, cache: true, live: true, generation: currentGeneration())
     }
 
     private static func full(session s: PassSession, vaultId: String, cache: Bool, live: Bool = false, generation g: Int) throws -> Pulled {
@@ -268,7 +297,9 @@ enum ItemCache {
 
     // MARK: file
 
-    private static func currentGeneration() -> Int { gate.lock(); defer { gate.unlock() }; return generation }
+    fileprivate static func currentGeneration() -> Int { gate.lock(); defer { gate.unlock() }; return generation }
+    /// `write`, unless a sign-out came since `g`.
+    fileprivate static func unlessCleared(since g: Int, _ write: () -> Void) { gate.lock(); defer { gate.unlock() }; if g == generation { write() } }
 
     private static func isId(_ s: String) -> Bool {
         !s.isEmpty && s.utf8.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 65 && $0 <= 90) || ($0 >= 97 && $0 <= 122) || $0 == 45 }
@@ -383,10 +414,14 @@ enum UnsavedLogins {
         /// The form was submitted with this password: that is a use of the login. Else a suggested password, only filled so far
         /// (nil in an entry of an earlier build).
         var submitted: Bool?
+        /// Until this time (ms) only the sheet that made it knows it; 0: released; nil: not made ahead.
+        var ahead: Int64?
+        /// It was an ordinary waiting entry before a sheet took it over (`keepAhead`), also when that sheet never ended.
+        var kept: Bool?
     }
 
     struct Entry: Identifiable, Sendable {
-        fileprivate let stored: Stored, json: String, before: PassItem?
+        fileprivate let stored: Stored, json: String, beforeJson: String?, before: PassItem?
         let item: PassItem
         var id: String { stored.id }
         var vaultId: String { stored.vault }
@@ -395,6 +430,10 @@ enum UnsavedLogins {
         /// The id of that login.
         var login: String { stored.login }
     }
+
+    /// A password sealed before the vault list is asked (`keepAhead`); `login`: the id it gets in the vault.
+    /// `kept`: it was an ordinary waiting entry already, or its password was filled already. `until`: the time this sheet wrote.
+    struct Ahead: Sendable { let id: String, vault: String, login: String, kept: Bool, until: Int64 }
 
     private static let ext = "unsaved"
     private static let flushing = NSLock()
@@ -405,8 +444,11 @@ enum UnsavedLogins {
     private static var folder: URL? { ItemCache.root?.deletingLastPathComponent().appendingPathComponent("unsaved-logins", isDirectory: true) }
     private static func fileURL(_ id: String) -> URL? { folder?.appendingPathComponent(id + "." + ext) }
 
-    /// Every entry on this iPhone, oldest first.
-    private static func all() -> [Stored] {
+    /// Every entry on this iPhone, oldest first; entries that are still ahead are left out.
+    private static func all() -> [Stored] { every().filter { ($0.ahead ?? 0) <= Int64(Date().timeIntervalSince1970 * 1000) } }
+
+    /// Every entry on this iPhone, oldest first, also those still ahead (only `keepAhead` looks at those).
+    private static func every() -> [Stored] {
         guard let folder, let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return [] }
         return names.filter { $0.hasSuffix("." + ext) }
             .compactMap { (try? Data(contentsOf: folder.appendingPathComponent($0))).flatMap { try? PropertyListDecoder().decode(Stored.self, from: $0) } }
@@ -423,14 +465,16 @@ enum UnsavedLogins {
     private static func open(_ e: Stored, session s: PassSession) -> Entry? {
         func json(_ d: Data) -> String? { unseal(d, of: e, session: s) }
         guard let j = json(e.blob), let item = decode(j) else { return nil }
-        return Entry(stored: e, json: j, before: e.before.flatMap(json).flatMap(decode), item: item)
+        let before = e.before.flatMap(json)
+        return Entry(stored: e, json: j, beforeJson: before, before: before.flatMap(decode), item: item)
     }
 
     /// With the vault's key, or when the account does not have that vault any more with the one in the entry. In travel mode a vault
-    /// that is not listed is hidden, and its entries with it.
+    /// that is not listed is hidden, and its entries with it. The offline vault has the ids and keys of the vaults it was copied from,
+    /// also of those others can open: there only the entry's own key says whose it is, so another account's entry stays locked.
     private static func unseal(_ d: Data, of e: Stored, session s: PassSession) -> String? {
         if travelling, ItemCache.listedKey(s, e.vault) == nil, (try? s.isLocal()) != true { return nil }
-        if let j = try? s.openItem(vaultId: e.vault, itemId: e.id, envelope: d) { return j }
+        if e.key == nil || (try? s.isLocal()) != true, let j = try? s.openItem(vaultId: e.vault, itemId: e.id, envelope: d) { return j }
         return e.key.flatMap { try? s.openItemWithKey(vaultId: e.vault, wrappedKey: $0, itemId: e.id, envelope: d) }
     }
 
@@ -441,6 +485,24 @@ enum UnsavedLogins {
     static func ids() -> Set<String> {
         guard let folder, let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return [] }
         return Set(names.filter { $0.hasSuffix("." + ext) }.map { String($0.dropLast(ext.count + 1)) })
+    }
+
+    /// Every login an entry on this iPhone is for, also of entries nobody here can open: `TrashSweep` leaves them in Trash. Read from
+    /// the files as they are now. nil: one of them could not be read, so nothing is known.
+    static func logins() -> Set<String>? {
+        guard let folder else { return nil }
+        guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return nil }
+        var out = Set<String>()
+        for name in names where name.hasSuffix("." + ext) {
+            let u = folder.appendingPathComponent(name)
+            guard let d = try? Data(contentsOf: u), let e = try? PropertyListDecoder().decode(Stored.self, from: d) else {
+                if FileManager.default.fileExists(atPath: u.path) { return nil }
+                continue   // it went into the vault meanwhile
+            }
+            out.formUnion([e.login, e.id])   // a new login can take the id of its first entry
+        }
+        return out
     }
 
     /// The entries this session can open, oldest first.
@@ -486,8 +548,63 @@ enum UnsavedLogins {
             if from == nil { return nil }
         }
         let e = Stored(vault: vaultId, id: id, blob: blob, before: from, time: max(item.updated, (last?.stored.time ?? 0) + 1),
-                       login: login, began: before == nil ? 0 : nil, key: ItemCache.listedKey(s, vaultId), submitted: asked)
+                       login: login, began: before == nil ? 0 : nil, key: ItemCache.listedKey(s, vaultId), submitted: asked, ahead: nil)
         return store(e) ? login : nil
+    }
+
+    /// Seals a new password before the vault list is asked, so it is kept when the save gets no answer. Until 10 minutes
+    /// from now only the sheet that made it sees it. Nil: no offline vault, or no key or seal.
+    static func keepAhead(session s: PassSession, json: String, asked: Bool, vault: String?) -> Ahead? {
+        if s.isLocal() { return nil }
+        guard let item = decode(json) else { return nil }
+        let now = Int64(Date().timeIntervalSince1970 * 1000), until = now + 600_000
+        for found in every().reversed() where found.ahead != nil {
+            guard let e = open(found, session: s), e.item.password == item.password,
+                  sameUser(e.item, item), isSameSite(e.item, item) else { continue }
+            guard let kept = files.withLock({ () -> Bool? in
+                guard let u = fileURL(found.id), let d = try? Data(contentsOf: u),
+                      var f = try? PropertyListDecoder().decode(Stored.self, from: d) else { return nil }
+                let waits = f.kept == true || f.submitted == false || (f.ahead ?? 0) <= now
+                f.ahead = until; f.kept = waits
+                _ = store(f)
+                return waits
+            }) else { continue }   // it went meanwhile
+            return Ahead(id: found.id, vault: found.vault, login: found.login, kept: kept, until: until)
+        }
+        let id = newId(), login = newId()
+        let madeUp = vault == nil
+        let v: String, key: String?
+        if let vault {
+            guard let k = ItemCache.listedKey(s, vault) else { return nil }
+            v = vault; key = k
+        } else {
+            v = newId()
+            guard let bytes = try? s.newLocalVault(vaultId: v) else { return nil }
+            key = bytes.base64EncodedString()
+        }
+        guard let blob = try? s.sealItem(vaultId: v, itemId: id, itemJson: json) else { return nil }
+        let e = Stored(vault: v, id: id, blob: blob, before: nil, time: item.updated, login: login, began: 0, key: key, submitted: asked, ahead: until)
+        guard store(e) else { return nil }
+        return Ahead(id: id, vault: v, login: madeUp ? id : login, kept: false, until: until)
+    }
+
+    /// The sheet is gone and nothing was saved: the entry goes, but not when another sheet took it over since.
+    static func drop(_ a: Ahead) {
+        files.withLock {
+            guard let u = fileURL(a.id), let d = try? Data(contentsOf: u),
+                  let e = try? PropertyListDecoder().decode(Stored.self, from: d), e.ahead == a.until else { return }
+            try? FileManager.default.removeItem(at: u)
+        }
+    }
+
+    /// The sheet is gone after iOS filled the password already: the entry is an ordinary waiting one from now on.
+    static func release(_ id: String) {
+        files.withLock {
+            guard let u = fileURL(id), let d = try? Data(contentsOf: u),
+                  var e = try? PropertyListDecoder().decode(Stored.self, from: d) else { return }
+            e.ahead = 0
+            _ = store(e)
+        }
     }
 
     /// `b` has nothing that `a` lacks.
@@ -532,6 +649,20 @@ enum UnsavedLogins {
         return out
     }
 
+    // MARK: what the person is told
+
+    /// A password may need a vault of the account that nobody else can read: the last flush found none for one, or the account
+    /// has only vaults that others shared with it (from the vault list as the server last gave it, `VaultRowsCache`; an offline
+    /// vault keeps none). Never in travel mode, which hides vaults.
+    static var needsOwnVault: Bool {
+        if travelling { return false }
+        if UserDefaults(suiteName: GroupStorage.groupId)?.bool(forKey: noOwnVaultKey) == true { return true }
+        struct List: Decodable { struct Vault: Decodable { let role: String }; let vaults: [Vault] }
+        guard let u = VaultRowsCache.fileURL, let d = try? Data(contentsOf: u),
+              let list = try? JSONDecoder().decode(List.self, from: d), !list.vaults.isEmpty else { return false }
+        return !list.vaults.contains { $0.role == "owner" }
+    }
+
     // MARK: leaving the account
 
     /// What a sign-out says about the kept logins of this account's vaults (those with a copy here); nil when there are none.
@@ -542,23 +673,48 @@ enum UnsavedLogins {
             : String(localized: "\(n) logins are not in your vault yet. They stay locked on this iPhone, and Pass saves them when you sign in to this account again.")
     }
 
+    // MARK: Go offline
+
+    private static let beforeCopyKey = "unsaved-logins.before-copy"
+
+    /// AutoFill stays in the account until the copy is done: what it kept meanwhile was not sealed for the offline vault, and only the
+    /// account opens it. The entries that wait before the copy are written down here, so it can be told however the copy's end was cut off.
+    static func copyBegins() { UserDefaults(suiteName: GroupStorage.groupId)?.set(Array(ids()), forKey: beforeCopyKey) }
+
+    /// What the offline vault of that copy says about the entries that came later and that it cannot open; nil when there are none. A
+    /// locked session opens nothing, and that says nothing about an entry.
+    static func lockedInCopyNote(session s: PassSession) -> String? {
+        guard let had = UserDefaults(suiteName: GroupStorage.groupId)?.stringArray(forKey: beforeCopyKey) else { return nil }
+        let new = ids().subtracting(had)
+        guard !new.isEmpty else { return nil }
+        let mine = Set(list(session: s).map(\.id))
+        guard s.isUnlocked(), new.subtracting(mine).contains(where: has) else { return nil }
+        return String(localized: "A password saved during the copy stays locked on this iPhone until you sign in to your account again.")
+    }
+
+    /// The copy failed, or its offline vault is gone or replaced. An account that opens next is asked at once, as after a sign-in.
+    static func forgetLockedInCopy() {
+        lastFlush = .distantPast
+        UserDefaults(suiteName: GroupStorage.groupId)?.removeObject(forKey: beforeCopyKey)
+    }
+
     /// This account's entries of the vaults that are not in `vaults`, opened, for `move`. Asked while the session is still the account's.
     static func outside(_ vaults: [String], session s: PassSession) -> [Entry] {
         list(session: s).filter { !vaults.contains($0.vaultId) && (try? isOurs($0.stored, session: s)) == true }
     }
 
-    /// Seals them for another vault, all of them; false when one could not be. `asNew`: that vault does not have their login, so
-    /// those of one login become one new login there (`login`: its id, when it gets another one); else the login itself was moved there.
+    /// Seals them for a vault of the session, all of them; false when one could not be. `asNew`: that vault does not have their login, so
+    /// those of one login become one new login there (`login`: its id, when it gets another one); else the login itself is there.
     @discardableResult
     static func move(_ entries: [Entry], to vaultId: String, asNew: Bool, login: String? = nil, session s: PassSession) -> Bool {
         var all = true
         for e in entries {
             func seal(_ json: String) -> Data? { try? s.sealItem(vaultId: vaultId, itemId: e.id, itemJson: json) }
             let old = e.stored
-            let before = asNew ? nil : old.before.flatMap { unseal($0, of: old, session: s) }.flatMap(seal)
+            let before = asNew ? nil : e.beforeJson.flatMap(seal)
             guard let blob = seal(e.json), asNew || (before == nil) == (old.before == nil) else { all = false; continue }
             let new = Stored(vault: vaultId, id: old.id, blob: blob, before: before, time: old.time, login: login ?? old.login, began: asNew ? 0 : old.began,
-                             key: ItemCache.listedKey(s, vaultId), submitted: old.submitted)
+                             key: ItemCache.listedKey(s, vaultId), submitted: old.submitted, ahead: old.ahead)
             if !files.withLock({ !has(old.id) || store(new) }) { all = false }
         }
         return all
@@ -568,9 +724,9 @@ enum UnsavedLogins {
 
     /// Writes every entry, when the server is there and takes it. What it refuses stays. Logins the vault has go first and new ones
     /// without a user name last: a suggested password is then found in the login it was submitted for (`taken`), and makes no second one.
-    /// `minGap`: for a caller that comes by every few seconds.
-    static func flush(session s: PassSession, minGap: TimeInterval = 0) {
-        guard flushing.try() else { return }
+    /// `minGap`: for a caller that comes by every few seconds. `waits`: after a flush that is running, not instead of this one.
+    static func flush(session s: PassSession, minGap: TimeInterval = 0, waits: Bool = false) {
+        if waits { flushing.lock() } else { guard flushing.try() else { return } }
         defer { flushing.unlock() }
         writeAll(session: s, minGap: minGap)
     }
@@ -584,10 +740,17 @@ enum UnsavedLogins {
     }
 
     private static func writeAll(session s: PassSession, minGap: TimeInterval) {
-        guard !all().isEmpty, Date().timeIntervalSince(lastFlush) >= minGap, let vaults = try? vaults(s) else { return }
-        lastFlush = Date()
-        // Before the entries are opened: is a vault that is not listed gone, or hidden? No answer: what was known stays.
-        if all().contains(where: { e in !vaults.contains { $0.id == e.vault } }) { _ = try? askTravel(s) }
+        let g = ItemCache.currentGeneration()
+        if all().isEmpty { return ItemCache.unlessCleared(since: g) { markNoOwnVault(false) } }
+        guard s.isLocal() || PassKnown.canWrite else { return }
+        guard Date().timeIntervalSince(lastFlush) >= minGap, let vaults = try? vaults(s) else { return }
+        ItemCache.unlessCleared(since: g) {
+            lastFlush = Date()
+            markNoOwnVault(false)   // `put` finds out again
+        }
+        // Before the entries are opened: is a vault that is not listed gone, or hidden? And is there no own vault, or is it hidden?
+        // No answer: what was known stays.
+        if !vaults.contains(where: { $0.role == "owner" }) || all().contains(where: { e in !vaults.contains { $0.id == e.vault } }) { _ = try? askTravel(s) }
         // The vault has another key since the capture (Turn on sync): the entry gets the one it has now.
         let old = list(session: s).filter { e in
             vaults.contains { $0.id == e.vaultId } && (try? s.openItem(vaultId: e.vaultId, itemId: e.id, envelope: e.stored.blob)) == nil
@@ -607,6 +770,7 @@ enum UnsavedLogins {
                 if rank(e) == 2 { for n in kept where n.stored.login == e.stored.login { if try taken(n, vaults, session: s) { forget(n.id) } } }
                 let waits = has(e.id)
                 let login = try put(e.stored.login, vaultId: e.vaultId, listed: vaults.contains { $0.id == e.vaultId }, session: s)
+                if waits, e.isUpdate { _ = try? s.pushItemShares(vaultId: e.vaultId, itemId: login) }   // for whoever it was shared with
                 // Its password was submitted at the capture: that use could not be recorded then. One website: that is the site.
                 if waits, let sent = kept.last(where: { $0.vaultId == e.vaultId && $0.login == e.login && $0.stored.submitted == true }),
                    sent.item.urls.count == 1, let host = Site.host(of: sent.item.urls[0]) {
@@ -614,7 +778,7 @@ enum UnsavedLogins {
                     use.record(itemId: login, page: SitePage(host: host, path: ""), at: Date(timeIntervalSince1970: Double(sent.stored.time) / 1000))
                     use.save(session: s, vaultId: e.vaultId)
                 }
-            } catch { if isClosed() || ItemCache.isOffline(error) { return } }
+            } catch { if isClosed() || ItemCache.isOffline(error) || ItemCache.isPlan(error) { return } }
         }
         _ = isClosed()
     }
@@ -668,7 +832,11 @@ enum UnsavedLogins {
                 // For a login that is gone, one new login for all of them. Its id is the first entry's, so the app and AutoFill take the same.
                 let id = !gone ? login : first.id == login ? newId() : first.id
                 if try gone || !chosen && !isPrivate(vaultId, session: s) {
-                    guard let own = try vaults(s).first(where: { try $0.role == "owner" && isPrivate($0.id, session: s) })?.id else { throw failed }
+                    guard let own = try vaults(s).first(where: { try $0.role == "owner" && isPrivate($0.id, session: s) })?.id else {
+                        let g = ItemCache.currentGeneration()
+                        if try !askTravel(s) { ItemCache.unlessCleared(since: g) { markNoOwnVault(true) } }   // a hidden vault is not a missing one
+                        throw failed
+                    }
                     if own != vaultId {
                         guard try waiting.allSatisfy({ try isOurs($0.stored, session: s) }), move(waiting, to: own, asNew: true, login: id, session: s) else { throw failed }
                         return try put(id, vaultId: own, chosen: true, session: s)
@@ -744,19 +912,55 @@ enum UnsavedLogins {
     /// Travel mode as the server last told it, kept for the lists that are made without the server.
     private static var travelling: Bool { UserDefaults(suiteName: GroupStorage.groupId)?.bool(forKey: travelKey) == true }
     private static let travelKey = "unsaved-logins.travelling"
+    /// A flush gave up on an entry because the account has no vault that is not shared.
+    private static let noOwnVaultKey = "unsaved-logins.no-own-vault"
+    private static func markNoOwnVault(_ on: Bool) { UserDefaults(suiteName: GroupStorage.groupId)?.set(on, forKey: noOwnVaultKey) }
     /// Asks the server and keeps the answer. The offline vault has no travel mode.
     private static func askTravel(_ s: PassSession) throws -> Bool {
-        if try s.isLocal() { return false }
-        let on = try s.travelState()
-        UserDefaults(suiteName: GroupStorage.groupId)?.set(on, forKey: travelKey)
+        if s.isLocal() { return false }
+        let g = ItemCache.currentGeneration(), on = try s.travelState()
+        ItemCache.unlessCleared(since: g) { noteTravel(on) }
         return on
+    }
+    /// The server just listed these vaults, none of them the account's own: is one hidden? Asked while there is a network, because
+    /// `needsOwnVault` is read without one, also when nothing waited yet. No answer: what was known stays.
+    /// Nobody waits for it: asked on its own, past the session, whose lock would hold up the list, a pick and a lock. `token`: of the
+    /// account that got the list. An answer after a sign-out, or after a newer word (`noteTravel`), is dropped.
+    static func learnTravel(_ vaults: [VaultInfo], fetch: any HttpFetch, token: String?) {
+        guard let token, !vaults.isEmpty, !vaults.contains(where: { $0.role == "owner" }) else { return }
+        let g = ItemCache.currentGeneration(), n = telling.withLock { () -> Int in asked += 1; return asked }
+        DispatchQueue.global(qos: .utility).async {
+            guard let r = try? fetch.request(method: "GET", path: "/v1/pass/settings", body: nil, token: token), (200..<300).contains(r.status),
+                  let o = (try? JSONSerialization.jsonObject(with: Data(r.body.utf8))) as? [String: Any],
+                  let on = ["travel_mode", "travel", "travel_on"].compactMap({ o[$0] as? Bool }).first else { return }   // as the core reads it
+            ItemCache.unlessCleared(since: g) { noteTravel(on, since: n) }
+        }
+    }
+    private static let telling = NSLock()
+    /// Requests sent, and the newest one whose answer is kept (or that was sent before a newer word).
+    nonisolated(unsafe) private static var asked = 0
+    nonisolated(unsafe) private static var told = 0
+    /// The server just told it, or took it, for the account that is open.
+    static func noteTravel(_ on: Bool) { noteTravel(on, since: nil) }
+    private static func noteTravel(_ on: Bool, since n: Int?) {
+        telling.withLock {
+            if let n, n <= told { return }
+            told = n ?? asked
+            UserDefaults(suiteName: GroupStorage.groupId)?.set(on, forKey: travelKey)
+        }
+    }
+    /// What was learned of the account goes with it (`ItemCache.clear`, which holds its lock here), and the next one's first flush
+    /// asks at once: until then nothing hides an entry of a vault that travel mode hides.
+    fileprivate static func forgetAccount() {
+        lastFlush = .distantPast
+        let d = UserDefaults(suiteName: GroupStorage.groupId)
+        d?.removeObject(forKey: travelKey); d?.removeObject(forKey: noOwnVaultKey)
     }
 
     /// This account captured it. Another member of a shared vault can open it too when they sign in on this iPhone, but must not
     /// take it into a vault of their own. An entry of an earlier build does not say whose it is: it is ours when nobody else can
     /// read its vault.
     private static func isOurs(_ e: Stored, session s: PassSession) throws -> Bool {
-        if try s.isLocal() { return true }
         guard let k = e.key else { return try isPrivate(e.vault, session: s) }
         return (try? s.openItemWithKey(vaultId: e.vault, wrappedKey: k, itemId: e.id, envelope: e.blob)) != nil
     }

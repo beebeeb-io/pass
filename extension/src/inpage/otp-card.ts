@@ -43,7 +43,7 @@ async function autoCard(ctx: Ctx): Promise<void> {
       const f = await sendKind({ t: 'fillKind', kind: 'totp', vaultId: it.vaultId, id: it.id })
       if (!f.ok) emit({ t: 'fillFailed', error: f.error })
     })
-    css(fill, { width: 'auto', 'min-height': '28px', padding: '0 14px', 'border-radius': '999px', background: AMBER, color: 'oklch(.18 .01 70)', 'font-weight': '700', 'justify-content': 'center', flex: 'none' })
+    css(fill, { width: 'auto', 'min-height': '28px', padding: '0 14px', 'border-radius': '999px', background: AMBER, color: 'oklch(.22 .01 70)', 'font-weight': '700', 'justify-content': 'center', flex: 'none' })
     const x = el('button', '', '\u00d7', () => emit({ t: 'close', back: true }))
     x.setAttribute('aria-label', 'Dismiss'); css(x, { width: '22px', 'min-height': '22px', padding: '0', 'justify-content': 'center', color: MUTE, 'font-size': '16px', flex: 'none', 'border-radius': '6px' })
     row.append(slot, tx, fill, x)

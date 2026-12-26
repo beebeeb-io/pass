@@ -1,28 +1,30 @@
 // Items and the browser fill/save logic (used by the background worker for the content script).
 import type { PassCore } from './core.ts'
 import { DEFAULT_GEN, Locked } from './types.ts'
-import type { Field, FillData, GenOptions, Item, ItemRow, LoginMatch, SaveDecision, TotpState } from './types.ts'
+import type { Field, FillData, GenOptions, Item, ItemRow, KeyEntrySecrets, LoginMatch, SaveDecision, SessionLike, TotpState } from './types.ts'
 import { fillableUrl, hostOf, urlMatches, urlMatchesOtp } from '../detect.ts'
-import { endSession } from './lock.ts'
-import { ensureLive, isLive, onVaultChanged } from './live.ts'
+import { endSession, noteLost } from './lock.ts'
+import { emitVaultChanged, ensureLive, isLive, onVaultChanged } from './live.ts'
+import { mayWrite, planRefusalIn } from './plan-state.ts'
 import { attachSnapshot } from './snapshot.ts'
-import { asArchived, asFavorite, asPinned, asRestored, asTrashed, mapConflict, normalizeTotp, prepareItem, TRASH_KEEP_MS, withUrl } from '../edit.ts'
+import { asArchived, asFavorite, asPinned, asRestored, asTrashed, mapConflict, normalizeTotp, prepareItem, withUrl } from '../edit.ts'
 
 export { createQueue } from './queue.ts'
 const sessionGone = (e: unknown): boolean => /^\s*http 401\b|session_ended/i.test(e instanceof Error ? e.message : String(e))
+/** The vault was deleted, or this person was taken out of it: a 403 or 404 that is not about the plan. */
+const vaultGone = (msg: string): boolean => /^\s*http (403|404)\b/i.test(msg) && !planRefusalIn(msg)
 
 /** A wasm session call: the session object queues every async method itself (attachSnapshot's wrapper, the one queue; the
  *  list is QUEUED in snapshot.ts and a test fails on an async method missing from it), so this attaches the wrapper if no
  *  unlock path did, then runs `fn`. A 401 marks the session ended (KV `ended`, no `session`) and drops it so the lock screen
- *  shows its ended view. The unsaved draft is not kept. */
-export async function serialise<T>(core: PassCore, fn: () => Promise<T>): Promise<T> {
+ *  shows its ended view. The unsaved draft is not kept. `write`: this call changes something, so the lock screen says that it was lost. */
+export async function serialise<T>(core: PassCore, fn: () => Promise<T>, write = false): Promise<T> {
   attachSnapshot(core)
   try { return await fn() } catch (e) {
     if (sessionGone(e) && core.session) {
-      await endSession(core)
-      await core.env.local.set({ ended: { at: Date.now(), reason: 'revoked' } })
-      core.dropSession()
-    }
+      if (write) core.lostWrite = true
+      try { await endSession(core) } finally { core.dropSession() } // storage that fails never keeps it open
+    } else if (write && !core.session && !(e instanceof Locked)) { core.cutWrite = true; await noteLost(core) } // a lock stopped it, or another call met the end first
     throw e
   }
 }
@@ -56,6 +58,45 @@ function listsOf(core: PassCore): Map<string, VaultList> {
 export function wrote(core: PassCore, ...vaultIds: string[]): void {
   for (const id of vaultIds) { const l = lists.get(core)?.get(id); if (l) { l.hard = true; l.seq++ } }
 }
+/** The same for every vault: a call that may have written in any of them. */
+export function wroteAll(core: PassCore): void { wrote(core, ...(lists.get(core)?.keys() ?? [])) }
+/** Drops the cached lists and the vault snapshot: the next answer lists and pulls in full (a full sync after the plan returned). */
+export function dropLists(core: PassCore): void {
+  lists.get(core)?.clear()
+  snaps.delete(core)
+}
+
+// The "Beebeeb Pass" entry keeps its hidden fields in an envelope of their own. The session puts them there for the own entries it
+// has read; one that could not be done now is tried again with a later answer.
+const SEAL_AGAIN_MS = 60_000
+/** Per session, so per unlock. `again`: an answer with an entry came in during the run. */
+type Sealing = { running: boolean; again: boolean; left: number; at: number }
+const sealing = new WeakMap<SessionLike, Sealing>()
+const sealDue = (s: SessionLike): boolean => { const x = sealing.get(s); return !!x && x.left > 0 && Date.now() - x.at >= SEAL_AGAIN_MS }
+
+/** Runs behind the list, never in front of it, one at a time per session. An error shows nothing: the entry stays as it is. */
+function sealEntries(core: PassCore, s: SessionLike): void {
+  if (!s.sealKeyEntries || !mayWrite(core.plan)) return
+  let x = sealing.get(s)
+  if (!x) sealing.set(s, (x = { running: false, again: false, left: 0, at: 0 }))
+  if (x.running) { x.again = true; return }
+  const run = x
+  run.running = true
+  const open = () => core.session === s && s.isUnlocked() && mayWrite(core.plan)
+  void (async () => {
+    do {
+      run.again = false
+      run.at = Date.now()
+      try {
+        const r = await runner(async () => (open() ? serialise(core, () => s.sealKeyEntries!()) : undefined))
+        if (!r) break
+        run.left = r.left
+        for (const id of new Set(r.sealed.map((e) => e.vault_id))) { wrote(core, id); emitVaultChanged(id) } // the lists hold the old revision
+      } catch { run.left = 1 } // tried again after SEAL_AGAIN_MS
+    } while (run.again && open())
+    run.running = false
+  })()
+}
 
 /** Not core.s(): a list refresh (also one a socket event started) is not user activity, so it must not push the auto-lock out. */
 export async function items(core: PassCore, vaultId: string): Promise<ItemRow[]> {
@@ -66,6 +107,8 @@ export async function items(core: PassCore, vaultId: string): Promise<ItemRow[]>
   const have = cache?.get(vaultId)
   const seq = have?.seq ?? 0
   const r = await serialise(core, () => s.pullItems(vaultId, have?.revision ?? 0)) // behind the queue: recordUse holds &mut on the wasm object
+    .catch((e) => { if (vaultGone(e instanceof Error ? e.message : String(e))) forgetVaults(core); throw e }) // the next answer lists again, without it
+  if (sealDue(s) || r.items.some((i: { deleted?: boolean; item?: Item }) => !i.deleted && i.item && isKeyEntry(i.item))) sealEntries(core, s)
   if (!have) {
     const rows = rowsOf(r)
     if (cache && core.session === s) cache.set(vaultId, { revision: r.revision ?? 0, rows: new Map(rows.map((x) => [x.id, x])), at: Date.now(), dirty: false, hard: false, seq: 0 })
@@ -95,21 +138,59 @@ async function checkTotp(core: PassCore, item: Item) {
   }
 }
 
+/** `draft` is the stored item with nothing changed but its flags or its passkeys. */
+async function sameValues(core: PassCore, vaultId: string, itemId: string, draft: Item): Promise<boolean> {
+  const row = (await items(core, vaultId).catch((): ItemRow[] => [])).find((r) => r.id === itemId)
+  const values = (i: Item) => JSON.stringify({ ...i, trashed: 0, archived: 0, favorite: 0, pinned: 0, updated: 0, passkeys: 0 }, sortKeys)
+  return !!row && values(row.item) === values(draft)
+}
+const sortKeys = (_k: string, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v)
+
 /** Edit in the popup: clean the draft, check the one-time secret, push. */
-export async function saveItem(core: PassCore, vaultId: string, itemId: string, draft: Item, baseRevision: number): Promise<number> {
-  const item = prepareItem(draft)
-  await checkTotp(core, item)
-  try { return await serialise(core, () => core.s().saveItem(vaultId, itemId, item, baseRevision)) } catch (e) { throw mapConflict(e) } finally { wrote(core, vaultId) }
+/** With `base` (the copy the editor opened) an edit another device got in front of is merged; only a field both changed is refused.
+ *  The "Beebeeb Pass" entry takes the plain save: its session keeps the values the page never held. */
+export async function saveItem(core: PassCore, vaultId: string, itemId: string, draft: Item, baseRevision: number, base?: Item | null): Promise<number> {
+  // A move to Trash (not an editor's save, which brings `base`) keeps the item as it is: a value the editor would refuse must not hold it back.
+  const trash = !!draft.trashed && !base
+  let item = draft
+  if (!trash) {
+    try { item = prepareItem(draft); await checkTotp(core, item) } catch (e) {
+      // So must it not hold back a restore, a star, a pin, an archive or a removed passkey: the values are the stored ones then.
+      if (base || !(await sameValues(core, vaultId, itemId, draft))) throw e
+      item = draft
+    }
+  }
+  try {
+    return await serialise(core, () => {
+      const s = core.s()
+      return base && !isKeyEntry(base) && s.saveItemFrom ? s.saveItemFrom(vaultId, itemId, item, base, baseRevision) : s.saveItem(vaultId, itemId, item, baseRevision)
+    }, true)
+  } catch (e) { throw mapConflict(e) } finally { wrote(core, vaultId) }
+}
+/** The editor's draft laid over the item as it is now (wasm, the crate's merge): what was typed stays. */
+export async function rebaseItem(core: PassCore, draft: Item, base: Item, latest: Item): Promise<{ item: Item; clash: boolean }> {
+  return (await serialise(core, async () => core.s().rebaseItem!(draft, base, latest))) as { item: Item; clash: boolean }
 }
 export async function createItem(core: PassCore, vaultId: string, draft: Item): Promise<string> {
   const item = prepareItem(draft)
   await checkTotp(core, item)
   const id = crypto.randomUUID()
-  try { await serialise(core, () => core.s().saveItem(vaultId, id, item, 0)) } finally { wrote(core, vaultId) }
+  try { await serialise(core, () => core.s().saveItem(vaultId, id, item, 0), true) } finally { wrote(core, vaultId) }
   return id
 }
 export async function deleteItem(core: PassCore, vaultId: string, itemId: string, baseRevision: number): Promise<void> {
-  try { await serialise(core, () => core.s().deleteItem(vaultId, itemId, baseRevision)) } catch (e) { throw mapConflict(e) } finally { wrote(core, vaultId) }
+  try { await serialise(core, () => core.s().deleteItem(vaultId, itemId, baseRevision), true) } catch (e) { throw mapConflict(e) } finally { wrote(core, vaultId) }
+}
+
+/** The "Beebeeb Pass" entry: never a login, whatever its type says. */
+export const isKeyEntry = (item: Item): boolean => item.type === 'account' || item.bb_account === true
+const isLogin = (item: Item): boolean => item.type === 'login' && !isKeyEntry(item)
+
+/** The entry's words (also earlier ones) and password, after the wasm session checked the account password (with the server; offline against the sealed key). */
+export async function revealKeyEntry(core: PassCore, vaultId: string, itemId: string, password: string): Promise<KeyEntrySecrets> {
+  if (!core.s().revealKeyEntry) throw new Error('This item cannot be opened here.')
+  const sealed = await core.sealedBytes()
+  return serialise(core, () => core.s().revealKeyEntry!(vaultId, itemId, password, sealed))
 }
 
 export async function generate(core: PassCore, o: GenOptions = DEFAULT_GEN): Promise<string> {
@@ -123,9 +204,9 @@ export async function entropy(core: PassCore, o: GenOptions): Promise<number> {
 
 // Trash, archive, favourite and pin are item fields: each is one normal save at the revision the caller read.
 async function patch(core: PassCore, vaultId: string, row: ItemRow, next: Item): Promise<number> {
-  try { return await serialise(core, () => core.s().saveItem(vaultId, row.id, next, row.revision)) } catch (e) { throw mapConflict(e) } finally { wrote(core, vaultId) }
+  try { return await serialise(core, () => core.s().saveItem(vaultId, row.id, next, row.revision), true) } catch (e) { throw mapConflict(e) } finally { wrote(core, vaultId) }
 }
-/** Delete = move to the trash (kept 30 days). */
+/** Delete = move to the trash (kept at least 30 days). */
 export const trashItem = (core: PassCore, vaultId: string, row: ItemRow) => patch(core, vaultId, row, asTrashed(row.item))
 export const restoreItem = (core: PassCore, vaultId: string, row: ItemRow) => patch(core, vaultId, row, asRestored(row.item))
 export const setFavorite = (core: PassCore, vaultId: string, row: ItemRow, on: boolean) => patch(core, vaultId, row, asFavorite(row.item, on))
@@ -137,17 +218,7 @@ export const purgeItem = (core: PassCore, vaultId: string, row: ItemRow) => dele
 export async function moveItem(core: PassCore, from: string, to: string, itemId: string): Promise<void> {
   const s = core.s()
   if (!s.moveItem) throw new Error('Moving items is not available.')
-  try { await serialise(core, () => s.moveItem!(from, to, itemId)) } finally { wrote(core, from, to) }
-}
-
-/** Deletes the trashed items of a vault that were trashed before `Date.now() - olderThanMs` (default 30 days); resolves to the count. */
-export async function purgeTrash(core: PassCore, vaultId: string, olderThanMs: number = TRASH_KEEP_MS): Promise<number> {
-  const cut = Date.now() - olderThanMs
-  let n = 0
-  for (const row of await items(core, vaultId)) {
-    if (row.item.trashed && row.item.trashed <= cut) { try { await core.s().deleteItem(vaultId, row.id, row.revision) } finally { wrote(core, vaultId) } n++ }
-  }
-  return n
+  try { await serialise(core, () => s.moveItem!(from, to, itemId), true) } finally { wrote(core, from, to) }
 }
 
 // ---- browser fill / save ----
@@ -196,8 +267,8 @@ function refreshLater(core: PassCore): void {
 export function noteVaults(core: PassCore, vaults: { id: string }[]): void {
   if (lists.has(core)) snaps.set(core, { vaults: vaults.map((v) => ({ id: v.id })), at: Date.now() })
 }
-/** The vault list changed (created, renamed, deleted): the next answer lists again. */
-export function forgetVaults(core: PassCore): void { snaps.delete(core) }
+/** The vault list changed (created, renamed, deleted): the next answer lists again. `left`: a vault this person left, its held rows go too. */
+export function forgetVaults(core: PassCore, left?: string): void { snaps.delete(core); if (left) lists.get(core)?.delete(left) }
 
 /** The vault ids, from the last listing (which the first answer of an unlock makes). */
 async function vaultIds(core: PassCore): Promise<{ id: string }[]> {
@@ -226,7 +297,7 @@ export async function matches(core: PassCore, pageUrl: string, otp = false): Pro
   const out: LoginMatch[] = []
   for (const v of await vaultIds(core)) {
     for (const row of await heldRows(core, v.id)) {
-      if (row.item.type === 'login' && row.item.urls.some((u) => match(u, pageUrl))) out.push({ vaultId: v.id, row })
+      if (isLogin(row.item) && row.item.urls.some((u) => match(u, pageUrl))) out.push({ vaultId: v.id, row })
     }
   }
   return out.sort((a, b) => a.row.item.title.localeCompare(b.row.item.title))
@@ -234,12 +305,12 @@ export async function matches(core: PassCore, pageUrl: string, otp = false): Pro
 
 export async function allLogins(core: PassCore): Promise<LoginMatch[]> {
   const out: LoginMatch[] = []
-  for (const v of (await serialise(core, () => core.s().listVaults())) as { id: string }[]) for (const row of await items(core, v.id)) if (row.item.type === 'login') out.push({ vaultId: v.id, row })
+  for (const v of (await serialise(core, () => core.s().listVaults())) as { id: string }[]) for (const row of await items(core, v.id)) if (isLogin(row.item)) out.push({ vaultId: v.id, row })
   return out.sort((a, b) => a.row.item.title.localeCompare(b.row.item.title))
 }
 export async function findLogin(core: PassCore, vaultId: string, itemId: string): Promise<LoginMatch | undefined> {
   core.s()
-  return (await heldRows(core, vaultId)).filter((r) => r.id === itemId && r.item.type === 'login').map((row) => ({ vaultId, row }))[0]
+  return (await heldRows(core, vaultId)).filter((r) => r.id === itemId && isLogin(r.item)).map((row) => ({ vaultId, row }))[0]
 }
 /** After filling a login from another site: remember this site on the item and push. */
 export async function addSiteTo(core: PassCore, pageUrl: string, vaultId: string, itemId: string): Promise<void> {
@@ -247,7 +318,7 @@ export async function addSiteTo(core: PassCore, pageUrl: string, vaultId: string
   if (!m) throw new Error('that login no longer exists')
   const next = withUrl(m.row.item, new URL(pageUrl).origin)
   if (next === m.row.item) return
-  try { await core.s().saveItem(vaultId, itemId, next, m.row.revision) } catch (e) { throw mapConflict(e) } finally { wrote(core, vaultId) }
+  try { await serialise(core, () => core.s().saveItem(vaultId, itemId, next, m.row.revision), true) } catch (e) { throw mapConflict(e) } finally { wrote(core, vaultId) }
 }
 
 /** The secret to fill. Re-checks the site match, so a compromised page cannot ask for another site's login. */
@@ -262,8 +333,15 @@ export async function saveDecision(core: PassCore, pageUrl: string, username: st
   return decideSave(await matches(core, pageUrl), username, password)
 }
 
+/** The vaults of this person first: a vault of somebody else is never where something goes without being asked. */
+const isOwn = (v: { role?: string }): boolean => v.role === 'owner'
+export const ownVault = <T extends { role?: string }>(all: T[]): T | undefined => all.find(isOwn)
+/** The vault that opens by itself, and where something new goes when none was picked. One of somebody else only when there is no own one. */
+export const startVault = <T extends { role?: string }>(all: T[]): T | undefined => ownVault(all) ?? all.find((v) => v.role !== 'viewer') ?? all[0]
+export const ownFirst = <T extends { role?: string }>(all: T[]): T[] => [...all.filter(isOwn), ...all.filter((v) => !isOwn(v))]
+
 export async function saveLogin(core: PassCore, pageUrl: string, username: string, password: string): Promise<void> {
-  const vault = ((await serialise(core, () => core.s().listVaults())) as { id: string }[])[0]
+  const vault = ownVault((await serialise(core, () => core.s().listVaults())) as { id: string; role?: string }[])
   if (!vault) throw new Error('no vault to save into')
   const host = hostOf(pageUrl)
   const now = Date.now()
@@ -274,7 +352,7 @@ export async function saveLogin(core: PassCore, pageUrl: string, username: strin
       { id: 'password', name: 'Password', kind: 'hidden', value: password },
     ],
   }
-  try { await core.s().saveItem(vault.id, crypto.randomUUID(), item, 0) } finally { wrote(core, vault.id) }
+  try { await serialise(core, () => core.s().saveItem(vault.id, crypto.randomUUID(), item, 0), true) } finally { wrote(core, vault.id) }
 }
 
 export async function updatePassword(core: PassCore, pageUrl: string, vaultId: string, itemId: string, password: string): Promise<void> {
@@ -282,7 +360,7 @@ export async function updatePassword(core: PassCore, pageUrl: string, vaultId: s
   if (!m) throw new Error('no matching login for this site')
   const item: Item = { ...m.row.item, updated: Date.now(),
     fields: m.row.item.fields.map((f) => (f.id === credFields(m.row.item).pw?.id ? { ...f, value: password } : f)) }
-  try { await core.s().saveItem(vaultId, itemId, item, m.row.revision) } finally { wrote(core, vaultId) }
+  try { await serialise(core, () => core.s().saveItem(vaultId, itemId, item, m.row.revision), true) } finally { wrote(core, vaultId) }
 }
 
 export async function copy(core: PassCore, text: string): Promise<void> {
@@ -292,6 +370,7 @@ export async function copy(core: PassCore, text: string): Promise<void> {
 
 export function credFields(item: Item): { user?: Field; pw?: Field } {
   const user = item.fields.find((f) => f.kind !== 'hidden' && /user|e-?mail|login/i.test(f.name))
+  if (isKeyEntry(item)) return { user } // its first hidden field is the 12 words
   const pw = item.fields.find((f) => f.kind === 'hidden' && /pass/i.test(f.name)) ?? item.fields.find((f) => f.kind === 'hidden')
   return { user, pw }
 }

@@ -68,7 +68,7 @@ impl PassSession {
             beebeeb_pass::persist::open_session(&master, device_id, sealed_session).map_err(pe)?;
         let res = lock::resume(&mut self.auth, &master, &token, Proof::Platform).await;
         if lock::lock_state(&self.auth) == LockState::VaultClosed {
-            self.client = crate::session::new_client_for(&self.driver);
+            self.reset_client();
         }
         res.map_err(pe)
     }

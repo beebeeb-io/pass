@@ -57,6 +57,7 @@ struct HomeView: View {
     @Environment(\.appHandle) private var handle
     private var app: AppModel { handle.model! }
     /// Mirrors of the three AppModel fields Home reads, so Home re-runs for these only, not for every AppModel publish.
+    @ObservedObject private var access = PassAccessStore.shared
     @State private var appItems: [VaultItem] = []
     @State private var appBusy = false
     @ObservedObject private var index = VaultIndex.shared
@@ -67,6 +68,9 @@ struct HomeView: View {
     @State private var adding = false
     @State private var importing = false
     @State private var healthStarted = false
+    /// The question about the backup of before Turn on sync; asked once per unlock, as the tabs are built anew for each.
+    @State private var askOldBackup = false
+    @State private var askedOldBackup = false
     @State private var reported = 0
     @State private var query = ""
     /// The query the list filters by: `query` after a 100 ms pause in typing (pass-ios-launch 90: every key rebuilt up to 1243 rows, so a fast
@@ -75,12 +79,16 @@ struct HomeView: View {
     @State private var pause: Task<Void, Never>?
 
     /// The one vault Home shows, when the account menu picked one; nil for All vaults.
-    private var scopeName: String? {
-        if case .vault(let id) = index.scope, let v = index.vaults.first(where: { $0.id == id }) { return v.name }
+    private var scopeVault: VaultInfo? {
+        if case .vault(let id) = index.scope { return index.vaults.first { $0.id == id } }
         return nil
     }
+    private var scopeName: String? { scopeVault?.name }
     private var caption: String { scopeName ?? String(localized: "All vaults") }
-    private var empty: Bool { index.loaded && index.all.isEmpty && appItems.isEmpty && !index.loading && !appBusy }
+    /// Without any vault it stays true while a check runs: the travel mode sheet hangs on the view that shows then.
+    private var empty: Bool {
+        index.loaded && index.all.isEmpty && appItems.isEmpty && ((index.vaults.isEmpty && app.vaults.isEmpty) || (!index.loading && !appBusy))
+    }
     /// Nothing to show yet and the index has not finished its first read: a skeleton, never the empty state.
     private var skeleton: Bool { !index.loaded && index.all.isEmpty && appItems.isEmpty }
     /// Every item of the scope. Guus on 2093: the list read "All items · 0" while the vault list held 973. The index fills in the
@@ -101,25 +109,40 @@ struct HomeView: View {
     }
     private var searching: Bool { !applied.trimmingCharacters(in: .whitespaces).isEmpty }
 
+    private var noItems: some View {
+        // A system empty state (Guus on 2069) with one main button; importing is plain words under it (PI-03c).
+        VStack(spacing: Space.md) {
+            if app.planLine { PlanLine().padding(.horizontal, Space.lg) }
+            ContentUnavailableView {
+                Label("No items yet", systemImage: "key")
+            } description: {
+                if app.mayWrite {
+                    Text(app.localUnlocked ? "Add your first item, or import your passwords from another password manager. Everything is encrypted on this iPhone."
+                                           : "Add your first item, or import your passwords from another password manager. Everything is encrypted on this iPhone before it syncs.")
+                }
+            } actions: {
+                if app.mayWrite {
+                    Button { addItem() } label: { Label("Add item", systemImage: "plus") }
+                        .buttonStyle(.main(wide: false))
+                        .accessibilityIdentifier("home-empty-add")
+                    Button { importing = true } label: {
+                        Label("Import passwords", systemImage: "square.and.arrow.down").font(.headline).foregroundStyle(t.textSecondary)
+                            .padding(.horizontal, 14).frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("home-empty-import")
+                }
+            }
+            .accessibilityIdentifier("home-empty")
+        }
+    }
+
     var body: some View {
         let _ = Perf.loopCheck("HomeView")
         Group {
-            if empty {
-                // A system empty state (Guus on 2069): the buttons carry an explicit tint and label colour, because the app
-                // tint is the text colour (white in dark mode) and a bare .borderedProminent drew a blank white pill.
-                ContentUnavailableView {
-                    Label("No items yet", systemImage: "key")
-                } description: {
-                    Text("Add your first item, or import your passwords from another password manager. Everything is encrypted on this iPhone before it syncs.")
-                } actions: {
-                    Button { addItem() } label: { Label("Add item", systemImage: "plus").foregroundStyle(t.accentTextOn) }
-                        .buttonStyle(.borderedProminent).tint(t.accent).controlSize(.large)
-                        .accessibilityIdentifier("home-empty-add")
-                    Button { importing = true } label: { Label("Import passwords", systemImage: "square.and.arrow.down").foregroundStyle(.white) }
-                        .buttonStyle(.borderedProminent).tint(.blue).controlSize(.large)
-                        .accessibilityIdentifier("home-empty-import")
-                }
-                .accessibilityIdentifier("home-empty")
+            if access.noCopy { NoCopyView() }
+            else if empty {
+                if index.vaults.isEmpty { NoVaultsView(app: app) { noItems } } else { noItems }
             } else if skeleton {
                 SkeletonList()
             } else {
@@ -133,11 +156,23 @@ struct HomeView: View {
         .toolbar {
             ToolbarItem(placement: .topBarLeading) { AccountMenuButton(showsVaultFilter: true) }
             ToolbarItem(placement: .primaryAction) {
-                Button { addItem() } label: { Label("Add item", systemImage: "plus") }
-                    .accessibilityIdentifier("add-item-home")
+                if app.mayWrite {
+                    Button { addItem() } label: { Label("Add item", systemImage: "plus") }
+                        .accessibilityIdentifier("add-item-home")
+                }
             }
         }
-        .sheet(isPresented: $adding) { NewItemFlow().presentationDetents([.medium, .large]) }
+        .sheet(isPresented: $adding) { NewItemFlow(vault: scopeVault?.id).presentationDetents([.medium, .large]) }
+        .task { await oldBackupQuestion() }
+        .deleteCopiesAsk(isPresented: $askOldBackup) { delete in
+            let backup = BackupEngine.shared
+            backup.oldBackupAnswered()
+            guard delete else { return }
+            Task {
+                await backup.vaultGone(deleteCopies: true)
+                if backup.hasCopies { backup.deleteFailed = true }   // the app root says so, in the words of Turn on sync
+            }
+        }
         .task(id: index.vaults.map(\.id)) {
             guard VaultIndex.canRefresh(stage: app.stage) else { return }
             await recentUse.load(app: app, vaults: index.vaults.map(\.id))
@@ -170,6 +205,19 @@ struct HomeView: View {
             reported = n
             Task { await health.refresh(app: app) }
         }
+    }
+
+    /// Pass locked before the last page of Turn on sync had its answer. The tabs can be built behind the lock screen, and
+    /// another sheet can be open: the question waits for both.
+    private func oldBackupQuestion() async {
+        guard !askedOldBackup, await BackupEngine.shared.oldBackupWaits() else { return }
+        while app.stage != .unlocked || BackupEngine.covered() {
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+        }
+        guard !Task.isCancelled, !askedOldBackup, BackupEngine.shared.oldBackupNoted else { return }
+        askedOldBackup = true
+        askOldBackup = true
     }
 
     private func refreshOnReturn() async {
@@ -207,7 +255,7 @@ struct HomeView: View {
         let loading = index.loading
         // The rows are a separate Equatable view that does not observe the AppModel: Home's body re-ran 8 to 20 times around an
         // unlock or an item open (every AppModel publish), and each run diffed all 1000 rows (measured, pass-ios-items-autofill 07).
-        return HomeList(items: items, recent: recent, hits: hits, query: applied, searching: searching, loading: loading, app: app, shares: shares)
+        return HomeList(items: items, recent: recent, hits: hits, query: applied, searching: searching, loading: loading, app: app, shares: shares, mayWrite: app.mayWrite, planLine: app.planLine)
             .equatable()
             .searchable(text: $query, prompt: Text("Search \(caption)"))
             .textInputAutocapitalization(.never)
@@ -231,7 +279,7 @@ struct HomeView: View {
             .accessibilityIdentifier("home")
     }
 
-    /// With one vault in scope that vault becomes the selected one first, so the new item lands there.
+    /// With one vault in scope the new item goes there, and that vault becomes the selected one; else it goes into one of their own.
     private func addItem() {
         if case .vault(let id) = index.scope, app.selected?.id != id, let v = index.vaults.first(where: { $0.id == id }) {
             app.selected = v
@@ -271,10 +319,13 @@ private struct HomeList: View, Equatable {
     let loading: Bool
     let app: AppModel          // not observed: only called from actions
     let shares: ShareModel
+    let mayWrite: Bool
+    let planLine: Bool
     @State private var movingRow: VaultItem?
 
     static func == (a: HomeList, b: HomeList) -> Bool {
         a.query == b.query && a.searching == b.searching && a.loading == b.loading && a.items == b.items && a.recent == b.recent && a.hits == b.hits
+            && a.mayWrite == b.mayWrite && a.planLine == b.planLine
     }
 
     var body: some View {
@@ -291,6 +342,9 @@ private struct HomeList: View, Equatable {
                     }
                 }
             } else {
+                if planLine {
+                    Section { PlanLine().environmentObject(app).listRowInsets(EdgeInsets()).listRowBackground(Color.clear) }
+                }
                 if !recent.isEmpty {
                     Section("Recently used") { ForEach(recent) { itemRow($0, recent: true) } }
                 }
@@ -340,13 +394,13 @@ private struct HomeList: View, Equatable {
             }
         }
         .swipeActions(edge: .trailing) {
-            favoriteButton(row).tint(.yellow)
+            if mayWrite, !row.isOthersEntry(app.vaults) { favoriteButton(row).tint(.yellow) }
         }
         .contextMenu {
             if let u = row.item.username, !u.isEmpty { Button("Copy username", systemImage: "person") { copy(row, u) } }
             if let p = row.item.password, !p.isEmpty { Button("Copy password", systemImage: "key") { copy(row, p) } }
-            favoriteButton(row)
-            if row.item.type != "account", VaultIndex.shared.vaults.filter(\.canWrite).count > 1 {
+            if mayWrite, !row.isOthersEntry(app.vaults) { favoriteButton(row) }
+            if mayWrite, row.item.type != "account", VaultIndex.shared.vaults.filter(\.canWrite).count > 1 {
                 Button("Move to vault...", systemImage: "folder") { movingRow = row }.accessibilityIdentifier("move-row")
             }
         }

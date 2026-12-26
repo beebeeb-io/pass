@@ -61,7 +61,6 @@ moment is saved as `_failed-<id>.png`. The run goes on.
 - `signup`: one new throwaway account walked through sign-up step by step, then its empty vault.
 - `a`: signed in as seed account A (three vaults, every item type, trash, history, attachment, shares).
   Between states the harness goes back online, drops stub routes, unlocks and closes dialogs.
-- `c-stub`: seed account C with `**/api/v1/pass/**` answered 403, for the not-enabled screen.
 
 Errors the local server cannot produce on demand (rate limit, locked or deleted account, two-factor, breached
 password) are answered by a route stub; the state text in `screens.ts` says so.
@@ -125,7 +124,7 @@ Fixture login pages are served on the first free port of 5181-5189; a route also
 
 | Surface | Size | States |
 | --- | --- | --- |
-| Popup (`popup-*`) | 360x560 | sign-in (empty, typed, wrong), two-step, not enabled, master key, list (all, for this site, small vault, search, no result, type chip, empty, no vault, load error, health badge), item (hidden, revealed, one-time code, copy toast), generator (password, passphrase), new item, edit, new login, locked (password, wrong, PIN, wrong PIN, passkey, session ended) |
+| Popup (`popup-*`) | 360x560 | sign-in (empty, typed, wrong), two-step, master key, list (all, for this site, small vault, search, no result, type chip, empty, no vault, load error, health badge), item (hidden, revealed, one-time code, copy toast), generator (password, passphrase), new item, edit, new login, locked (password, wrong, PIN, wrong PIN, passkey, session ended) |
 | Inline menu (`inline-*`) | 960x600 on the fixture | closed, open with matches, search with no result, no match, sign-up generate, locked |
 | Prompts (`prompt-*`) | 960x600 | save (new login on a new site), update (known login, new password) |
 | Verify window (`verify-*`) | 480x600 | waiting, password form, wrong password |
@@ -136,6 +135,6 @@ popup, inline, prompt and verify state is "undrawn" with the nearest macOS frame
 is recorded `unreachable`: the popup has no settings screen.
 
 Stubs: a state marked `stubbed` in the manifest has a page answer one message to the service worker itself (never a server call):
-the PIN states (the worker has no PIN tools, so a PIN cannot be set in the extension today), not-enabled, second factor, wrong password,
+the PIN states (the worker has no PIN tools, so a PIN cannot be set in the extension today), second factor, wrong password,
 empty and error lists, session ended, the health badge, the verify window's port, and the active tab of "For this site". Every popup
 answers the health report itself (the real one asks the breach service, which rate limits repeated runs).

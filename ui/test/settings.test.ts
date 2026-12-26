@@ -24,13 +24,11 @@ test('auto-lock defaults to 30 days, "never" (0) reads as 30 days; junk falls ba
   expect(await settings.getSetting(c, 'autoLockMin')).toBe(43200)
 })
 
-test('theme, clip, askReveal round-trip and default', async () => {
+test('theme, clip round-trip and default', async () => {
   const { c } = core()
   expect(await settings.getSetting(c, 'theme')).toBe('system')
   expect(await settings.getSetting(c, 'clipSecs')).toBe(30)
-  expect(await settings.getSetting(c, 'askReveal')).toBe(false)
-  await settings.setSetting(c, 'theme', 'dark'); await settings.setSetting(c, 'clipSecs', 0); await settings.setSetting(c, 'askReveal', true)
+  await settings.setSetting(c, 'theme', 'dark'); await settings.setSetting(c, 'clipSecs', 0)
   expect(await settings.getSetting(c, 'theme')).toBe('dark')
   expect(await settings.getSetting(c, 'clipSecs')).toBe(0)
-  expect(await settings.getSetting(c, 'askReveal')).toBe(true)
 })

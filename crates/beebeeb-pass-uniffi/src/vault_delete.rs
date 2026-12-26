@@ -1,7 +1,8 @@
 //! Delete a whole vault this account owns, with every item in it: here and on Beebeeb (every device of the
 //! account), or in the offline store. The rules (owner only, never the last owned vault) are core's
 //! [`beebeeb_pass::vault_delete`]; a refusal comes back as `Failed` with its code (`not_owner`, `last_vault`,
-//! `vault_not_found`) and nothing is deleted.
+//! `vault_not_found`, or
+//! `key_entry_protected` for the vault with the Beebeeb Pass entry) and nothing is deleted.
 
 use beebeeb_pass::vault_delete::{DeleteVaultError, delete_owned_vault};
 
@@ -19,7 +20,7 @@ impl PassSession {
         match block_on(delete_owned_vault(&mut g.client, root, &id)) {
             Ok(()) => Ok(()),
             Err(DeleteVaultError::Refused(r)) => Err(PassFfiError::msg(r.code())),
-            Err(DeleteVaultError::Pass(e)) => Err(e.into()),
+            Err(DeleteVaultError::Pass(e)) => Err(crate::key_entry::ffi_err(e)),
         }
     }
 }

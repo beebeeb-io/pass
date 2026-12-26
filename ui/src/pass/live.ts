@@ -55,7 +55,7 @@ const STABLE_MS = 10_000
  *  `listVaults` there holds the wasm session borrow across its request, and a load the app starts meanwhile fails ("recursive use"). */
 export function ensureLive(core: PassCore, known: () => string[] = () => []): void {
   const host = (core.env as LiveEnv).live
-  if (!host || running.has(core) || !core.session?.isUnlocked()) return
+  if (!host || running.has(core) || !core.session?.isUnlocked() || core.plan?.state === 'offline') return
   const open = host.webSocket ?? (typeof WebSocket === 'function' ? (u: string) => new WebSocket(u) as unknown as WsLike : undefined)
   if (!open) return
   if (!hooked.has(core)) { hooked.add(core); core.onLock(() => running.get(core)?.()) }
@@ -107,3 +107,5 @@ export function ensureLive(core: PassCore, known: () => string[] = () => []): vo
   }
   void connect()
 }
+/** Closes the socket of this core (the plan turned offline). Idempotent. */
+export const stopLive = (core: PassCore): void => { running.get(core)?.() }

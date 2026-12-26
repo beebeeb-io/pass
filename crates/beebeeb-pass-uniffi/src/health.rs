@@ -2,10 +2,18 @@
 
 use beebeeb_pass::health as core;
 
-use crate::session::{PassSession, json, uuid};
+use crate::session::{PassSession, item_from, json, uuid};
 use crate::{PassFfiError, block_on, now_ms};
 
 type R<T> = Result<T, PassFfiError>;
+
+/// One item as the host holds it (its JSON).
+#[derive(uniffi::Record)]
+pub struct HealthItem {
+    pub vault_id: String,
+    pub item_id: String,
+    pub item: String,
+}
 
 #[uniffi::export]
 impl PassSession {
@@ -82,6 +90,16 @@ impl PassSession {
             &ids,
             now_ms(),
         )?)
+    }
+
+    /// The report over items the host opened from its own copies: no pull, no cache, no breach check.
+    pub fn health_report_of(&self, items: Vec<HealthItem>) -> R<String> {
+        drop(self.ga()?);
+        let list = items
+            .iter()
+            .map(|i| Ok((uuid(&i.vault_id)?, uuid(&i.item_id)?, item_from(&i.item)?)))
+            .collect::<R<Vec<_>>>()?;
+        json(&core::local_report(&list, now_ms()))
     }
 
     /// How many times the password appears in known breaches (0 = none).

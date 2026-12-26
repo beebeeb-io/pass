@@ -31,7 +31,12 @@ test('account link rows open their Interfaces URL', () => {
   expect(hrefOf(sec, t('account.security.passkeys'))).toBe('https://app.beebeeb.io/settings/security')
   const acc = accountPanel(ctx, { k: 'account', tab: 'account' })
   expect(hrefOf(acc, t('account.plan'))).toBe('https://app.beebeeb.io/settings/billing')
-  expect(hrefOf(sec, t('account.security.password'))).toBe('https://app.beebeeb.io')
+})
+
+test('Password and Sign in a new device open inside Pass, not on app.beebeeb.io', () => {
+  const sec = accountPanel(ctx, { k: 'account', tab: 'security' })
+  expect(hrefOf(sec, t('account.security.password'))).toBeUndefined()
+  expect(hrefOf(sec, t('account.security.approve'))).toBeUndefined()
 })
 
 test('the Account pane has a Change password row that opens the panel', () => {

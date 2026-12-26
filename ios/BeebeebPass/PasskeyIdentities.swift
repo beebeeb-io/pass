@@ -110,8 +110,12 @@ enum PasskeyIdentities {
     static func sync(session s: PassSession) async {
         await write(session: s) {
             try await Task.detached(priority: .utility) {
+                let vaults = try Decode.vaults(try s.listVaults())
+                if vaults.isEmpty, !s.isLocal(), PassKnown.load()?.state != .full, !VaultRowsCache.mine(ItemCache.vaults()).isEmpty {
+                    throw FetchError.Network(message: PassKnown.code)   // an ended plan: iOS keeps its suggestions, nothing is written over
+                }
                 var all: [VaultItem] = []
-                for v in try Decode.vaults(try s.listVaults()) {
+                for v in vaults {
                     all += try Decode.items(try s.pullItems(vaultId: v.id, since: 0), vault: v.id)
                 }
                 return all

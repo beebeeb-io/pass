@@ -26,6 +26,7 @@ test('sign out, then sign in again with email and password', async ({ page }) =>
   const a = await signUpWithVault(page)
   await page.getByRole('button', { name: t('shell.account.menu') }).click()
   await page.getByRole('menuitem', { name: t('shell.menu.signOut') }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: t('account.security.signout'), exact: true }).click()
   await expect(page.getByLabel(t('auth.field.email')).or(page.getByRole('button', { name: t('auth.welcome.signin') }))).toBeVisible() // the wipe finishes before we reload
   await signIn(page, a, { restore: true })
 })
@@ -34,6 +35,7 @@ test('wrong password on sign-in shows the error and unlocks nothing', async ({ p
   const a = await signUpWithVault(page)
   await page.getByRole('button', { name: t('shell.account.menu') }).click()
   await page.getByRole('menuitem', { name: t('shell.menu.signOut') }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: t('account.security.signout'), exact: true }).click()
   await expect(page.getByLabel(t('auth.field.email')).or(page.getByRole('button', { name: t('auth.welcome.signin') }))).toBeVisible() // the wipe finishes before we reload
   await page.goto('/')
   await openSignIn(page)

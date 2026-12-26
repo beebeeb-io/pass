@@ -1,5 +1,5 @@
 // The verify window (vault.html#verify=<nonce>): an extension-owned popup window, opened by the worker when a site
-// requires user verification and the last unlock is stale. The master password is typed here, never in a page: it goes
+// requires user verification and the last unlock is stale. The account password is typed here, never in a page: it goes
 // to the worker over this page's own port, the worker has the server check it, and the answer comes back on the port.
 import { h, lockup } from '../../ui/src/app/dom.ts'
 import { field } from '../../ui/src/app/ui.ts'
@@ -14,8 +14,8 @@ export const verifyNonce = (hash: string): string | undefined => /^#verify=([\w-
 export function mountVerify(root: HTMLElement, nonce: string, connect = (): PortLike => chrome.runtime.connect({ name: VERIFY_PORT }), close = () => window.close()): void {
   document.title = 'Verify · Beebeeb Pass'
   const site = h('b', {})
-  const pw = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Master password', disabled: true })
-  const fld = field({ label: 'Master password', icon: 'lock', input: pw })
+  const pw = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'Account password', disabled: true })
+  const fld = field({ label: 'Account password', icon: 'lock', input: pw })
   const go = h('button', { class: 'primary wide', type: 'submit', disabled: true }, 'Verify')
   const form = h('form', { class: 'auth-form' }, fld.el, go,
     h('button', { class: 'wide sm', type: 'button', onclick: () => close() }, 'Cancel'))
@@ -26,7 +26,7 @@ export function mountVerify(root: HTMLElement, nonce: string, connect = (): Port
   const port = connect()
   port.onDisconnect.addListener(() => close()) // unknown nonce, three wrong tries, a lock, or the site went away
   port.onMessage.addListener((m) => {
-    if (m.t === 'ready') { site.textContent = m.rp; sub.replaceChildren('Signing in to ', site, ' with a passkey needs your master password.'); ready(true) }
+    if (m.t === 'ready') { site.textContent = m.rp; sub.replaceChildren('Signing in to ', site, ' with a passkey needs your account password.'); ready(true) }
     else if (m.t === 'wrong') {
       fld.setError(`That password was wrong. ${m.left} ${m.left === 1 ? 'try' : 'tries'} left.`)
       pw.value = ''; ready(true)

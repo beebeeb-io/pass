@@ -8,7 +8,10 @@
 //! The calls block until the person answers: run them on a worker thread, never the UI thread.
 
 use super::{Availability, HelloError};
+use objc2::rc::Retained;
+use objc2_foundation::NSString;
 use objc2_local_authentication::{LAContext, LAPolicy};
+use security_framework::item::{ItemClass, ItemSearchOptions, SearchResult};
 use security_framework::passwords::{
     PasswordOptions, delete_generic_password_options, generic_password,
     set_generic_password_options,
@@ -91,6 +94,32 @@ pub fn secret(enroll: bool) -> Result<Zeroizing<[u8; 32]>, HelloError> {
         create(service())
     } else {
         read(service())
+    }
+}
+
+/// `secret(false)` with our own words in the prompt: the same item, read through an `LAContext`.
+pub fn secret_for(reason: &str) -> Result<Zeroizing<[u8; 32]>, HelloError> {
+    if availability() != Availability::Available {
+        return Err(HelloError::Unavailable);
+    }
+    let context = unsafe { LAContext::new() };
+    unsafe { context.setLocalizedReason(&NSString::from_str(reason)) };
+    let mut query = ItemSearchOptions::new();
+    query
+        .class(ItemClass::generic_password())
+        .service(service())
+        .account(ACCOUNT)
+        .load_data(true)
+        .ignore_legacy_keychains();
+    // SAFETY: `into_raw` hands over our one retain, and the query releases it when dropped. (The typed setter
+    // wants a Core Foundation type, which objc2's LAContext is not.)
+    #[allow(deprecated)]
+    unsafe {
+        query.authentication_context(Retained::into_raw(context).cast());
+    }
+    match query.search().map_err(failed)?.pop() {
+        Some(SearchResult::Data(bytes)) => to_secret(&Zeroizing::new(bytes)),
+        _ => Err(HelloError::Failed),
     }
 }
 

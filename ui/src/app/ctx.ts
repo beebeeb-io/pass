@@ -1,5 +1,5 @@
 // The shared context every app module receives. The shell owns it and mutates it in place.
-import type { Item, ItemRow, ItemType, PassApi, Vault } from '../pass.ts'
+import type { Item, ItemRow, ItemType, PassApi, PlanInfo, Vault } from '../pass.ts'
 
 /** The web host's view of the browser extension (web/src/ext.ts). The extension's own host provides none. */
 export interface ExtensionHook { browser(): 'chrome' | 'edge' | 'other'; installed(): Promise<boolean> }
@@ -32,6 +32,9 @@ export interface Ctx {
   opts: AppOptions
   vaults: Vault[]
   vault: Vault
+  /** The id of `vault` when the person opened it; a vault that opened by itself is not here. */
+  picked?: string
+  plan?: PlanInfo | null
   rows: ItemRow[]
   sel?: string
   /** The active list filter. Optional until shell.ts (not owned by task 32) sets it; the shell task makes it required. */
@@ -40,13 +43,16 @@ export interface Ctx {
   /** Reloads the rows of the current vault. */
   load(): Promise<void>
   reloadVaults(): Promise<void>
-  setVault(v: Vault): Promise<void>
+  /** `byItself`: the person did not ask for this vault. */
+  setVault(v: Vault, byItself?: boolean): Promise<void>
   /** Redraws the sidebar, the list and the detail column. */
   drawAll(): void
   go(p: Panel): void
   select(id: string): void
   fail(e: unknown): string
   render(): Promise<void>
+  /** "Stay unlocked" was changed here (minutes, 0 = never). */
+  stayChanged?(min: number): void
   /** Browser Back inside the app; `fallback` runs when there is no earlier in-app entry. */
   back?(fallback?: () => void): void
   /** Set by the editor while it is open: resolves false when the user chooses to stay (unsaved draft). Shell clears it on every detail redraw. */

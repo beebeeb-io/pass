@@ -2,18 +2,21 @@
 import { h, icon, toast } from './dom.ts'
 import { confirmDialog, menu } from './ui.ts'
 import type { Ctx } from './ctx.ts'
-import type { ItemRow } from '../pass.ts'
+import { mayWrite, type ItemRow } from '../pass.ts'
 import type { Attachment } from '../pass/types.ts'
 import { t } from '../i18n.ts'
 
 export const MAX_BYTES = 100 * 1024 * 1024
 const PREVIEW = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 
+const UNITS = ['B', 'KB', 'MB', 'GB', 'TB']
+/** Steps of 1,000, as the plans are sold: whole B and KB, one decimal from MB up and none for a whole number ("1 TB", "1.5 GB"). */
 export function fmtSize(n: number): string {
-  if (n < 1024) return t('attachments.unit.B', { n })
-  if (n < 1024 ** 2) return t('attachments.unit.KB', { n: Math.round(n / 1024) })
-  if (n < 1024 ** 3) return t('attachments.unit.MB', { n: (n / 1024 ** 2).toFixed(1) })
-  return t('attachments.unit.GB', { n: (n / 1024 ** 3).toFixed(2) })
+  let v = n, u = 0
+  const shown = () => (u < 2 ? Math.round(v) : Math.round(v * 10) / 10)
+  // On the rounded number, so 999,950 bytes is "1 MB" and never "1000 KB".
+  while (shown() >= 1000 && u < UNITS.length - 1) { v /= 1000; u++ }
+  return t(`attachments.unit.${UNITS[u]}`, { n: shown() })
 }
 
 const asBlob = (bytes: Uint8Array, mime: string) => new Blob([bytes as BlobPart], { type: mime })
@@ -33,19 +36,20 @@ function kindIcon(name: string): string {
   return Object.keys(KIND).find((k) => KIND[k]!.includes(ext)) ?? 'file'
 }
 
-function entry(ctx: Ctx, r: ItemRow, a: Attachment, canWrite: boolean): HTMLElement {
+function entry(ctx: Ctx, r: ItemRow, a: Attachment, canWrite: boolean, showImage = true): HTMLElement {
+  const vaultId = ctx.vault.id // of this item, also when another vault comes on screen behind the question
   const row = h('div', { class: 'att' })
   const thumb = h('div', { class: 'thumb' })
   thumb.hidden = true
   const err = h('span', { class: 'err', role: 'alert' })
   const download = async () => {
     err.textContent = ''
-    try { save(a, await ctx.pass.attachDownload(ctx.vault.id, r.id, a.id)) } catch (e) { err.textContent = ctx.fail(e) }
+    try { save(a, await ctx.pass.attachDownload(vaultId, r.id, a.id)) } catch (e) { err.textContent = ctx.fail(e) }
   }
   const remove = async () => {
     err.textContent = ''
     if (!(await confirmDialog({ title: t('attachments.deleteTitle', { name: a.name }), body: t('attachments.deleteBody'), confirm: t('attachments.delete'), danger: true }))) return
-    try { await ctx.pass.attachDelete(ctx.vault.id, r.id, a.id); toast(t('attachments.deleted')); await ctx.load(); ctx.drawAll() } catch (e) { err.textContent = ctx.fail(e) }
+    try { await ctx.pass.attachDelete(vaultId, r.id, a.id); toast(t('attachments.deleted')); await ctx.load(); ctx.drawAll() } catch (e) { err.textContent = ctx.fail(e) }
   }
   const dl = h('button', {
     class: 'ghost ib round', type: 'button', title: t('attachments.downloadFile', { name: a.name }), 'aria-label': t('attachments.downloadFile', { name: a.name }),
@@ -59,7 +63,7 @@ function entry(ctx: Ctx, r: ItemRow, a: Attachment, canWrite: boolean): HTMLElem
     h('span', { class: 'tile' }, icon(kindIcon(a.name), 14)),
     h('div', { class: 'nm' }, h('span', { class: 'name' }, a.name), h('span', { class: 'size' }, fmtSize(a.size))),
     dl, ...(canWrite ? [more] : [])), thumb, err)
-  if (PREVIEW.has(a.mime)) void preview(ctx, r, a, thumb, err)
+  if (showImage && PREVIEW.has(a.mime)) void preview(ctx, r, a, thumb, err)
   return row
 }
 
@@ -75,15 +79,16 @@ async function preview(ctx: Ctx, r: ItemRow, a: Attachment, box: HTMLElement, er
   } catch (e) { err.textContent = ctx.fail(e) }
 }
 
-export function attachmentsList(ctx: Ctx, row: ItemRow): HTMLElement {
-  const canWrite = ctx.vault.role !== 'viewer' && !row.item.trashed
+/** `downloadOnly` (the "Beebeeb Pass" entry): no add, no delete, and no picture shown without being asked for. */
+export function attachmentsList(ctx: Ctx, row: ItemRow, downloadOnly = false): HTMLElement {
+  const canWrite = !downloadOnly && ctx.vault.role !== 'viewer' && !row.item.trashed && mayWrite(ctx.plan)
   const list = row.item.attachments ?? []
   const total = list.reduce((n, a) => n + a.size, 0)
   const sec = h('section', { class: 'attachments' })
   if (list.length) {
     sec.append(
       h('div', { class: 'att-head' }, h('span', { class: 'ttl' }, t('attachments.title')), h('span', { class: 'cnt' }, t(list.length === 1 ? 'attachments.count.one' : 'attachments.count', { n: list.length, size: fmtSize(total) }))),
-      h('div', { class: 'group' }, ...list.map((a) => entry(ctx, row, a, canWrite))))
+      h('div', { class: 'group' }, ...list.map((a) => entry(ctx, row, a, canWrite, !downloadOnly))))
   } else if (!canWrite) sec.append(h('p', { class: 'empty' }, t('attachments.empty')))
   if (canWrite) sec.append(attachmentsPanel(ctx, row, sec, list.length > 0))
   return sec
@@ -92,6 +97,7 @@ export function attachmentsList(ctx: Ctx, row: ItemRow): HTMLElement {
 const isQuota = (e: unknown) => /413|quota|storage/i.test(e instanceof Error ? e.message : String(e))
 
 export function attachmentsPanel(ctx: Ctx, row: ItemRow, dropTarget: HTMLElement, hasFiles: boolean): HTMLElement {
+  const vaultId = ctx.vault.id // of this item, also when another vault comes on screen during an upload
   const status = h('div', { class: 'status', role: 'status' })
   const meter = h('div', { class: 'meter' })
   const input = h('input', { type: 'file', multiple: true, hidden: true }) as HTMLInputElement
@@ -122,8 +128,8 @@ export function attachmentsPanel(ctx: Ctx, row: ItemRow, dropTarget: HTMLElement
       status.replaceChildren(h('progress', { 'aria-label': t('attachments.uploading', { name: f.name }) }), h('span', {}, t('attachments.uploading', { name: f.name })), cancel)
       try {
         const bytes = new Uint8Array(await f.arrayBuffer())
-        const a = await ctx.pass.attachUpload(ctx.vault.id, row.id, f.name, f.type || 'application/octet-stream', bytes)
-        if (cancelled) { await ctx.pass.attachDelete(ctx.vault.id, row.id, a.id); status.replaceChildren(h('span', {}, t('attachments.cancelled'))) } else { ok = true; status.replaceChildren() }
+        const a = await ctx.pass.attachUpload(vaultId, row.id, f.name, f.type || 'application/octet-stream', bytes)
+        if (cancelled) { await ctx.pass.attachDelete(vaultId, row.id, a.id); status.replaceChildren(h('span', {}, t('attachments.cancelled'))) } else { ok = true; status.replaceChildren() }
       } catch (e) {
         status.replaceChildren(h('span', { class: 'err', role: 'alert' }, isQuota(e) ? t('attachments.overQuota', { name: f.name }) : t('attachments.failed', { name: f.name, why: ctx.fail(e) })))
       }

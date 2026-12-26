@@ -6,7 +6,8 @@ use beebeeb_pass::passkey_provider as pk;
 
 use crate::PassFfiError;
 
-/// `{"record": Passkey, "credential": CredentialJSON}` for a WebAuthn create request. `backed_up` is `!is_local`.
+/// `{"record": Passkey, "credential": CredentialJSON}` for a WebAuthn create request. Every host passes
+/// `backed_up` true, also for an offline vault: Apple requires BE and BS (iOS 27 refuses the passkey otherwise).
 #[uniffi::export]
 pub fn passkey_create(
     request_json: String,

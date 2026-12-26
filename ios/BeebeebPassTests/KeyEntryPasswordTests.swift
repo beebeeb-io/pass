@@ -53,7 +53,7 @@ private final class RoadSession: PassSession, @unchecked Sendable {
     override func createAccountGenerated(email: String, password: String, emailCode: String, apiBase: String) throws { lock.withLock { made.append("generated") } }
 }
 
-/// A password the person typed is never written into the
+/// pass-ios-launch 153 (Guus 12-22: "Indeed dont save the password"): a password the person typed is never written into the
 /// Beebeeb Pass entry, on any road; the words, the email and the user id still are. What Rust writes at the account's creation
 /// is tested in the crate (`beebeeb-pass-uniffi/tests/key_entry_password.rs`).
 @MainActor
@@ -164,7 +164,7 @@ final class KeyEntryPasswordTests: XCTestCase {
         try await assertNoTypedPassword()
     }
 
-    /// A password that is in an entry already is neither removed nor replaced.
+    /// Until Guus says otherwise: a password that is in an entry already is neither removed nor replaced.
     func testAPasswordAlreadyInTheEntryStaysAsItIs() async throws {
         let base = PassSession(unsafeFromHandle: s.uniffiCloneHandle())
         _ = try base.ensureKeyEntry(words: nil, accountPassword: "saved-before")

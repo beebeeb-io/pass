@@ -170,12 +170,13 @@ pub(crate) fn preview_json(import: &Import) -> serde_json::Value {
         "total": p.total(),
         "counts": p.counts(),
         "skipped": p.skipped.iter()
-            .map(|s| serde_json::json!({"label": s.label, "reason": s.reason}))
+            .map(|s| serde_json::json!({"label": s.label, "reason": s.reason, "kept": s.kept}))
             .collect::<Vec<_>>(),
     })
 }
 
-/// What an import would add: `{total, counts: {login, note, card, identity}, skipped: [{label, reason}]}`.
+/// What an import would add: `{total, counts: {login, note, card, identity}, skipped: [{label, reason, kept}]}`.
+/// `kept`: the item itself does come in, only a part of it stays out.
 /// Nothing is stored; call `PassSession.importCommit` to write it. `password` (optional) is the file
 /// password of a format with `needsPassword`.
 #[wasm_bindgen(js_name = importPreview)]

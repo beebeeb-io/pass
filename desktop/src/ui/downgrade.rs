@@ -7,6 +7,7 @@ use crate::app::{DELETE_WORD, DownStep};
 
 pub(super) fn view(s: &State, t: &Theme) -> El {
     let body = match s.downgrade.step {
+        DownStep::Account => account(s, t),
         DownStep::Plan => plan(s, t),
         DownStep::Password => password(s, t),
         DownStep::Running => running(s, t),
@@ -31,7 +32,7 @@ fn off(key: &str, words: &str, t: &Theme) -> El {
         .h(32.0)
         .px(16.0)
         .center()
-        .radius(6.0)
+        .radius(crate::tokens::radius::LG)
         .fill(t.hover)
         .child(label(
             &format!("{key}-label"),
@@ -57,17 +58,50 @@ fn counts(v: &beebeeb_pass::upgrade::PlanVault) -> String {
     out
 }
 
+/// Offline state, first step: the account password that lets the server open reads for an hour.
+fn account(s: &State, t: &Theme) -> El {
+    let ok = !s.downgrade.account.text.is_empty() && !s.busy;
+    col()
+        .gap(12.0)
+        .child(title("down-title", "Go offline", t))
+        .child(lede(
+            "down-lede",
+            "Enter your account password to copy your vaults.",
+            t,
+        ))
+        .child(input_submit(
+            "down-account",
+            "Your account password",
+            "Confirm it is you",
+            &s.downgrade.account,
+            t,
+            |s: &mut State| &mut s.downgrade.account,
+            |s: &mut State, _| s.downgrade_account_next(),
+        ))
+        .child(problem(s, t))
+        .child(if ok {
+            primary("down-continue", "Continue", t)
+                .on_press(|s: &mut State| s.downgrade_account_next())
+        } else {
+            off("down-continue", "Continue", t)
+        })
+        .child(cancel(t))
+}
+
 fn plan(s: &State, t: &Theme) -> El {
     let mut c = col()
         .gap(12.0)
         .child(title("down-title", "Go offline", t))
         .child(lede(
             "down-lede",
-            "Copy your vaults to this computer. Pass signs out of your account here and opens the copy without a network.",
+            &format!(
+                "Copy your vaults to {}. Pass signs out of your account here and opens the copy without a network.",
+                crate::platform::device_name()
+            ),
             t,
         ));
     match &s.downgrade.plan {
-        None if s.problem.is_none() => {
+        None if s.busy || s.problem.is_none() => {
             c = c.child(lede("down-loading", "Checking your vaults…", t));
         }
         None => {}
@@ -91,14 +125,6 @@ fn plan(s: &State, t: &Theme) -> El {
                         )),
                 );
             }
-            let dropped: usize = p.vaults.iter().map(|v| v.history_dropped).sum();
-            if dropped > 0 {
-                c = c.child(lede(
-                    "down-history",
-                    &format!("Older versions of items ({dropped}) are not copied."),
-                    t,
-                ));
-            }
             if !p.skipped_shared.is_empty() {
                 c = c.child(label(
                     "down-shared-title",
@@ -118,6 +144,7 @@ fn plan(s: &State, t: &Theme) -> El {
         }
     }
     let ready = s.downgrade.plan.is_some() && !s.busy;
+    c = super::upgrade::waiting(c, &s.downgrade.waiting, t, State::downgrade_stop_waiting);
     c.child(problem(s, t))
         .child(if ready {
             primary("down-continue", "Continue", t)
@@ -141,13 +168,16 @@ fn password(s: &State, t: &Theme) -> El {
         .child(title("down-title", "Choose a vault password", t))
         .child(lede(
             "down-lede",
-            "It unlocks the offline vault on this computer. Beebeeb can't reset it. It can differ from your account password.",
+            &format!(
+                "It unlocks the offline vault on {}. Beebeeb can't reset it. It can differ from your account password.",
+                crate::platform::device_name()
+            ),
             t,
         ))
         .child(input(
             "down-password",
             "Password",
-            "At least 10 characters",
+            "At least 12 characters",
             &u.password,
             t,
             |s: &mut State| &mut s.downgrade.password,
@@ -180,7 +210,7 @@ fn running(s: &State, t: &Theme) -> El {
         .radius(3.0)
         .fill(t.hover)
         .child(el().w(340.0 * f).h(6.0).radius(3.0).fill(t.accent));
-    col()
+    let c = col()
         .gap(12.0)
         .child(title("down-title", "Copying your vaults", t))
         .child(lede(
@@ -194,28 +224,36 @@ fn running(s: &State, t: &Theme) -> El {
             &format!("{}%", (f * 100.0) as u32),
             type_::CAPTION,
             t.text_secondary,
-        ))
+        ));
+    super::upgrade::waiting(c, &s.downgrade.waiting, t, State::downgrade_stop_waiting)
+        .child(problem(s, t))
 }
 
 fn verified(s: &State, t: &Theme) -> El {
     let u = &s.downgrade;
-    let (items, atts) = u
-        .copied
-        .as_ref()
-        .map_or((0, 0), |c| (c.report.items_ok, c.report.attachments_ok));
     let mut c = col()
         .gap(12.0)
-        .child(title("down-title", "Copied and checked", t))
-        .child(lede(
-            "down-lede",
+        .child(title("down-title", "Copied and checked", t));
+    if let Some(words) = u.copied_words() {
+        c = c.child(lede("down-lede", &words, t));
+    }
+    let missing = u
+        .copied
+        .as_ref()
+        .map_or(&[][..], |c| c.missing.as_slice());
+    if !missing.is_empty() {
+        c = c.child(lede(
+            "down-missing",
             &format!(
-                "{items} item{} and {atts} attachment{} are on this computer, byte for byte. Next, Pass signs out of your account here and opens the copy.",
-                if items == 1 { "" } else { "s" },
-                if atts == 1 { "" } else { "s" },
+                "{} Everything else is in the copy.",
+                crate::flow::missing_files(missing)
             ),
             t,
-        ))
-        .child(
+        ));
+    }
+    let can_delete = !s.plan_ended() && missing.is_empty();
+    if can_delete {
+        c = c.child(
             row()
                 .gap(8.0)
                 .items_center()
@@ -238,11 +276,12 @@ fn verified(s: &State, t: &Theme) -> El {
                     .wrap(),
                 ),
         );
-    if u.delete {
+    }
+    if u.delete && can_delete {
         c = c
             .child(lede(
                 "down-delete-warn",
-                "This removes the vaults and their items from your account. It can't be undone. Your offline copy stays.",
+                "This removes the vaults and their items from your account. It can't be undone. Your offline copy stays. Older versions of items are not in the copy and are removed too.",
                 t,
             ))
             .child(input_submit(
@@ -270,5 +309,10 @@ fn verified(s: &State, t: &Theme) -> El {
                 t,
             )
         })
-        .child(cancel(t))
+        // What runs now cannot be called back.
+        .child(if s.busy {
+            off("down-cancel", "Cancel", t)
+        } else {
+            cancel(t)
+        })
 }

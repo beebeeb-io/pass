@@ -682,6 +682,48 @@ final class BackupEngine: ObservableObject {
         await stopped(deleteCopies)
     }
 
+    // MARK: the backup that Turn on sync leaves
+
+    /// The store id of the vault that went into an account and whose backup nobody was asked about yet.
+    private static let askOldKey = "pass.askOldBackup"
+
+    /// Which vault is here, just before Turn on sync takes it off this iPhone: the ledger in memory can still be the one of
+    /// a vault that was removed earlier.
+    func noteVault() { load() }
+
+    /// The account holds the vault now: its backup stops. Nobody waits for a run that is still ending, as iCloud can be slow
+    /// and the account's key is not sealed yet. Until `oldBackupAnswered` the question stands, also after a restart.
+    func movedToAccount() {
+        let had = hasCopies
+        rememberOldBackup()
+        Task {
+            await vaultGone(deleteCopies: false)
+            if !had, !vaultHere { rememberOldBackup() }   // the very first file was handed over while the run ended
+        }
+    }
+
+    private func rememberOldBackup() {
+        guard hasCopies, let ledger else { return oldBackupAnswered() }
+        UserDefaults.standard.set(ledger.storeId, forKey: Self.askOldKey)
+    }
+
+    func oldBackupAnswered() { UserDefaults.standard.removeObject(forKey: Self.askOldKey) }
+
+    var oldBackupNoted: Bool { UserDefaults.standard.string(forKey: Self.askOldKey) != nil }
+
+    /// Whether the question is still to be asked. After a restart the vault is gone and nothing loaded its ledger, so that
+    /// happens here. With an offline vault on this iPhone again, or without files, there is nothing left to ask.
+    func oldBackupWaits() async -> Bool {
+        guard let id = UserDefaults.standard.string(forKey: Self.askOldKey) else { return false }
+        load()
+        guard !vaultHere else { oldBackupAnswered(); return false }
+        if ledger?.storeId != id { ledger = .load(storeId: id, in: env.ledgerFolder) }
+        await noteUploads(env.place())   // it may have reached iCloud since: the question says where the backup is
+        publish()
+        if !hasCopies { oldBackupAnswered() }
+        return hasCopies
+    }
+
     private func stopped(_ delete: Bool) async {
         stop()
         save()
@@ -759,7 +801,7 @@ final class BackupEngine: ObservableObject {
         }
     }
 
-    private static func covered() -> Bool {
+    static func covered() -> Bool {
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
             .contains { $0.rootViewController?.presentedViewController != nil }
     }

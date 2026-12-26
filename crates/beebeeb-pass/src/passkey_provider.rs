@@ -4,7 +4,8 @@
 //! attestation.
 //!
 //! `request_json` is the extension's `CreateRequest` / `GetRequest` (binary fields base64url); the result is its
-//! `CredentialJSON`. Flags are UP|BE (+BS when the vault is synced, +AT on create), and UV only when the caller says the user was verified;
+//! `CredentialJSON`. Flags are UP|BE (+BS when the caller says `backed_up`, +AT on create), and UV only when the caller says the user was
+//! verified; every app passes `backed_up` true, also for an offline vault, since Apple requires BS from a provider;
 //! signCount 0, attestation "none".
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -153,7 +154,8 @@ fn client_data(kind: &str, challenge: &str, origin: &str) -> Result<Vec<u8>, Pas
     .into_bytes())
 }
 
-/// UP|BE always; BS only when `backed_up` (the vault is synced); UV when the user was verified for this ceremony.
+/// UP|BE always; BS only when `backed_up`, which every app passes as true (Apple requires it, also for an
+/// offline vault); UV when the user was verified for this ceremony.
 fn flags(user_verified: bool, backed_up: bool) -> u8 {
     UP | BE | if backed_up { BS } else { 0 } | if user_verified { UV } else { 0 }
 }

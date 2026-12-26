@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// PI-A26: six boxes (`CodeBoxes`: paste and the sixth digit submit; Pass 125's paste fix), or a backup code field.
 /// The code is cleared once the step is over and is never logged.
@@ -24,9 +25,11 @@ public struct SecondFactorView: View {
     }
 
     private var length: Int { backend.codeLength }
-    private var ready: Bool { backup ? !code.isEmpty : code.count == length }
+    private var ready: Bool { backup ? !code.trimmingCharacters(in: .whitespaces).isEmpty : code.count == length }
 
-    private func submit(_ c: String) {
+    private func submit(_ typed: String) {
+        // A backup code pasted with a space or a dash in it: its digits.
+        let c = CodeEntry.compact(typed) ?? typed.trimmingCharacters(in: .whitespaces)
         guard !busy, !c.isEmpty else { return }
         busy = true; issue = nil
         Task { @MainActor in
@@ -35,31 +38,69 @@ public struct SecondFactorView: View {
         }
     }
 
+    private var errorText: String? {
+        switch issue {
+        case nil: nil
+        case .offline: String(localized: "You're offline. Connect and try again. Nothing was sent.")
+        default: String(localized: "That code didn't work. Check it and try again.")
+        }
+    }
+
     public var body: some View {
+        // The button stays above the keyboard; what is over it scrolls once it does not fit (large text, a small iPhone).
+        VStack(spacing: 0) {
+            ScrollViewReader { scroll in
+                ScrollView {
+                    content.padding(.horizontal, 20).padding(.top, Space.sm).padding(.bottom, Space.lg)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                // The keyboard is up, or a code failed: bring the boxes or the error into sight, a turn later so the new layout is there.
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
+                    Task { @MainActor in scroll.scrollTo("entry") }
+                }
+                .onChange(of: errorText) { _, e in
+                    guard let e else { return }
+                    UIAccessibility.post(notification: .announcement, argument: e)
+                    Task { @MainActor in scroll.scrollTo("line") }
+                }
+            }
+            AccPrimaryButton(title: backup ? "Verify backup code" : "Verify", busy: busy, id: "verify") { submit(code) }.disabled(!ready || busy)
+                .padding(.horizontal, 20).padding(.bottom, 12)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(t.bg)
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
             if let onBack { AccBack(label: "Sign in", id: "second-factor-back", action: onBack) }
             Text(backup ? "Use a backup code" : "Two-factor authentication").font(.largeTitle.bold())
-            Text(backup ? "Enter one of the backup codes you saved when you turned on two-factor."
+                .fixedSize(horizontal: false, vertical: true)
+            Text(backup ? "Enter one of the 8-digit backup codes you saved when you turned on two-factor."
                         : "Your account is protected with two-factor. Enter the \(length)-digit code from your authenticator app.")
                 .font(.body).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
-            if backup {
-                AccField(label: "Backup code", icon: "key", text: $code, flagged: issue != nil, id: "code", onSubmit: { submit(code) })
-            } else {
-                CodeBoxes(code: $code, length: length, failed: issue != nil, autoFocus: autoFocus, onComplete: submit)
-                Text("The code is checked as soon as you type the sixth digit.").font(.footnote).foregroundStyle(t.textTertiary)
+            VStack(alignment: .leading, spacing: Space.md) {
+                Group {
+                    if backup {
+                        AccField(label: "Backup code", icon: "key", text: $code, flagged: issue != nil, id: "code", onSubmit: { submit(code) })
+                    } else {
+                        CodeBoxes(code: $code, length: length, failed: issue != nil, autoFocus: autoFocus, onComplete: submit)
+                    }
+                }.id("entry")
+                // The error takes the place of the line.
+                Group {
+                    if let errorText {
+                        Text(verbatim: errorText).font(.footnote).foregroundStyle(t.redText).accessibilityIdentifier("error")
+                    } else {
+                        Text(backup ? "Each backup code works once." : "The code is checked as soon as you type the sixth digit.")
+                            .font(.caption.weight(.medium)).foregroundStyle(t.textTertiary)
+                    }
+                }.fixedSize(horizontal: false, vertical: true).id("line")
             }
-            Button(backup ? "Use the 6-digit code" : "Use a backup code") { code = ""; backup.toggle(); issue = nil }
+            Button(backup ? "Use the authenticator code" : "Use a backup code") { code = ""; backup.toggle(); issue = nil }
                 .underline().font(.subheadline).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity)
                 .accessibilityIdentifier("toggle-backup")
-            if issue != nil {
-                Text(issue == .offline ? "You're offline. Connect and try again. Nothing was sent." : "That code didn't work. Check it and try again.")
-                    .font(.footnote).foregroundStyle(t.redText).accessibilityIdentifier("error")
-            }
-            Spacer(minLength: 0)
-            AccPrimaryButton(title: "Verify", busy: busy, id: "verify") { submit(code) }.disabled(!ready || busy)
         }
-        .padding(.horizontal, 20).padding(.top, Space.sm).padding(.bottom, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(t.bg)
     }
 }

@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 
 struct Wordmark: View {
@@ -55,39 +56,161 @@ struct BBField<Trailing: View>: View {
     }
 }
 
+/// The one main button (Guus 12-22): flat, corners of 10, no glass and no glow. Amber with dark ink (white words when off in
+/// dark mode); `danger` is the same button in red with white words, for what deletes or removes.
+struct MainButtonStyle: ButtonStyle {
+    @Environment(\.theme) private var t
+    @Environment(\.isEnabled) private var enabled
+    var danger = false
+    /// As wide as the page and 50 pt high; false: as wide as its words, 44 pt.
+    var wide = true
+    /// At work: full colour, although it cannot be pressed.
+    var busy = false
+    private var live: Bool { enabled || busy }
+    private var fill: Color { danger ? (live ? t.redFill : t.redTint) : live ? t.accent : t.accentDim }
+    private var ink: Color {
+        if danger { return live ? .white : t.redText }
+        return t.dark && !live ? .white : t.accentTextOn.opacity(live ? 1 : 0.75)
+    }
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(wide ? .headline : .body.weight(.semibold)).foregroundStyle(ink)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, wide ? Space.lg : 14).padding(.vertical, Space.sm)
+            .frame(maxWidth: wide ? .infinity : nil, minHeight: wide ? 50 : 44)
+            .background(fill, in: RoundedRectangle(cornerRadius: Radius.main))
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .contentShape(RoundedRectangle(cornerRadius: Radius.main))
+    }
+}
+
+extension ButtonStyle where Self == MainButtonStyle {
+    static var main: MainButtonStyle { MainButtonStyle() }
+    static var mainDanger: MainButtonStyle { MainButtonStyle(danger: true) }
+    static func main(danger: Bool = false, wide: Bool) -> MainButtonStyle { MainButtonStyle(danger: danger, wide: wide) }
+}
+
 struct PrimaryButton: View {
     @Environment(\.theme) private var t
-    @Environment(\.isEnabled) private var isEnabled
     let title: String
     var systemImage: String? = nil
     /// Degrees applied to the `systemImage` glyph only (the frames' tilted key).
     var imageRotation: Double = 0
     var busy = false
+    var danger = false
     var id: String
     let action: () -> Void
-    private var button: some View {
+    var body: some View {
         Button(action: action) {
             ZStack {
                 if busy {
-                    ProgressView()
+                    HStack(spacing: 8) {
+                        ProgressView().tint(danger ? .white : t.accentTextOn)
+                        Text(title)
+                    }
                 } else if let systemImage {
                     HStack(spacing: 8) {
                         Image(systemName: systemImage).rotationEffect(.degrees(imageRotation)).accessibilityHidden(true)
                         Text(title)
-                    }.font(.headline)
+                    }
                 } else {
-                    Text(title).font(.headline)
+                    Text(title)
                 }
             }
-            .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.glassProminent).controlSize(.large).tint(t.accent)
+        .buttonStyle(MainButtonStyle(danger: danger, busy: busy))
         .disabled(busy).accessibilityLabel(title).accessibilityIdentifier(id)
     }
+}
+
+/// The flat outlined button beside or under a main button: the same corners and height.
+struct QuietButton: View {
+    @Environment(\.theme) private var t
+    let title: String
+    var id: String
+    let action: () -> Void
     var body: some View {
-        // Accent ink only while enabled. Disabled keeps the system's dimmed glass fill; the label is the
-        // adaptive primary ink at reduced strength (the system's own disabled label is under 3:1 on that fill).
-        if isEnabled { button.foregroundStyle(t.accentTextOn) } else { button.foregroundStyle(Color.primary.opacity(0.6)) }
+        Button(action: action) {
+            Text(title).font(.body.weight(.semibold)).foregroundStyle(t.text).multilineTextAlignment(.center)
+                .padding(.horizontal, 14).padding(.vertical, Space.sm).frame(maxWidth: .infinity, minHeight: 50)
+                .background(t.card, in: RoundedRectangle(cornerRadius: Radius.main))
+                .overlay(RoundedRectangle(cornerRadius: Radius.main).strokeBorder(t.separatorStrong, lineWidth: 1))
+                .contentShape(RoundedRectangle(cornerRadius: Radius.main))
+        }
+        .buttonStyle(.plain).accessibilityIdentifier(id)
+    }
+}
+
+/// Red words of a button without a fill, dimmed while it is off. The tint is for the icon in a list row.
+private struct RedWords: ViewModifier {
+    @Environment(\.theme) private var t
+    @Environment(\.isEnabled) private var enabled
+    let busy: Bool
+    func body(content: Content) -> some View {
+        content.foregroundStyle(t.redText).tint(t.redText).opacity(enabled || busy ? 1 : 0.45)
+    }
+}
+/// Goes on the button's label.
+extension View { func redWords(busy: Bool = false) -> some View { modifier(RedWords(busy: busy)) } }
+
+/// The I and O of Settings > Accessibility > Display & Text Size > On/Off Labels.
+private struct SwitchMark: View {
+    @Environment(\.theme) private var t
+    let on: Bool
+    @State private var shown = UIAccessibility.isOnOffSwitchLabelsEnabled
+    var body: some View {
+        ZStack {
+            if shown {
+                if on { Capsule().fill(t.accentTextOn).frame(width: 2, height: 11) }
+                else { Circle().strokeBorder(t.textSecondary, lineWidth: 1.5).frame(width: 10, height: 10) }
+            }
+        }
+        .frame(width: 10).padding(.horizontal, 8)
+        .onReceive(NotificationCenter.default.publisher(for: UIAccessibility.onOffSwitchLabelsDidChangeNotification)) { _ in
+            shown = UIAccessibility.isOnOffSwitchLabelsEnabled
+        }
+    }
+}
+
+/// A switch that is on: a dark dot on amber (Guus 12-22) with a dark amber line. Off, and everything VoiceOver says, is the
+/// system's switch; it takes a tap and a slide.
+struct BBSwitchStyle: ToggleStyle {
+    @Environment(\.theme) private var t
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var direction
+    /// One change per gesture: a slide towards the end is on, towards the start off; the tap only counts when it was no slide.
+    private func change(_ configuration: Configuration) -> some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .global).exclusively(before: TapGesture()).onEnded { value in
+            switch value {
+            case .first(let drag):
+                let x = drag.translation.width * (direction == .rightToLeft ? -1 : 1)
+                guard abs(x) >= 8, abs(x) > abs(drag.translation.height) else { return }
+                if configuration.isOn != (x > 0) { configuration.isOn = x > 0 }
+            case .second:
+                configuration.isOn.toggle()
+            }
+        }
+    }
+    func makeBody(configuration: Configuration) -> some View {
+        let on = configuration.isOn
+        HStack(spacing: Space.md) {
+            configuration.label.frame(maxWidth: .infinity, alignment: .leading)
+            Capsule().fill(on ? t.accent : Color(.systemFill))
+                .overlay(Capsule().strokeBorder(on ? t.accentDeep : .clear, lineWidth: 1))
+                .overlay(alignment: on ? .leading : .trailing) { SwitchMark(on: on) }
+                .overlay(alignment: on ? .trailing : .leading) {
+                    Circle().fill(on ? t.accentTextOn : .white).padding(3).shadow(color: .black.opacity(on ? 0 : 0.15), radius: 1, y: 1)
+                }
+                .frame(width: 51, height: 31)
+                .opacity(enabled ? 1 : 0.5)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: on)
+                .contentShape(Rectangle())
+                .gesture(change(configuration))
+        }
+        .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch) }
+        // The element is the whole row; a press by its id lands on the switch at its end.
+        .accessibilityActivationPoint(UnitPoint(x: direction == .rightToLeft ? 0.04 : 0.96, y: 0.5))
     }
 }
 
@@ -204,8 +327,8 @@ extension View {
     func bbList(_ t: Theme) -> some View {
         self.listStyle(.insetGrouped).scrollContentBackground(.hidden).background(t.bg)
     }
-    /// A sheet on the opaque theme surface instead of Liquid Glass.
-    func bbSheet(_ t: Theme) -> some View { self.presentationBackground(t.bg) }
+    /// A sheet on the opaque theme surface instead of Liquid Glass, with Pass's own switch.
+    func bbSheet(_ t: Theme) -> some View { self.toggleStyle(BBSwitchStyle()).presentationBackground(t.bg) }
 }
 
 /// A small key badge on a list row of an item that has a passkey (`PassItem.hasPasskey`); nothing for any other item. A static
@@ -272,8 +395,23 @@ struct SkeletonList: View {
 /// The one delete confirm text (65): the same wherever an item can be deleted. `local`: the offline vault, which only this iPhone has.
 enum TrashCopy {
     static func confirm(local: Bool) -> String {
-        local ? String(localized: "Moves to Trash. Items stay there until you delete them for good.")
-              : String(localized: "Moves to Trash on every device. Items stay there until you delete them for good. Beebeeb Pass on the web removes them after 30 days.")
+        local ? String(localized: "Moves to Trash. You can restore it there for 30 days.")
+              : String(localized: "Moves to Trash on every device. You can restore it there for 30 days.")
+    }
+}
+
+/// An item someone is busy with: it is open in the editor, or in the Undo toast. As long as this lives, the emptying of old Trash
+/// (`TrashSweep`) leaves the item alone. That runs off the main actor, so the ids are behind a lock.
+final class ItemInUse {
+    private static let held = OSAllocatedUnfairLock(initialState: [String: Int]())
+    static var ids: Set<String> { held.withLock { Set($0.keys) } }
+    private let id: String
+    init(_ id: String) { self.id = id; Self.held.withLock { $0[id, default: 0] += 1 } }
+    deinit {
+        Self.held.withLock { [id] held in
+            let left = (held[id] ?? 1) - 1
+            held[id] = left > 0 ? left : nil
+        }
     }
 }
 
@@ -282,7 +420,8 @@ enum TrashCopy {
 @MainActor final class UndoToast: ObservableObject {
     static let shared = UndoToast()
     struct Pending: Equatable { var vaultId: String, itemId: String, revision: UInt64, title: String }
-    @Published private(set) var pending: Pending?
+    @Published private(set) var pending: Pending? { didSet { inUse = pending.map { ItemInUse($0.itemId) } } }
+    private var inUse: ItemInUse?
     private var timer: Task<Void, Never>?
     func show(_ p: Pending) {
         timer?.cancel()
@@ -303,7 +442,7 @@ struct UndoToastBar: View {
         HStack(spacing: Space.md) {
             Text("Moved \u{201C}\(title)\u{201D} to Trash").font(.subheadline).foregroundStyle(t.text).lineLimit(1)
             Spacer(minLength: Space.sm)
-            Button("Undo", action: undo).font(.subheadline.weight(.semibold)).foregroundStyle(t.accent).accessibilityIdentifier("undo-delete")
+            Button("Undo", action: undo).font(.subheadline.weight(.semibold)).foregroundStyle(t.accentDeep).accessibilityIdentifier("undo-delete")
         }
         .padding(.horizontal, Space.lg).padding(.vertical, 12)
         .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))

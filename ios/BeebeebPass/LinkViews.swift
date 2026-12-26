@@ -42,7 +42,7 @@ struct DeviceLinkView: View {
             VStack(alignment: .leading, spacing: Space.sm) {
                 Text("Sign in with another device").font(.largeTitle.bold())
                     .fixedSize(horizontal: false, vertical: true)
-                Text("On a phone or Mac where you're signed in to any Beebeeb app, open Account, then Approve a sign-in. Scan this code or type the pairing code, then type the code below.")
+                Text("On a phone or computer where you're signed in to Pass, open Settings and choose Sign in a new device. Scan this code or type the pairing code, then type the code below.")
                     .font(.subheadline).foregroundStyle(t.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -86,11 +86,7 @@ struct DeviceLinkView: View {
             Spacer(minLength: 0)
             VStack(spacing: 0) {
                 if expired {
-                    Button { Task { await app.beginLink() } } label: {
-                        Label("Get a new code", systemImage: "arrow.clockwise").font(.headline)
-                            .frame(maxWidth: .infinity).frame(height: 50).foregroundStyle(t.accentTextOn)
-                            .background(t.accent, in: RoundedRectangle(cornerRadius: Radius.xl))
-                    }.disabled(app.busy).accessibilityIdentifier("link-new-code")
+                    PrimaryButton(title: String(localized: "Get a new code"), systemImage: "arrow.clockwise", busy: app.busy, id: "link-new-code") { Task { await app.beginLink() } }
                 }
                 instead
             }
@@ -124,11 +120,7 @@ struct DeviceLinkView: View {
                 .font(.callout).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 4)
             Spacer(minLength: Space.lg)
-            Button { Task { await app.beginLink() } } label: {
-                Label("Ask again", systemImage: "arrow.clockwise").font(.headline)
-                    .frame(maxWidth: .infinity).frame(height: 50).foregroundStyle(t.accentTextOn)
-                    .background(t.accent, in: RoundedRectangle(cornerRadius: Radius.xl))
-            }.disabled(app.busy).accessibilityIdentifier("link-ask-again")
+            PrimaryButton(title: String(localized: "Ask again"), systemImage: "arrow.clockwise", busy: app.busy, id: "link-ask-again") { Task { await app.beginLink() } }
             instead
         }
         .padding(.horizontal, 20).padding(.bottom, 2)
@@ -146,13 +138,15 @@ private struct ResultTile: View {
 private struct LinkPill: View {
     @Environment(\.theme) private var t
     let text: String, dot: Bool
+    /// Green: it went well.
+    var ok = false
     var body: some View {
         HStack(spacing: 5) {
-            if dot { Circle().fill(t.textSecondary).frame(width: 6, height: 6) }
+            if dot { Circle().fill(ok ? t.greenText : t.textSecondary).frame(width: 6, height: 6) }
             Text(text).font(.caption.weight(.medium))
         }
-        .foregroundStyle(t.textSecondary).padding(.horizontal, 8).padding(.vertical, 3)
-        .background(t.badge, in: Capsule())
+        .foregroundStyle(ok ? t.greenText : t.textSecondary).padding(.horizontal, 8).padding(.vertical, 3)
+        .background(ok ? t.greenTint : t.badge, in: Capsule())
     }
 }
 
@@ -232,9 +226,9 @@ struct QRPathView: View {
 }
 
 
-// MARK: approve a sign-in (PI-A12..A17)
+// MARK: sign in a new device (PI-A12..A17)
 
-/// Settings > Account > "Approve a sign-in": find the request (QR or pairing code), review it, approve after the account password.
+/// Settings > Account > "Sign in a new device": find the request (QR or pairing code), review it, approve after the account password.
 struct ApproveFlowView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
@@ -269,7 +263,7 @@ struct ApproveFlowView: View {
     private var find: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.md) {
-                Text("Approve a sign-in").font(.largeTitle.bold())
+                Text("Sign in a new device").font(.largeTitle.bold())
                 Text("Point the camera at the QR code on the other device. You will still type its code.")
                     .font(.subheadline).foregroundStyle(t.textSecondary)
                 ApproveViewfinder { q in Task { await m.find(scanned: q) } }
@@ -395,17 +389,17 @@ struct ApproveFlowView: View {
                 } else {
                 PrimaryButton(title: "Approve", busy: m.working, id: "approve-go") {
                     let c = code
-                    gate = IdentityRequest(sheetId: "reauth-approve", title: String(localized: "Approve a sign-in"),
+                    gate = IdentityRequest(sheetId: "reauth-approve", title: String(localized: "Sign in a new device"),
                                            message: String(localized: "Enter your account password to send your keys to \(r.name)."),
                                            button: String(localized: "Approve"), biometryFirst: true,
-                                           reason: String(localized: "Approve a sign-in on \(r.name)")) { _ in await m.approve(r, code: c) }
+                                           reason: String(localized: "Sign in \(r.name)", comment: "Face ID prompt reason; the value is the new device's name")) { _ in await m.approve(r, code: c) }
                 }
                 }
                 Button { Task { await m.deny(r) } } label: { Text("Deny").font(.headline).frame(maxWidth: .infinity) }
                     .buttonStyle(OutlineButtonStyle()).tint(t.text).disabled(m.working).accessibilityIdentifier("approve-deny")
             }.padding(.horizontal, 20).padding(.vertical, 10).background(t.bg)
         }
-        .navigationTitle("Approve a sign-in").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("Sign in a new device").navigationBarTitleDisplayMode(.inline)
         .identityGate($gate)
         .navigationBarBackButtonHidden()
         .toolbar { ToolbarItem(placement: .cancellationAction) {
@@ -444,7 +438,7 @@ struct ApproveFlowView: View {
                     Text("New session, just now").font(.footnote).foregroundStyle(t.textSecondary)
                 }
                 Spacer()
-                LinkPill(text: String(localized: "Signed in"), dot: true).foregroundStyle(t.greenText)
+                LinkPill(text: String(localized: "Signed in"), dot: true, ok: true)
             }.padding(.horizontal, 14).frame(minHeight: 56)
             .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
             .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
@@ -544,9 +538,10 @@ private final class ApproveCameraController: UIViewController, AVCaptureMetadata
 
 // MARK: restore and recover screens (PI-K50..K57)
 
-/// Twelve word boxes, three per row (PI-K50). Pasting the whole phrase into any box spreads it across the boxes.
+/// Twelve word boxes, three per row (PI-K50), one per row at the accessibility text sizes. Pasting the whole phrase into any box spreads it across the boxes.
 struct PhraseGrid: View {
     @Environment(\.theme) private var t
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Binding var words: [String]
     var focus: FocusState<Int?>.Binding
     var flagged = false
@@ -574,7 +569,7 @@ struct PhraseGrid: View {
 
     private func box(_ i: Int) -> some View {
         HStack(spacing: 8) {
-            Text("\(i + 1)").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textQuaternary).frame(width: 16, alignment: .trailing)
+            Text("\(i + 1)").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textQuaternary).fixedSize().frame(minWidth: 16, alignment: .trailing)
             TextField("", text: Binding(get: { words[i] }, set: { spread(i, $0) })).id("\(i)-\(boxGen)")
                 .font(.bbMono).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(i == 11 ? .go : .next)
                 .focused(focus, equals: i)
@@ -596,8 +591,9 @@ struct PhraseGrid: View {
                 Task { @MainActor in spread(0, text) }
             }.labelStyle(.titleAndIcon).accessibilityIdentifier("phrase-paste")
             if let pasteNote { ErrorLine(text: pasteNote) }
-            ForEach(0..<4, id: \.self) { r in
-                HStack(spacing: 8) { ForEach(0..<3, id: \.self) { c in box(r * 3 + c) } }
+            let cols = typeSize.isAccessibilitySize ? 1 : 3
+            ForEach(0..<12 / cols, id: \.self) { r in
+                HStack(spacing: 8) { ForEach(0..<cols, id: \.self) { c in box(r * cols + c) } }
             }
         }
     }
@@ -607,7 +603,8 @@ struct PhraseGrid: View {
 struct LostKeyView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.theme) private var t
-    private static let web = "https://app.beebeeb.io"
+    /// The delete flow, pushed the way Sign-in and security does it, so Done on its last screen comes back here.
+    @State private var deleting = false
     /// Apple's own subscriptions page. No web billing link in the iOS app (App Store rules).
     private func manageRow() -> some View {
         Button { if let u = URL(string: "https://apps.apple.com/account/subscriptions") { UIApplication.shared.open(u) } } label: {
@@ -622,18 +619,16 @@ struct LostKeyView: View {
             }.foregroundStyle(t.text).padding(14)
         }
     }
-    private func row(_ symbol: String, _ title: String, _ text: String, red: Bool, path: String) -> some View {
-        Link(destination: URL(string: Self.web + path)!) {
-            HStack(spacing: 12) {
-                Image(systemName: symbol).frame(width: 24)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.body)
-                    Text(text).font(.subheadline).foregroundStyle(t.textSecondary)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(t.textQuaternary)
-            }.foregroundStyle(red ? t.redText : t.text).padding(14)
-        }
+    private func row(_ symbol: String, _ title: String, _ text: String, red: Bool) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol).frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.body)
+                Text(text).font(.subheadline).foregroundStyle(t.textSecondary)
+            }.multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.footnote).foregroundStyle(t.textQuaternary)
+        }.foregroundStyle(red ? t.redText : t.text).padding(14)
     }
     var body: some View {
         ScrollView {
@@ -644,9 +639,10 @@ struct LostKeyView: View {
                 VStack(spacing: 0) {
                     manageRow()
                     Divider()
-                    row("trash", String(localized: "Erase all files"), String(localized: "Takes 72 hours; cancel any time."), red: true, path: "/settings/account")
-                    Divider()
-                    row("xmark", String(localized: "Delete the account"), String(localized: "Removes the account and its files."), red: true, path: "/settings/account")
+                    // The app's own flow: it needs the session and the password, not the master key.
+                    NavigationLink(isActive: $deleting) { DeleteInfoView(close: { deleting = false }, canExport: false) } label: {
+                        row("xmark", String(localized: "Delete the account"), String(localized: "By an emailed link. Then you have 30 days to change your mind."), red: true)
+                    }.accessibilityIdentifier("lost-delete")
                 }
                 .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
                 .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))

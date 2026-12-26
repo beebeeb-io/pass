@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
-import { createIcons, iconDomain } from '../src/app/icons.ts'
+import { clearSiteIcons, createIcons, iconDomain } from '../src/app/icons.ts'
 
-const mem = () => { const m = new Map<string, string>(); return { m, store: { get: async (k: string) => m.get(k), set: async (k: string, v: string) => { m.set(k, v) } } } }
+const mem = () => { const m = new Map<string, string>(); return { m, store: { get: async (k: string) => m.get(k), set: async (k: string, v: string) => { m.set(k, v) }, clear: async () => { m.clear() } } } }
 const png = new Uint8Array([137, 80, 78, 71, 1, 2, 3])
 const rig = (f: (u: string, i?: RequestInit) => Promise<Response>) => {
   const { m, store } = mem(); const calls: Array<[string, RequestInit | undefined]> = []
@@ -52,4 +52,48 @@ test('at most 4 requests at a time', async () => {
   for (let i = 0; i < 50; i++) { await Promise.resolve(); while (gates.length) gates.shift()!() }
   await Promise.all(all)
   expect(peak).toBe(4)
+})
+
+test('clearSiteIcons empties the store, and an answer on its way when the lock runs writes nothing back', async () => {
+  const { m, store } = mem()
+  let release!: () => void
+  const gate = new Promise<void>((r) => { release = r })
+  let calls = 0
+  const fetchFn = (async () => { calls++; await gate; return new Response(png, { status: 200 }) }) as unknown as typeof fetch
+  const icon = createIcons({ fetch: fetchFn, store, base: 'http://x.test/api', makeUrl: () => 'blob' })
+  const late = icon('late.com')
+  for (let i = 0; i < 20; i++) await Promise.resolve()
+  expect(calls).toBe(1) // on its way
+  await clearSiteIcons()
+  release()
+  expect(await late).toBeUndefined()
+  expect(m.size).toBe(0)
+  // the next ask still goes to the network, never to an answer from before the lock
+  expect(await icon('late.com')).toBe('blob')
+  expect(calls).toBe(2)
+  expect(m.get('bb.siteicons.late.com')).toBeDefined()
+  await clearSiteIcons()
+  expect(m.size).toBe(0)
+})
+
+test('a lock that only the worker saw: a page whose answer comes later keeps nothing, and what still waits is not asked', async () => {
+  const m = new Map<string, string>()
+  let marks = 0
+  const store = {
+    get: async (k: string) => m.get(k), set: async (k: string, v: string) => { m.set(k, v) }, remove: async (k: string) => { m.delete(k) },
+    clear: async () => { marks++; m.clear() }, mark: async () => marks,
+  }
+  let release!: () => void
+  const gate = new Promise<void>((r) => { release = r })
+  let calls = 0
+  const fetchFn = (async () => { calls++; await gate; return new Response(calls % 2 ? png : null, { status: calls % 2 ? 200 : 204 }) }) as unknown as typeof fetch
+  const icon = createIcons({ fetch: fetchFn, store, base: 'http://x.test/api', makeUrl: () => 'blob' })
+  const all = ['a.com', 'b.com', 'c.com', 'd.com', 'e.com', 'f.com'].map((d) => icon(d))
+  for (let i = 0; i < 20; i++) await Promise.resolve()
+  expect(calls).toBe(4)
+  await store.clear() // the worker's own clear, not this page's clearSiteIcons
+  release()
+  expect(await Promise.all(all)).toEqual(Array(6).fill(undefined))
+  expect(calls).toBe(4)
+  expect(m.size).toBe(0)
 })

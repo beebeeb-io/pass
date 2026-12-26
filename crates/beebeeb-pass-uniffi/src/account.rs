@@ -441,13 +441,22 @@ impl PassSession {
     /// until the link is opened; returns when the link stops working (RFC 3339, empty when the server did
     /// not say). Refusals carry the server's code: `second_factor_required`, `invalid_totp_code`,
     /// `managed_by_apple`, `delete_subscription_active`, `delete_request_rate_limited`,
-    /// `delete_already_scheduled`, `delete_email_failed`.
-    pub fn request_account_delete(&self, confirm_token: String, code: Option<String>) -> R<String> {
+    /// `delete_already_scheduled`, `delete_email_failed`, `store_renewal_unconfirmed` (tell the person, then the
+    /// same token again with `store_renewal_known`; see `account::request_delete_with`).
+    pub fn request_account_delete(
+        &self,
+        confirm_token: String,
+        code: Option<String>,
+        store_renewal_known: bool,
+    ) -> R<String> {
         let d = self.ga()?.driver.clone();
         let sent = block_on(account::request_delete_with(
             &d,
             &confirm_token,
-            code.as_deref(),
+            account::DeleteOptions {
+                code: code.as_deref(),
+                store_renewal_known,
+            },
         ))?;
         Ok(sent.link_expires_at.unwrap_or_default())
     }

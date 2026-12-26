@@ -43,6 +43,13 @@ pub enum PassError {
     UnknownVault(uuid::Uuid),
 }
 
+impl PassError {
+    /// The bytes themselves can't be read: not sealed with this key, or made by a newer app.
+    pub fn is_unreadable(&self) -> bool {
+        matches!(self, PassError::Decrypt | PassError::Format(_))
+    }
+}
+
 /// A serde_json error as a fixed message: its category and position only, never the text of the input
 /// (serde quotes the offending value, which can be a password from a decrypted item).
 pub(crate) fn json_err(e: &serde_json::Error) -> PassError {

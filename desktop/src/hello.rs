@@ -43,6 +43,11 @@ pub fn secret(enroll: bool) -> Result<Zeroizing<[u8; 32]>, HelloError> {
     imp::secret(enroll)
 }
 
+/// The existing secret, for a confirmation: the Touch ID prompt says `reason`. Windows Hello takes no text.
+pub fn secret_for(reason: &str) -> Result<Zeroizing<[u8; 32]>, HelloError> {
+    imp::secret_for(reason)
+}
+
 pub fn availability() -> Availability {
     imp::availability()
 }
@@ -128,6 +133,10 @@ mod imp {
         found.Credential().map_err(failed)
     }
 
+    pub fn secret_for(_reason: &str) -> Result<Zeroizing<[u8; 32]>, HelloError> {
+        secret(false)
+    }
+
     pub fn secret(enroll: bool) -> Result<Zeroizing<[u8; 32]>, HelloError> {
         if availability() != Availability::Available {
             return Err(HelloError::Unavailable);
@@ -173,6 +182,10 @@ mod imp {
     pub fn secret(enroll: bool) -> Result<Zeroizing<[u8; 32]>, HelloError> {
         touchid::secret(enroll)
     }
+
+    pub fn secret_for(reason: &str) -> Result<Zeroizing<[u8; 32]>, HelloError> {
+        touchid::secret_for(reason)
+    }
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -186,6 +199,10 @@ mod imp {
 
     pub fn detail() -> String {
         String::new()
+    }
+
+    pub fn secret_for(_reason: &str) -> Result<Zeroizing<[u8; 32]>, HelloError> {
+        Err(HelloError::Unavailable)
     }
 
     pub fn secret(_enroll: bool) -> Result<Zeroizing<[u8; 32]>, HelloError> {

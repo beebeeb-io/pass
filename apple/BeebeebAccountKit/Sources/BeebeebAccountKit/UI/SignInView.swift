@@ -23,7 +23,7 @@ enum AuthIssue: Equatable {
         case .mismatch: "That email and password do not match an account. Nothing was unlocked."
         case .rateLimited: "Too many tries from this network. Wait 30 seconds, then try again. Nothing was unlocked."
         case .locked: "We couldn't sign you in. Nothing was unlocked."
-        case .deleted: "This account was deleted. Create a new account to use Beebeeb again."
+        case .deleted: "This account was deleted. To use Beebeeb again, create an account with another email address."
         case .wrongWords: nil
         case .offline: nil
         case .other: "Something went wrong. Nothing was unlocked. Try again."
@@ -128,12 +128,22 @@ public struct SignInView: View {
     /// PI-A03: "Use a passkey" at the right of "Forgot password?". Nil hides it.
     var onPasskey: (() -> Void)?
 
+    /// Told the address as it is typed (and once when the screen appears), so Forgot password? starts with it.
+    var onEmailNote: ((String) -> Void)?
+    /// The app's own logo, left of the name. The package has no pictures; nil shows the name alone.
+    var mark: Image?
+
     public struct ContinueAs: Equatable {
         public var name: String, email: String, signedInTo: String
         public init(name: String, email: String, signedInTo: String) { self.name = name; self.email = email; self.signedInTo = signedInTo }
     }
 
     public func passkey(_ action: @escaping () -> Void) -> SignInView { var v = self; v.onPasskey = action; return v }
+
+    public func logo(_ image: Image) -> SignInView { var v = self; v.mark = image; return v }
+
+    /// Called on every change of the email field and once when the screen appears.
+    public func onEmail(_ note: @escaping (String) -> Void) -> SignInView { var v = self; v.onEmailNote = note; return v }
 
     /// Chainable setter for the Face ID card, so the public initialiser stays as it was.
     public func continueAs(_ who: ContinueAs?, action: @escaping () -> Void) -> SignInView {
@@ -186,11 +196,10 @@ public struct SignInView: View {
         }
     }
 
-    /// The frames' brand row: the amber b tile, "beebeeb.io", and the app's name small under it (PI-A02, A03).
+    /// The frames' brand row: the app's logo, "beebeeb.io", and the app's name small under it (PI-A02, A03).
     private var brandRow: some View {
         HStack(spacing: 8) {
-            Text("b").font(.system(size: 20, weight: .heavy).width(.expanded)).foregroundStyle(t.accentTextOn)
-                .frame(width: 30, height: 30).background(t.accent, in: RoundedRectangle(cornerRadius: 8))
+            if let mark { mark.resizable().interpolation(.high).frame(width: 30, height: 30) }
             VStack(alignment: .leading, spacing: 0) {
                 (Text("beebeeb").foregroundStyle(t.text) + Text(".io").foregroundStyle(t.accent)).font(.system(size: 19, weight: .heavy)).tracking(-0.5)
                 Text(appName.uppercased()).font(.system(size: 9, weight: .medium, design: .monospaced)).tracking(1.2).foregroundStyle(t.textTertiary)
@@ -292,7 +301,8 @@ public struct SignInView: View {
         .padding(.horizontal, 20).padding(.top, Space.xl).padding(.bottom, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(t.bg)
-        .onChange(of: email) { _, _ in issue = Self.issueAfterEdit(issue) }
+        .onChange(of: email) { _, value in issue = Self.issueAfterEdit(issue); onEmailNote?(value) }
+        .onAppear { onEmailNote?(email) }
         .onChange(of: password) { _, _ in issue = Self.issueAfterEdit(issue) }
     }
 }

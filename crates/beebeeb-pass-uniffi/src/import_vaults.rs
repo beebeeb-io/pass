@@ -8,7 +8,9 @@
 //! push queue (`PassSession::push`: paced, 429 waited out, bulk route), the lock released between chunks.
 
 use beebeeb_pass::api::Role;
+use beebeeb_pass::entry_guard::keep_entries_out;
 use beebeeb_pass::model::{Item, VaultMeta};
+use beebeeb_pass::travel::{TRAVEL_MODE, refuse_travelling};
 use beebeeb_pass_import::{Action, Existing, Import, Matcher, SOURCE_TAGS};
 use serde_json::Value;
 use std::sync::Arc;
@@ -17,7 +19,7 @@ use uuid::Uuid;
 use crate::import_push::{ImportProgress, Job, NoProgress};
 use crate::session::ImportPlanCounts;
 use crate::session::{Client, Inner, PassSession, live_items, uuid};
-use crate::tools::{ImportVaultResult, ImportVaultsOutcome, parse_import};
+use crate::tools::{ImportVaultResult, ImportVaultsOutcome, SkippedItem, parse_import};
 use crate::{PassFfiError, block_on, now_ms};
 
 /// The colour tokens every client knows (`vault-1` .. `vault-8`).
@@ -152,6 +154,31 @@ pub(crate) fn per_vault(jobs: Vec<(Uuid, Job)>) -> Vec<(Uuid, Vec<Job>)> {
     out
 }
 
+/// Takes the Beebeeb Pass entry out of `import` when it may not go into `vault` (`entry_guard::keep_entries_out`), and
+/// gives the lines that say so.
+pub(crate) fn leave_key_entry(
+    g: &mut Inner,
+    vault: &Uuid,
+    import: &mut Import,
+) -> Result<Vec<SkippedItem>, PassFfiError> {
+    let entries: Vec<Item> = import.key_entries().cloned().collect();
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let auth = (!g.is_local()).then_some(&g.auth);
+    let root = Inner::root_in(&g.auth, &g.local)?;
+    let why = block_on(keep_entries_out(auth, &mut g.client, root, vault, &entries));
+    let left = import.leave_key_entries(&why);
+    Ok(left
+        .into_iter()
+        .map(|s| SkippedItem {
+            label: s.label,
+            reason: s.reason,
+            kept: s.kept,
+        })
+        .collect())
+}
+
 /// Reports one vault's push progress as progress over the whole import.
 pub(crate) struct Offset {
     pub(crate) inner: Arc<dyn ImportProgress>,
@@ -173,7 +200,8 @@ impl PassSession {
     /// account is never written. Items outside a source vault (and every item of a source without vaults) go
     /// to `fallback_vault_id`. In each vault `update_matching` works as in `import_commit_mode`, and the tag
     /// naming the item's source vault is dropped (the vault carries it). One failing item does not stop the
-    /// rest. Works on the offline vault too.
+    /// rest. Works on the offline vault too. When a new vault is needed in an account, it fails with `travel_mode`, nothing
+    /// written, while travel mode is on, and with the failure when that is not known.
     pub fn import_commit_into_vaults(
         &self,
         fallback_vault_id: String,
@@ -205,12 +233,17 @@ impl PassSession {
     ) -> Result<ImportVaultsOutcome, PassFfiError> {
         let fallback = uuid(&fallback_vault_id)?;
         let stamp = now_ms();
-        let import = parse_import(&format, &data, stamp, password)?;
+        let mut import = parse_import(&format, &data, stamp, password)?;
         let mut guard = self.g();
         let g = &mut *guard;
+        // The entry is only in a file without source vaults, so `fallback` is where it would go.
+        let left = leave_key_entry(g, &fallback, &mut import)?;
         let mut out = ImportVaultsOutcome {
             vaults: Vec::new(),
-            failed: Vec::new(),
+            failed: left
+                .iter()
+                .map(|s| format!("{}: {}", s.label, s.reason))
+                .collect(),
             pending: Vec::new(),
             identical_in_file: 0,
             duplicates_found: 0,
@@ -229,6 +262,8 @@ impl PassSession {
         let (pool, bad) = pool_of(&mut g.client, &look);
         let mut m = Matcher::new(pool);
         let mut planned: Vec<Planned> = Vec::new();
+        // Travel mode hides a new vault at once, and nothing can be written into it. Asked once, before the first one.
+        let mut may_make = g.is_local();
         for r in routes {
             if let Some((_, e)) = bad.iter().find(|(v, _)| *v == r.vid) {
                 out.failed
@@ -243,6 +278,11 @@ impl PassSession {
                 // A new vault is made only when an item goes into it: when every item matched one an earlier
                 // import put elsewhere, the result names the vault those items sit in.
                 if jobs.iter().any(|(v, _)| *v == r.vid) {
+                    if !may_make {
+                        block_on(refuse_travelling(&g.auth, TRAVEL_MODE))
+                            .map_err(crate::key_entry::ffi_err)?;
+                        may_make = true;
+                    }
                     match make_vault(g, &r.name, &mut used) {
                         Ok(id) => {
                             for (v, _) in jobs.iter_mut().filter(|(v, _)| *v == r.vid) {
@@ -381,7 +421,7 @@ type Routed = (Vec<Route>, Vec<Uuid>, Vec<String>);
 /// `fallback`. Also returns the ids of the vaults the account owns and the colours in use.
 fn route(g: &mut Inner, fallback: Uuid, import: Import) -> Result<Routed, PassFfiError> {
     let root = Inner::root_in(&g.auth, &g.local)?;
-    let listed = block_on(g.client.list_vaults(root))?;
+    let listed = block_on(g.client.list_vaults_live(root))?;
     let used: Vec<String> = listed.iter().map(|v| v.color.clone()).collect();
     let mut owned: Vec<(Uuid, String)> = listed
         .iter()

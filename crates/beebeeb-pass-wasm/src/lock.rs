@@ -2,7 +2,7 @@
 
 use wasm_bindgen::prelude::*;
 
-use crate::session::{PassSession, now_ms, pe, to_js};
+use crate::session::{PassSession, code_err, now_ms, to_js};
 use beebeeb_pass::lock::{self, LockState};
 
 #[wasm_bindgen]
@@ -41,12 +41,9 @@ impl PassSession {
         )
         .await;
         if lock::lock_state(&self.auth) == LockState::VaultClosed {
-            self.client = crate::session::new_client_for(&self.driver);
+            self.reset_client();
         }
-        r.map_err(|e| match e {
-            beebeeb_pass::PassError::Auth(code) => JsError::new(&code),
-            e => pe(e),
-        })
+        r.map_err(code_err)
     }
 
     /// `{failures, waitUntilMs}`; `waitUntilMs` 0 = no wait.

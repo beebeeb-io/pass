@@ -22,6 +22,7 @@ extension AppModel {
     /// so the next try makes a new one with the password then typed. `error` is kept for the step that shows it.
     func dropFreshVault() async {
         let s = session
+        TrashSweep.shared.stop(); TrashWatchFile.forget([.offline])
         s.lock()
         _ = try? await Task.detached { try localEraseFromDevice(storage: GroupStorage.shared) }.value
         session = PassSession.signedOut(fetch: fetch)
@@ -34,6 +35,7 @@ extension AppModel {
     func kitSignIn(email: String, password: String) async throws -> BeebeebAccountKit.SignInStep {
         let s = session
         let r = try await kitRun { try s.signIn(email: email, password: password) }
+        guard session === s else { return .done }   // went back meanwhile
         self.email = email; self.password = password
         if r == .secondFactor { stage = .secondFactor; return .secondFactor }
         await enterRecovery()
@@ -43,6 +45,7 @@ extension AppModel {
     func kitVerifySecondFactor(_ code: String) async throws {
         let s = session
         try await kitRun { try s.verifySecondFactor(code: code) }
+        guard session === s else { return }   // went back meanwhile
         if wantsLink { wantsLink = false; stage = .signedOut; await beginLink(); return }
         await enterRecovery()
     }
@@ -58,8 +61,9 @@ extension AppModel {
     /// `run` that throws the package's error instead of setting `error` (the screen owns the message).
     @discardableResult
     func kitRun<T>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        let s = session
         busy = true; error = nil
-        defer { busy = false }
+        defer { if session === s { busy = false } }
         do { return try await Task.detached(priority: .userInitiated, operation: work).value }
         catch { throw PassAuthBackend.kitError(error) }
     }

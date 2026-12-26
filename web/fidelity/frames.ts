@@ -45,14 +45,11 @@ export const FRAME_MAP: Record<string, Entry> = {
   'signup-password-mismatch': u('PM-A36', 'confirmation differs not drawn'),
   'signup-password-breached': m('PM-A38'),
   'signup-phrase': m('PM-A39'),
-  'signup-confirm': m('PM-A40'),
-  'signup-confirm-wrong': m('PM-A41'),
   'signup-device': m('PM-A42'),
   'signup-done': m('PM-A44'),
   'signup-vault-none': u('PM-03c', 'create-first-vault step not drawn'),
   'signup-vault-empty': m('PM-03c'),
   'account-change-password': m('38-settings-change-password'), // design/pass-ext-2026-12/frames
-  'notenabled': u('PM-A46', 'closed-beta "Pass is off for this account" dead end not drawn'),
   // item list / vault shell
   'list-empty-favourites': u('PM-03c', 'empty favourites not drawn'),
   'list-empty-archive': u('PM-03c', 'empty archive not drawn'),
@@ -185,7 +182,6 @@ export const FRAME_MAP: Record<string, Entry> = {
   'account-devices-signout-confirm': m('PM-A56'),
   'account-devices-signout-one-confirm': m('PM-A56'),
   'account-delete-type': m('PM-A59'),
-  'account-devices-signout-all-confirm': m('PM-A57a'),
   'account-devices-signout-this-confirm': m('PM-A57'),
   'approve-code': m('PM-A12'),
   'approve-review': m('PM-A13'),

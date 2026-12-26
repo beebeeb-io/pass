@@ -316,6 +316,17 @@ impl From<Item> for ItemWire {
     }
 }
 
+/// Gives an entry the type its stored form reads as: a marked login is the account entry, and that one needs no mark.
+pub(crate) fn settle_type(item: &mut Item) {
+    let marked = item.extra.get(ACCOUNT_MARK) == Some(&serde_json::Value::Bool(true));
+    if marked && item.item_type == ItemType::Login {
+        item.item_type = ItemType::Account;
+    }
+    if item.item_type == ItemType::Account {
+        item.extra.remove(ACCOUNT_MARK);
+    }
+}
+
 impl Item {
     pub fn new(item_type: ItemType, title: impl Into<String>, now_ms: i64) -> Self {
         Self {
@@ -430,11 +441,39 @@ pub fn key_entry_protected() -> crate::error::PassError {
     crate::error::PassError::Auth(KEY_ENTRY_PROTECTED.into())
 }
 
+/// Error code of a write into the entry of a vault somebody else owns: it would be sealed under the wrong master key.
+pub const KEY_ENTRY_NOT_YOURS: &str = "key_entry_not_yours";
+
+/// The `key_entry_not_yours` refusal.
+pub fn key_entry_not_yours() -> crate::error::PassError {
+    crate::error::PassError::Auth(KEY_ENTRY_NOT_YOURS.into())
+}
+
+/// Error code when an own entry could not be stored in its own envelope, and nothing says why.
+pub const KEY_ENTRY_OPEN: &str = "key_entry_open";
+
+/// The `key_entry_open` refusal.
+pub fn key_entry_open() -> crate::error::PassError {
+    crate::error::PassError::Auth(KEY_ENTRY_OPEN.into())
+}
+
+/// Error code of a refused move of an item with attachments: the files live under the item in its own vault and
+/// the server deletes them with it.
+pub const ITEM_HAS_ATTACHMENTS: &str = "item_has_attachments";
+
+/// The `item_has_attachments` refusal.
+pub fn item_has_attachments() -> crate::error::PassError {
+    crate::error::PassError::Auth(ITEM_HAS_ATTACHMENTS.into())
+}
+
 const F_WORDS: &str = "Master key";
-const F_EMAIL: &str = "Email";
-const F_PASSWORD: &str = "Password";
-const F_API: &str = "API base";
-const F_USER: &str = "User ID";
+/// Hidden field of the key entry with 12 words it held before, which open another master key: they may be the only copy
+/// (Go offline that deletes the account's vaults, and then this vault's own words are written). One field for each.
+pub const EARLIER_WORDS: &str = "Earlier master key";
+pub(crate) const F_EMAIL: &str = "Email";
+pub(crate) const F_PASSWORD: &str = "Password";
+pub(crate) const F_API: &str = "API base";
+pub(crate) const F_USER: &str = "User ID";
 const F_CREATED: &str = "Created";
 
 /// The key entry's fields in their order, with their kinds.
@@ -449,9 +488,10 @@ const KEY_FIELDS: [(&str, FieldKind); 6] = [
 
 impl Item {
     /// The key entry ("Beebeeb Pass", `ItemType::Account`): it never leaves through a share, a Send link, a member
-    /// invite or a plaintext export.
+    /// invite or a plaintext export. The mark counts on any type: an old client may have changed the type.
     pub fn is_key_entry(&self) -> bool {
         self.item_type == ItemType::Account
+            || self.extra.get(ACCOUNT_MARK) == Some(&serde_json::Value::Bool(true))
     }
 
     fn field_value(&self, name: &str) -> Option<&str> {
@@ -466,6 +506,22 @@ impl Item {
 /// The 12 words as the key entry stores them: core's normalisation (trim, lowercase, single spaces).
 pub fn normalize_words(words: &str) -> zeroize::Zeroizing<String> {
     beebeeb_core::recovery::normalize_phrase(words)
+}
+
+/// Whether these are the 12 words of a master key (normalised, checksum too). Quick: no key is derived.
+pub(crate) fn is_phrase(words: &str) -> bool {
+    beebeeb_core::recovery::phrase_is_complete(words)
+        && bip39::Mnemonic::parse_in_normalized(bip39::Language::English, words).is_ok()
+}
+
+/// The value of a words field as the entry keeps and compares it: 12 words normalised, anything else as it was typed.
+pub(crate) fn kept_words(value: &str) -> zeroize::Zeroizing<String> {
+    let words = normalize_words(value);
+    if is_phrase(&words) {
+        words
+    } else {
+        zeroize::Zeroizing::new(value.to_string())
+    }
 }
 
 /// What a write into the key entry sets. `None` keeps the field as it is, with one exception: a
@@ -531,7 +587,8 @@ fn is_other_account(item: &Item, up: &KeyEntryUpdate<'_>) -> bool {
 }
 
 /// Writes `up` into a key entry (or a c2 account entry, which this retitles): the title becomes "Beebeeb Pass",
-/// a missing "Created" is added, each `Some` field is set. Words are never removed. A saved password is
+/// a missing "Created" is added, each `Some` field is set. Words are never removed: other ones that were there stay as
+/// [`EARLIER_WORDS`]. A saved password is
 /// removed when `up` is for another account: it opens the earlier one. `true` if anything changed; then `updated`
 /// is `now_ms`.
 pub fn merge_key_entry(item: &mut Item, up: &KeyEntryUpdate<'_>, now_ms: i64) -> bool {
@@ -547,7 +604,9 @@ pub fn merge_key_entry(item: &mut Item, up: &KeyEntryUpdate<'_>, now_ms: i64) ->
     if let Some(w) = up.words {
         let w = normalize_words(w);
         if !w.is_empty() {
+            let old = item.field_value(F_WORDS).map(kept_words);
             changed |= set_key_field(item, F_WORDS, &w);
+            changed |= old.is_some_and(|old| add_earlier_words(item, &old));
         }
     }
     // Before the account fields below replace the ones this compares with.
@@ -589,6 +648,8 @@ pub fn new_key_entry(up: &KeyEntryUpdate<'_>, now_ms: i64) -> Item {
 pub struct KeyEntrySummary {
     pub has_words: bool,
     pub has_account: bool,
+    /// It has no "Master key", but a block that this master key does not open.
+    pub locked: bool,
     /// Unix ms the entry was made.
     pub created_ms: i64,
 }
@@ -602,6 +663,8 @@ impl KeyEntrySummary {
         Some(Self {
             has_words: item.field_value(F_WORDS).is_some(),
             has_account: item.field_value(F_EMAIL).is_some(),
+            locked: item.field_value(F_WORDS).is_none()
+                && !crate::entry_seal::blocks(item).is_empty(),
             created_ms: item
                 .field_value(F_CREATED)
                 .and_then(|c| c.parse().ok())
@@ -616,6 +679,72 @@ pub fn key_entry_words(item: &Item) -> Option<zeroize::Zeroizing<String>> {
         .then(|| item.field_value(F_WORDS))
         .flatten()
         .map(|w| zeroize::Zeroizing::new(w.to_string()))
+}
+
+/// The user id and the email of the account the entry names, where it has them.
+pub(crate) fn key_entry_identity(item: &Item) -> (Option<&str>, Option<&str>) {
+    (item.field_value(F_USER), item.field_value(F_EMAIL))
+}
+
+/// A field that Pass itself writes into the entry.
+pub(crate) fn is_key_entry_field(name: &str) -> bool {
+    name == EARLIER_WORDS || KEY_FIELDS.iter().any(|(k, _)| *k == name)
+}
+
+/// How many fields are called "Master key" and hold something: more than one only after a merge of two apps' edits.
+pub(crate) fn count_own_words(item: &Item) -> usize {
+    let own = |f: &&Field| f.name == F_WORDS && !f.value.is_empty();
+    item.fields.iter().filter(own).count()
+}
+
+/// Every 12 words the key entry holds (as [`kept_words`] gives them): its own first, then [`EARLIER_WORDS`].
+pub fn all_key_entry_words(item: &Item) -> Vec<zeroize::Zeroizing<String>> {
+    let named = |n: &'static str| item.fields.iter().filter(move |f| f.name == n);
+    named(F_WORDS)
+        .chain(named(EARLIER_WORDS))
+        .map(|f| kept_words(&f.value))
+        .filter(|w| !w.trim().is_empty())
+        .collect()
+}
+
+/// Keeps `words` in the key entry as [`EARLIER_WORDS`], unless it holds them already; `true` if the item changed.
+pub fn add_earlier_words(item: &mut Item, words: &str) -> bool {
+    let words = kept_words(words);
+    if words.trim().is_empty() || all_key_entry_words(item).contains(&words) {
+        return false;
+    }
+    let after = |f: &Field| f.name == F_WORDS || f.name == EARLIER_WORDS;
+    let at = item.fields.iter().rposition(after).map_or(0, |i| i + 1);
+    let field = Field::new(EARLIER_WORDS, FieldKind::Hidden, words.as_str());
+    item.fields.insert(at, field);
+    true
+}
+
+/// Makes `own` the words of the key entry and `earlier` its only earlier ones. Words that were there keep their field id and what
+/// was set on the field, so the same call gives the same item every time.
+pub fn set_key_entry_words(
+    item: &mut Item,
+    own: Option<&str>,
+    earlier: &[zeroize::Zeroizing<String>],
+) {
+    let is_words = |f: &Field| f.name == F_WORDS || f.name == EARLIER_WORDS;
+    let (old, rest) = std::mem::take(&mut item.fields)
+        .into_iter()
+        .partition::<Vec<_>, _>(is_words);
+    item.fields = rest;
+    if let Some(own) = own {
+        set_key_field(item, F_WORDS, &kept_words(own));
+    }
+    for w in earlier {
+        add_earlier_words(item, w);
+    }
+    for f in item.fields.iter_mut().filter(|f| is_words(f)) {
+        let same = |o: &&Field| kept_words(&o.value).as_str() == f.value;
+        if let Some(o) = old.iter().find(same) {
+            f.id.clone_from(&o.id);
+            f.requestable = o.requestable;
+        }
+    }
 }
 
 /// The account part of the key entry (epic Interfaces "Key entry", an `ItemType::Account` item titled "Beebeeb

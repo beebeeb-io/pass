@@ -6,9 +6,11 @@ use std::rc::Rc;
 
 use beebeeb_core::kdf::MasterKey;
 use beebeeb_core::recovery::generate_recovery_phrase;
-use beebeeb_pass::api::Role;
+use beebeeb_pass::api::{PassTransport, Role, UpdateVault};
 use beebeeb_pass::auth::AuthSession;
 use beebeeb_pass::cache::MemoryCache;
+use beebeeb_pass::entry_seal::EntryKeySlot;
+use beebeeb_pass::envelope::{open_vault_meta_raw, seal_vault_meta_raw};
 use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{
@@ -57,9 +59,10 @@ fn auth(master: &MasterKey) -> (AuthSession<Fake>, Fake) {
     (a, fake)
 }
 
-fn client() -> Client {
+fn client(master: &MasterKey) -> Client {
     let t = block_on(LocalTransport::open(MemoryBackend::default())).unwrap();
     SyncClient::new(t, MemoryCache::new(), MergePolicy::LastWriterWins)
+        .with_entry_key(EntryKeySlot::of(master))
 }
 
 fn vault(c: &mut Client, a: &AuthSession<Fake>, name: &str) -> Uuid {
@@ -117,7 +120,7 @@ fn words_are_written_only_when_they_open_this_master_key() {
     let (phrase, master) = generate_recovery_phrase().unwrap();
     let (other, _) = generate_recovery_phrase().unwrap();
     let (a, _) = auth(&master);
-    let mut c = client();
+    let mut c = client(&master);
     let v = vault(&mut c, &a, "Personal");
     let before = revision(&c, &v);
     let none = KeyEntryUpdate::default();
@@ -164,7 +167,7 @@ fn words_are_written_only_when_they_open_this_master_key() {
 fn a_c2_entry_is_retitled_not_doubled_and_the_entry_stays_in_its_vault() {
     let (phrase, master) = generate_recovery_phrase().unwrap();
     let (a, _) = auth(&master);
-    let mut c = client();
+    let mut c = client(&master);
     let first = vault(&mut c, &a, "First");
     let holder = vault(&mut c, &a, "Holder");
     // The c2 shape: titled with the email, account fields, no words.
@@ -197,7 +200,7 @@ fn a_c2_entry_is_retitled_not_doubled_and_the_entry_stays_in_its_vault() {
     let acc = upgrade::find_account_entry([&got[0].1]).unwrap();
     assert_eq!(acc.email, "a@example.org");
     // A local vault's entry (words only) is not an account entry.
-    let mut c2 = client();
+    let mut c2 = client(&master);
     let v = vault(&mut c2, &a, "Local");
     ensure(
         &mut c2,
@@ -259,7 +262,7 @@ fn create_account_carries_the_words_into_one_entry_in_the_account() {
     let (phrase, master) = generate_recovery_phrase().unwrap();
     let (a, _) = auth(&master);
     let root = a.pass_root().unwrap();
-    let mut local = client();
+    let mut local = client(&master);
     let v = vault(&mut local, &a, "Personal");
     block_on(local.save_item(&v, &Uuid::new_v4(), login("Mail"))).unwrap();
     // The offline vault's entry (written at unlock), then create_account's write: the same one entry.
@@ -291,7 +294,7 @@ fn create_account_carries_the_words_into_one_entry_in_the_account() {
     assert!(s.written && s.summary.has_words && s.summary.has_account);
     assert_eq!(entries(&local, &v).len(), 1);
 
-    let mut remote = client();
+    let mut remote = client(&master);
     run_and_verify(&mut local, root, &mut remote, root);
     let got = account_entries(&mut remote, root);
     assert_eq!(got.len(), 1, "one entry in the account");
@@ -331,7 +334,7 @@ fn upload_into_an_account_with_an_entry_merges_into_it() {
     let (a, _) = auth(&master);
     let root = a.pass_root().unwrap();
     // The account already has an entry without the words (made on another device).
-    let mut remote = client();
+    let mut remote = client(&master);
     let rv = vault(&mut remote, &a, "Account");
     let acc = AccountEntry {
         email: "me@beebeeb.io".into(),
@@ -341,7 +344,7 @@ fn upload_into_an_account_with_an_entry_merges_into_it() {
         password: None,
     };
     block_on(remote.save_item(&rv, &Uuid::new_v4(), acc.to_item())).unwrap();
-    let mut local = client();
+    let mut local = client(&master);
     let lv = vault(&mut local, &a, "Personal");
     block_on(local.save_item(&lv, &Uuid::new_v4(), login("Mail"))).unwrap();
     ensure(
@@ -373,7 +376,7 @@ fn another_keys_entry_does_not_reach_the_account() {
     let (_, account_master) = generate_recovery_phrase().unwrap();
     let (la, _) = auth(&local_master);
     let (aa, _) = auth(&account_master);
-    let mut local = client();
+    let mut local = client(&local_master);
     let lv = vault(&mut local, &la, "Personal");
     block_on(local.save_item(&lv, &Uuid::new_v4(), login("Mail"))).unwrap();
     ensure(
@@ -385,7 +388,7 @@ fn another_keys_entry_does_not_reach_the_account() {
         KeyEntryUpdate::default(),
     )
     .unwrap();
-    let mut remote = client();
+    let mut remote = client(&account_master);
     run_and_verify(
         &mut local,
         la.pass_root().unwrap(),
@@ -401,7 +404,7 @@ fn the_entry_never_leaves_through_share_send_csv_cxf_or_an_invite() {
     let (phrase, master) = generate_recovery_phrase().unwrap();
     let (a, fake) = auth(&master);
     let root = a.pass_root().unwrap();
-    let mut c = client();
+    let mut c = client(&master);
     let v = vault(&mut c, &a, "Personal");
     let free = vault(&mut c, &a, "Shared later");
     block_on(c.save_item(&v, &Uuid::new_v4(), login("Mail"))).unwrap();
@@ -468,7 +471,7 @@ fn the_entry_never_leaves_through_share_send_csv_cxf_or_an_invite() {
     assert!(has(&opened[0].1, &words));
 }
 
-/// Answers the members listing with one open invite: the vault is shared.
+/// Answers the members listing with one open invite: the vault is shared. Travel mode is off.
 #[derive(Clone, Default)]
 struct Shared;
 
@@ -476,9 +479,12 @@ impl HttpDriver for Shared {
     async fn request(
         &self,
         _: &str,
-        _: &str,
+        path: &str,
         _: Option<String>,
     ) -> Result<(u16, String), TransportError> {
+        if path == "/v1/pass/settings" {
+            return Ok((200, r#"{"travel_mode":false}"#.into()));
+        }
         Ok((200, r#"{"members":[],"invites":[{"id":"i1"}]}"#.into()))
     }
 }
@@ -488,7 +494,7 @@ fn a_merge_upload_never_puts_the_entry_into_a_vault_with_members() {
     let (phrase, master) = generate_recovery_phrase().unwrap();
     let (a, _) = auth(&master);
     let root = a.pass_root().unwrap();
-    let mut local = client();
+    let mut local = client(&master);
     let v = vault(&mut local, &a, "Local");
     block_on(local.save_item(&v, &Uuid::new_v4(), login("Mail"))).unwrap();
     ensure(
@@ -500,7 +506,7 @@ fn a_merge_upload_never_puts_the_entry_into_a_vault_with_members() {
         KeyEntryUpdate::default(),
     )
     .unwrap();
-    let mut remote = client();
+    let mut remote = client(&master);
     let into = vault(&mut remote, &a, "Team");
     block_on(remote.list_vaults(root)).unwrap();
 
@@ -524,4 +530,47 @@ fn a_merge_upload_never_puts_the_entry_into_a_vault_with_members() {
     assert!(entries(&remote, &into).is_empty());
     let (_, rows) = block_on(remote.fetch_since(&into, 0)).unwrap();
     assert!(rows.is_empty(), "nothing was written");
+}
+
+#[test]
+fn a_new_name_keeps_the_rest_of_the_vault_data() {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let master = MasterKey::from_bytes([7; 32]);
+    let (a, _) = auth(&master);
+    let root = a.pass_root().unwrap();
+    let mut c = client(&master);
+    let v = vault(&mut c, &a, "Personal");
+    block_on(c.list_vaults(root)).unwrap();
+    let stored = |c: &Client| {
+        let row = c.vault_rows()[0].clone();
+        let sealed = b64.decode(&row.encrypted_meta).unwrap();
+        let all = open_vault_meta_raw(c.vault_key(&v).unwrap(), &v, &sealed).unwrap();
+        (row.revision, all)
+    };
+    let (base_revision, mut all) = stored(&c);
+    all.insert("later".into(), 1.into());
+    let sealed = seal_vault_meta_raw(c.vault_key(&v).unwrap(), &v, &all).unwrap();
+    let body = UpdateVault {
+        encrypted_meta: b64.encode(sealed),
+        base_revision,
+    };
+    let revision = block_on(c.transport().update_vault(&v, &body)).unwrap();
+
+    // The client still has the older row, so it reads the vault again first.
+    let meta = VaultMeta {
+        name: "Home".into(),
+        icon: String::new(),
+        color: String::new(),
+    };
+    block_on(c.update_vault_meta(&v, &meta, revision)).unwrap();
+    // A base that is no longer the server's is a conflict.
+    let r = block_on(c.update_vault_meta(&v, &meta, revision));
+    assert!(matches!(
+        r,
+        Err(PassError::Transport(TransportError::Conflict { .. }))
+    ));
+    block_on(c.list_vaults(root)).unwrap();
+    let (_, all) = stored(&c);
+    assert_eq!((&all["name"], &all["later"]), (&"Home".into(), &1.into()));
 }

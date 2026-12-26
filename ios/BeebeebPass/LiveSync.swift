@@ -46,6 +46,7 @@ final class LiveSync {
     func start() { wanted = true; reconcile() }
     /// Lock, sign-out: close and forget.
     func stop() { wanted = false; reconcile() }
+    func accessChanged() { reconcile() }
     /// scenePhase (App.swift): `.active` confirms the foreground; anything else is ignored, since `.inactive` is not a
     /// background trip. Going to the background is reported by `didEnterBackground` (above).
     func setForeground(_ on: Bool) { if on { setBackground(false) } }
@@ -56,13 +57,17 @@ final class LiveSync {
     }
 
     private func reconcile() {
-        if wanted && foreground, let app, !app.localUnlocked, app.stage == .unlocked {
+        if wanted && foreground, let app, !app.localUnlocked, app.stage == .unlocked, app.access.state != .offline {
             guard loop == nil else { return }
             loop = Task { [weak self] in await self?.run() }
             pollTask = Task { [weak self] in
+                var waited = 0
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: Self.pollSeconds * 1_000_000_000)
-                    guard let self, !Task.isCancelled, let app = self.app, !app.busy, app.error == nil else { continue }
+                    guard let self, !Task.isCancelled, let app = self.app, !app.busy else { continue }
+                    // An error that is on screen may be read first, but it never ends the looking: after a minute it goes on.
+                    if app.error != nil, waited < 3 { waited += 1; continue }
+                    waited = 0
                     self.scheduleRefresh(reason: "poll")
                 }
             }
@@ -101,7 +106,9 @@ final class LiveSync {
             // changes missed while disconnected) comes from the handshake, not from the first event.
             let watch = OpenWatch()
             let s = URLSession(configuration: .ephemeral, delegate: watch, delegateQueue: nil)
-            let t = s.webSocketTask(with: u)
+            var r = URLRequest(url: u)
+            URLSessionFetch.sign(&r)
+            let t = s.webSocketTask(with: r)
             watch.onOpen = { [weak self] in Task { @MainActor in self?.didOpen(t) } }
             session = s; task = t; opened = false
             t.resume()

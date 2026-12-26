@@ -11,7 +11,7 @@ export const savedFor = (item: Pick<Item, 'urls'>, url: string) => item.urls.som
 export function pickBlock(pass: PassApi, vaultId: string, row: { id: string; item: Item }, toast: (m: string) => void): HTMLElement {
   const box = document.createElement('div')
   box.className = 'pick'
-  if (row.item.type !== 'login' || !pass.pickTarget || !pass.fillPick) return box
+  if (row.item.type !== 'login' || row.item.bb_account === true || !pass.pickTarget || !pass.fillPick) return box
   const el = (tag: string, cls: string, text: string, on?: () => void) => {
     const e = document.createElement(tag); e.className = cls; e.textContent = text
     if (on) { e.setAttribute('type', 'button'); e.addEventListener('click', on) }

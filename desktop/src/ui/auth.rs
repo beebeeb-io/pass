@@ -45,7 +45,7 @@ pub(super) fn logo_mark(size: f32) -> El {
 // ---------------------------------------------------------------------------
 
 /// DW-A01.
-pub(super) fn welcome(t: &Theme) -> El {
+pub(super) fn welcome(s: &State, t: &Theme) -> El {
     auth_card(
         t,
         col()
@@ -60,7 +60,10 @@ pub(super) fn welcome(t: &Theme) -> El {
             .child(
                 label(
                     "lede",
-                    "Keep your passwords on this computer, or sign in to your Beebeeb account.",
+                    &format!(
+                        "Keep your passwords on {}, or sign in to your Beebeeb account.",
+                        crate::platform::device_name()
+                    ),
                     type_::BODY,
                     t.text_secondary,
                 )
@@ -76,7 +79,10 @@ pub(super) fn welcome(t: &Theme) -> El {
                     .child(
                         label(
                             "welcome-offline-note",
-                            "Your vault stays on this computer. No account.",
+                            &format!(
+                                "Your vault stays on {}. No account.",
+                                crate::platform::device_name()
+                            ),
                             type_::CAPTION,
                             t.text_secondary,
                         )
@@ -94,6 +100,7 @@ pub(super) fn welcome(t: &Theme) -> El {
                 outline("welcome-backup", "Open a backup", t)
                     .on_press(|s: &mut State| s.start_restore()),
             )
+            .children(s.problem.map(|_| problem(s, t)))
             .child(get_beebeeb_link(t)),
     )
 }
@@ -121,6 +128,43 @@ fn get_beebeeb_link(t: &Theme) -> El {
         .on_press(|s: &mut State| s.open_get_beebeeb())
 }
 
+/// "Forgot password?" under the password field: the web page takes the email, the master key and a new password.
+/// Once it is pressed, a line gives the address and says to come back here.
+pub(super) fn forgot_password(t: &Theme) -> El {
+    let link = row()
+        .key("signin-forgot")
+        .role("button")
+        .label("Forgot password?".to_string())
+        .focusable(true)
+        .child(
+            col()
+                .child(label(
+                    "signin-forgot-label",
+                    "Forgot password?",
+                    type_::BODY,
+                    t.text_secondary,
+                ))
+                .child(el().h(1.0).fill(t.text_secondary)),
+        )
+        .on_press_tx(|s: &mut State, tx| s.open_recovery_page(tx));
+    let mut c = col().gap(4.0).child(row().child(link));
+    if State::recovery_opened() {
+        c = c.child(
+            label(
+                "signin-forgot-note",
+                &format!(
+                    "Set a new password in your browser at {}, then sign in here with it.",
+                    State::recovery_address()
+                ),
+                type_::CAPTION,
+                t.text_secondary,
+            )
+            .wrap(),
+        );
+    }
+    c
+}
+
 /// DW-A02: email and password.
 pub(super) fn sign_in(s: &State, t: &Theme) -> El {
     auth_card(
@@ -140,6 +184,15 @@ pub(super) fn sign_in(s: &State, t: &Theme) -> El {
                 type_::BODY,
                 t.text_secondary,
             ))
+            .children(State::sign_out_note().then(|| {
+                label(
+                    "signin-stays",
+                    "This computer stays in your list of devices. You can sign it out there from another device.",
+                    type_::CAPTION,
+                    t.text_secondary,
+                )
+                .wrap()
+            }))
             .child(input(
                 "signin-email",
                 "Email",
@@ -157,6 +210,7 @@ pub(super) fn sign_in(s: &State, t: &Theme) -> El {
                 |s: &mut State| &mut s.password,
                 |s: &mut State, _| s.sign_in(),
             ))
+            .child(forgot_password(t))
             .child(problem(s, t))
             .child(
                 primary(
@@ -169,7 +223,7 @@ pub(super) fn sign_in(s: &State, t: &Theme) -> El {
     )
 }
 
-/// The second step when the account has two-factor sign-in on.
+/// The second step when the account has two-factor authentication on.
 pub(super) fn second_factor(s: &State, t: &Theme) -> El {
     let backup = code_input::backup();
     auth_card(
@@ -190,12 +244,12 @@ pub(super) fn second_factor(s: &State, t: &Theme) -> El {
                     ))
                     .on_press(|s: &mut State| s.leave_second_step()),
             )
-            .child(label("title", "Second step", H1, t.text))
+            .child(label("title", "Two-factor authentication", H1, t.text))
             .child(
                 label(
                     "lede",
                     if backup {
-                        "Enter one of your backup codes."
+                        "Enter one of your 8-digit backup codes."
                     } else {
                         "Enter the 6-digit code from your authenticator app."
                     },
@@ -208,7 +262,7 @@ pub(super) fn second_factor(s: &State, t: &Theme) -> El {
                 input_submit(
                     "code-input",
                     "Backup code",
-                    "xxxx-xxxx",
+                    "8 digits",
                     &s.code,
                     t,
                     |s: &mut State| &mut s.code,
@@ -250,9 +304,72 @@ pub(super) fn second_factor(s: &State, t: &Theme) -> El {
     )
 }
 
+/// The 12-words field with the padlock in front, autofocus optional (the changed-elsewhere step focuses it).
+fn words_field(
+    name: &str,
+    hint: &str,
+    key_view: &TextEdit,
+    t: &Theme,
+    trailing: Option<El>,
+    focus: bool,
+) -> El {
+    let mut field = text_input(key_view, type_::LIST_ITEM)
+        .caret(t.text, t.accent_wash)
+        .on_edit(|s: &mut State| &mut s.phrase)
+        .on_submit(|s: &mut State, _| {
+            local::set_shown(false);
+            s.submit_recovery()
+        })
+        .key("recovery-input".to_string())
+        .label(name.to_string())
+        .single_line()
+        .color(t.text)
+        .placeholder(hint.to_string(), t.text_tertiary)
+        .w(0.0)
+        .grow(1.0);
+    if focus {
+        field = field.autofocus();
+    }
+    let mut r = row()
+        .h(36.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .radius(6.0)
+        .fill(t.field)
+        .border(1.0, t.card_border)
+        .focus_within_ring(2.0, 0.0, crate::tokens::amber())
+        .child(local::lock_icon(t))
+        .child(field);
+    if let Some(x) = trailing {
+        r = r.child(x);
+    }
+    col()
+        .gap(4.0)
+        .child(label(
+            "recovery-input-name",
+            name,
+            type_::CAPTION,
+            t.text_secondary,
+        ))
+        .child(r)
+}
+
 /// The master key never leaves your devices: the 12 words of your master key open it once, on this device.
+/// On the lock screen after a changed-elsewhere password (old keybag present), the same step asks for the 12 words
+/// once and offers Back instead of another device.
 pub(super) fn recovery(s: &State, t: &Theme) -> El {
-    let hello_line = if s.hello_ok {
+    let words_once = s.keybag.is_some() && !s.is_local();
+    let hello_line = if words_once {
+        if s.hello_ok {
+            format!(
+                "After this, {} or your new password opens Pass.",
+                crate::platform::unlock_name()
+            )
+        } else {
+            "After this, your new password opens Pass.".to_string()
+        }
+    } else if s.hello_ok {
         format!(
             "{} will protect the key on {}; your password stays as the fallback.",
             crate::platform::unlock_name(),
@@ -268,74 +385,95 @@ pub(super) fn recovery(s: &State, t: &Theme) -> El {
     let shown = local::shown_now();
     let mut key_view = s.phrase.clone().secure();
     key_view.set_revealed(shown);
+    let eye_name = match (words_once, shown) {
+        (true, true) => "Hide 12 words",
+        (true, false) => "Show 12 words",
+        (false, true) => "Hide master key",
+        (false, false) => "Show master key",
+    };
     let key_eye = row()
         .key("recovery-eye")
         .role("button")
-        .label(
-            if shown {
-                "Hide master key"
-            } else {
-                "Show master key"
-            }
-            .to_string(),
-        )
+        .label(eye_name.to_string())
         .w(24.0)
         .h(24.0)
         .center()
         .radius(4.0)
         .hover(t.hover)
         .focusable(true)
-        .child(local::eye_icon(shown, t))
+        .child(eye_glyph(shown, t))
         .on_press(|_: &mut State| local::set_shown(!local::shown_now()));
+    let (title, lede) = if words_once {
+        (
+            "Enter your 12 words",
+            "Your password was changed on another device. Enter your 12 words once to open Pass here.",
+        )
+    } else {
+        (
+            "Your master key",
+            "Beebeeb can't read your vault, so it can't unlock it for you either. Enter your master key (12 words) once.",
+        )
+    };
+    let field = if words_once {
+        words_field(
+            "12 words",
+            "12 words, separated by spaces",
+            &key_view,
+            t,
+            Some(key_eye),
+            true,
+        )
+    } else {
+        local::icon_field(
+            ("recovery-input", "Master key", "12 words, separated by spaces"),
+            &key_view,
+            t,
+            |s: &mut State| &mut s.phrase,
+            |s: &mut State, _| {
+                local::set_shown(false);
+                s.submit_recovery()
+            },
+            Some(key_eye),
+        )
+    };
+    let last = if words_once {
+        outline("recovery-back", "Back", t).on_press(|s: &mut State| s.leave_words())
+    } else {
+        outline("recovery-link", "Ask another device instead", t)
+            .on_press(|s: &mut State| s.start_link_new())
+    };
     auth_card(
         t,
         col()
             .gap(12.0)
-            .child(label("title", "Your master key", H1, t.text))
-            .child(label(
-                "lede",
-                "Beebeeb can't read your vault, so it can't unlock it for you either. Enter your master key (12 words) once.",
-                type_::BODY,
-                t.text_secondary,
-            ).wrap())
-            .child(
-                local::icon_field(
-                    ("recovery-input", "Master key", "twelve words separated by spaces"),
-                    &key_view,
-                    t,
-                    |s: &mut State| &mut s.phrase,
-                    |s: &mut State, _| {
-                        local::set_shown(false);
-                        s.submit_recovery()
-                    },
-                    Some(key_eye),
-                ),
-            )
+            .child(label("title", title, H1, t.text))
+            .child(label("lede", lede, type_::BODY, t.text_secondary).wrap())
+            .child(field)
             .child(label("recovery-hello", &hello_line, type_::BODY, t.text_secondary).wrap())
             .child(problem(s, t))
             .child(primary("recovery-submit", if s.busy { "Unlocking…" } else { "Unlock" }, t).on_press(|s: &mut State| s.submit_recovery()))
-            .child(outline("recovery-link", "Ask another device instead", t).on_press(|s: &mut State| s.start_link_new())),
+            .child(last),
     )
 }
 
-/// Pass is in closed beta and off for this account (403 `pass_not_enabled`, or `/me` without `pass`).
+/// Pass is off for this account (403 `pass_not_enabled`, or `/me` without `pass`): the words of the web vault
+/// without a vault, so an account that never had a vault or a plan sees the same page as one whose plan ended.
 pub(super) fn not_enabled(s: &State, t: &Theme) -> El {
     auth_card(
         t,
         col()
             .gap(12.0)
-            .child(beta_pill(t))
-            .child(label("title", "Pass isn't enabled for your account yet", H1, t.text).wrap())
+            .child(label("title", "Read only", H1, t.text).wrap())
             .child(label(
                 "lede",
-                "Pass is in beta and opens to a few accounts at a time. Your vault and your data are safe.",
+                "Your plan has ended. You can open, copy and fill everything, but not add or change.",
                 type_::BODY,
                 t.text_secondary,
             ).wrap())
             .child(label("not-enabled-email", s.account_email(), type_::BODY, t.text))
             .child(problem(s, t))
-            .child(primary("not-enabled-check", if s.busy { "Checking…" } else { "Check again" }, t).on_press(|s: &mut State| s.check_pass()))
-            .child(outline("not-enabled-get", "Get Beebeeb", t).on_press(|s: &mut State| s.open_get_beebeeb()))
-            .child(outline("not-enabled-sign-out", "Sign out", t).on_press(|s: &mut State| s.sign_out())),
+            .child(primary("not-enabled-choose", "Choose a plan", t).on_press(|s: &mut State| s.open_plans()))
+            .child(outline("not-enabled-check", if s.busy { "Checking…" } else { "Check again" }, t).on_press(|s: &mut State| s.check_pass()))
+            .child(outline("not-enabled-sign-out", "Sign out", t).on_press(|s: &mut State| s.ask(crate::app::account::Confirm::ThisApp))),
     )
 }

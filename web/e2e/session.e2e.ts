@@ -86,13 +86,14 @@ test('sign-out leaves only settings in bb-pass', async ({ page }) => {
   await page.getByRole('button', { name: t('settings.back') }).click()
   await page.getByRole('button', { name: t('shell.account.menu') }).click()
   await page.getByRole('menuitem', { name: t('shell.menu.signOut') }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: t('account.security.signout'), exact: true }).click()
   await expect(page.getByLabel(t('auth.field.email')).or(page.getByRole('button', { name: t('auth.welcome.signin') }))).toBeVisible()
   const keys = await page.evaluate(() => new Promise<string[]>((res, rej) => {
     const r = indexedDB.open('bb-pass')
     r.onerror = () => rej(r.error)
     r.onsuccess = () => { const q = r.result.transaction('kv').objectStore('kv').getAllKeys(); q.onsuccess = () => res(q.result.map(String)) }
   }))
-  const allowed = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'askReveal', 'neverOffer']
+  const allowed = ['autoLockMin', 'theme', 'lang', 'clipSecs', 'neverOffer']
   expect(keys.filter((k) => !allowed.includes(k))).toEqual([])
 })
 

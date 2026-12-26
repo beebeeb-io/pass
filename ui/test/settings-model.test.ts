@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { PassCore } from '../src/pass/core.ts'
 import { getSetting, setAutoLockMinutes, autoLockMinutes, setSetting } from '../src/pass/settings.ts'
 import { AUTOLOCK_CHOICES, BROWSER_CLOSE_MIN, DEFAULT_AUTOLOCK_MIN, STAY_UNLOCKED_CHOICES, normAutoLock } from '../src/pass/types.ts'
+import { paneOf, railTabs } from '../src/app/settings.ts'
 import type { Env } from '../src/pass/types.ts'
 
 function core() {
@@ -11,21 +12,18 @@ function core() {
   return { c: new PassCore(env), kv }
 }
 
-test('new settings default: icons on, lock on sleep on, master key asked once', async () => {
+test('new settings default: icons on, lock on sleep on', async () => {
   const { c } = core()
   expect(await getSetting(c, 'siteIcons')).toBe(true)
   expect(await getSetting(c, 'lockOnSleep')).toBe(true)
-  expect(await getSetting(c, 'askMasterKey')).toBe('once')
 })
 test('new settings normalise junk and round-trip', async () => {
   const { c, kv } = core()
-  kv.siteIcons = 'no'; kv.lockOnSleep = 0; kv.askMasterKey = 'sometimes'
-  expect([await getSetting(c, 'siteIcons'), await getSetting(c, 'lockOnSleep'), await getSetting(c, 'askMasterKey')]).toEqual([true, true, 'once'])
-  await setSetting(c, 'siteIcons', false); await setSetting(c, 'lockOnSleep', false); await setSetting(c, 'askMasterKey', 'always')
-  expect([kv.siteIcons, kv.lockOnSleep, kv.askMasterKey]).toEqual([false, false, 'always'])
-  expect([await getSetting(c, 'siteIcons'), await getSetting(c, 'lockOnSleep'), await getSetting(c, 'askMasterKey')]).toEqual([false, false, 'always'])
-  await setSetting(c, 'askMasterKey', 'x' as never)
-  expect(kv.askMasterKey).toBe('once')
+  kv.siteIcons = 'no'; kv.lockOnSleep = 0
+  expect([await getSetting(c, 'siteIcons'), await getSetting(c, 'lockOnSleep')]).toEqual([true, true])
+  await setSetting(c, 'siteIcons', false); await setSetting(c, 'lockOnSleep', false)
+  expect([kv.siteIcons, kv.lockOnSleep]).toEqual([false, false])
+  expect([await getSetting(c, 'siteIcons'), await getSetting(c, 'lockOnSleep')]).toEqual([false, false])
 })
 test('Stay unlocked for: 15, 60, 240 and Browser closes are kept; older stored values stay valid', async () => {
   const { c } = core()
@@ -35,4 +33,12 @@ test('Stay unlocked for: 15, 60, 240 and Browser closes are kept; older stored v
   expect(AUTOLOCK_CHOICES).toContain(BROWSER_CLOSE_MIN)
   expect(normAutoLock(0)).toBe(DEFAULT_AUTOLOCK_MIN) // the old "Never"
   expect(normAutoLock('junk')).toBe(DEFAULT_AUTOLOCK_MIN)
+})
+test('the web vault has no Desktop app and no AutoFill; a link to them opens Auto-lock', () => {
+  const names = (ext: boolean) => railTabs(ext).map(([k]) => k)
+  expect(names(true)).toEqual(['account', 'autolock', 'autofill', 'appearance', 'desktop', 'data', 'about'])
+  expect(names(false)).toEqual(['account', 'autolock', 'appearance', 'data', 'about'])
+  for (const k of ['desktop', 'autofill']) { expect(paneOf(k, false)).toBe('autolock'); expect(paneOf(k, true)).toBe(k as any) }
+  for (const k of [undefined, 'general']) expect(paneOf(k, true)).toBe('autolock')
+  expect(paneOf('data', false)).toBe('data')
 })

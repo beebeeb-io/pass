@@ -27,7 +27,7 @@ a.row, a.row:hover { color: inherit; text-decoration: none; }
 .acc-out .acc-value + .ic { margin-left: 0; }
 .acc-out > .ic:last-child, .acc .row > .ic:last-child:not(:first-child) { margin-left: auto; color: var(--ink-4); }
 .acc-value ~ .ic:last-child { margin-left: 0; }
-.acc-red .t { color: var(--red); }
+.acc-red .t { color: var(--red-text); }
 .acc-card { background: var(--card); border: 1px solid var(--hair); border-radius: var(--card-r); overflow: hidden; }
 .acc-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px var(--pad); }
 .acc-row + .acc-row { border-top: 1px solid var(--hair); }
@@ -50,3 +50,8 @@ button.acc-quiet:hover { color: var(--ink); }
 .acc-row[hidden] { display: none; }
 .acc-more { justify-content: center; }
 .acc-empty { padding: var(--pad); color: var(--ink-3); font-size: var(--fs-body); text-align: center; }
+/* Phone width: the address goes under its label, on a line of its own. */
+@media (max-width: 719px) {
+  .acc-static:has(.acc-value) { flex-wrap: wrap; align-content: center; row-gap: 4px; }
+  .acc-static > .acc-value { order: 1; flex: 1 1 100%; margin-left: 0; overflow-wrap: anywhere; }
+}

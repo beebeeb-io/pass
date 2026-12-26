@@ -14,7 +14,7 @@ export const en: Record<string, string> = {
   'cmdk.generator': 'Open password generator',
   'cmdk.settings': 'Open settings',
   'cmdk.vault': 'Go to vault {name}',
-  'cmdk.tool.health': 'Go to Watchtower',
+  'cmdk.tool.health': 'Go to Health',
   'cmdk.tool.import': 'Go to import',
   'cmdk.tool.export': 'Go to export',
   'cmdk.tool.send': 'Go to Send',

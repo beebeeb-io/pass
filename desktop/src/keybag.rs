@@ -242,6 +242,7 @@ impl Keybag {
     /// Forget this account on this device (sign-out).
     pub fn erase(dir: &Path) {
         let _ = wipe_remove(&dir.join(FILE));
+        crate::access::erase(dir);
     }
 }
 

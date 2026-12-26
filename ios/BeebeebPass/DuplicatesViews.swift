@@ -152,7 +152,7 @@ struct DuplicatesView: View {
                         .accessibilityIdentifier("dup-summary")
                     Button("Undo") { Task { await m.undo(app) } }.disabled(m.busy).accessibilityIdentifier("dup-undo")
                     OpenTrashLink()
-                } footer: { Text("Merged items are in Trash. Undo restores them and puts the kept items back as they were. After you leave this screen, restore them from Vaults, then Trash.").sectionText() }
+                } footer: { Text("Merged items are in Trash. Undo restores them and puts the kept items back as they were. After you leave this screen, restore them within 30 days from Vaults, then Trash.").sectionText() }
             }
             if let u = m.undone {
                 Section { Text(verbatim: u).accessibilityIdentifier("dup-undone") }
@@ -195,7 +195,7 @@ struct DuplicatesView: View {
             }
             if m.error != nil { Section { ErrorLine(text: m.error) } }
             Section {} footer: {
-                Text("This runs on this iPhone. Nothing is lost: websites, tags and fields of the merged items are added to the one you keep, a different password is kept as \"Old password\", and the others go to Trash.").sectionText()
+                Text("This runs on this iPhone. Nothing is lost: websites, tags and fields of the merged items are added to the one you keep, a different password is kept as \"Old password\", and the others go to Trash, where they stay for 30 days.").sectionText()
             }
         }
         .bbList(t)
@@ -207,7 +207,7 @@ struct DuplicatesView: View {
             Button("Merge all exact") { Task { await m.merge(app, m.exact.map { (group: $0, keep: $0.items.first?.itemId ?? "") }) } }
                 .accessibilityIdentifier("dup-merge-all-confirm")
             Button("Cancel", role: .cancel) {}
-        } message: { Text("In each group the most recently edited item is kept; the others go to Trash.") }
+        } message: { Text("In each group the most recently edited item is kept; the others go to Trash, where they stay for 30 days.") }
     }
 }
 
@@ -246,7 +246,7 @@ struct DuplicateGroupView: View {
                 }.disabled(model.busy || blockedByFiles).accessibilityIdentifier("dup-merge")
             } footer: {
                 if blockedByFiles { Text("An item with attachments can only be the one you keep.").sectionText() }
-                else { Text("The others go to Trash. You can restore them there: Vaults, then Trash.").sectionText() }
+                else { Text("The others go to Trash. You can restore them there for 30 days: Vaults, then Trash.").sectionText() }
             }
             if model.error != nil { Section { ErrorLine(text: model.error) } }
         }
@@ -260,7 +260,7 @@ struct DuplicateGroupView: View {
                 }
             }.accessibilityIdentifier("dup-merge-confirm")
             Button("Cancel", role: .cancel) {}
-        } message: { Text("The others go to Trash.") }
+        } message: { Text("The others go to Trash, where they stay for 30 days.") }
     }
 
     private func member(_ it: DuplicateItemFfi) -> some View {

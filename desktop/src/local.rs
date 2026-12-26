@@ -2,7 +2,7 @@
 use std::path::{Path, PathBuf};
 
 use beebeeb_pass::error::PassError;
-use beebeeb_pass::store::{file_stamp, lock_folder, LocalBackend, StoreLock};
+use beebeeb_pass::store::{LocalBackend, StoreLock, file_stamp, lock_folder};
 
 pub const LOCAL_DIR: &str = "local";
 
@@ -99,7 +99,7 @@ impl LocalBackend for FsBackend {
     }
 }
 
-/// Is there a local vault on this PC?
+/// Is there a local vault on this computer?
 pub fn has_local(data_dir: &Path) -> bool {
     data_dir
         .join(LOCAL_DIR)
@@ -107,7 +107,22 @@ pub fn has_local(data_dir: &Path) -> bool {
         .is_file()
 }
 
-/// Delete every local file.
+/// Move the local files, whole, to a folder of their own beside `local/` (`local-unreadable-1`, `-2`, ...): a vault that
+/// cannot be read makes room for a backup, and nothing of it is deleted. Returns that folder.
+pub fn set_aside(data_dir: &Path) -> std::io::Result<PathBuf> {
+    let mut n = 1;
+    let to = loop {
+        let p = data_dir.join(format!("{LOCAL_DIR}-unreadable-{n}"));
+        if !p.exists() {
+            break p;
+        }
+        n += 1;
+    };
+    std::fs::rename(data_dir.join(LOCAL_DIR), &to)?;
+    Ok(to)
+}
+
+/// Delete every local file. The trash watch is not one of them: an unused copy goes while the account's vault stays.
 pub fn erase_local(data_dir: &Path) {
     let root = data_dir.join(LOCAL_DIR);
     // Wipe every file (including `.tmp` leftovers), then the folders.

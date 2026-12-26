@@ -61,3 +61,29 @@ test('a live event (pullChanged, syncVault) + copy (recordUse) + pull never re-e
   expect(clashes).toBe(0)
   expect(recorded).toBe(5)
 })
+
+// The pin store's calls are not async: beside a running call wasm throws at them, so they wait their turn on the same queue.
+test('the people list, a compare and the contacts never touch the pin store while another call runs', async () => {
+  let busy = false, clashes = 0, loads = 0
+  const clash = () => { if (busy) { clashes++; throw new Error('recursive use of an object detected which would lead to unsafe aliasing in rust') } }
+  const slow = <T>(v: T) => async (): Promise<T> => { clash(); busy = true; await new Promise((r) => setTimeout(r, 3)); busy = false; return v }
+  const now = <T>(v: T, also?: () => void) => (): T => { clash(); also?.(); return v }
+  const s = {
+    signIn: async () => 'signed_in', unlockWithRecoveryPhrase: slow(undefined), isSignedIn: () => true, isUnlocked: () => true,
+    lock: () => {}, signOut: () => {}, free: () => {}, signOutRemote: async () => {},
+    listVaults: slow([{ id: 'v', role: 'owner', revision: 1, name: 'P', icon: '' }]), pullItems: slow({ revision: 1, items: [] }), syncVault: slow({ revision: 1, items: [] }),
+    ownUserId: slow('me'), members: slow([{ user_id: 'u2', role: 'editor' }]), invites: slow([]), sharedItems: slow([]), myItemShares: slow([]), peerRepin: slow(undefined), emergencyList: slow([]),
+    peersClear: now(undefined, () => { loads++ }), peersLoad: now(undefined), peersBlob: now('b'), peersDirty: now(true), peersSaved: now(undefined),
+    peersList: now([{ email: 'bob@x.nl', user_id: 'u2', key_fp: 'f', compared: false }]), lookupEmail: now('u2'), peerMarkCompared: now(true),
+  } as unknown as SessionLike
+  const e: Env = { local: kv(), fetch: (async () => new Response('{}')) as any, makeSession: async () => s,
+    scheduleLock() {}, cancelLock() {}, writeClipboard: async () => {}, sealMasterKey: async () => new Uint8Array(1) }
+  const p = new Pass(e)
+  await p.signIn('a@b.c', 'pw'); await p.unlockWithPhrase('x', 'pw')
+  const ops: Promise<unknown>[] = []
+  for (let i = 0; i < 4; i++) ops.push(p.items('v'), p.members('v'), p.invites(true), p.sharedItems(true), p.markCompared('u2', 'f'), p.knowsEmail('bob@x.nl'), p.emergencyList(true))
+  await Promise.all(ops)
+  expect(clashes).toBe(0)
+  expect(loads).toBe(1)
+  expect((await p.members('v'))[0]!.email).toBe('bob@x.nl')
+})

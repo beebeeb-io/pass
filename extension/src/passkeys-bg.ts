@@ -3,11 +3,13 @@
 // Flow: create → "save this passkey?" prompt → key from the crate; get → "choose a passkey" prompt → signature from the crate.
 import type { Pass } from '../../ui/src/pass.ts'
 import type { Item, PasskeyRecord } from '../../ui/src/pass/types.ts'
+import { ownFirst } from '../../ui/src/pass/items.ts'
 import { live } from './detect.ts'
 import { PasskeyDecline, b64u, createPasskey, getPasskey, precheckCreate, uvPlan } from './passkeys.ts'
 import type { CreateRequest, CredentialJSON, GetRequest, PasskeyMatch, PasskeyProvider, PasskeyStore } from './passkeys.ts'
 import { passkeysOff } from './passkeys-page.ts'
 import { workerQueue } from './broker.ts'
+import { canSave } from './plan.ts'
 
 export const PASSKEY_PORT = 'bb-passkey'
 
@@ -58,7 +60,7 @@ export function passStore(pass: Pass): PasskeyStore {
       return out
     },
     async writable() {
-      const v = (await q(() => pass.vaults())).find((x) => x.role === 'owner' || x.role === 'editor')
+      const v = ownFirst((await q(() => pass.vaults())).filter((x) => x.role !== 'viewer'))[0]
       return v && { id: v.id, name: v.name }
     },
     async save(vaultId, rec, title) {
@@ -218,12 +220,13 @@ export async function runPasskey(pass: Pass, c: PasskeyProvider, extId: string, 
     if ((await pass.state()) !== 'unlocked') throw new PasskeyDecline('locked')
     const store = passStore(pass)
     if (start.op === 'create') {
+      if (!(await canSave(pass))) throw new PasskeyDecline('read only')
       const rp = start.req.rp.id ?? new URL(origin).hostname
       const { vault } = await precheckCreate(start.req, origin, c, store)
       port.postMessage({ t: 'confirm', rp, user: String(start.req.user?.name ?? ''), vault: vault.name })
       if ((await next()).t !== 'ok') throw new PasskeyDecline('declined')
       const uv = await verified(rp, start.req.userVerification)
-      return end({ t: 'cred', cred: await createPasskey(start.req, origin, c, store, now(), uv) })
+      return end({ t: 'cred', cred: await createPasskey(start.req, origin, c, store, now(), uv, vault.id) })
     }
     const req = start.req
     const rpGet = req.rpId ?? new URL(origin).hostname

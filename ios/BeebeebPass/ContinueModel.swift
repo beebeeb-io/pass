@@ -113,15 +113,16 @@ extension AppModel {
         case .secret(let s): secret = SecretBox(s)
         case .cancelled, .failed: faceIdFailed = true; return
         case .gone:
-            await signOut()
-            error = String(localized: "Sign in again to open Pass", comment: "Notice on the sign-in screen: the Drive link is gone")
+            await signOut(saying: String(localized: "Sign in again to open Pass", comment: "Notice on the sign-in screen: the Drive link is gone"))
             return
         }
         defer { secret.wipe() }
         faceIdFailed = false
         let s = session, device = store.deviceId, st = store
         let open: @Sendable (PassSession) throws -> Void = { try st.unlockWithSecret($0, slot: .linked, sealed: sealed, secret: secret.data, sealedSession: sealedSession, deviceId: device) }
-        guard await run({ try open(s); return true }) != nil else { await openAfterRefusal(open); return }
+        let opened: Bool? = await run { try open(s); return true }
+        guard session === s else { return }   // signed out while it opened
+        guard opened != nil else { await openAfterRefusal(open); return }
         stage = .unlocked
         loadPeers()
         await loadVaults()

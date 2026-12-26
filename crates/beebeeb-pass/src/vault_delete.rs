@@ -3,7 +3,8 @@
 //! Only the owner deletes a vault (the server refuses anyone else; a member leaves instead), and an account
 //! keeps at least one vault of its own, so there is always somewhere to save a new item. The server's
 //! `DELETE /vaults/{id}` takes the vault's list revision and removes every item, share and attachment of the
-//! vault with it, so no item has to be deleted first. An offline store does the same in one write.
+//! vault with it, so no item has to be deleted first. An offline store does the same in one write. A vault with the
+//! Beebeeb Pass entry stays: the 12 words would go with it.
 
 use beebeeb_core::product_keys::ProductKey;
 use uuid::Uuid;
@@ -11,7 +12,9 @@ use uuid::Uuid;
 use crate::api::{PassTransport, Role};
 use crate::cache::PassCache;
 use crate::error::{PassError, TransportError};
+use crate::model::key_entry_protected;
 use crate::sync::{SyncClient, VaultInfo};
+use crate::upgrade::holds_key_entry;
 
 /// Why a vault may not be deleted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,7 +66,19 @@ pub fn may_delete(vaults: &[VaultInfo], id: &Uuid) -> Result<u64, DeleteRefusal>
     Ok(v.revision)
 }
 
-/// Lists the vaults afresh, checks [`may_delete`] and deletes the vault with all its items, here and on the
+/// Refuses (`key_entry_protected`) when `vault` holds the Beebeeb Pass entry, in the trash or not. Asked before every delete
+/// of a vault by a person; with the failure itself when the vault could not be read.
+pub async fn refuse_key_entry<T: PassTransport, C: PassCache>(
+    client: &SyncClient<T, C>,
+    vault: &Uuid,
+) -> Result<(), PassError> {
+    if holds_key_entry(client, vault).await? {
+        return Err(key_entry_protected());
+    }
+    Ok(())
+}
+
+/// Lists the vaults afresh, checks [`may_delete`] and [`refuse_key_entry`] and deletes the vault with all its items, here and on the
 /// server (so on every device of the account). A revision conflict (the vault was renamed meanwhile) is
 /// retried once on the new list; after that it comes back as the error. On success the vault's key and cached
 /// items are gone from this client.
@@ -74,8 +89,9 @@ pub async fn delete_owned_vault<T: PassTransport, C: PassCache>(
 ) -> Result<(), DeleteVaultError> {
     let mut tries = 0;
     loop {
-        let listed = client.list_vaults(pass_root).await?;
+        let listed = client.list_vaults_live(pass_root).await?;
         let revision = may_delete(&listed, id).map_err(DeleteVaultError::Refused)?;
+        refuse_key_entry(client, id).await?;
         match client.delete_vault(id, revision).await {
             Err(PassError::Transport(TransportError::Conflict { .. })) if tries == 0 => tries += 1,
             r => return r.map_err(DeleteVaultError::Pass),

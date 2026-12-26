@@ -2,6 +2,7 @@
 //! read-only vaults of a released grant. Every call is `beebeeb_pass::emergency`; nothing is sealed here.
 
 use beebeeb_pass::emergency::{self as crate_em, EmergencyVault, Grant};
+use beebeeb_pass::emergency_codes::{confirm_with_codes, list_with_codes, set_codes};
 use std::sync::Mutex;
 
 use crate::net::block_on;
@@ -16,17 +17,38 @@ pub fn safety_rows(groups: &str) -> Vec<String> {
 /// The waits the invite offers, in days.
 pub const WAITS: [u32; 4] = [3, 7, 14, 30];
 
+/// `fail` for these screens: a refusal because of the plan says so, and never leads to the page "not enabled".
+fn em_fail(e: &PassError) -> Fail {
+    if e.plan_refusal().is_some() {
+        return Fail::NoPlan;
+    }
+    fail(e)
+}
+
+/// `em_fail` for a change.
+fn em_write(e: &PassError) -> Fail {
+    if is_offline(e) {
+        return Fail::NotSaved;
+    }
+    match em_fail(e) {
+        // Its own words are about opening a vault.
+        Fail::Failed => Fail::Unfinished,
+        f => f,
+    }
+}
+
+/// Both sides' grants; your own contacts with whether one-time codes are included.
 pub fn list(s: &Shared) -> Result<Vec<Grant>, Fail> {
     lock(s)
-        .with_parts(|auth, _| block_on(crate_em::emergency_list(auth)))
-        .map_err(|e| fail(&e))
+        .with_parts(|auth, client| block_on(list_with_codes(auth, client)))
+        .map_err(|e| em_fail(&e))
 }
 
 /// Invite a contact, then read the list again.
 pub fn invite(s: &Shared, email: &str, wait_days: u32) -> Result<Vec<Grant>, Fail> {
     lock(s)
         .with_parts(|auth, _| block_on(crate_em::emergency_invite(auth, email, wait_days)))
-        .map_err(|e| fail_write(&e))?;
+        .map_err(|e| em_write(&e))?;
     list(s)
 }
 
@@ -38,7 +60,7 @@ static SHOWN: Mutex<Option<(String, String)>> = Mutex::new(None);
 pub fn safety_number(s: &Shared, id: &str) -> Result<String, Fail> {
     let info = lock(s)
         .with_parts(|auth, _| block_on(crate_em::emergency_safety_number(auth, id)))
-        .map_err(|e| fail(&e))?;
+        .map_err(|e| em_fail(&e))?;
     *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some((id.to_string(), info.key_fp));
     Ok(info.digits)
 }
@@ -56,7 +78,8 @@ pub enum ConfirmFail {
 
 /// The grantor seals the key for an accepted contact, to exactly the key whose number was shown (the app calls this
 /// only after "the numbers match", see `EmergencyState::may_confirm`). `repin`: after a key-changed warning and a new
-/// compare, the pin of `email` is replaced first.
+/// compare, the pin of `email` is replaced first. The crate stores the Beebeeb Pass entries first and includes the
+/// one-time codes last; when only that last step fails, the contact is confirmed and the list says `codes: false`.
 pub fn confirm(
     s: &Shared,
     id: &str,
@@ -75,12 +98,12 @@ pub fn confirm(
             )))
         })?;
     let mut store = crate::flow::share::peers_copy(s);
-    let r = lock(s).with_parts(|auth, _| {
+    let r = lock(s).with_parts(|auth, client| {
         block_on(async {
             if let Some(uid) = repin {
                 beebeeb_pass::share::repin(auth, &mut store, email, uid, true, &key_fp).await?;
             }
-            crate_em::emergency_confirm(auth, &mut store, id, true, &key_fp).await
+            confirm_with_codes(auth, client, &mut store, id, true, &key_fp).await
         })
     });
     crate::flow::share::peers_put(s, store);
@@ -109,36 +132,83 @@ pub fn confirm(
                     user_id,
                 }
             }
-            _ => ConfirmFail::Other(fail_write(&e)),
+            _ => ConfirmFail::Other(em_write(&e)),
         });
     }
     list(s).map_err(ConfirmFail::Other)
 }
 
-/// The contact accepts an invite. Pins the grantor's key first, so a later open notices a different key.
-pub fn accept(s: &Shared, id: &str) -> Result<Vec<Grant>, Fail> {
+/// Nothing was accepted: the person has another key than the one this device knows.
+const KEY_CHANGED: &str =
+    "Their key changed, so nothing was accepted. Ask them whether they set up Beebeeb again.";
+
+/// The contact accepts an invite. Pins the grantor's key first, so a later open notices a different key. `None`: it is
+/// accepted, but the list could not be read after it.
+pub fn accept(s: &Shared, id: &str) -> Result<Option<Vec<Grant>>, &'static str> {
     let mut store = crate::flow::share::peers_copy(s);
     let r = lock(s)
         .with_parts(|auth, _| block_on(crate_em::emergency_accept(auth, &mut store, id)))
-        .map_err(|e| fail_write(&e));
+        .map_err(|e| match beebeeb_pass::peers::code_of(&e) {
+            Some((beebeeb_pass::peers::PEER_KEY_CHANGED, _)) => KEY_CHANGED,
+            _ => em_write(&e).words(),
+        });
     crate::flow::share::peers_put(s, store);
     r?;
-    list(s)
+    Ok(list(s).ok())
 }
 
 /// The contact asks to open the vault.
 pub fn request(s: &Shared, id: &str) -> Result<Vec<Grant>, Fail> {
     lock(s)
         .with_parts(|auth, _| block_on(crate_em::emergency_request(auth, id)))
-        .map_err(|e| fail_write(&e))?;
+        .map_err(|e| em_write(&e))?;
     list(s)
 }
 
-/// The grantor allows or denies a request.
+/// The grantor allows or denies a request. Denying one that is open already takes the access back.
 pub fn decide(s: &Shared, id: &str, approve: bool) -> Result<Vec<Grant>, Fail> {
     lock(s)
         .with_parts(|auth, _| block_on(crate_em::emergency_decide(auth, id, approve)))
-        .map_err(|e| fail_write(&e))?;
+        .map_err(|e| em_write(&e))?;
+    list(s)
+}
+
+/// Ends the grant, from either side: you remove a contact, or you decline or stop being one. Already gone counts as done.
+/// The list is read apart: when that fails it is over all the same.
+pub fn remove(s: &Shared, id: &str) -> Result<(), Fail> {
+    lock(s)
+        .with_parts(|auth, _| block_on(crate_em::emergency_remove(auth, id)))
+        .map_err(|e| em_write(&e))
+}
+
+/// Why taking something back did not go through, after the sentence that says what.
+pub fn remove_words(f: &Fail) -> &'static str {
+    match f {
+        Fail::NotSaved | Fail::NoNetwork => crate::flow::share::UNREACHABLE,
+        Fail::NoPlan => crate::flow::share::NEEDS_PLAN,
+        f => f.words(),
+    }
+}
+
+/// The address of the other person, when it is known. The server keeps the one of an open invite back.
+pub fn address(g: &Grant) -> Option<&str> {
+    crate::flow::share::known(&g.email)
+}
+
+/// The name on a row.
+pub fn shown_name(g: &Grant) -> &str {
+    address(g).unwrap_or(if g.mine {
+        "Invited contact"
+    } else {
+        "Unknown address"
+    })
+}
+
+/// Include the one-time codes for a contact, or leave them out again.
+pub fn codes(s: &Shared, id: &str, allow: bool) -> Result<Vec<Grant>, Fail> {
+    lock(s)
+        .with_parts(|auth, client| block_on(set_codes(auth, client, id, allow)))
+        .map_err(|e| em_write(&e))?;
     list(s)
 }
 
@@ -147,7 +217,7 @@ pub fn open(s: &Shared, id: &str) -> Result<Vec<EmergencyVault>, Fail> {
     let store = crate::flow::share::peers_copy(s);
     lock(s)
         .with_parts(|auth, client| block_on(crate_em::emergency_open(auth, client, &store, id)))
-        .map_err(|e| fail(&e))
+        .map_err(|e| em_fail(&e))
 }
 
 /// A trimmed address that looks like one (`a@b.c`); the server decides whether it belongs to anyone.
@@ -197,6 +267,7 @@ pub fn sub_words(g: &Grant) -> String {
         "accepted" if !g.mine => "You accepted · compare the number with them".to_string(),
         "accepted" => format!("Accepted · confirm to give them a {}-day wait", g.wait_days),
         "requested" => "Asked for access".to_string(),
+        "released" if g.mine => "Can open your vault now".to_string(),
         _ => format!("Can view · {}-day wait", g.wait_days),
     }
 }
@@ -213,12 +284,17 @@ pub fn days_left(g: &Grant, now_ms: i64) -> Option<i64> {
     Some(((opens - now_ms).max(0) + DAY_MS - 1) / DAY_MS)
 }
 
-/// `2 Nov 2026` for a time in milliseconds (UTC), with `, 08:50` when `time` is set.
+/// `2 Nov 2026` for a time in milliseconds, with `, 08:50` when `time` is set, on this computer's clock.
 pub fn date_words(ms: i64, time: bool) -> String {
+    date_words_at(ms, time, crate::platform::local_offset_secs(ms))
+}
+
+/// The same on a clock `offset` seconds ahead of UTC.
+fn date_words_at(ms: i64, time: bool, offset: i64) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let secs = ms.div_euclid(1000);
+    let secs = ms.div_euclid(1000) + offset;
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
     // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
@@ -264,6 +340,8 @@ mod tests {
             wait_started_at: None,
             release_at: None,
             mail_pending: false,
+            codes: None,
+            travel: false,
         }
     }
 
@@ -297,11 +375,18 @@ mod tests {
 
     #[test]
     fn dates_read_like_the_board() {
-        assert_eq!(date_words(0, false), "1 Jan 1970");
+        assert_eq!(date_words_at(0, false, 0), "1 Jan 1970");
         // 2026-11-02 08:50:00 UTC
-        assert_eq!(date_words(1_793_609_400_000, true), "2 Nov 2026, 08:50");
+        assert_eq!(
+            date_words_at(1_793_609_400_000, true, 0),
+            "2 Nov 2026, 08:50"
+        );
+        assert_eq!(
+            date_words_at(1_793_609_400_000, true, 2 * 3600),
+            "2 Nov 2026, 10:50"
+        );
         // A leap day.
-        assert_eq!(date_words(1_709_164_800_000, false), "29 Feb 2024");
+        assert_eq!(date_words_at(1_709_164_800_000, false, 0), "29 Feb 2024");
     }
 
     #[test]
@@ -327,6 +412,10 @@ mod tests {
         assert_eq!(
             sub_words(&grant("active", None, 7)),
             "Can view · 7-day wait"
+        );
+        assert_eq!(
+            sub_words(&grant("released", Some(0), 7)),
+            "Can open your vault now"
         );
     }
 }

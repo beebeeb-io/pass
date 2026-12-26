@@ -1,12 +1,89 @@
 import SwiftUI
 
+extension PassSession {
+    /// Whether travel mode is on; nil when it could not be learned. Asks the server: call it off the main actor. An offline
+    /// vault, and a server without the settings route (404), have no travel mode.
+    func travelIsOn() -> Bool? {
+        if isLocal() { return false }
+        do { return try travelState() } catch { return "\(error)".contains("404") ? false : nil }
+    }
+
+    /// Why no vault may be made now, nil when one may: travel mode hides every vault that is not marked safe, so a new one
+    /// would be gone from the list at once.
+    func newVaultRefusal() -> String? {
+        switch travelIsOn() {
+        case false?: return nil
+        case true?: return String(localized: "Travel mode is on and hides new vaults. Turn travel mode off first, then create the vault.")
+        case nil: return String(localized: "Could not check if travel mode is on, so no vault was created. Try again.")
+        }
+    }
+}
+
+/// In place of an empty list when there is no vault at all: `content` only when travel mode is known to be off, else that it hides
+/// the vaults, or that it could not be checked.
+struct NoVaultsView<Content: View>: View {
+    private enum Found { case checking, off, on, unknown }
+    let app: AppModel
+    @ViewBuilder let content: () -> Content
+    @State private var found = Found.checking
+    @State private var settings = false
+
+    var body: some View {
+        switch found {
+        case .checking: ProgressView().frame(maxWidth: .infinity).task { await check() }
+        case .off: content()
+        case .on:
+            ContentUnavailableView {
+                Label("Travel mode is on", systemImage: "airplane")
+            } description: {
+                Text("It hides your vaults until you turn it off. They aren't deleted.")
+            } actions: {
+                Button("Turn travel mode off") { settings = true }.buttonStyle(.main(wide: false)).accessibilityIdentifier("no-vaults-travel")
+            }
+            .sheet(isPresented: $settings, onDismiss: again) {
+                NavigationStack {
+                    TravelView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { settings = false } } }
+                }.environmentObject(app)
+            }
+        case .unknown:
+            ContentUnavailableView {
+                Label("Could not check your vaults", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text("Pass found no vaults, and could not check if travel mode hides them. Try again.")
+            } actions: {
+                Button("Try again", action: again).buttonStyle(.main(wide: false)).accessibilityIdentifier("no-vaults-again")
+            }
+        }
+    }
+
+    private func check() async {
+        let s = app.session
+        let on = await Task.detached { s.travelIsOn() }.value
+        guard !Task.isCancelled else { return }
+        found = on == true ? .on : on == false ? .off : .unknown
+    }
+
+    /// The list is read again first: the vaults may be back.
+    private func again() {
+        Task {
+            await app.loadVaults()
+            await VaultIndex.shared.refresh(app: app)
+            found = .checking
+        }
+    }
+}
+
 /// Vaults (P1W-02, pass-ios-design-1pw 05): All items, every vault with its badge and count, and the Types rows, a system List, over `VaultIndex`.
 struct VaultsTabView: View {
     @Environment(\.appHandle) private var handle
     private var app: AppModel { handle.model! }
     @ObservedObject private var index = VaultIndex.shared
+    @ObservedObject private var access = PassAccessStore.shared
     @Environment(\.theme) private var t
     @State private var creating = false
+    /// The travel mode check before "New vault" runs; its answer when no vault may be made.
+    @State private var checking = false
+    @State private var refusal: String?
     @State private var editing: VaultInfo?
     @State private var deleting: VaultInfo?
         /// Vault id -> member count, for the vaults that have other members (shared with me, or mine with a second member).
@@ -20,7 +97,11 @@ struct VaultsTabView: View {
 
     var body: some View {
         let _ = Perf.body("Vaults", index.all.count)
+        Group {
+            if access.noCopy { NoCopyView() }
+            else {
         List {
+            if app.planLine { Section { PlanLine().listRowInsets(EdgeInsets()).listRowBackground(Color.clear) } }
             Section {
                 NavigationLink { VaultListView(scope: .allVaults(type: nil)) } label: {
                     HStack(spacing: Space.md) {
@@ -52,14 +133,18 @@ struct VaultsTabView: View {
             Section("Vaults") {
                 ForEach(index.vaults) { v in vaultRow(v) }
                 if index.vaults.isEmpty && !index.loaded { SkeletonRows(count: 2) }
-                if index.vaults.isEmpty && index.loaded && !index.loading {
-                    ContentUnavailableView {
-                        Label("No vaults", systemImage: "lock.rectangle.stack")
-                    } description: {
-                        Text("A vault holds your items. Create one to start.")
-                    } actions: {
-                        Button { creating = true } label: { Label("New vault", systemImage: "plus").foregroundStyle(.white) }
-                            .buttonStyle(.borderedProminent).tint(.blue).accessibilityIdentifier("vaults-empty-new")
+                if index.vaults.isEmpty && index.loaded {   // also while a check runs: the travel mode sheet hangs on this view
+                    NoVaultsView(app: app) {
+                        ContentUnavailableView {
+                            Label("No vaults", systemImage: "lock.rectangle.stack")
+                        } description: {
+                            if app.mayWrite { Text("A vault holds your items. Create one to start.") }
+                        } actions: {
+                            if app.mayWrite {
+                                Button(action: newVault) { Label("New vault", systemImage: "plus").foregroundStyle(t.accentTextOn) }
+                                    .buttonStyle(.main(wide: false)).disabled(checking).accessibilityIdentifier("vaults-empty-new")
+                            }
+                        }
                     }
                     .listRowBackground(Color.clear).accessibilityIdentifier("vaults-empty")
                 }
@@ -95,19 +180,42 @@ struct VaultsTabView: View {
         .toolbar {
             ToolbarItem(placement: .topBarLeading) { AccountMenuButton() }
             ToolbarItem(placement: .primaryAction) {
-                Button { creating = true } label: { Label("New vault", systemImage: "plus") }
-                    .accessibilityIdentifier("new-vault")
+                if app.mayWrite {
+                    Button(action: newVault) { Label("New vault", systemImage: "plus") }
+                        .disabled(checking).accessibilityIdentifier("new-vault")
+                }
             }
         }
         .refreshable {
-            await app.loadVaults()
-            await index.refresh(app: app)
+            if app.syncStopped { await app.askPlan() }
+            else {
+                await app.loadVaults()
+                await index.refresh(app: app)
+            }
         }
         .sheet(isPresented: $creating) { VaultEditor(vault: nil) }
+        .alert("No new vault now", isPresented: refused, presenting: refusal) { _ in
+            Button("OK", role: .cancel) {}.accessibilityIdentifier("new-vault-refused-ok")
+        } message: { Text(verbatim: $0) }
         .sheet(item: $editing) { v in VaultEditor(vault: v) }
         .vaultDeleteFlow($deleting)
         .task(id: index.vaults.map(\.id)) { await loadMembers() }
         .accessibilityIdentifier("vaults-tab")
+            }
+        }
+    }
+
+    private var refused: Binding<Bool> { Binding(get: { refusal != nil }, set: { if !$0 { refusal = nil } }) }
+    private func newVault() {
+        guard !checking else { return }
+        checking = true
+        let s = app.session
+        Task {
+            let no = await Task.detached { s.newVaultRefusal() }.value
+            checking = false
+            guard app.session === s else { return }
+            if let no { refusal = no } else { creating = true }
+        }
     }
 
     private static func symbol(_ key: String) -> String {
@@ -130,6 +238,9 @@ struct VaultsTabView: View {
         return NavigationLink {
             VaultListView(scope: .selectedVault)
                 .task {
+                    // Back on this page after the vault went (left, or hidden by travel mode): it is not opened again.
+                    guard app.vaults.contains(where: { $0.id == v.id }) else { return }
+                    app.pickedVaultId = v.id
                     guard app.selected?.id != v.id else { return }
                     app.selected = v
                     await app.loadItems()
@@ -153,16 +264,16 @@ struct VaultsTabView: View {
             // No `role: .destructive`: that role removes the row at once, before the dialog; the list then no longer
             // matches the data and UICollectionView aborts on the next reload (invalid number of items, rc4 leg D).
             switch VaultDeletion.block(v, in: index.vaults) {
-            case nil: Button("Delete", systemImage: "trash") { deleting = v }.tint(.red)
+            case nil: if app.mayWrite { Button("Delete", systemImage: "trash") { deleting = v }.tint(.red) }
             case .shared?: Button("Leave", systemImage: "rectangle.portrait.and.arrow.right") { deleting = v }.tint(.red)
             case .lastVault?: EmptyView()
             }
-            if canEdit(v) { Button("Edit", systemImage: "pencil") { editing = v }.tint(.blue) }
+            if canEdit(v) && app.mayWrite { Button("Edit", systemImage: "pencil") { editing = v }.tint(.blue) }
         }
         .contextMenu {
-            if canEdit(v) { Button("Edit Vault", systemImage: "pencil") { editing = v } }
+            if canEdit(v) && app.mayWrite { Button("Edit Vault", systemImage: "pencil") { editing = v } }
             switch VaultDeletion.block(v, in: index.vaults) {
-            case nil: Button("Delete Vault…", systemImage: "trash", role: .destructive) { deleting = v }
+            case nil: if app.mayWrite { Button("Delete Vault…", systemImage: "trash", role: .destructive) { deleting = v } }
             case .shared?: Button("Leave Vault…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { deleting = v }
             case .lastVault?:
                 // Shown, but off: the menu says why there is no delete here.

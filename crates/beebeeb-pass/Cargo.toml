@@ -10,10 +10,10 @@ license.workspace = true
 native-http = ["dep:ureq"]
 
 [dependencies]
-ureq = { version = "3", optional = true }
-beebeeb-core = { git = "https://github.com/beebeeb-io/core", rev = "ab0cd300998ba3603258dcd64e8ad92e06a217c2", default-features = false }
-beebeeb-account = { git = "https://github.com/beebeeb-io/core", rev = "ab0cd300998ba3603258dcd64e8ad92e06a217c2" }
-core-flows = { package = "beebeeb-api", git = "https://github.com/beebeeb-io/core", rev = "ab0cd300998ba3603258dcd64e8ad92e06a217c2", default-features = false }
+ureq = { version = "3.5", optional = true }
+beebeeb-core = { git = "https://github.com/beebeeb-io/core", rev = "235bb58911a5c5988ef68f701ab8bc823863e74a", default-features = false }
+beebeeb-account = { git = "https://github.com/beebeeb-io/core", rev = "235bb58911a5c5988ef68f701ab8bc823863e74a" }
+core-flows = { package = "beebeeb-api", git = "https://github.com/beebeeb-io/core", rev = "235bb58911a5c5988ef68f701ab8bc823863e74a", default-features = false }
 hkdf = "0.12"
 hmac = "0.12"
 sha1 = "0.10"
@@ -34,3 +34,7 @@ csv = "1"
 quick-xml = "0.38"
 keepass = { version = "0.8", default-features = false }
 psl = "2.1.257"
+
+[[example]]
+name = "seed_key_entry"
+required-features = ["native-http"]

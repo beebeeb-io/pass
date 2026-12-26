@@ -16,7 +16,7 @@
 .hl-cat, .hl-row { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; border: 0; border-radius: 0; background: none; padding: 12px var(--pad); }
 .hl-cat > svg { color: var(--ink-4); flex: none; }
 .hl-ic { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; flex: none; background: var(--sel); color: var(--ink-2); }
-.hl-ic.bad { background: var(--red-bg); color: var(--red); }
+.hl-ic.bad { background: var(--red-bg); color: var(--red-text); }
 .hl-name, .hl-txt { flex: 1; min-width: 0; }
 .hl-name { display: flex; flex-direction: column; gap: 2px; }
 .hl-line { margin: 0; }
@@ -33,8 +33,12 @@
 .hl-rows .hl-row { min-height: 64px; padding: 10px 12px; }
 .hl-rows .row + .row { border-top: 1px solid var(--hair); }
 .hl-badge { font-size: var(--fs-cap); font-weight: 600; padding: 3px 10px; border-radius: 999px; }
-.hl-badge.warn { background: var(--amber-bg, oklch(.3 .06 84 / .5)); color: var(--amber); }
-.hl-badge.bad { background: var(--red-bg); color: var(--red); }
+.hl-badge.warn { background: var(--amber-bg); color: var(--amber-deep); }
+.hl-badge.bad { background: var(--red-bg); color: var(--red-text); }
 .hl-fix { min-width: 48px; height: 36px; }
 .hl-back { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; }
 .hl-privacy { font-size: var(--fs-cap); }
+@media (max-width: 719px) {
+  .hl-cards { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .hl-card { height: auto; padding: 14px 16px; }
+}

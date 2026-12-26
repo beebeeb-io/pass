@@ -15,7 +15,6 @@ export const FRAME_MAP: Record<string, Entry> = {
   'popup-signin-filled': u('PM-A03', POP),
   'popup-signin-wrong': m('45-signin-error-password'),
   'popup-second-factor': m('44-signin-2fa'),
-  'popup-not-enabled': u('PM-A46', 'closed-beta dead end not drawn'),
   'popup-phrase': u('PM-A23', POP),
   // popup, unlocked
   'popup-list': m('13-popup-home'),

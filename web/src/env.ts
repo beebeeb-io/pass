@@ -2,7 +2,11 @@
 import { API_URL } from '../../ui/src/pass.ts'
 import type { Env, FetchDriver, KV, SessionLike, TotpState, ImportPreview, ImportFormatInfo, Item, Tools } from '../../ui/src/pass.ts'
 import type { AccountWasm, SignUpLike } from '../../ui/src/pass/signup.ts'
+import { noteRefusal } from '../../ui/src/rate-limit.ts'
+import { noteServerTime } from '../../ui/src/pass/server-time.ts'
 import { browserWebauthn } from '../../ui/src/pass/webauthn.ts'
+import { requestStops } from '../../ui/src/pass/core.ts'
+import { signFor } from '../../ui/src/pass/plan-state.ts'
 import { autoLock, tabSync } from './lock.ts'
 import { idbKV } from './store.ts'
 import { wasm } from './wasm.ts'
@@ -48,7 +52,9 @@ export function webEnv(onLock: () => void = () => {}, onSignedOut: () => void = 
   // (method, path, body, token, contentType?, headers?). A contentType means a binary call: the body is a
   // Uint8Array and the answer comes back as `bytes`. `headers` are extra request headers (X-Confirm-Token).
   let lastToken: string | undefined // the token the session's driver last sent; read by the live socket, never stored
-  const driver = async (
+  const stops = requestStops()
+  const request = async (
+    signal: AbortSignal | undefined,
     method: string,
     path: string,
     body?: string | Uint8Array,
@@ -57,21 +63,47 @@ export function webEnv(onLock: () => void = () => {}, onSignedOut: () => void = 
     headers?: Record<string, string>,
   ): Promise<{ status: number; body: string; bytes?: Uint8Array }> => {
     if (token) lastToken = token
-    const r = await fetchOmit(API_URL + path, {
-      method,
-      headers: {
-        'content-type': contentType ?? 'application/json',
-        'x-beebeeb-client': 'pass-web',
-        ...(token ? { authorization: `Bearer ${token}` } : {}),
-        ...(headers ?? {}),
-      },
-      body: body as BodyInit | undefined,
-      cache: 'no-store',
-    })
-    if (contentType) return { status: r.status, body: '', bytes: new Uint8Array(await r.arrayBuffer()) }
-    return { status: r.status, body: await r.text() }
+    const held = env.passHooks?.before(method, path)
+    if (held) return held
+    let r: Response
+    try {
+      r = await fetchOmit(API_URL + path, {
+        method,
+        headers: {
+          'content-type': contentType ?? 'application/json',
+          'x-beebeeb-client': 'pass-web',
+          ...signFor(path),
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+          ...(headers ?? {}),
+        },
+        body: body as BodyInit | undefined,
+        cache: 'no-store',
+        signal,
+      })
+    } catch (e) {
+      env.passHooks?.after(method, path, 0, '')
+      throw e
+    }
+    noteServerTime(r)
+    if (contentType) {
+      const bytes = new Uint8Array(await r.arrayBuffer())
+      const text = r.status >= 400 ? new TextDecoder().decode(bytes) : ''
+      noteRefusal(r.status, text)
+      env.passHooks?.after(method, path, r.status, text)
+      return { status: r.status, body: '', bytes }
+    }
+    const text = await r.text()
+    noteRefusal(r.status, text)
+    env.passHooks?.after(method, path, r.status, text)
+    return { status: r.status, body: text }
   }
-  return {
+  /** One per session (requestStops), so a drop stops only what that session asked. */
+  const driverOf = () => {
+    const ask = stops.session()
+    return (method: string, path: string, body?: string | Uint8Array, token?: string, contentType?: string, headers?: Record<string, string>) =>
+      ask(path, token, (signal) => request(signal, method, path, body, token, contentType, headers), method)
+  }
+  const env: WebEnv = {
     clientName: 'pass-web',
     live: {
       wasm: async () => { const w = await wasm(); return { parseLiveEvent: (t) => w.parseLiveEvent(t) as LiveEventInfo | null, liveBackoffMs: (n) => w.liveBackoffMs(n), liveUrl: (b) => w.liveUrl(b) } },
@@ -82,7 +114,8 @@ export function webEnv(onLock: () => void = () => {}, onSignedOut: () => void = 
     fetch: fetchOmit,
     // The core's own driver (`d`) is JSON-only: it drops binary bodies/answers and extra headers
     // (X-Confirm-Token). The session always runs on this env's full driver.
-    makeSession: async (_d: FetchDriver) => (await wasm()).PassSession.signedOut(driver) as unknown as SessionLike,
+    makeSession: async (_d: FetchDriver) => (await wasm()).PassSession.signedOut(driverOf()) as unknown as SessionLike,
+    abortRequests: () => stops.stop(),
     scheduleLock: (m) => timer.schedule(m), // 0 = never
     cancelLock: () => timer.cancel(),
     writeClipboard: (t) => navigator.clipboard.writeText(t),
@@ -95,16 +128,18 @@ export function webEnv(onLock: () => void = () => {}, onSignedOut: () => void = 
     webauthn: browserWebauthn,
     // Sign-up and recovery run in core; the FetchDriver is the same one the session uses.
     account: {
-      signUpStart: async (email, _f) => (await (await wasm()).signUpStart(email, driver)) as unknown as SignUpLike,
-      recoverStart: async (email, phrase, _f) => (await wasm()).recoverStart(email, phrase, driver),
+      signUpStart: async (email, _f) => (await (await wasm()).signUpStart(email, driverOf())) as unknown as SignUpLike,
+      recoverStart: async (email, phrase, _f) => (await wasm()).recoverStart(email, phrase, driverOf()),
       recoverFinish: async (pw) => (await (await wasm()).recoverFinish(pw)) as unknown as SessionLike,
+      recoverForget: async () => (await wasm()).recoverForget(),
     },
     // Sign-out revokes this device with the secret kept in KV (base64), no session needed.
     revokeWithSecret: async (deviceId, secretB64) =>
-      (await wasm()).revokeWithSecret(driver, deviceId, Uint8Array.from(atob(secretB64), (c) => c.charCodeAt(0))),
+      (await wasm()).revokeWithSecret(driverOf(), deviceId, Uint8Array.from(atob(secretB64), (c) => c.charCodeAt(0))),
     broadcast: () => tabs.signedOut(),
-    sendOpen: async (id, key, pw) => (await (await wasm()).sendOpen(driver, id, key, pw ?? null)) as Item,
+    sendOpen: async (id, key, pw) => (await (await wasm()).sendOpen(driverOf(), id, key, pw ?? null)) as Item,
     activity: timer.activity,
     tabs,
   }
+  return env
 }

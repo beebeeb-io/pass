@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Where the account menu sends the user: a screen pushed on the current tab's stack (Search is a tab with its own stack).
-enum AccountRoute: Hashable { case settings, activity }
+enum AccountRoute: Hashable { case settings, activity, export }
 
 /// Set by MainTabs: pushes an `AccountRoute` on the current tab. The default does nothing.
 struct AccountPushAction {
@@ -53,7 +53,8 @@ struct AccountMenuButton: View {
     var body: some View {
         Menu {
             Section {
-                Toggle(isOn: .constant(true)) { Text(verbatim: accountName) }
+                // A ticked button like the scopes below: the app's switch style has no place in a menu.
+                Button {} label: { Label { Text(verbatim: accountName) } icon: { Image(systemName: "checkmark") } }
                     .accessibilityIdentifier("menu-account")
             }
             // The vault filter shows only where it applies (Home, Search) and with more than one vault. Plain buttons with a
@@ -67,7 +68,9 @@ struct AccountMenuButton: View {
                 }
             }
             Section {
-                Button("New vault...", systemImage: "plus") { newVault = true }.accessibilityIdentifier("menu-new-vault")
+                if app.mayWrite {
+                    Button("New vault...", systemImage: "plus") { newVault = true }.accessibilityIdentifier("menu-new-vault")
+                }
                 Button("Activity", systemImage: "waveform.path.ecg") { push(.activity) }.accessibilityIdentifier("menu-activity")
                 Button("Settings", systemImage: "gearshape") { push(.settings) }.accessibilityIdentifier("menu-settings")
             }

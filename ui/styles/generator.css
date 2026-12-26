@@ -32,7 +32,7 @@ input[type=range].gen-range::-moz-range-thumb { width: 14px; height: 14px; borde
 .gen-opt, .gen-card label.gen-opt { display: flex; flex-direction: row; justify-content: space-between; align-items: center; gap: 12px; min-height: var(--row); padding: 0 12px; font-size: var(--fs-body); }
 .gen-opt + .gen-opt { border-top: .5px solid var(--hair); }
 .gen-lbl { display: flex; flex-direction: column; gap: 2px; padding: 6px 0; }
-.gen-removed { font-family: var(--mono, ui-monospace, monospace); font-size: var(--fs-cap); letter-spacing: .12em; color: var(--amber); }
+.gen-removed { font-family: var(--mono, ui-monospace, monospace); font-size: var(--fs-cap); letter-spacing: .12em; color: var(--amber-deep); }
 .gen-ambig { background: color-mix(in oklab, var(--amber) 8%, transparent); border-top: .5px solid var(--hair); }
 .gen-actions { display: flex; gap: 8px; }
 .gen-actions .gen-copy { display: inline-flex; align-items: center; gap: 6px; height: var(--btn, 40px); padding: 0 16px; }

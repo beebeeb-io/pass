@@ -1,4 +1,4 @@
-//! Account lifecycle: sign-up, recovery with the phrase, step-up, delete account, plan state. The flows live
+//! Account lifecycle: sign-up, recovery with the master key, step-up, delete account, plan state. The flows live
 //! in core's `beebeeb-account`; this file wraps them for a Pass [`HttpDriver`] (errors as [`PassError`] with
 //! core's codes, the created account as an [`AuthSession`]). There is no crypto here.
 use std::sync::Arc;
@@ -9,7 +9,7 @@ use beebeeb_core::auth_flow::HttpResponse;
 use beebeeb_core::signup_flow::SignupPolicy;
 use serde_json::Value;
 
-pub use beebeeb_account::delete::DeleteRequested;
+pub use beebeeb_account::delete::{DeleteOptions, DeleteRequested};
 pub use beebeeb_account::plan_state::PlanState;
 
 use crate::auth::AuthSession;
@@ -106,7 +106,7 @@ impl<D: HttpDriver> SignUp<D> {
     }
 }
 
-/// Forgot password, step 1: proves the phrase for `email`.
+/// Forgot password, step 1: proves the master key (12 words) for `email`.
 pub async fn recover_start<D: HttpDriver>(
     driver: &D,
     email: &str,
@@ -115,8 +115,8 @@ pub async fn recover_start<D: HttpDriver>(
     Ok(recovery::recover_start(&CoreHttp(driver), email, phrase).await?)
 }
 
-/// Forgot password, step 2: sets the new password; the vault key is re-wrapped from the phrase.
-/// Signed in on success (the driver holds the session); the caller unlocks with the phrase. A
+/// Forgot password, step 2: sets the new password; the vault opens again with the master key.
+/// Signed in on success (the driver holds the session); the caller unlocks with the 12 words. A
 /// two-factor account answers `sign_in_required`: the password is changed, sign in normally.
 pub async fn recover_finish<D: HttpDriver>(
     driver: &D,
@@ -142,7 +142,7 @@ pub async fn step_up<D: HttpDriver>(
 }
 
 /// The gated `POST /v1/auth/account/delete-request` through a driver, with `confirm_token` (from
-/// [`step_up_with`]) as `X-Confirm-Token`. The server starts the deletion grace period.
+/// [`step_up_with`]) as `X-Confirm-Token`. The server only emails a link (see [`request_delete_with`]).
 pub async fn delete_account_with<D: HttpDriver>(
     driver: &D,
     confirm_token: &str,
@@ -151,20 +151,32 @@ pub async fn delete_account_with<D: HttpDriver>(
 }
 
 /// `POST /v1/auth/account/delete-request` with `confirm_token` (from [`step_up_with`], single use) as
-/// `X-Confirm-Token` and, for a two-step account, its authenticator or backup `code`. The server only
+/// `X-Confirm-Token` and, for an account with two-factor authentication, its authenticator or backup `code` in `options`. The server only
 /// emails a link: nothing is deleted or signed out until it is opened. A known refusal is
 /// `PassError::Auth(code)`: `second_factor_required` asks for the code, `invalid_totp_code` is a wrong one,
 /// `managed_by_apple`, `delete_subscription_active`, `delete_request_rate_limited`,
 /// `delete_already_scheduled`, `delete_email_failed`.
+///
+/// `store_renewal_unconfirmed`: Apple bills the plan and the person may still go on. Tell them that deleting the
+/// account does not stop it, then send the same request with `store_renewal_known` and the same token, which was not
+/// used. Any other refusal needs a new token; `store_renewal_known` stays true for the rest of that delete.
 pub async fn request_delete_with<D: HttpDriver>(
     driver: &D,
     confirm_token: &str,
-    code: Option<&str>,
+    options: DeleteOptions<'_>,
 ) -> Result<DeleteRequested, PassError> {
-    Ok(delete::request_delete(&CoreHttp(driver), confirm_token, code).await?)
+    delete::request_delete(&CoreHttp(driver), confirm_token, options)
+        .await
+        .map_err(|refused| {
+            if refused.can_continue {
+                PassError::Auth("store_renewal_unconfirmed".into())
+            } else {
+                refused.error.into()
+            }
+        })
 }
 
-/// Requests account deletion with the confirm token from [`step_up`].
+/// Asks for the emailed delete link with the confirm token from [`step_up`].
 pub async fn delete_account<D: HttpDriver>(
     auth: &mut AuthSession<D>,
     confirm_token: &str,
@@ -192,5 +204,9 @@ pub async fn plan_state<D: HttpDriver>(driver: &D) -> Result<String, PassError> 
     if retry && state.apple_product_id.is_none() {
         out["apple_product_id"] = answer["apple"]["billing_retry_product_id"].clone();
     }
+    out["pass"] = match crate::access::PassAccess::from_plan(&answer) {
+        Some(access) => serde_json::to_value(access).map_err(|e| crate::error::json_err(&e))?,
+        None => Value::Null,
+    };
     Ok(out.to_string())
 }

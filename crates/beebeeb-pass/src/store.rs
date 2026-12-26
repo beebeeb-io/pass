@@ -743,6 +743,48 @@ impl<B: LocalBackend> LocalTransport<B> {
         }
         Ok(())
     }
+
+    /// Removes the files of every attachment `of` picks. The caller holds the store lock.
+    async fn remove_files(&self, of: impl Fn(&AttMeta) -> bool) -> Result<(), TransportError> {
+        for name in self.backend.list(ATT_PREFIX).await.map_err(io)? {
+            let Some(aid) = name
+                .strip_prefix(ATT_PREFIX)
+                .and_then(|n| n.strip_suffix("/meta"))
+            else {
+                continue;
+            };
+            let Some(bytes) = self.backend.read(&name).await.map_err(io)? else {
+                continue;
+            };
+            if serde_json::from_slice::<AttMeta>(&bytes).is_ok_and(|m| of(&m)) {
+                self.remove_att(aid).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes the files of a deleted item. Not inside a batch (it may still be undone), and not when the item is
+    /// back by now.
+    async fn remove_item_files(
+        &self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+    ) -> Result<(), TransportError> {
+        let _hold = self.hold().await?;
+        {
+            let st = self.st()?;
+            let live = st
+                .vaults
+                .get(vault_id)
+                .and_then(|v| v.items.get(item_id))
+                .is_some_and(|i| !i.deleted);
+            if st.batch > 0 || live {
+                return Ok(());
+            }
+        }
+        self.remove_files(|m| m.vault == *vault_id && m.item == *item_id)
+            .await
+    }
 }
 
 /// The store id in the root file; a store without a root (tests, a copy in progress) has none.
@@ -916,6 +958,8 @@ impl<B: LocalBackend> PassTransport for LocalTransport<B> {
                         wrapped_key: b.wrapped_key,
                         encrypted_meta: b.encrypted_meta,
                         revision: 1,
+                        created_at: None,
+                        travel_safe: None,
                     },
                     revision: 1,
                     items: BTreeMap::new(),
@@ -1074,33 +1118,37 @@ impl<B: LocalBackend> PassTransport for LocalTransport<B> {
         item_id: &Uuid,
         base_revision: u64,
     ) -> Result<u64, TransportError> {
-        self.write(|st| {
-            let v = vault_mut(&mut st.vaults, vault_id)?;
-            let cur = v
-                .items
-                .get(item_id)
-                .filter(|i| !i.deleted)
-                .map(|i| i.revision)
-                .ok_or_else(not_found)?;
-            if base_revision != cur {
-                return Err(TransportError::Conflict {
-                    current_revision: cur,
-                });
-            }
-            record_current(v, item_id);
-            let next = v.revision + 1;
-            v.items.insert(
-                *item_id,
-                StoredItem {
-                    revision: next,
-                    deleted: true,
-                    ciphertext: String::new(),
-                },
-            );
-            v.revision = next;
-            Ok(next)
-        })
-        .await
+        let next = self
+            .write(|st| {
+                let v = vault_mut(&mut st.vaults, vault_id)?;
+                let cur = v
+                    .items
+                    .get(item_id)
+                    .filter(|i| !i.deleted)
+                    .map(|i| i.revision)
+                    .ok_or_else(not_found)?;
+                if base_revision != cur {
+                    return Err(TransportError::Conflict {
+                        current_revision: cur,
+                    });
+                }
+                record_current(v, item_id);
+                let next = v.revision + 1;
+                v.items.insert(
+                    *item_id,
+                    StoredItem {
+                        revision: next,
+                        deleted: true,
+                        ciphertext: String::new(),
+                    },
+                );
+                v.revision = next;
+                Ok(next)
+            })
+            .await?;
+        // The files go with their item. A failure leaves orphan frames, never an item without its files.
+        let _ = self.remove_item_files(vault_id, item_id).await;
+        Ok(next)
     }
 
     async fn item_history(
@@ -1135,21 +1183,7 @@ impl<B: LocalBackend> PassTransport for LocalTransport<B> {
         .await?;
         let _lock = self.backend.lock().await.map_err(io)?;
         // After the store no longer lists the vault: a failure leaves orphan frames, never a dangling item.
-        for name in self.backend.list(ATT_PREFIX).await.map_err(io)? {
-            if !name.ends_with("/meta") {
-                continue;
-            }
-            let Some(bytes) = self.backend.read(&name).await.map_err(io)? else {
-                continue;
-            };
-            if let Ok(m) = serde_json::from_slice::<AttMeta>(&bytes)
-                && m.vault == *vault_id
-            {
-                let aid = name[ATT_PREFIX.len()..name.len() - "/meta".len()].to_string();
-                self.remove_att(&aid).await?;
-            }
-        }
-        Ok(())
+        self.remove_files(|m| m.vault == *vault_id).await
     }
 
     async fn attachment_create(

@@ -93,7 +93,7 @@ final class PasskeyModel: ObservableObject {
     let completeRegistration: (ASPasskeyRegistrationCredential) -> Void
     let completeAssertion: (ASPasskeyAssertionCredential) -> Void
     private let store = KeyStore()
-    private let fetch: FillFetch
+    let fetch: FillFetch
     private let account: PassSession
     private var live: PassSession?
     private var userVerified = false
@@ -106,9 +106,10 @@ final class PasskeyModel: ObservableObject {
         self.op = op; self.done = done
         self.completeRegistration = completeRegistration; self.completeAssertion = completeAssertion
         let base = (Bundle.main.object(forInfoDictionaryKey: "BBApiBase") as? String) ?? "https://api.beebeeb.io/api"
-        fetch = FillFetch(base: base, ended: KeyStore().sessionEnded)
+        let local = localExists(storage: GroupStorage.shared)
+        fetch = FillFetch(base: base, ended: KeyStore().sessionEnded, known: local ? nil : PassKnown.load()?.state)
         account = PassSession.signedOut(fetch: fetch)
-        isLocal = localExists(storage: GroupStorage.shared)
+        isLocal = local
     }
 
     var rp: String { op.rp }
@@ -122,7 +123,12 @@ final class PasskeyModel: ObservableObject {
         return ""
     }
 
+    /// The request ended, by Cancel, with a passkey or with an error: iOS is told once.
+    private var ended = false
+
     func cancel() {
+        guard !ended else { return }
+        ended = true
         dropUnlocked()
         done(.failure(NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.userCanceled.rawValue)))
     }
@@ -138,6 +144,8 @@ final class PasskeyModel: ObservableObject {
 
     /// Ends the request with one of the SDK's extension errors (ASExtensionErrors.h), after a lock.
     private func fail(_ code: ASExtensionError.Code) {
+        guard !ended else { return }
+        ended = true
         dropUnlocked()
         done(.failure(NSError(domain: ASExtensionErrorDomain, code: code.rawValue)))
     }
@@ -229,6 +237,7 @@ final class PasskeyModel: ObservableObject {
                 guard let sealed, let sealedSession else { throw PassFfiError.Failed(message: String(localized: "Open Pass and sign in first.")) }
                 try f.unlock { try ks.unlockWithSecret(acct, slot: linked ? .linked : .bio, sealed: sealed, secret: secret, sealedSession: sealedSession, deviceId: device, passwordFallback: false) }
                 VaultRowsCache.load(into: acct)   // with no network the copies still open
+                acct.setPassState(state: f.planState)
                 return .success(acct)
             } catch { return .failure(error) }
         }.value
@@ -257,8 +266,9 @@ final class PasskeyModel: ObservableObject {
             case .register(let req):
                 // The site's exclude list (iOS 18+): a passkey Pass already holds for it ends the request, nothing is saved.
                 let excluded = Set((req.excludedCredentials ?? []).map(\.credentialID))
-                let user = registerUser, host = rp
+                let user = registerUser, host = rp, f = fetch
                 let (hit, target, shared) = try await Task.detached { () -> (Bool, Row?, Row?) in
+                    f.askIfEnded(s)   // somebody may have paid since the refusal
                     UnsavedLogins.flush(session: s)   // a password still waiting goes in before the passkey is written into its login
                     let rows = try Self.rows(s)
                     return (Self.holdsExcluded(rows, excluded: excluded), Self.registerTarget(rows, rp: host, user: user),
@@ -270,6 +280,10 @@ final class PasskeyModel: ObservableObject {
                     #endif
                     stage = "excluded"
                     fail(.matchedExcludedCredential)
+                    return
+                }
+                guard isLocal || PassKnown.canWrite else {
+                    phase = .error(AppModelMessage.text(FetchError.Network(message: PassKnown.code)))
                     return
                 }
                 self.target = target?.title ?? String(localized: "New login for \(host)")
@@ -293,7 +307,7 @@ final class PasskeyModel: ObservableObject {
                     }.value
                     if let named { await sign(named, reply: pull); return }
                 }
-                let wantPasswords = passwordFallback != nil && credentialID == nil && want == nil, local = isLocal
+                let wantPasswords = passwordFallback != nil && credentialID == nil && want == nil, local = isLocal, f = fetch
                 let (out, logins): ([PasskeyCandidate], [AFItem]) = try await Task.detached {
                     let rows = try Self.rows(s)
                     var named = Self.candidates(rows, rp: rp, allowed: allowed, credentialID: credentialID, record: want)
@@ -303,7 +317,7 @@ final class PasskeyModel: ObservableObject {
                     }
                     // "Used …": the last sign-in with this login on the relying party's host (written by `recordUse`).
                     let host = Site.host(of: rp) ?? rp
-                    let usesKnown = local || VaultRowsCache.save(from: s)   // the server answered
+                    let usesKnown = local || (VaultRowsCache.save(from: s) && f.planState != .offline)   // the server answered
                     var usages: [String: LoginUsage] = [:]
                     for i in named.indices {
                         named[i].rp = rp
@@ -312,6 +326,9 @@ final class PasskeyModel: ObservableObject {
                         named[i].used = usages[v]?.lastUsed(itemId: named[i].itemId, host: host)
                             .map { LoginRank.usedLabel($0, now: .now) } ?? (usesKnown ? String(localized: "Never used") : nil)
                     }
+                    // Two passkeys of one login: the last use belongs to the login, so it is not shown on either.
+                    let itemCounts = Dictionary(grouping: named, by: \.itemId).mapValues(\.count)
+                    for i in named.indices where (itemCounts[named[i].itemId] ?? 0) > 1 { named[i].used = nil }
                     // The password logins saved for the rp, listed under the passkey section (no secret is read).
                     let logins: [AFItem] = !wantPasswords || named.isEmpty ? [] : rows.filter {
                         $0.type == "login" && AutoFillModel.matches($0.urls, host: host)
@@ -319,12 +336,18 @@ final class PasskeyModel: ObservableObject {
                         .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
                     return (named, Array(logins.prefix(10)))
                 }.value
+                guard !ended else { return }   // cancelled while the vaults were read
                 candidates = out; passwords = logins
                 if out.isEmpty {
                     if credentialID != nil || want != nil {
                         // The QuickType identity names a passkey that is gone: rewrite the identities from the vault just
-                        // read, then the system's own error (as the password path drops a gone record).
-                        await PasskeyIdentities.sync(session: s)
+                        // read, then the system's own error (as the password path drops a gone record). The sheet waits 3 seconds
+                        // for it at most; it goes on by itself and locks the session when it is done.
+                        live = nil
+                        let after = AfterFill()
+                        let work = Task.detached(priority: .userInitiated) { await PasskeyIdentities.sync(session: s); s.lock() }
+                        after.run { await work.value }
+                        await AutoFillModel.settled(work, atMost: 3)
                         fail(.credentialIdentityNotFound)
                         return
                     }
@@ -336,7 +359,9 @@ final class PasskeyModel: ObservableObject {
                 if out.count == 1, logins.isEmpty, let only = out.first { await sign(only); return }
                 phase = .pick
             }
-        } catch { phase = .error(AppModelMessage.text(error)) }
+        } catch {
+            phase = .error(!isRegister && AppModelMessage.isPlanEnded(error) ? AppModelMessage.nothingHere : AppModelMessage.text(error))
+        }
     }
 
     /// The passkeys that may sign for `rp`: those of EVERY item (any type: login, passkey from CXF/Proton, other) whose
@@ -421,7 +446,7 @@ final class PasskeyModel: ObservableObject {
         var offline: Error?, read = 0
         for v in try Decode.vaults(try s.listVaults()) {
             let raw: String
-            do { raw = try s.pullItems(vaultId: v.id, since: 0) } catch where ItemCache.isOffline(error) {
+            do { raw = try s.pullItems(vaultId: v.id, since: 0) } catch where ItemCache.keepsCopy(error) {
                 guard let copy = ItemCache.rawItems(session: s, vaultId: v.id) else { offline = error; continue }
                 read += 1
                 for c in copy {
@@ -429,7 +454,7 @@ final class PasskeyModel: ObservableObject {
                     out.append(Row(vault: v.id, id: c.id, revision: 0, item: it, vaultRole: v.role ?? "viewer", vaultName: v.name))
                 }
                 continue
-            }
+            } catch where ItemCache.isGone(error) { continue }
             read += 1
             guard let o = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
                   let items = o["items"] as? [[String: Any]] else { continue }
@@ -496,6 +521,8 @@ final class PasskeyModel: ObservableObject {
         }.value
         switch result {
         case .success(let c):
+            guard !ended else { return }   // cancelled while it was made
+            ended = true
             stage = "created"
             let s = live
             live = nil
@@ -576,6 +603,8 @@ final class PasskeyModel: ObservableObject {
         }.value
         switch result {
         case .success(let a):
+            guard !ended else { return }   // cancelled while it was signed
+            ended = true
             stage = "signed"
             // The sign-in first; the last use, the copy and the lock after it.
             let s = live, host = Site.host(of: rp) ?? rp
@@ -589,6 +618,7 @@ final class PasskeyModel: ObservableObject {
                 if let (pull, copy) = reply, case .success(let json)? = pull.value(within: 30) {
                     ItemCache.apply(session: s, vaultId: copy.vault, from: copy.revision, reply: json)
                 }
+                PassKnown.askIfEnded(s)
                 s.lock()
             }
         case .failure(let e): phase = .error(AppModelMessage.text(e))
@@ -749,7 +779,7 @@ struct PasskeySheet: View {
                     PrimaryButton(title: String(localized: "Save passkey"), id: "pk-create") { Task { await m.createPasskey() } }
                         .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 } footer: {
-                    if m.isLocal { Text("The passkey stays in your vault on this iPhone. It syncs only if you turn on sync.") }
+                    if m.isLocal { Text("The passkey stays in your vault on this iPhone. It syncs only if you turn on sync. Keep a backup of this vault: until then this passkey is only here.") }
                 }
             }
             .listStyle(.insetGrouped)

@@ -1,10 +1,12 @@
 //! Backup jobs for the offline vault: write a backup file into a folder, keep the newest 7, decide when one is
 //! due, and restore one into an empty data folder. Everything in a backup is already ciphertext.
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use beebeeb_pass::backup::{BACKUP_EXT, BackupInfo, backup_peek, backup_restore, backup_write};
+use beebeeb_pass::export::is_export_file;
 use beebeeb_pass::local::{LocalRoot, LocalRootFile};
-use beebeeb_pass::store::MemoryBackend;
+use beebeeb_pass::store::{LocalBackend, MemoryBackend, STORE_FILE};
 use zeroize::Zeroizing;
 
 use super::*;
@@ -74,9 +76,14 @@ fn default_folder() -> PathBuf {
     home.join("Documents").join("Beebeeb Pass backups")
 }
 
-/// `YYYY-MM-DD HHMM` in UTC.
+/// `YYYY-MM-DD HHMM` on this computer's clock.
 fn stamp(ms: i64) -> String {
-    let secs = ms.div_euclid(1000);
+    stamp_at(ms, crate::platform::local_offset_secs(ms))
+}
+
+/// The same on a clock `offset` seconds ahead of UTC.
+fn stamp_at(ms: i64, offset: i64) -> String {
+    let secs = ms.div_euclid(1000) + offset;
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
     // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
@@ -118,38 +125,70 @@ fn is_ours(name: &str) -> bool {
             .all(|(i, c)| matches!(i, 4 | 7 | 10) || c.is_ascii_digit())
 }
 
-/// Delete all but the newest `keep` of our files in `folder`. Returns how many went.
-pub fn prune(folder: &Path, keep: usize) -> usize {
+/// Delete all but the newest `keep` of our files in `folder`; `made`, the one just written, is one of those that stay.
+/// Returns how many went.
+pub fn prune(folder: &Path, keep: usize, made: &Path) -> usize {
     let Ok(rd) = std::fs::read_dir(folder) else {
         return 0;
     };
-    let mut ours: Vec<(String, PathBuf)> = rd
+    let mut ours: Vec<(SystemTime, String, PathBuf)> = rd
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .filter_map(|e| {
             let n = e.file_name().to_string_lossy().into_owned();
-            is_ours(&n).then(|| (n, e.path()))
+            if !is_ours(&n) || made.file_name() == Some(e.file_name().as_os_str()) {
+                return None;
+            }
+            // One whose age can't be read is never the oldest: it stays.
+            let written = e.metadata().and_then(|m| m.modified()).ok()?;
+            Some((written, n, e.path()))
         })
         .collect();
-    // The date is in the name, so the name order is the age order.
+    // By when it was written: older files have UTC in their name, and in autumn an hour of the clock comes twice.
     ours.sort();
-    let extra = ours.len().saturating_sub(keep);
+    let extra = ours.len().saturating_sub(keep.saturating_sub(1));
     ours.iter()
         .take(extra)
-        .filter(|(_, p)| std::fs::remove_file(p).is_ok())
+        .filter(|(_, _, p)| std::fs::remove_file(p).is_ok())
         .count()
+}
+
+/// A path in `folder` for a backup made at `now_ms`: a name that is taken moves on to the next free minute.
+fn free_file(folder: &Path, now_ms: i64) -> PathBuf {
+    let mut at = now_ms;
+    loop {
+        let path = folder.join(file_name(at));
+        if !path.exists() {
+            return path;
+        }
+        at += 60_000;
+    }
 }
 
 /// Back up the offline vault in `dir` into `folder`, then keep the newest 7 there.
 pub fn write_now(_s: &Shared, dir: &Path, folder: &Path, now_ms: i64) -> Result<PathBuf, Fail> {
     let bytes = block_on(backup_write(&FsBackend::new(dir), now_ms)).map_err(|_| Fail::Failed)?;
-    let path = folder.join(file_name(now_ms));
+    // One at a time: the backup of a lock and "Back up now" would pick the same free name.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let path = free_file(folder, now_ms);
     crate::keybag::write_atomic(&path, &bytes).map_err(|_| Fail::Disk)?;
-    prune(folder, KEEP);
+    prune(folder, KEEP, &path);
+    drop(writing);
     let mut p = BackupPrefs::load(dir);
     p.last_ms = Some(now_ms);
     p.save(dir);
     Ok(path)
+}
+
+/// Was the vault on disk written after `last_ms`? The dates of the items don't say it: imported ones keep the date of their
+/// file, and an added file or an erased item changes none.
+pub fn written_since(dir: &Path, last_ms: i64) -> bool {
+    std::fs::metadata(dir.join(LOCAL_DIR).join(STORE_FILE))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .is_some_and(|d| i64::try_from(d.as_millis()).is_ok_and(|ms| ms > last_ms))
 }
 
 /// Due on lock: something changed, and either no backup yet, a new day, or 25 changes.
@@ -166,6 +205,16 @@ pub fn due(prefs: &BackupPrefs, now_ms: i64, changes: usize) -> bool {
     }
 }
 
+/// Is `file` an encrypted export instead of a backup? Asked before it is read as one.
+pub fn is_export(file: &Path) -> bool {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(file)
+        .and_then(|f| f.take(16).read_to_end(&mut head))
+        .is_ok()
+        && is_export_file(&head)
+}
+
 /// Counts from a backup file, for the screen before anything is restored.
 pub fn peek(file: &Path) -> Result<BackupInfo, Fail> {
     let bytes = std::fs::read(file).map_err(|_| Fail::Disk)?;
@@ -179,22 +228,45 @@ fn open_secret(file: &LocalRootFile, secret: &Secret) -> Result<LocalRoot, Fail>
     }
 }
 
-/// Restore `file` into the (empty) local vault of `dir`; the vault is then locked, as after a restart. The
-/// password or phrase is checked on a copy in memory first, so a wrong one leaves nothing on disk. Refused when a
-/// local vault exists.
-pub fn restore(dir: &Path, file: &Path, secret: Secret) -> Result<LocalRootFile, Fail> {
+/// Restore `file` into the (empty) local vault of `dir`, and give its root, opened, to go straight into it. The
+/// password or master key is checked on a copy in memory first, so a wrong one leaves nothing on disk. Refused when a
+/// local vault exists; one that cannot be read is moved aside, not deleted.
+pub fn restore(
+    dir: &Path,
+    file: &Path,
+    secret: Secret,
+) -> Result<(LocalRootFile, LocalRoot), Fail> {
+    if crate::local::has_local(dir) && !local::unreadable(dir) {
+        return Err(Fail::Failed);
+    }
+    let bytes = std::fs::read(file).map_err(|_| Fail::Disk)?;
+    let trial = MemoryBackend::default();
+    let root_file = block_on(backup_restore(&bytes, &trial)).map_err(|_| Fail::Failed)?;
+    let root = open_secret(&root_file, &secret)?;
+    // Another window may have made a vault meanwhile: asked again under the store's lock, which stays until the root is
+    // on disk.
+    let b = FsBackend::new(dir);
+    let _held = block_on(b.lock()).map_err(|_| Fail::Disk)?;
+    let aside = if local::unreadable(dir) {
+        Some(crate::local::set_aside(dir).map_err(|_| Fail::Disk)?)
+    } else {
+        None
+    };
     if crate::local::has_local(dir) {
         return Err(Fail::Failed);
     }
     super::local::stray(dir);
-    let bytes = std::fs::read(file).map_err(|_| Fail::Disk)?;
-    let trial = MemoryBackend::default();
-    let root_file = block_on(backup_restore(&bytes, &trial)).map_err(|_| Fail::Failed)?;
-    open_secret(&root_file, &secret)?;
-    block_on(backup_restore(&bytes, &FsBackend::new(dir))).map_err(|_| {
+    // What the backup holds in its trash gets 30 days from now.
+    crate::session::forget_trash_watch(dir);
+    let restored = block_on(backup_restore(&bytes, &b)).map_err(|_| {
         crate::local::erase_local(dir);
+        // Nothing was restored: the vault that was here is back in its place.
+        if let Some(old) = aside {
+            let _ = std::fs::rename(old, dir.join(LOCAL_DIR));
+        }
         Fail::Disk
-    })
+    })?;
+    Ok((restored, root))
 }
 
 #[cfg(test)]
@@ -214,7 +286,7 @@ mod tests {
         Arc::new(Mutex::new(Session::new(Net::live("http://127.0.0.1:9"))))
     }
 
-    /// A local vault in `dir` with `n` notes; returns the recovery phrase.
+    /// A local vault in `dir` with `n` notes; returns the 12 words.
     fn vault(dir: &Path, n: usize) -> (Shared, String) {
         let s = shared();
         let opened = local::create(&s, dir, Zeroizing::new(PW.to_string()), false, 1_000).unwrap();
@@ -235,8 +307,10 @@ mod tests {
         let path = write_now(&s, &dir, &out, 1_700_000_000_000).unwrap();
         assert_eq!(
             path.file_name().unwrap().to_string_lossy(),
-            "Beebeeb Pass backup 2023-11-14 2213.bbpass-backup"
+            file_name(1_700_000_000_000)
         );
+        assert_eq!(stamp_at(1_700_000_000_000, 0), "2023-11-14 2213");
+        assert_eq!(stamp_at(1_700_000_000_000, 2 * 3600), "2023-11-15 0013");
         let info = peek(&path).unwrap();
         assert_eq!((info.items, info.attachments, info.vaults), (3, 0, 1));
         assert_eq!(BackupPrefs::load(&dir).last_ms, Some(1_700_000_000_000));
@@ -248,26 +322,62 @@ mod tests {
     fn prune_keeps_seven_and_only_ours() {
         let out = tmp();
         std::fs::create_dir_all(&out).unwrap();
-        for d in 1..=10 {
-            std::fs::write(out.join(file_name(d * DAY_MS)), b"x").unwrap();
-        }
+        // Written an hour apart, `n` hours after the first.
+        let write = |name: &str, n: u64| {
+            let path = out.join(name);
+            let f = std::fs::File::create(&path).unwrap();
+            f.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(n * 3600))
+                .unwrap();
+            path
+        };
+        // Old names have UTC. On a clock an hour and a half behind it, a newer file can have an earlier name.
+        let name = |hour: i64, offset: i64| {
+            let stamp = stamp_at(hour * 3_600_000, offset);
+            format!("{NAME_PREFIX}{stamp}.{BACKUP_EXT}")
+        };
+        let old: Vec<_> = (1..=5).map(|h| write(&name(h, 0), h as u64)).collect();
+        let new: Vec<_> = (6..=9).map(|h| write(&name(h, -5400), h as u64)).collect();
+        assert!(new[0] < old[4], "the names are not in order of age");
         for other in [
             "notes.txt",
             "Beebeeb Pass backup old.bbpass-backup",
             "photo.bbpass-backup",
         ] {
-            std::fs::write(out.join(other), b"x").unwrap();
+            write(other, 0);
         }
-        assert_eq!(prune(&out, KEEP), 3);
-        let mut left: Vec<String> = std::fs::read_dir(&out)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        left.sort();
-        assert_eq!(left.len(), 10);
-        assert!(!left.contains(&file_name(3 * DAY_MS)));
-        assert!(left.contains(&file_name(4 * DAY_MS)));
-        assert!(left.contains(&"notes.txt".to_string()));
+        // The one just made stays, also when a clock that was put back makes it look the oldest.
+        let made = write(&name(20, 0), 0);
+        assert_eq!(prune(&out, KEEP, &made), 3);
+        assert!(old[..3].iter().all(|p| !p.exists()));
+        assert!(old[3..].iter().chain(&new).all(|p| p.exists()));
+        assert!(made.exists() && out.join("notes.txt").exists());
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 10);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn a_second_backup_in_the_same_minute_gets_a_name_of_its_own() {
+        let (dir, out) = (tmp(), tmp());
+        let (s, _) = vault(&dir, 1);
+        let first = write_now(&s, &dir, &out, 1_700_000_000_000).unwrap();
+        let second = write_now(&s, &dir, &out, 1_700_000_000_000).unwrap();
+        assert!(first != second && first.exists() && second.exists());
+        assert!(is_ours(&second.file_name().unwrap().to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn an_export_is_told_from_a_backup() {
+        let (dir, out) = (tmp(), tmp());
+        let (s, _) = vault(&dir, 1);
+        let path = write_now(&s, &dir, &out, 5_000).unwrap();
+        assert!(!is_export(&path));
+        let export = out.join("vault.beebeeb");
+        std::fs::write(&export, [&b"BEEBPASS"[..], &[2; 40]].concat()).unwrap();
+        assert!(is_export(&export));
+        assert!(!is_export(&out.join("nothing here")));
+        let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&out);
     }
 
@@ -287,14 +397,19 @@ mod tests {
                     &path,
                     Secret::Password(Zeroizing::new("wrong wrong wrong 1".into()))
                 )
-                .unwrap_err(),
+                .err()
+                .unwrap(),
                 Fail::WrongPassword
             );
             assert!(
                 !crate::local::has_local(&fresh),
                 "a wrong password writes nothing"
             );
-            restore(&fresh, &path, secret).unwrap();
+            let (_, root) = restore(&fresh, &path, secret).unwrap();
+            // The root it gives opens the vault as it is, without the password again.
+            let s2 = shared();
+            let opened = crate::flow::downgrade::reopen(&s2, &fresh, root).unwrap();
+            assert_eq!(opened.vault.items.len(), 2);
             let s2 = shared();
             let opened =
                 unlock_local(&s2, &fresh, How::Password(Zeroizing::new(PW.to_string()))).unwrap();
@@ -317,7 +432,8 @@ mod tests {
                 &path,
                 Secret::Password(Zeroizing::new(PW.to_string()))
             )
-            .unwrap_err(),
+            .err()
+            .unwrap(),
             Fail::Failed
         );
         assert_eq!(

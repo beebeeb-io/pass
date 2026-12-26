@@ -3,7 +3,8 @@ import { plainError } from '../../../ui/src/pass/core.ts'
 import { remotePass, leaveSignal } from '../remote.ts'
 import { saveView } from '../popup-state.ts'
 import { lockOnLeave } from '../immediate-lock.ts'
-import type { Item, ItemRow } from '../../../ui/src/pass.ts'
+import type { Item, ItemRow, Vault } from '../../../ui/src/pass.ts'
+import type { PlanState } from '../../../ui/src/pass/types.ts'
 import { render } from './router.ts'
 
 /** Set by init(): every import of popup.ts starts from a fresh page (the tests, too, bring a new document each time). */
@@ -16,8 +17,16 @@ export const st: {
   onEsc: (() => void) | undefined
   /** The item detail on screen, if any: a vault change re-reads it (cleared by every other screen). */
   openDetail: { vaultId: string; id: string; back: () => void; refresh: (r: ItemRow) => void } | undefined
+  /** The vaults as last read: their roles say what may be changed. */
+  vaults: Vault[]
+  /** The plan as last read: when it has ended, nothing can be added or changed. */
+  plan: PlanState
   vAccount: string; vVault: string | undefined; vType: string | undefined; vQ: string; vScroll: number
-} = { onEsc: undefined, openDetail: undefined, vAccount: '', vVault: undefined, vType: undefined, vQ: '', vScroll: 0 }
+} = { onEsc: undefined, openDetail: undefined, vaults: [], plan: 'full', vAccount: '', vVault: undefined, vType: undefined, vQ: '', vScroll: 0 }
+/** Same rule as the vault tab: only a viewer, or a plan that has ended, cannot change items. */
+export const readOnly = (vaultId: string): boolean => st.plan !== 'full' || st.vaults.find((v) => v.id === vaultId)?.role === 'viewer'
+/** Only what can be stored: the plan is full. */
+export const canAdd = (): boolean => st.plan === 'full'
 export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, any> = {}, ...kids: (Node | string)[]) {
   const e = document.createElement(tag)
   for (const [k, v] of Object.entries(props)) {
@@ -49,6 +58,7 @@ export const ICONS: Record<string, string> = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   gen: '<path d="M20 12a8 8 0 1 1-2.5-5.8M20 4v4.5h-4.5"/>',
   shield: '<path d="M12 3.5 5 6v5.5c0 4.2 2.8 7.4 7 9 4.2-1.6 7-4.8 7-9V6Z"/>',
+  'shield-alert': '<path d="M12 3l7 3v6c0 4.5-3 8-7 9-4-1-7-4.5-7-9V6z"/><path d="M12 8v5M12 16v.5"/>',
   send: '<path d="M21 3 10 14M21 3l-7 18-4-7-7-4Z"/>',
   menu: '<path d="M4 7h16M4 12h16M4 17h10"/>',
   chev: '<path d="m6 9 6 6 6-6"/>',
@@ -59,6 +69,7 @@ export const ICONS: Record<string, string> = {
   layers: '<path d="m12 3.5 9 4.5-9 4.5L3 8Z"/><path d="m3 12.5 9 4.5 9-4.5M3 17l9 4.5 4.5-2.3"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12.5h10L18 7M9 7V4.5h6V7"/>',
+  plane: '<path d="M3 13.5 21 5l-4.5 15-4.2-5.2L9 18l.5-4.5Z"/>',
 }
 export const SVGNS = 'http://www.w3.org/2000/svg'
 export function svgEl(tag: string, attrs: Record<string, string>): SVGElement {
@@ -108,10 +119,10 @@ export const show = (...n: Node[]) => {
   ;(app.querySelector?.('[autofocus]') as HTMLElement | null)?.focus?.()
 }
 export const markBad = (el: HTMLElement, on = true) => on ? el.setAttribute('aria-invalid', 'true') : el.removeAttribute('aria-invalid')
-export function toast(msg: string) {
+export function toast(msg: string, ms = 1500) {
   const t = h('div', { class: 'toast' }, msg)
   document.body.append(t)
-  setTimeout(() => t.remove(), 1500)
+  setTimeout(() => t.remove(), ms)
 }
 
 /** Where the popup is, saved on every change (popup-state.ts) so a reopen lands on the same screen. */
@@ -124,7 +135,7 @@ export const scroller = () => document.scrollingElement as HTMLElement | null | 
 let scrollTimer: ReturnType<typeof setTimeout> | undefined
 
 
-export const isAuthDead = (e: unknown) => /\b401\b|unauthorized/i.test((e as Error)?.message ?? '')
+export const isAuthDead = (e: unknown) => /\bhttp 401\b|unauthorized/i.test((e as Error)?.message ?? '')
 export const openVaultTab = (hash = '') => void chrome.tabs.create({ url: chrome.runtime.getURL('vault.html') + hash })
 export const errText = (e: unknown) => plainError((e as Error).message)
 export const settle = <T,>(p: Promise<T>) => p.then((v) => ({ ok: true as const, v }), (e: unknown) => ({ ok: false as const, e }))
@@ -132,7 +143,7 @@ export const lockBtn = () => h('button', { class: 'ib', type: 'button', title: '
 /** A code copied from the popup arms the same 30 s clear the background runs. */
 export const armClear = (text: string, secret = true) => { try { void chrome.runtime.sendMessage({ t: 'armClear', text, secret }) } catch { /* no background */ } }
 export const emptyState = (ic: string, title: string, body: string, ...act: Node[]) =>
-  h('div', { class: 'empty-state' }, h('span', { class: 'tile' }, icon(ic, 22)), h('h2', {}, title), h('p', {}, body), ...act)
+  h('div', { class: 'empty-state' }, h('span', { class: 'tile' }, icon(ic, 22)), h('h2', {}, title), ...(body ? [h('p', {}, body)] : []), ...act)
 /** Load failure (frame 53's words, 29's layout): title, body, one Try again. */
 export const errorView = (msg: string) => h('div', { class: 'error-view' },
   emptyState('shield', 'Cannot load your vault', 'Beebeeb is not reachable right now. Your items are safe and encrypted on this device.',
@@ -160,7 +171,7 @@ export function init() {
   pass = remotePass()
   lockOnLeave(leaveSignal)
   app = document.getElementById('app')!
-  Object.assign(st, { onEsc: undefined, openDetail: undefined, vAccount: '', vVault: undefined, vType: undefined, vQ: '', vScroll: 0 })
+  Object.assign(st, { onEsc: undefined, openDetail: undefined, vaults: [], plan: 'full', vAccount: '', vVault: undefined, vType: undefined, vQ: '', vScroll: 0 })
   T0 = typeof performance !== 'undefined' ? performance.now() : 0
   document.addEventListener?.('keydown', (e) => { if (e.key === 'Escape' && st.onEsc && !e.defaultPrevented) { e.preventDefault(); st.onEsc() } })
   document.addEventListener?.('scroll', () => {

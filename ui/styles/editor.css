@@ -91,7 +91,7 @@
 /* pass-ext-feel 26: Look L1 form (frames 23, 24, 48 to 51) */
 .ed-ht { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .ed-ef { display: flex; flex-direction: column; gap: 4px; }
-.ed-ef .ef.bad { box-shadow: var(--well-sh), 0 0 0 1.5px var(--bad, oklch(0.65 0.2 25)); }
+.ed-ef .ef.bad { box-shadow: var(--well-sh), 0 0 0 1.5px var(--red); }
 .ed .ef:has(input.ed-title) { min-height: 72px; }
 .ed .ef input.ed-title { font-size: 20px; line-height: 26px; font-weight: 600; }
 .ed .ef .col textarea { min-height: 0; }
@@ -102,9 +102,9 @@
 .ed .ef > .ic { align-self: center; }
 .ed .ed-pair .ef { padding-inline: 12px; }
 .ed-banner { display: flex; align-items: flex-start; gap: 10px; padding: 11px 14px; min-height: 42px; box-sizing: border-box; align-items: center; border-radius: var(--r-m); font-size: 13.5px; line-height: 19px;
-  background: color-mix(in oklch, var(--bad, oklch(0.65 0.2 25)) 14%, var(--well)); color: var(--ink); box-shadow: 0 0 0 1px color-mix(in oklch, var(--bad, oklch(0.65 0.2 25)) 30%, transparent); }
-.ed-banner > svg { flex: none; color: var(--bad, oklch(0.7 0.18 25)); }
-.ed-banner .link { padding: 0; font-weight: 700; color: var(--bad, oklch(0.75 0.16 25)); }
+  background: color-mix(in oklch, var(--red) 14%, var(--well)); color: var(--ink); box-shadow: 0 0 0 1px color-mix(in oklch, var(--red) 30%, transparent); }
+.ed-banner > svg { flex: none; color: var(--red-text); }
+.ed-banner .link { padding: 0; font-weight: 700; color: var(--red-text); }
 .ed-sites { align-self: stretch; width: 100%; }
 .ed-sites .ef { align-items: flex-start; padding-block: 12px; width: 100%; box-sizing: border-box; }
 .ed-sites .ef > .ic { margin-top: 2px; }

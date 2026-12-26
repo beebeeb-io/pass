@@ -391,13 +391,17 @@ pub async fn accept_invite<D: HttpDriver>(
 
 /// Invitee declines an invite (`DELETE /v1/pass/invites/{id}`, allowed for the invitee) and forgets what this client
 /// recorded for it. The inviter's pin stays: it is the key of a person, not of the invite.
+/// An invite that is already gone (404: taken back, or an earlier try worked) counts as declined.
 pub async fn decline_invite<D: HttpDriver>(
     auth: &AuthSession<D>,
     store: &mut PeerStore,
     invite_id: &str,
 ) -> Result<(), PassError> {
     let iid = id(invite_id)?.to_string();
-    call(auth, "DELETE", &format!("/v1/pass/invites/{iid}"), None).await?;
+    match call(auth, "DELETE", &format!("/v1/pass/invites/{iid}"), None).await {
+        Ok(_) | Err(PassError::Transport(TransportError::Http { status: 404, .. })) => {}
+        Err(e) => return Err(e),
+    }
     store.finish_accepted(&iid);
     Ok(())
 }
@@ -833,6 +837,20 @@ pub async fn remove_member<D: HttpDriver>(
     .map(|_| ())
 }
 
+/// [`transfer_ownership`], refused (`key_entry_protected`, nothing sent) when the vault holds the key entry: it would be in
+/// somebody else's vault, where its own account can't write it any more.
+pub async fn transfer_guarded<D: HttpDriver, T: PassTransport, C: PassCache>(
+    auth: &AuthSession<D>,
+    client: &SyncClient<T, C>,
+    vault_id: &Uuid,
+    user_id: &str,
+) -> Result<(), PassError> {
+    if crate::upgrade::holds_key_entry(client, vault_id).await? {
+        return Err(crate::model::key_entry_protected());
+    }
+    transfer_ownership(auth, vault_id, user_id).await
+}
+
 pub async fn transfer_ownership<D: HttpDriver>(
     auth: &AuthSession<D>,
     vault_id: &Uuid,
@@ -956,6 +974,8 @@ pub async fn share_item<D: HttpDriver, T: PassTransport, C: PassCache>(
 /// (`PUT /v1/pass/shared-items/{share_id} {ciphertext, base_revision}`). The server checks the sharer's `base_revision`
 /// against the copy's own revision (a recipient editor's newer write must win a race), so a stale base answers 409 with the
 /// current revision; [`put_share_copy`] retries once on that. The caller must have pulled the vault so the saved item and its key are cached.
+/// A copy that has another item key than the item has now is left as it is (`share_key_changed`): the recipient holds only the
+/// key of that copy, and could not open a new one.
 /// Returns how many shares were refreshed; one share failing does not stop the rest (first error returned after).
 pub async fn push_item_shares<D: HttpDriver, T: PassTransport, C: PassCache>(
     auth: &AuthSession<D>,
@@ -964,7 +984,7 @@ pub async fn push_item_shares<D: HttpDriver, T: PassTransport, C: PassCache>(
     item_id: &Uuid,
 ) -> Result<usize, PassError> {
     let list = call(auth, "GET", "/v1/pass/shared-items", None).await?;
-    let ids: Vec<String> = list
+    let shares: Vec<(String, bool)> = list
         .get("outgoing")
         .and_then(Value::as_array)
         .map(|a| a.as_slice())
@@ -973,10 +993,11 @@ pub async fn push_item_shares<D: HttpDriver, T: PassTransport, C: PassCache>(
         .filter(|o| {
             s(o, "vault_id") == vault_id.to_string() && s(o, "item_id") == item_id.to_string()
         })
-        .map(|o| s(o, "share_id"))
-        .filter(|x| !x.is_empty())
+        // Pending: no key was handed over yet, so there is nothing to keep readable.
+        .map(|o| (s(o, "share_id"), s(o, "status") == "pending"))
+        .filter(|(x, _)| !x.is_empty())
         .collect();
-    if ids.is_empty() {
+    if shares.is_empty() {
         return Ok(0);
     }
     let ik = client
@@ -989,8 +1010,18 @@ pub async fn push_item_shares<D: HttpDriver, T: PassTransport, C: PassCache>(
         .item;
     let ciphertext = b64(&seal_item_copy(ik, vault_id, item_id, &item)?);
     let (mut done, mut first_err) = (0, None);
-    for share_id in ids {
-        match put_share_copy(auth, &share_id, &ciphertext).await {
+    for (share_id, pending) in shares {
+        let opens = if pending {
+            Ok(true)
+        } else {
+            copy_opens(auth, &share_id, ik, vault_id, item_id).await
+        };
+        let sent = match opens {
+            Ok(true) => put_share_copy(auth, &share_id, &ciphertext).await,
+            Ok(false) => Err(PassError::Format("share_key_changed".into())),
+            Err(e) => Err(e),
+        };
+        match sent {
             Ok(()) => done += 1,
             Err(e) => {
                 first_err.get_or_insert(e);
@@ -998,6 +1029,21 @@ pub async fn push_item_shares<D: HttpDriver, T: PassTransport, C: PassCache>(
         }
     }
     first_err.map_or(Ok(done), Err)
+}
+
+/// Whether the copy a recipient has opens with `ik`: then they can open a new copy sealed with it too.
+async fn copy_opens<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    share_id: &str,
+    ik: &ItemKey,
+    vault_id: &Uuid,
+    item_id: &Uuid,
+) -> Result<bool, PassError> {
+    let path = format!("/v1/pass/shared-items/{}", id(share_id)?);
+    let v = call(auth, "GET", &path, None).await?;
+    let copy = unb64(&s(&v, "ciphertext"))?;
+    let key = FileKey::from_bytes(*ik.as_bytes());
+    Ok(open_raw_with_aad(&key, &copy, &item_aad_v2(vault_id, item_id)).is_ok())
 }
 
 /// One `PUT /shared-items/{share_id}`. The copy has its own revision counter that this client does not track, so it sends 0

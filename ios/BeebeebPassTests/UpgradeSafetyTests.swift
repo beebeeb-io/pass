@@ -34,6 +34,14 @@ final class UpgradeSafetyTests: XCTestCase {
         XCTAssertTrue(kept.contains("already in your account") && kept.contains("Nothing there is removed"), kept)
     }
 
+    func testMergeSaysTwiceOnlyWhenThatIsTrue() {
+        let p = plan([vault("phone", "Personal"), vault("a", "Work")], already: ["phone"])
+        XCTAssertTrue(UpgradeModel.mergeDetail(p, .merge("a")).contains("twice"))
+        XCTAssertFalse(UpgradeModel.mergeDetail(p, .merge("phone")).contains("twice"), "the same vault: its items are matched")
+        XCTAssertFalse(UpgradeModel.mergeDetail(p).contains("twice"), "nothing picked yet, and that vault can be picked")
+        XCTAssertFalse(UpgradeModel.mergeDetail(plan([vault("a", "Work")]), .merge("a")).contains("twice"))
+    }
+
     func testDoneNamesTheVaultTheItemsWentInto() {
         let p = plan([vault("a", "Work")])
         XCTAssertEqual(UpgradeModel.doneVault(.merge("a"), p), "Work")

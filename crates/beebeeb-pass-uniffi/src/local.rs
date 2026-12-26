@@ -178,7 +178,7 @@ fn open_session(
     let store = block_on(LocalTransport::open(StorageBackend(storage.clone())))?;
     let driver = NativeDriver::new(fetch);
     let mut inner = Inner::new(beebeeb_pass::auth::AuthSession::new(driver.clone()), driver);
-    inner.client = new_local_client(store);
+    inner.client = new_local_client(store, root.entry_key());
     inner.local = Some(root);
     inner.storage = Some(storage);
     Ok(PassSession::from_inner(inner))

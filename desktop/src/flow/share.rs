@@ -3,11 +3,19 @@
 
 use beebeeb_pass::api::Role;
 use beebeeb_pass::peers::{self, PeerStore};
-use beebeeb_pass::share::{self as crate_share, Invite, Member, SharedItem};
+use beebeeb_pass::share::{self as crate_share, Invite, Member, OutgoingShare};
 
 use crate::net::block_on;
 
 use super::*;
+
+mod incoming;
+pub use incoming::*;
+
+/// No answer from the server while something was read or taken back.
+pub const UNREACHABLE: &str = "Pass couldn't reach Beebeeb. Try again when you're online.";
+/// The server refused to take something back because of the plan.
+pub const NEEDS_PLAN: &str = "Taking this back needs a Beebeeb plan right now.";
 
 /// The pin store, opened from `peers.json` with the session's master key (empty when there is none yet). The clock is set.
 pub(crate) fn peers_copy(s: &Shared) -> PeerStore {
@@ -56,6 +64,18 @@ pub enum ShareFail {
     },
     /// An invite this device did not accept.
     NotAccepted,
+    /// The vault holds the Beebeeb Pass entry: a member would read the 12 words.
+    HoldsKeyEntry,
+    /// The numbers match, but nothing of this person was accepted yet.
+    AcceptFirst,
+    /// Shared with me could not be read: no answer.
+    Unreachable,
+    /// The same, with an answer that was an error.
+    ListUnread,
+    /// Taking access back was refused because of the plan.
+    NeedsPlan,
+    /// The person is out of the vault, but the single items they got from it may still be open.
+    ItemsLeft,
     Other(Fail),
 }
 
@@ -70,6 +90,17 @@ impl ShareFail {
                 "Their key changed. Compare the new safety number with them before sharing."
             }
             ShareFail::NotAccepted => "This invite was not accepted on this device.",
+            ShareFail::HoldsKeyEntry => {
+                "This vault holds your Beebeeb Pass entry with your 12 words, so it can't be shared."
+            }
+            ShareFail::AcceptFirst => "Accept what they shared first, then compare.",
+            ShareFail::Unreachable => UNREACHABLE,
+            ShareFail::ListUnread => "Couldn't load what is shared with you.",
+            ShareFail::NeedsPlan => NEEDS_PLAN,
+            ShareFail::ItemsLeft => {
+                "They no longer have this vault. Single items you shared with them from it may still be open. Try again."
+            }
+            ShareFail::Other(Fail::Failed) => super::COULDNT,
             ShareFail::Other(f) => f.words(),
         }
     }
@@ -91,7 +122,10 @@ fn text(v: &serde_json::Value, k: &str) -> String {
 
 fn share_fail(e: &PassError) -> ShareFail {
     match e {
-        PassError::Transport(TransportError::Http { status: 404, .. }) => ShareFail::NotFound,
+        // Of the vault, the item or the invite: an address nobody has comes with its own code.
+        PassError::Transport(TransportError::Http { status: 404, .. }) => {
+            ShareFail::Other(Fail::VaultGone)
+        }
         e if peers::code_of(e).is_some_and(|(c, _)| c == peers::UNKNOWN_RECIPIENT) => {
             ShareFail::NotFound
         }
@@ -116,14 +150,61 @@ fn share_fail(e: &PassError) -> ShareFail {
         e if peers::code_of(e).is_some_and(|(c, _)| c == peers::INVITE_NOT_ACCEPTED) => {
             ShareFail::NotAccepted
         }
+        PassError::Auth(c) if c == beebeeb_pass::model::KEY_ENTRY_PROTECTED => {
+            ShareFail::HoldsKeyEntry
+        }
         _ => ShareFail::Other(fail_write(e)),
     }
 }
 
-/// What the Shared with me screen lists.
-pub struct Incoming {
-    pub invites: Vec<Invite>,
-    pub items: Vec<SharedItem>,
+/// `share_fail` for reading the key of one person: a 404 is that person.
+fn person_fail(e: &PassError) -> ShareFail {
+    match e {
+        PassError::Transport(TransportError::Http { status: 404, .. }) => ShareFail::NotFound,
+        e => share_fail(e),
+    }
+}
+
+/// Reading who has access changes nothing, so without a network it does not speak of a change that wasn't saved.
+fn read_fail(e: &PassError) -> ShareFail {
+    if is_offline(e) {
+        ShareFail::Other(Fail::NoNetwork)
+    } else {
+        share_fail(e)
+    }
+}
+
+/// `share_fail` for taking access back.
+fn revoke_fail(e: &PassError) -> ShareFail {
+    if e.plan_refusal().is_some() {
+        ShareFail::NeedsPlan
+    } else if is_offline(e) {
+        // The answer may have been lost after it went through: never "that wasn't saved".
+        ShareFail::Unreachable
+    } else {
+        share_fail(e)
+    }
+}
+
+/// An open invite of a vault, with the address it was typed for when this device sent it.
+#[derive(Debug, Clone)]
+pub struct Waiting {
+    pub invite: Invite,
+    pub email: Option<String>,
+}
+
+impl Waiting {
+    /// The address, or "Member xxxxxxxx" when somebody else or another device sent the invite.
+    pub fn who(&self) -> String {
+        self.email
+            .clone()
+            .unwrap_or_else(|| member_words(&self.invite.invitee_id))
+    }
+}
+
+/// A person whose address is not known on this device.
+pub fn member_words(user_id: &str) -> String {
+    format!("Member {}", user_id.chars().take(8).collect::<String>())
 }
 
 /// A trimmed address that looks like one (`a@b.c`); the server decides whether it belongs to anyone.
@@ -148,9 +229,14 @@ pub fn role_words(role: Role) -> &'static str {
     }
 }
 
-/// Who may be revoked: everyone but the owner (the owner can only transfer or leave).
-pub fn can_revoke(role: Role) -> bool {
-    role != Role::Owner
+/// Whom this account may let in or take out: the owner everyone but the owner, a manager who can edit or view. The server
+/// refuses the others.
+pub fn can_revoke(mine: Role, theirs: Role) -> bool {
+    match mine {
+        Role::Owner => theirs != Role::Owner,
+        Role::Manager => matches!(theirs, Role::Editor | Role::Viewer),
+        Role::Editor | Role::Viewer => false,
+    }
 }
 
 /// `abcd efgh` → rows of four groups, as the board lays the fingerprint out.
@@ -159,27 +245,90 @@ pub fn fingerprint_rows(groups: &str, per_row: usize) -> Vec<String> {
     parts.chunks(per_row.max(1)).map(|c| c.join(" ")).collect()
 }
 
+/// The people of a vault. The server names only the owner; the other addresses come from this device, where it has them.
 pub fn members(s: &Shared, vault: Uuid) -> Result<Vec<Member>, ShareFail> {
-    lock(s)
+    let store = peers_copy(s);
+    let mut list = lock(s)
         .with_parts(|auth, _| block_on(crate_share::members(auth, &vault)))
-        .map_err(|e| share_fail(&e))
+        .map_err(|e| read_fail(&e))?;
+    for m in list.iter_mut().filter(|m| m.email.is_empty()) {
+        if let Some(p) = store.by_user_id(&m.user_id) {
+            m.email = p.email.clone();
+        }
+    }
+    Ok(list)
 }
 
+/// The single-item shares this account made of one item in one vault.
+pub fn item_people(s: &Shared, vault: Uuid, item: Uuid) -> Result<Vec<OutgoingShare>, ShareFail> {
+    let store = peers_copy(s);
+    lock(s)
+        .with_parts(|auth, _| block_on(crate_share::my_item_shares(auth, &store)))
+        .map(|all| {
+            all.into_iter()
+                .filter(|o| o.vault_id == vault && o.item_id == item)
+                .collect()
+        })
+        .map_err(|e| read_fail(&e))
+}
+
+/// Takes back one item share (404: an earlier try did that already), then reads the item's shares again. `None`: it is taken
+/// back, but the list could not be read.
+pub fn revoke_item(
+    s: &Shared,
+    vault: Uuid,
+    item: Uuid,
+    share_id: &str,
+) -> Result<Option<Vec<OutgoingShare>>, ShareFail> {
+    let gone = |r: Result<(), PassError>| match r {
+        Err(PassError::Transport(TransportError::Http { status: 404, .. })) => Ok(()),
+        r => r,
+    };
+    lock(s)
+        .with_parts(|auth, _| gone(block_on(crate_share::revoke_item_share(auth, share_id))))
+        .map_err(|e| revoke_fail(&e))?;
+    Ok(item_people(s, vault, item).ok())
+}
+
+/// Invites a person to the vault. The server keeps no address, so the invite that is new afterwards is noted on this device
+/// with the one that was typed. `None`: it is sent, but the people could not be read.
 pub fn share_vault(
     s: &Shared,
     vault: Uuid,
     email: &str,
     role: Role,
-) -> Result<Vec<Member>, ShareFail> {
-    let mut sess = lock(s);
-    sess.with_parts(|auth, client| {
-        block_on(crate_share::invite_guarded(
-            auth, client, &vault, email, role,
-        ))
-    })
-    .map_err(|e| share_fail(&e))?;
-    sess.with_parts(|auth, _| block_on(crate_share::members(auth, &vault)))
-        .map_err(|e| share_fail(&e))
+) -> Result<Option<Vec<Member>>, ShareFail> {
+    let invites = || {
+        lock(s)
+            .with_parts(|auth, _| block_on(crate_share::vault_invites(auth, &vault)))
+            .ok()
+    };
+    let before = invites();
+    lock(s)
+        .with_parts(|auth, client| {
+            block_on(crate_share::invite_guarded(
+                auth, client, &vault, email, role,
+            ))
+        })
+        .map_err(|e| share_fail(&e))?;
+    if let (Some(before), Some(after)) = (before, invites())
+        && let Some(id) = the_new_one(&before, &after)
+    {
+        let mut store = peers_copy(s);
+        store.note_invited(id, email);
+        peers_put(s, store);
+    }
+    Ok(members(s, vault).ok())
+}
+
+/// The one invite that was not there before. Two new ones: somebody else invited at the same moment, and which is whose is
+/// not known.
+fn the_new_one<'a>(before: &[Invite], after: &'a [Invite]) -> Option<&'a str> {
+    let mut new = after
+        .iter()
+        .filter(|a| !before.iter().any(|b| b.id == a.id));
+    let one = new.next()?;
+    new.next().is_none().then_some(one.id.as_str())
 }
 
 /// Shares one item. The first share to an address answers `CompareRequired` with the number; the retry carries
@@ -214,18 +363,27 @@ pub fn share_one_item(
 
 /// The open invites of the vault (an accepted one waits for approval). A failed read is an empty list: the people
 /// list still shows.
-pub fn pending(s: &Shared, vault: Uuid) -> Vec<Invite> {
+pub fn pending(s: &Shared, vault: Uuid) -> Vec<Waiting> {
+    let store = peers_copy(s);
     lock(s)
         .with_parts(|auth, _| block_on(crate_share::vault_invites(auth, &vault)))
         .unwrap_or_default()
+        .into_iter()
+        .map(|invite| Waiting {
+            email: store.invited_email(&invite.id).map(str::to_string),
+            invite,
+        })
+        .collect()
 }
 
 /// Owner approves an accepted invite: wraps the vault key for the invitee, after the compare. The first call carries
 /// no `Compared` and answers `CompareRequired`; the retry carries the fingerprint that was shown (a changed key re-pins).
+/// `email`: the address the invite was typed for, empty when this device does not know it.
 pub fn approve(
     s: &Shared,
     vault: Uuid,
     invite_id: &str,
+    email: &str,
     cmp: Option<&Compared>,
 ) -> Result<(), ShareFail> {
     let mut store = peers_copy(s);
@@ -233,11 +391,12 @@ pub fn approve(
         .with_parts(|auth, client| {
             block_on(async {
                 if let Some(c) = cmp.filter(|c| c.repin) {
-                    crate_share::repin(auth, &mut store, "", &c.user_id, true, &c.key_fp).await?;
+                    crate_share::repin(auth, &mut store, email, &c.user_id, true, &c.key_fp)
+                        .await?;
                 }
                 let (compared, fp) = cmp.map_or((false, ""), |c| (true, c.key_fp.as_str()));
                 crate_share::approve_invite(
-                    auth, client, &mut store, &vault, invite_id, "", compared, fp,
+                    auth, client, &mut store, &vault, invite_id, email, compared, fp,
                 )
                 .await
             })
@@ -255,11 +414,12 @@ pub fn safety(s: &Shared, user_id: &str) -> Result<Safety, ShareFail> {
             digits: i.digits,
             key_fp: i.key_fp,
         })
-        .map_err(|e| share_fail(&e))
+        .map_err(|e| person_fail(&e))
 }
 
 /// The receiving side ticked "the numbers match": pins that exact key as compared. False when no such pin exists.
-/// An item-share sender has no pin yet (item shares open without one): then the compared key is pinned now.
+/// An item-share sender has no pin yet (item shares open without one), or the one of an earlier key: then the compared key
+/// is pinned now.
 pub fn mark_compared(s: &Shared, user_id: &str, key_fp: &str) -> Result<bool, ShareFail> {
     let mut store = peers_copy(s);
     let r = store
@@ -270,10 +430,14 @@ pub fn mark_compared(s: &Shared, user_id: &str, key_fp: &str) -> Result<bool, Sh
         return r;
     }
     let mut store = peers_copy(s);
+    let email = store
+        .by_user_id(user_id)
+        .map(|p| p.email.clone())
+        .unwrap_or_default();
     let r = lock(s)
         .with_parts(|auth, _| {
             block_on(crate_share::repin(
-                auth, &mut store, "", user_id, true, key_fp,
+                auth, &mut store, &email, user_id, true, key_fp,
             ))
         })
         .map(|()| true)
@@ -285,62 +449,41 @@ pub fn mark_compared(s: &Shared, user_id: &str, key_fp: &str) -> Result<bool, Sh
 pub fn fingerprint(s: &Shared, user_id: &str) -> Result<String, ShareFail> {
     lock(s)
         .with_parts(|auth, _| block_on(crate_share::fingerprint(auth, user_id)))
-        .map_err(|e| share_fail(&e))
+        .map_err(|e| person_fail(&e))
 }
 
-/// Revokes one person from the vault, then reads who is left.
-pub fn revoke(s: &Shared, vault: Uuid, user_id: &str) -> Result<Vec<Member>, ShareFail> {
-    let mut sess = lock(s);
-    sess.with_parts(|auth, _| block_on(crate_share::remove_member(auth, &vault, user_id)))
-        .map_err(|e| share_fail(&e))?;
-    sess.with_parts(|auth, _| block_on(crate_share::members(auth, &vault)))
-        .map_err(|e| share_fail(&e))
-}
-
-pub fn incoming(s: &Shared) -> Result<Incoming, ShareFail> {
+/// Takes one person out of the vault, with the single items I shared with them from it, then reads who is left. `None`: it
+/// is taken back, but the list could not be read. 404: an earlier try did that part already, or travel mode hides the vault;
+/// only the list of people tells those two apart.
+pub fn revoke(s: &Shared, vault: Uuid, user_id: &str) -> Result<Option<Vec<Member>>, ShareFail> {
+    let gone = |r: Result<(), PassError>| match r {
+        Err(PassError::Transport(TransportError::Http { status: 404, .. })) => Ok(()),
+        r => r,
+    };
     let store = peers_copy(s);
-    let mut sess = lock(s);
-    let invites = sess
-        .with_parts(|auth, _| block_on(crate_share::invites(auth, &store)))
-        .map_err(|e| share_fail(&e))?;
-    let items = sess
-        .with_parts(|auth, _| block_on(crate_share::shared_items(auth, &store)))
-        .map_err(|e| share_fail(&e))?;
-    Ok(Incoming { invites, items })
-}
-
-/// Accept an invite; when the owner has already wrapped the key, finish it in the same go.
-pub fn accept(s: &Shared, invite: &Invite) -> Result<Incoming, ShareFail> {
-    {
-        let mut store = peers_copy(s);
-        let mut sess = lock(s);
-        let r = match invite.status.as_str() {
-            "pending" => sess
-                .with_parts(|auth, _| {
-                    block_on(crate_share::accept_invite(auth, &mut store, &invite.id))
-                })
-                .map_err(|e| share_fail(&e)),
-            "ready" => sess
-                .with_parts(|auth, client| {
-                    block_on(crate_share::finish_invite(
-                        auth, client, &mut store, &invite.id,
-                    ))
-                })
-                .map_err(|e| share_fail(&e)),
-            _ => Ok(()),
-        };
-        drop(sess);
-        peers_put(s, store);
-        r?
+    let out =
+        lock(s).with_parts(|auth, _| block_on(crate_share::remove_member(auth, &vault, user_id)));
+    match out {
+        Ok(()) => {}
+        Err(PassError::Transport(TransportError::Http { status: 404, .. })) => {
+            let still = members(s, vault).map(|m| m.iter().any(|m| m.user_id == user_id));
+            if still != Ok(false) {
+                return Err(ShareFail::Other(Fail::Unfinished));
+            }
+        }
+        Err(e) => return Err(revoke_fail(&e)),
     }
-    incoming(s)
-}
-
-pub fn leave(s: &Shared, vault: Uuid) -> Result<Incoming, ShareFail> {
     lock(s)
-        .with_parts(|auth, _| block_on(crate_share::leave_vault(auth, &vault)))
-        .map_err(|e| share_fail(&e))?;
-    incoming(s)
+        .with_parts(|auth, _| {
+            let items = block_on(crate_share::member_item_shares(
+                auth, &store, &vault, user_id,
+            ))?;
+            items
+                .iter()
+                .try_for_each(|x| gone(block_on(crate_share::revoke_item_share(auth, &x.share_id))))
+        })
+        .map_err(|_| ShareFail::ItemsLeft)?;
+    Ok(members(s, vault).ok())
 }
 
 #[cfg(test)]
@@ -362,10 +505,12 @@ mod tests {
 
     #[test]
     fn owner_cannot_be_revoked_and_roles_have_words() {
-        assert!(!can_revoke(Role::Owner));
-        assert!([Role::Manager, Role::Editor, Role::Viewer]
-            .into_iter()
-            .all(can_revoke));
+        let all = [Role::Owner, Role::Manager, Role::Editor, Role::Viewer];
+        let by = |mine| all.map(|theirs| can_revoke(mine, theirs));
+        assert_eq!(by(Role::Owner), [false, true, true, true]);
+        assert_eq!(by(Role::Manager), [false, false, true, true]);
+        assert_eq!(by(Role::Editor), [false; 4]);
+        assert_eq!(by(Role::Viewer), [false; 4]);
         assert_eq!(role_words(Role::Viewer), "Can view");
         assert_eq!(role_words(Role::Editor), "Can edit");
     }
@@ -377,13 +522,51 @@ mod tests {
         assert!(fingerprint_rows("", 4).is_empty());
     }
 
+    fn invite(id: &str) -> Invite {
+        Invite {
+            id: id.into(),
+            vault_id: Uuid::nil(),
+            vault_name: None,
+            role: Role::Viewer,
+            inviter_email: String::new(),
+            status: "accepted".into(),
+            inviter_id: String::new(),
+            invitee_id: "a26974e3-5d52-4a2b-9a57-3f6b0c2a9d12".into(),
+            accepted_here: false,
+            inviter_compared: false,
+            created_at: String::new(),
+        }
+    }
+
     #[test]
-    fn a_404_is_nobody_with_that_address() {
+    fn an_invite_keeps_its_address_only_when_it_is_the_one_that_is_new() {
+        let (a, b, c) = (invite("a"), invite("b"), invite("c"));
+        let before = [a.clone()];
+        assert_eq!(the_new_one(&before, &[a.clone(), b.clone()]), Some("b"));
+        assert_eq!(the_new_one(&before, &[a.clone(), b.clone(), c]), None);
+        assert_eq!(the_new_one(&before, &before), None);
+        let mut store = PeerStore::default();
+        store.note_invited("b", " Mara@X.eu ");
+        let known = Waiting {
+            email: store.invited_email("b").map(str::to_string),
+            invite: b,
+        };
+        assert_eq!(known.who(), "mara@x.eu");
+        let other = Waiting {
+            email: store.invited_email("a").map(str::to_string),
+            invite: a,
+        };
+        assert_eq!(other.who(), "Member a26974e3");
+    }
+
+    #[test]
+    fn only_an_unknown_address_is_nobody() {
         let e = PassError::Transport(TransportError::Http {
             status: 404,
             body: String::new(),
         });
-        assert_eq!(share_fail(&e), ShareFail::NotFound);
+        assert_eq!(share_fail(&e), ShareFail::Other(Fail::VaultGone));
+        assert_eq!(person_fail(&e), ShareFail::NotFound);
         let unknown = PassError::Format(format!("{}:{{}}", peers::UNKNOWN_RECIPIENT));
         assert_eq!(share_fail(&unknown), ShareFail::NotFound);
         let off = PassError::Transport(TransportError::Network("x".into()));

@@ -201,7 +201,7 @@ struct ActivityView: View {
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Space.lg).padding(.top, Space.sm)
             NeedsSyncCard(area: "Activity", title: "Activity needs sync", icon: "waveform.path.ecg",
-                          message: "Activity across your devices and agent approvals need a Beebeeb account. Your vault stays encrypted; we still can't read it.", largeTitle: true)
+                          message: "Activity across your devices needs a Beebeeb account. Your vault stays encrypted; we still can't read it.", largeTitle: true)
         }
         .background(t.surface)
         .navigationTitle("Activity").navigationBarTitleDisplayMode(.large).toolbarVisibility(.visible, for: .navigationBar)
@@ -215,9 +215,10 @@ struct ActivityView: View {
             Section {
             } header: {
               VStack(alignment: .leading, spacing: Space.md) {
-                Text("Every request an agent made, and what you answered.").font(.body).foregroundStyle(t.textSecondary)
+                Text("What was added and changed in this vault.").font(.body).foregroundStyle(t.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("activity-subtitle")
+                if agents != nil {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.sm) {
                         ForEach(Self.chips, id: \.key) { c in
@@ -237,6 +238,7 @@ struct ActivityView: View {
                 }
                 // Takes back what the taller tap area adds, so the chips sit where PI-14 draws them.
                 .padding(.vertical, -5)
+                }
               }
               .textCase(nil).listRowInsets(EdgeInsets())
             }
@@ -254,10 +256,10 @@ struct ActivityView: View {
                                         .frame(width: emptyTile, height: emptyTile)
                                         .background(t.badge, in: RoundedRectangle(cornerRadius: Radius.xl))
                                         .accessibilityHidden(true)
-                                    Text("No requests yet").font(.title2.weight(.bold))
+                                    Text("Nothing here yet").font(.title2.weight(.bold))
                                 }
                             } description: {
-                                Text("When a CLI or an agent asks for a value, the request and your answer are listed here. The value itself never is.")
+                                Text("When you add or change an item, you see it here.")
                             }
                         }
                     }

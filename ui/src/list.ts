@@ -67,13 +67,16 @@ export function usageKey(item: Pick<Item, 'urls'>, pageUrl?: string): string {
 
 export const TYPE_LABEL: Record<ItemType, string> = { login: 'Login', note: 'Note', card: 'Card', identity: 'Identity',
   password: 'Password', custom: 'Custom', wifi: 'Wi-Fi', ssh: 'SSH key', passport: 'Passport',
-  driver_licence: 'Driver licence', api_credential: 'API credential', document: 'Document', passkey: 'Passkey' }
+  driver_licence: 'Driver licence', api_credential: 'API credential', document: 'Document', passkey: 'Passkey', account: 'Account' }
+const TYPE_WORD: Partial<Record<ItemType, string>> = { custom: 'custom item', wifi: 'Wi-Fi network', ssh: 'server', api_credential: 'API credential' }
+/** The kind of an item inside a sentence: "New server", "Edit Wi-Fi network". */
+export const typeWord = (type: ItemType): string => TYPE_WORD[type] ?? (TYPE_LABEL[type] ?? type).toLowerCase()
 /** Plural type names for the list column chips (All, Logins, Notes, Servers, Cards). */
 export const TYPE_PLURAL: Partial<Record<ItemType, string>> = { login: 'Logins', note: 'Notes', ssh: 'Servers', card: 'Cards' }
 export const CHIP_TYPES: ItemType[] = ['login', 'note', 'ssh', 'card']
 export const GROUP_LABEL: Record<ItemType, string> = { login: 'Logins', note: 'Notes', card: 'Cards', identity: 'Identities',
   password: 'Passwords', custom: 'Custom items', wifi: 'Wi-Fi networks', ssh: 'SSH keys', passport: 'Passports',
-  driver_licence: 'Driver licences', api_credential: 'API credentials', document: 'Documents', passkey: 'Passkeys' }
+  driver_licence: 'Driver licences', api_credential: 'API credentials', document: 'Documents', passkey: 'Passkeys', account: 'Account' }
 
 /** Chip filters shown in the popup: only the kinds the vault actually holds, after "All". */
 export function chipKinds(rows: ItemRow[]): (ItemType | 'all')[] {
@@ -90,7 +93,7 @@ export function groupByKind(rows: ItemRow[]): [ItemType, ItemRow[]][] {
 
 export const groupCode = (c: string) => (c.length === 6 ? `${c.slice(0, 3)} ${c.slice(3)}` : c.length === 8 ? `${c.slice(0, 4)} ${c.slice(4)}` : c)
 
-// ---- Web list (task 65): ListFilter, pinned on top, expiry, trash purge. All pure, on device. ----
+// ---- Web list (task 65): ListFilter, pinned on top, expiry. All pure, on device. ----
 import type { ListFilter } from './pass/types.ts'
 
 const DAY = 86_400_000
@@ -169,9 +172,6 @@ export function expiryState(item: Item, now = Date.now()): 'expired' | 'soon' | 
   return end - now <= EXPIRY_DAYS * DAY ? 'soon' : undefined
 }
 
-/** Items trashed more than 30 days ago (purged once per unlock). */
-export const purgeable = (rows: ItemRow[], now = Date.now()): ItemRow[] =>
-  rows.filter((r) => r.item.trashed && now - r.item.trashed > TRASH_DAYS * DAY)
 export const daysLeft = (item: Item, now = Date.now()): number =>
   Math.max(0, Math.ceil(((item.trashed ?? now) + TRASH_DAYS * DAY - now) / DAY))
 

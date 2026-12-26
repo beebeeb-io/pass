@@ -6,27 +6,35 @@ use super::*;
 
 const BAR_W: f32 = 420.0;
 
-/// 1.2 MB, 840 KB, 6 KB, 3 B. Decimal units, as the board shows.
+/// 1.2 MB, 840 KB, 5 GB, 1 TB, 3 B. Steps of 1,000, as the plans count.
 pub(super) fn human_size(bytes: u64) -> String {
-    const UNITS: [(&str, f64); 3] = [("GB", 1e9), ("MB", 1e6), ("KB", 1e3)];
-    for (name, size) in UNITS {
-        if bytes as f64 >= size {
-            let v = bytes as f64 / size;
-            return if v >= 100.0 || name == "KB" {
-                format!("{v:.0} {name}")
-            } else {
-                format!("{v:.1} {name}")
-            };
-        }
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1000 {
+        return format!("{bytes} B");
     }
-    format!("{bytes} B")
+    let (mut v, mut n) = (bytes as f64 / 1e3, 0);
+    // From 999.5 on it would round up to "1000": that is 1 of the next unit.
+    while v >= 999.5 && n + 1 < UNITS.len() {
+        v /= 1e3;
+        n += 1;
+    }
+    let words = if v >= 100.0 || n == 0 {
+        format!("{v:.0}")
+    } else {
+        format!("{v:.1}")
+    };
+    format!(
+        "{} {}",
+        words.strip_suffix(".0").unwrap_or(&words),
+        UNITS[n]
+    )
 }
 
 /// "1.2 of 5 GB used", from `(used, quota)`.
 pub(super) fn meter_words(used: u64, quota: u64) -> String {
     if quota == 0 {
         // Local mode: no account, no quota.
-        return format!("{} on this computer", human_size(used));
+        return format!("{} on {}", human_size(used), crate::platform::device_name());
     }
     let q = human_size(quota);
     let (num, unit) = q.split_once(' ').unwrap_or((&q, ""));
@@ -79,26 +87,55 @@ fn path_field(edit: &TextEdit, t: &Theme) -> El {
                         .key("files-path".to_string())
                         .label("Add a file".to_string())
                         .single_line()
+                        .caret(t.text, t.accent_wash)
                         .color(t.text)
                         .placeholder(
-                            "C:\\Users\\you\\Documents\\lease.pdf".to_string(),
+                            crate::platform::by_device(
+                                "/Users/you/Documents/lease.pdf",
+                                "C:\\Users\\you\\Documents\\lease.pdf",
+                            )
+                            .to_string(),
                             t.text_tertiary,
                         )
+                        .w(0.0)
                         .grow(1.0),
                 ),
         )
 }
 
+/// The question before a file is removed: the delete question of an item, naming the file.
+pub(super) fn remove_dialog(s: &State, t: &Theme) -> Option<El> {
+    let name = s.remove_question()?;
+    Some(ask_dialog(
+        format!("Remove \"{name}\"?"),
+        "It is removed from every device that has this vault. This can't be undone.",
+        "Remove file",
+        "Keep it",
+        State::remove_keep,
+        State::remove_confirmed,
+        t,
+    ))
+}
+
 pub(super) fn view(s: &State, t: &Theme) -> El {
     // This screen is a body of the page column, not a pane in a row: w(0) + grow would make it 0 wide.
-    let pane = pane_frame(t).w_full();
+    let pane = pane_frame(t)
+        .key("files-page")
+        .w_full()
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        });
     let Some(item) = s.shown_item() else {
         return pane.child(
             outline("files-back", "Back", t).on_press(|s: &mut State| s.close_attachments()),
         );
     };
     let online = s.open.as_ref().is_some_and(|o| o.online);
+    let ended = s.plan_ended();
+    let offline_plan = s.plan_offline();
     let local = s.is_local();
+    // The key entry can't be changed, nor a vault you may only look at: the files are only listed and downloaded.
+    let fixed = s.entry_shown() || s.only_look();
     let total: u64 = item.attachments.iter().map(|a| a.size).sum();
     let count = match item.attachments.len() {
         1 => format!("1 file · {}", human_size(total)),
@@ -131,7 +168,11 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
     if item.attachments.is_empty() {
         pane = pane.child(label(
             "files-empty",
-            "No files yet. Add one below.",
+            if !online || fixed || ended {
+                "No files."
+            } else {
+                "No files yet. Add one below."
+            },
             type_::BODY,
             t.text_secondary,
         ));
@@ -140,53 +181,51 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
     for (n, a) in item.attachments.iter().enumerate() {
         let (id, name) = (a.id.clone(), a.name.clone());
         let id2 = a.id.clone();
-        let sure = s.files.confirm.as_deref() == Some(a.id.as_str());
-        list = list.child(
-            row()
-                .gap(10.0)
-                .px(12.0)
-                .py(8.0)
-                .items_center()
-                .child(
-                    col()
-                        .grow(1.0)
-                        .child(label(
-                            &format!("file-{n}-name"),
-                            &a.name,
-                            type_::LIST_ITEM,
-                            t.text,
-                        ))
-                        .child(label(
-                            &format!("file-{n}-size"),
-                            &human_size(a.size),
-                            type_::META_MONO,
-                            t.text_secondary,
-                        )),
-                )
-                .child(
-                    outline(&format!("file-{n}-download"), "Download", t).on_press(
-                        move |s: &mut State| s.download_attachment(id.clone(), name.clone()),
-                    ),
-                )
-                .child(
-                    outline(
-                        &format!("file-{n}-remove"),
-                        if sure {
-                            "Press again to remove"
-                        } else {
-                            "Remove"
-                        },
-                        t,
-                    )
+        let mut line = row()
+            .gap(10.0)
+            .px(12.0)
+            .py(8.0)
+            .items_center()
+            .child(
+                col()
+                    .grow(1.0)
+                    .child(label(
+                        &format!("file-{n}-name"),
+                        &a.name,
+                        type_::LIST_ITEM,
+                        t.text,
+                    ))
+                    .child(label(
+                        &format!("file-{n}-size"),
+                        &human_size(a.size),
+                        type_::META_MONO,
+                        t.text_secondary,
+                    )),
+            )
+            .children((!offline_plan).then(|| {
+                outline(&format!("file-{n}-download"), "Download", t)
+                    .on_press(move |s: &mut State| s.download_attachment(id.clone(), name.clone()))
+            }));
+        if !fixed && !ended {
+            line = line.child(
+                outline(&format!("file-{n}-remove"), "Remove", t)
                     .on_press(move |s: &mut State| s.remove_attachment(id2.clone())),
-                ),
-        );
+            );
+        }
+        list = list.child(line);
     }
     if !item.attachments.is_empty() {
         pane = pane.child(list);
     }
     if !online {
-        pane = pane.child(label("files-offline", "You're offline. Files can be downloaded again once Beebeeb is reachable; adding and removing need a connection.", type_::STATUS, t.text_secondary).wrap().w_full());
+        let words = if offline_plan {
+            "Your plan has ended, so nothing syncs any more."
+        } else {
+            "You're offline. Files can be downloaded again once Beebeeb is reachable; adding and removing need a connection."
+        };
+        pane = pane.child(label("files-offline", words, type_::STATUS, t.text_secondary).wrap().w_full());
+    } else if fixed || ended {
+        // Nothing to add here.
     } else if s.files.uploading {
         let w = (BAR_W * s.files.fraction()).max(6.0);
         pane = pane
@@ -296,18 +335,20 @@ mod tests {
         assert_eq!(human_size(840_000), "840 KB");
         assert_eq!(human_size(6_000), "6 KB");
         assert_eq!(human_size(12), "12 B");
-        assert_eq!(human_size(5_000_000_000), "5.0 GB");
+        assert_eq!(human_size(5_000_000_000), "5 GB");
+        assert_eq!(human_size(1_000_000_000_000), "1 TB");
+        assert_eq!(human_size(999_950_000_000), "1 TB");
     }
 
     #[test]
     fn meter_matches_the_board() {
         assert_eq!(
             meter_words(1_200_000_000, 5_000_000_000),
-            "1.2 of 5.0 GB used"
+            "1.2 of 5 GB used"
         );
         assert_eq!(
             meter_words(800_000_000, 5_000_000_000),
-            "800 MB of 5.0 GB used"
+            "800 MB of 5 GB used"
         );
     }
 }

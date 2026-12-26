@@ -59,12 +59,20 @@ impl ThemePref {
 pub struct Prefs {
     pub theme: ThemePref,
     pub clip_secs: u64,
-    /// The browser-extension offer was answered (Install or Not now) on this PC; it never comes back.
+    /// The browser-extension offer was answered (Install or Not now) on this device; it never comes back.
     #[serde(default)]
     pub ext_offer_done: bool,
     /// When the last backup of the offline vault was made, in ms; none yet. The backup screens set it.
     #[serde(default)]
     pub last_backup_ms: Option<i64>,
+    /// Index into `AUTO_LOCK`.
+    #[serde(default = "standard_auto_lock")]
+    pub auto_lock: usize,
+}
+
+/// After 5 minutes.
+fn standard_auto_lock() -> usize {
+    1
 }
 
 impl Default for Prefs {
@@ -74,6 +82,7 @@ impl Default for Prefs {
             clip_secs: CLIPBOARD_SECS,
             ext_offer_done: false,
             last_backup_ms: None,
+            auto_lock: standard_auto_lock(),
         }
     }
 }
@@ -89,6 +98,9 @@ impl Prefs {
             .unwrap_or_default();
         if !CLIP_CHOICES.contains(&p.clip_secs) {
             p.clip_secs = CLIPBOARD_SECS;
+        }
+        if p.auto_lock >= AUTO_LOCK.len() {
+            p.auto_lock = standard_auto_lock();
         }
         p
     }
@@ -110,7 +122,7 @@ impl Prefs {
 }
 
 thread_local! {
-    /// The "Remove this vault from this PC" screen is open (PW-O70b). The 12 words live in `State::phrase`.
+    /// The "Remove this vault from this device" screen is open (PW-O70b). The 12 words live in `State::phrase`.
     static REMOVE_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -148,7 +160,7 @@ pub fn vault_rows(local: bool) -> Vec<VaultRow> {
     }
 }
 
-/// The Data page's "Remove this vault from this PC" row: a local vault only.
+/// The Data page's "Remove this vault from this device" row: a local vault only.
 pub fn show_remove_row(local: bool) -> bool {
     local
 }
@@ -195,7 +207,7 @@ impl State {
         self.acct.prefs.save(&self.dir);
     }
 
-    /// After the first vault open on this PC: go to the extension offer when it applies (not asked yet, a default
+    /// After the first vault open on this device: go to the extension offer when it applies (not asked yet, a default
     /// browser with a store page and without the extension). Only reached from a successful open, so an account
     /// without Pass never gets here.
     pub(super) fn offer_extension(&mut self) {
@@ -238,7 +250,7 @@ impl State {
         crate::browsers::open_store(b);
     }
 
-    /// Data > "Remove this vault from this PC": only a local vault has it.
+    /// Data > "Remove this vault from this device": only a local vault has it.
     pub fn remove_open(&mut self) {
         if !self.is_local() {
             return;
@@ -281,6 +293,7 @@ impl State {
         if self.remove_local_files(&words).is_err() {
             return;
         }
+        crate::session::forget_trash_watch(&self.dir);
         self.phrase.clear();
         REMOVE_OPEN.with(|c| c.set(false));
         // No backup on the way out: the vault is gone.
@@ -292,6 +305,12 @@ impl State {
         crate::flow::PinFile::erase(&self.dir);
         self.lock_ui.has_pin = false;
         self.go_welcome();
+        // A look at the trash that was still running writes its file at the end: once more after it.
+        let (session, dir) = (self.session.clone(), self.dir.clone());
+        let _ = rune::task::spawn("pass-trash-forget", move || {
+            flow::lock_session(&session);
+            crate::session::forget_trash_watch(&dir);
+        });
     }
 
     /// Data area rows: where each one goes.
@@ -314,6 +333,7 @@ mod tests {
             clip_secs: 60,
             ext_offer_done: true,
             last_backup_ms: Some(5),
+            auto_lock: 3,
         };
         p.save(&dir);
         assert_eq!(Prefs::load(&dir), p);

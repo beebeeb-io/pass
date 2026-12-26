@@ -64,6 +64,12 @@ export async function loadStep(): Promise<number> {
   try { return clampStep(await stepStore().get()) } catch { return 1 }
 }
 
+/** "Run setup again": on from the step a closed setup reached, as every page promises; from the start when it was finished. */
+export async function againStep(): Promise<number> {
+  const n = await loadStep()
+  return n === LAST ? 1 : n
+}
+
 export function mountWizard(root: HTMLElement, pass: PassApi, step?: number): void {
   const summary: WizardSummary = {}
   let cur = 1
@@ -79,6 +85,11 @@ export function mountWizard(root: HTMLElement, pass: PassApi, step?: number): vo
     root.replaceChildren(h('div', { class: 'wz-root' }, rail(cur), main))
     document.title = 'Set up Beebeeb Pass'
   }
-  if (step !== undefined) return go(step)
-  void loadStep().then(go)
+  // Past the account step in a new tab: the summary still names the account that is signed in.
+  const resume = async (n: number): Promise<void> => {
+    try { if (n > 2 && ['locked', 'unlocked'].includes(await pass.state())) summary.account = await pass.email() } catch { /* the summary says so */ }
+    go(n)
+  }
+  if (step !== undefined && step <= 2) return go(step)
+  void (step === undefined ? loadStep() : Promise.resolve(step)).then(resume)
 }

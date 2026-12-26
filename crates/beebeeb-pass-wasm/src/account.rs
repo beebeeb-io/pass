@@ -7,31 +7,16 @@ use std::cell::RefCell;
 
 use beebeeb_pass::account::{self, SignUp};
 use beebeeb_pass::auth::AuthSession;
-use beebeeb_pass::cache::MemoryCache;
-use beebeeb_pass::http::HttpTransport;
-use beebeeb_pass::merge::MergePolicy;
+use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::password_copy;
-use beebeeb_pass::sync::SyncClient;
+use beebeeb_pass::{PassError, TransportError};
 use js_sys::Function;
 use wasm_bindgen::prelude::*;
 
 use crate::driver::FetchDriver;
 use crate::session::{PassSession, err, pe};
 
-fn session_from(auth: AuthSession<FetchDriver>, driver: FetchDriver) -> PassSession {
-    let client = SyncClient::new(
-        HttpTransport(driver.clone()),
-        MemoryCache::new(),
-        MergePolicy::LastWriterWins,
-    );
-    PassSession {
-        auth,
-        client,
-        driver,
-    }
-}
-
-/// Sign-up in progress; the steps run in order (verifyEmail, acceptTerms, phrase, confirmWords,
+/// Sign-up in progress; the steps run in order (verifyEmail, acceptTerms, phrase, acknowledgeSaved,
 /// setPassword, finish): the master key first, then the password. Errors carry core's code (`wrong_code`, `password_breached`, ...).
 #[wasm_bindgen]
 pub struct PassSignUp {
@@ -91,34 +76,7 @@ impl PassSignUp {
         Ok(words.join(" "))
     }
 
-    /// The 1-based word positions `confirmWords` asks for.
-    #[wasm_bindgen(js_name = challengePositions)]
-    pub fn challenge_positions(&mut self) -> Result<Vec<u32>, JsError> {
-        Ok(self
-            .su()?
-            .challenge_positions()
-            .into_iter()
-            .map(|p| p as u32)
-            .collect())
-    }
-
-    /// `words` are the answers in the order of `challengePositions()`. Rejects `wrong_words`.
-    #[wasm_bindgen(js_name = confirmWords)]
-    pub fn confirm_words(&mut self, words: Vec<String>) -> Result<(), JsError> {
-        let su = self.su()?;
-        let positions = su.challenge_positions();
-        if positions.len() != words.len() {
-            return Err(err("wrong_words"));
-        }
-        let answers: Vec<(usize, String)> = positions.into_iter().zip(words).collect();
-        if su.confirm_words(&answers) {
-            Ok(())
-        } else {
-            Err(err("wrong_words"))
-        }
-    }
-
-    /// The "I saved it" tick, in place of confirmWords (call phrase first).
+    /// The "I saved it" tick (call phrase first).
     #[wasm_bindgen(js_name = acknowledgeSaved)]
     pub fn acknowledge_saved(&mut self) -> Result<(), JsError> {
         self.su()?.acknowledge_saved().map_err(pe)
@@ -128,7 +86,7 @@ impl PassSignUp {
     pub async fn finish(&mut self, device_name: &str) -> Result<PassSession, JsError> {
         let su = self.inner.take().ok_or_else(|| err("wrong_state"))?;
         let auth = su.finish(device_name).await.map_err(pe)?;
-        Ok(session_from(auth, self.driver.clone()))
+        Ok(PassSession::from_parts(auth, self.driver.clone()))
     }
 }
 
@@ -168,7 +126,13 @@ pub async fn recover_finish(new_password: &str) -> Result<PassSession, JsError> 
         .ok_or_else(|| err("wrong_state"))?;
     account::recover_finish(&driver, new_password)
         .await
-        .map_err(pe)?;
+        .map_err(|e| {
+            // The password is changed: nothing here needs the words any more.
+            if matches!(&e, PassError::Auth(code) if code == "sign_in_required") {
+                RECOVERING.with(|r| r.borrow_mut().take());
+            }
+            pe(e)
+        })?;
     RECOVERING.with(|r| r.borrow_mut().take());
     let mut auth = AuthSession::new(driver.clone());
     // The driver holds the new session token: the auth session adopts it so `sealSession` can read it.
@@ -177,7 +141,26 @@ pub async fn recover_finish(new_password: &str) -> Result<PassSession, JsError> 
         .ok_or_else(|| err("no_session_token"))?;
     auth.adopt_session(&token);
     auth.unlock_with_recovery_phrase(&phrase).map_err(pe)?;
-    Ok(session_from(auth, driver))
+    Ok(PassSession::from_parts(auth, driver))
+}
+
+/// The recovery ended or was left: forgets the words, here and in core.
+#[wasm_bindgen(js_name = recoverForget)]
+pub async fn recover_forget() {
+    /// Core has no cancel call; a start drops the flow it holds before its first request.
+    struct Nowhere;
+    impl HttpDriver for Nowhere {
+        async fn request(
+            &self,
+            _method: &str,
+            _path: &str,
+            _body: Option<String>,
+        ) -> Result<(u16, String), TransportError> {
+            Err(TransportError::Network("cancelled".into()))
+        }
+    }
+    RECOVERING.with(|r| r.borrow_mut().take());
+    let _ = account::recover_start(&Nowhere, "", "").await;
 }
 
 #[wasm_bindgen]
@@ -230,12 +213,24 @@ impl PassSession {
             .map_err(pe)
     }
 
-    /// Requests account deletion (`POST /v1/auth/account/delete-request`, `X-Confirm-Token`) with the
-    /// token `stepUp` returned.
+    /// Asks the server to email the deletion link, with the single-use token `stepUp` returned and, for an
+    /// account with two-factor authentication, its authenticator or backup `code`. Nothing is deleted or signed
+    /// out until the link is opened. A refusal rejects with `auth: <code>` (see `account::request_delete_with`).
+    /// After `store_renewal_unconfirmed` and the person's go: the same token again with `storeRenewalKnown` true.
     #[wasm_bindgen(js_name = deleteAccount)]
-    pub async fn delete_account(&self, confirm_token: &str) -> Result<(), JsError> {
-        account::delete_account_with(&self.driver, confirm_token)
+    pub async fn delete_account(
+        &self,
+        #[wasm_bindgen(js_name = confirmToken)] confirm_token: &str,
+        code: Option<String>,
+        #[wasm_bindgen(js_name = storeRenewalKnown)] store_renewal_known: Option<bool>,
+    ) -> Result<(), JsError> {
+        let options = account::DeleteOptions {
+            code: code.as_deref(),
+            store_renewal_known: store_renewal_known.unwrap_or(false),
+        };
+        account::request_delete_with(&self.driver, confirm_token, options)
             .await
-            .map_err(pe)
+            .map_err(pe)?;
+        Ok(())
     }
 }

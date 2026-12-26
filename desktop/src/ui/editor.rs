@@ -21,6 +21,7 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
         type_::TITLE,
         t.text,
     ));
+    body = body.children(goes_to_others(s, t));
     if d.id.is_none() {
         // The type menu (PM-07g): a new item can still change type.
         let mut types = row().gap(6.0).flex_wrap();
@@ -52,7 +53,7 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
         |s: &mut State| &mut s.draft.title,
     ));
     for (n, f) in d.fields.iter().enumerate() {
-        body = body.child(field_line(d, (None, n), f, t));
+        body = body.child(field_line(d, (None, n), f, s.plan_ended(), t));
     }
     for (si, sec) in d.sections.iter().enumerate() {
         body = body.child(
@@ -88,7 +89,7 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
                 ),
         );
         for (n, f) in sec.fields.iter().enumerate() {
-            body = body.child(field_line(d, (Some(si), n), f, t));
+            body = body.child(field_line(d, (Some(si), n), f, s.plan_ended(), t));
         }
     }
     body = body.child(add_flow(d, t)).child(
@@ -150,28 +151,85 @@ pub(super) fn editor(s: &State, t: &Theme) -> El {
             |s: &mut State| &mut s.draft.totp,
         ))
         .child(totp_check(d, t))
-        .child(input(
-            "edit-notes",
-            "Notes",
-            "Anything else",
-            &d.notes,
-            t,
-            |s: &mut State| &mut s.draft.notes,
-        ))
-        .child(problem(s, t))
+        .child(notes_input(d, t))
+        .child(if s.problem == Some(crate::app::SAVE_REFUSED) {
+            super::plan::not_saved(t)
+        } else {
+            problem(s, t)
+        })
         .child(
             row()
                 .gap(8.0)
-                .child(primary("edit-save", "Save", t).on_press(|s: &mut State| s.save_item()))
+                .child(
+                    (if s.plan_ended() {
+                        outline("edit-save", "Save", t)
+                    } else {
+                        primary("edit-save", "Save", t)
+                    })
+                    .on_press(|s: &mut State| s.save_item()),
+                )
                 .child(
                     outline("edit-cancel", "Cancel", t).on_press(|s: &mut State| s.cancel_edit()),
                 ),
         );
     pane_frame(t)
+        .key("edit-page")
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
         })
         .child(body)
+}
+
+/// A new item in a vault of somebody else says so: that vault can have opened by itself, for want of one of your own.
+fn goes_to_others(s: &State, t: &Theme) -> Option<El> {
+    let open = s.open.as_ref().filter(|o| o.received)?;
+    if s.draft.id.is_some() || s.draft.vault != Some(open.vault_id) {
+        return None;
+    }
+    let words = format!(
+        "Goes into \u{201c}{}\u{201d}. That vault belongs to somebody else, and everybody in it can read this item.",
+        open.name
+    );
+    Some(
+        label("edit-vault", &words, type_::BODY, t.text)
+            .wrap_anywhere()
+            .w_full(),
+    )
+}
+
+/// The notes have several lines: Enter adds one, and the box grows with them.
+fn notes_input(d: &Draft, t: &Theme) -> El {
+    col()
+        .gap(4.0)
+        .child(label(
+            "edit-notes-name",
+            "Notes",
+            type_::CAPTION,
+            t.text_secondary,
+        ))
+        .child(
+            row()
+                .min_h(84.0)
+                .px(10.0)
+                .py(6.0)
+                .radius(6.0)
+                .fill(t.field)
+                .border(1.0, t.card_border)
+                .focus_within_ring(2.0, 0.0, crate::tokens::amber())
+                .child(
+                    text_input(&d.notes, type_::LIST_ITEM)
+                        .on_edit(|s: &mut State| &mut s.draft.notes)
+                        .on_submit(|s: &mut State, _: &mut rune::Tx| s.draft.notes.insert("\n"))
+                        .caret(t.text, t.accent_wash)
+                        .key("edit-notes".to_string())
+                        .label("Notes".to_string())
+                        .color(t.text)
+                        .placeholder("Anything else".to_string(), t.text_tertiary)
+                        .min_h(72.0)
+                        .w(0.0)
+                        .grow(1.0),
+                ),
+        )
 }
 
 /// Tells right away whether the typed one-time password secret reads.
@@ -198,7 +256,7 @@ fn totp_check(d: &Draft, t: &Theme) -> El {
 }
 
 /// One editable field: name, value, move up/down, remove (with a confirmation when it holds something).
-fn field_line(d: &Draft, slot: Slot, f: &DraftField, t: &Theme) -> El {
+fn field_line(d: &Draft, slot: Slot, f: &DraftField, ended: bool, t: &Theme) -> El {
     let (sec, n) = slot;
     let key = match sec {
         Some(si) => format!("edit-s{si}-f{n}"),
@@ -227,10 +285,19 @@ fn field_line(d: &Draft, slot: Slot, f: &DraftField, t: &Theme) -> El {
     // macOS: name + value on the first line, the buttons on a wrapping second line.
     let first = line;
     let mut acts: Vec<El> = Vec::new();
-    if secret && sec.is_none() {
+    if secret && f.kind != FieldKind::Otp && sec.is_none() {
         acts.push(
             outline(&format!("{key}-gen"), "Generate", t)
                 .on_press(move |s: &mut State| s.generate_into(n)),
+        );
+    }
+    if secret && ended {
+        let value = f.value.text.clone();
+        acts.push(
+            outline(&format!("{key}-copy"), "Copy", t).on_press_tx(move |s: &mut State, tx| {
+                s.touch();
+                copy_secret(tx, value.clone());
+            }),
         );
     }
     acts.push(
@@ -337,8 +404,9 @@ fn add_flow(d: &Draft, t: &Theme) -> El {
 }
 
 pub(super) fn toggle(key: &str, words: &str, on: bool, t: &Theme) -> El {
+    // A chip keeps one shape on and off: the main button's rounder corners are not for it.
     let el = if on {
-        primary(key, words, t)
+        primary(key, words, t).radius(6.0)
     } else {
         outline(key, words, t)
     };

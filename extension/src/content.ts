@@ -5,7 +5,7 @@
 // card's lifetime (it follows its field and closes with it). Cards and identities are never offered here.
 import { logoMark } from '../../ui/src/logo.ts'
 import { autoUnlockFor } from './inpage/kit.ts'
-import { classify, formKind } from '../../ui/src/detect.ts'
+import { CONFIRM_MARK, classify, formKind } from '../../ui/src/detect.ts'
 import type { FieldInfo, Role } from '../../ui/src/detect.ts'
 import { classifyFill, clickSafe, fillableBox, opensMenu, pickNewPassword } from './detect.ts'
 import type { FillKind, FillRole, KindMsg, KindReply } from './detect.ts'
@@ -30,7 +30,7 @@ function info(el: HTMLInputElement): FieldInfo {
 }
 /** The form (or page) holds a password field or another username-like field. */
 function credsInForm(el: HTMLInputElement): boolean {
-  return inputsIn(scopeOf(el)).some((i) => i !== el && i.type !== 'hidden' && visible(i) && (i.type === 'password' ||
+  return inputsIn(scopeOf(el)).some((i) => i !== el && i.type !== 'hidden' && visible(i) && (isPassword(i) ||
     /user|login|e-?mail|account|identifier/.test(`${i.name} ${i.id} ${i.autocomplete}`.toLowerCase())))
 }
 /** A run of 4..8 adjacent visible single-character inputs (a code split over boxes) that contains `el`. */
@@ -51,7 +51,25 @@ const visible = (el: HTMLElement) => {
   for (let n: Element | null = el; n; n = n.parentElement) chain.push(getComputedStyle(n))
   return fillableBox(r.width, r.height, chain)
 }
-const roleOf = (el: Element): Role => (el instanceof HTMLInputElement && !el.disabled && !el.readOnly && visible(el) ? classify(info(el)) : null)
+/** Password fields seen hidden, with what the page calls them: the same input under another name asks for something else. */
+const seenHidden = new WeakMap<HTMLInputElement, string>()
+/** Name and id, or for an input with neither its placeholder; '' when there is nothing to know it by. */
+const nameId = (el: HTMLInputElement) => (el.name || el.id ? `${el.name} ${el.id}` : el.placeholder.trim())
+const noteHidden = (el: HTMLInputElement) => { if (el.type === 'password') seenHidden.set(el, nameId(el)) }
+/** A password field, hidden or made readable with the page's eye (whatever language or words are on it). */
+const isPassword = (el: HTMLInputElement) => el.type === 'password' ||
+  el.type === 'text' && (nameId(el) !== '' || /(current|new)-password/i.test(el.autocomplete)) && seenHidden.get(el) === nameId(el) && !/(^|\s)(username|email)(\s|$)/i.test(el.autocomplete)
+document.addEventListener('input', (e) => { if (e.target instanceof HTMLInputElement) noteHidden(e.target) }, true)
+/** A hidden field marked for a one-time code asks for something typed now: no login, no generated password, nothing to save.
+ *  Our own web vault marks the field that confirms the account password so, and with CONFIRM_MARK, which stays when its eye
+ *  makes the text readable. */
+const typedNow = (el: HTMLInputElement) => el.hasAttribute(CONFIRM_MARK) || isPassword(el) && /(^|\s)one-time-code(\s|$)/i.test(el.autocomplete)
+const roleOf = (el: Element): Role => {
+  if (!(el instanceof HTMLInputElement)) return null
+  noteHidden(el)
+  if (el.disabled || el.readOnly || typedNow(el) || !visible(el)) return null
+  return classify(isPassword(el) ? { ...info(el), type: 'password' } : info(el))
+}
 const fillRoleOf = (el: Element): FillRole | null => (el instanceof HTMLInputElement && !el.disabled && !el.readOnly && visible(el) ? classifyFill(info(el)) : null)
 const scopeOf = (el: HTMLElement): ParentNode => el.closest('form') ?? document
 const inputsIn = (scope: ParentNode) => [...scope.querySelectorAll('input')] as HTMLInputElement[]
@@ -73,7 +91,7 @@ const CSS = `
 @media(prefers-color-scheme:dark){.card{background:oklch(.20 .012 72);color:oklch(.92 .006 85);border-color:oklch(.30 .012 72)}}
 .hd{display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;font-weight:600;border-bottom:1px solid oklch(.90 .008 82)}
 .dot{width:16px;height:16px;border-radius:5px;background:oklch(.82 .17 84);color:oklch(.18 .01 70);display:grid;place-items:center;font-weight:700;font-size:10px;line-height:1}
-.hd .io{color:oklch(.72 .16 80);font-weight:600}.hd .p{font-family:'BB Mono',ui-monospace,monospace;font-size:10px;letter-spacing:.06em;text-transform:uppercase}
+.hd .io{color:oklch(.82 .17 84);font-weight:600}.hd .p{font-family:'BB Mono',ui-monospace,monospace;font-size:10px;letter-spacing:.06em;text-transform:uppercase}
 .hd .p{color:oklch(.52 .01 78);font-weight:500}
 button{all:unset;box-sizing:border-box;display:flex;flex-direction:row;align-items:center;gap:10px;width:100%;padding:0 12px;min-height:46px;cursor:pointer}
 button:hover,button.sel{background:oklch(.94 .008 82)}
@@ -104,19 +122,20 @@ button.sel .ret,button:hover .ret,button:focus-visible .ret{display:grid}
 .gen .pw{height:32px;border:1px solid oklch(.90 .008 82);border-radius:8px;padding:0 10px;display:flex;align-items:center;font-family:'BB Mono',ui-monospace,monospace;font-size:13px;overflow:hidden;white-space:nowrap}
 .gen .meter{display:flex;gap:3px;align-items:center}.gen .meter i{flex:1;height:4px;border-radius:2px;background:oklch(.65 .15 150)}
 .gen .meter b{font-size:11px;font-weight:500;color:oklch(.52 .01 78);margin-left:6px}
-.gen button.primary{width:100%;min-height:32px;justify-content:center;border-radius:8px;background:oklch(.82 .17 84);color:oklch(.18 .01 70);font-weight:600}
+.gen button.primary{width:100%;min-height:32px;justify-content:center;border-radius:10px;background:oklch(.82 .17 84);color:oklch(.22 .01 70);font-weight:600}
 .gen button.link{min-height:24px;width:auto;color:oklch(.52 .01 78);font-size:12px}
 @media(prefers-color-scheme:dark){.gen .pw{border-color:oklch(.30 .012 72)}.gen .cap{color:oklch(.78 .008 82)}}
 .row{display:flex;gap:8px;padding:8px 12px 12px;justify-content:flex-end}
-.row button{width:auto;min-height:32px;justify-content:center;border:1px solid oklch(.90 .008 82);border-radius:8px;padding:0 12px}
-.row button.primary,.lock button.primary{background:oklch(.82 .17 84);border-color:oklch(.82 .17 84);color:oklch(.18 .01 70);font-weight:600}
+.row button{width:auto;min-height:32px;justify-content:center;border:1px solid oklch(.90 .008 82);border-radius:10px;padding:0 12px}
+.row button.primary,.lock button.primary{background:oklch(.82 .17 84);border-color:oklch(.82 .17 84);color:oklch(.22 .01 70);font-weight:600}
+.row button.primary:hover,.lock button.primary:hover,.gen button.primary:hover{background:oklch(.78 .165 84);border-color:oklch(.78 .165 84)}
 .row button.primary:focus-visible,.lock button.primary:focus-visible{background:oklch(.82 .17 84);outline:2px solid oklch(.62 .15 70);outline-offset:2px}
 .row button:focus-visible{outline:2px solid oklch(.62 .15 70);outline-offset:2px}
 @media(prefers-color-scheme:dark){.row button:focus-visible,.lock button.primary:focus-visible{outline-color:oklch(.78 .15 80)}}
 .lock{display:flex;flex-direction:column;align-items:center;text-align:center;gap:4px;padding:16px 12px 12px}
 .lock .ic{width:32px;height:32px;border-radius:10px;background:oklch(.94 .008 82);color:oklch(.52 .01 78);display:grid;place-items:center;margin-bottom:4px}
 .lock .et{font-weight:600;line-height:18px}.lock .es{font-size:12px;line-height:16px;color:oklch(.52 .01 78)}
-.lock button.primary{width:auto;min-height:32px;margin-top:8px;padding:0 16px;border-radius:8px;justify-content:center}
+.lock button.primary{width:auto;min-height:32px;margin-top:8px;padding:0 16px;border-radius:10px;justify-content:center}
 @media(prefers-color-scheme:dark){.lock .ic{background:oklch(.24 .014 74)}}
 .of .ttl{padding:12px 12px 2px;font-size:15px;font-weight:600;line-height:20px}
 .of .cap{padding:6px 12px 4px;font-size:10px;line-height:12px;text-transform:uppercase;letter-spacing:.06em;color:oklch(.52 .01 78)}
@@ -126,17 +145,19 @@ button.sel .ret,button:hover .ret,button:focus-visible .ret{display:grid}
 @media(prefers-color-scheme:dark){.of .it{border-color:oklch(.30 .012 72)}}
 .body{padding:10px 12px}
 .pk{right:16px;top:16px;width:340px}
+.pk .hd{padding:0 16px}
 .pk .site{margin-left:auto;font-weight:500;color:oklch(.52 .01 78);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pk .ttl{padding:12px 12px 4px;font-size:15px;font-weight:600}
-.pk .opt{border-top:1px solid oklch(.90 .008 82)}
+.pk .ttl{padding:14px 16px 10px;font-size:15px;font-weight:600}
+.pk .opt{padding:9px 16px;border-top:1px solid oklch(.90 .008 82)}
 .pk .opt[aria-pressed=true]{background:oklch(.94 .008 82);box-shadow:inset 3px 0 0 oklch(.82 .17 84)}
 .pk .lbl{padding:0;font-size:11px;text-transform:uppercase;letter-spacing:.04em}
-.pk .note{padding:0 12px 10px;font-size:12px;color:oklch(.52 .01 78)}
-.pk .row{padding-top:4px}
+.pk .note{padding:0 16px 12px;font-size:12px;color:oklch(.52 .01 78)}
+.pk .row{padding:12px 16px}
 @media(prefers-color-scheme:dark){.pk .opt{border-color:oklch(.30 .012 72)}.pk .opt[aria-pressed=true]{background:oklch(.24 .014 74)}}
 button.all{border-top:1px solid oklch(.90 .008 82);font-size:12px;color:oklch(.40 .01 72);justify-content:center}
 .foot{border-top:1px solid oklch(.90 .008 82)}.foot button{min-height:36px;font-size:12px;line-height:16px;color:oklch(.52 .01 78)}
 @media(prefers-color-scheme:dark){.foot,.hd,.ret,.hint kbd{border-color:oklch(.30 .012 72)}.row button{border-color:oklch(.30 .012 72)}}
+@media(prefers-color-scheme:dark){.hd .p,.s,.hint,.lbl,.muted,.empty .es,.lock .es,.gen .meter b,.gen button.link,.of .cap,.of .pwm,.of .nv,.pk .site,.pk .note,.foot button{color:oklch(.62 .006 78)}}
 `
 // @font-face does not apply inside a shadow root, so the bundled fonts are declared once on the page itself.
 // They are extension files (web_accessible_resources); a page CSP that blocks them just falls back to system fonts.
@@ -248,17 +269,19 @@ function watchAnchor(card: HTMLElement, input: HTMLInputElement, w = 340) {
   unwatchFn = () => { mo.disconnect(); clearInterval(timer); for (const e of evs) window.removeEventListener(e, check, true) }
 }
 let dismissed = false
+/** A card the frame asked to hold open (a save was not made): a press elsewhere does not close it; Escape, the cross and another card still do. */
+let held = false
 const closeMenu = (back = false) => {
   const had = !!menuCard
   unwatchAnchor()
-  frame?.remove(); frame = undefined; menuCard = undefined; promptOpen = false
+  frame?.remove(); frame = undefined; menuCard = undefined; promptOpen = false; held = false
   if (had && back) { dismissed = true; try { menuFor?.focus() } catch { /* gone */ } }
 }
 let toastTimer: number | undefined
-function toast(msg: string) {
+function toast(msg: string, ms = 2500) {
   const c = el('div', 'card'); c.style.right = '16px'; c.style.bottom = '16px'
   c.append(el('div', 'body', msg)); ui().append(c)
-  clearTimeout(toastTimer); toastTimer = window.setTimeout(() => c.remove(), 2500)
+  clearTimeout(toastTimer); toastTimer = window.setTimeout(() => c.remove(), ms)
 }
 
 /** Opens the frame (iframe of inpage.html, extension origin) at the field, or top right for a prompt. What to show is the worker's to say: the frame asks it. */
@@ -301,6 +324,7 @@ function onFrameEvent(ev: FrameEvent) {
     case 'shown': if (frame) markTiming('shownMs', openAtMs, true); break
     case 'close': closeMenu(!!ev.back); break
     case 'never': neverHere = true; closeMenu(); break
+    case 'hold': held = true; break
     case 'toast': toast(ev.msg); break
     case 'unlockTried': unlockSpent = true; break
     case 'fillFailed':
@@ -321,7 +345,7 @@ function onFrameEvent(ev: FrameEvent) {
       if (!menuCard || promptOpen || !input || !safeFrame()) return
       closeMenu()
       for (const i of inputsIn(scopeOf(input))) if (roleOf(i) === 'new-password') setValue(i, ev.password)
-      toast('Password filled. Beebeeb Pass will offer to save it.'); break
+      toast(ev.unsaved ? 'Password filled. It is not saved in Pass.' : 'Password filled. Beebeeb Pass will offer to save it.', ev.unsaved ? 8000 : undefined); break
     }
   }
 }
@@ -384,16 +408,16 @@ const onGesture = (e: Event) => {
   const gesture = e.type === 'pointerdown' ? 'click' : 'focus'
   const act = fillAction(role)
   if (act) return void openFrame('otp', gesture, role, t, e.timeStamp)
-  if (role === 'otp' || !role) return closeMenu()
+  if (role === 'otp' || !role) { if (!held) closeMenu(); return }
   const kind = formKind(inputsIn(scopeOf(t)).map(roleOf))
   // A bare text field is only a login field when the form has a password or the page says it is a username.
-  if (role === 'username' && kind === 'none' && !/username/.test(t.autocomplete)) return closeMenu()
+  if (role === 'username' && kind === 'none' && !/username/.test(t.autocomplete)) { if (!held) closeMenu(); return }
   openFrame('suggest', gesture, role, t, e.timeStamp)
 }
 let menuFor: HTMLInputElement | undefined
 document.addEventListener('pointerdown', onGesture, true)
 document.addEventListener('keyup', onGesture, true)
-document.addEventListener('mousedown', (e) => { if (menuCard && e.target !== host && e.target !== menuFor) { closeMenu(); dismissed = true } }, true)
+document.addEventListener('mousedown', (e) => { if (menuCard && !held && e.target !== host && e.target !== menuFor) { closeMenu(); dismissed = true } }, true)
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (promptOpen) { void send({ t: 'dismiss' }); closeMenu() } // a prompt: the same as "Not now"
@@ -436,7 +460,7 @@ function capture(scope: ParentNode) {
   const user = before ?? filled(inputs)[0] ?? (scope === document ? undefined : filled(inputsIn(document))[0])
   lastSubmit = Date.now()
   void send({ t: 'submitted', username: user?.value.trim() ?? '', password: pwEl.value }).then((r) => {
-    if (r.offer) openPrompt(r.offer.kind === 'new' ? 'save' : 'update')
+    if (r.offer) openPrompt(r.offer.kind === 'new' || r.offer.kind === 'refused' ? 'save' : 'update')
     // Page navigated away? The next page asks for the pending offer on load. SPA: ask again shortly.
     else setTimeout(() => void checkPending(), 1500)
   })
@@ -447,7 +471,7 @@ document.addEventListener('click', (e) => {
   if (b && e.isTrusted) capture(b.closest('form') ?? document)
 }, true)
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && e.isTrusted && e.target instanceof HTMLInputElement && e.target.type === 'password') capture(scopeOf(e.target))
+  if (e.key === 'Enter' && e.isTrusted && e.target instanceof HTMLInputElement && isPassword(e.target)) capture(scopeOf(e.target))
 }, true)
 
 
@@ -456,7 +480,7 @@ async function checkPending() {
   if (c.offer) return openPrompt('save')
   const r = await send({ t: 'pending' })
   if (r.never) neverHere = true
-  else if (r.offer) openPrompt(r.offer.kind === 'new' ? 'save' : 'update')
+  else if (r.offer) openPrompt(r.offer.kind === 'new' || r.offer.kind === 'refused' ? 'save' : 'update')
 }
 void checkPending()
 // The 2FA card (29): offered by itself, top right, when a one-time-code field is on the page.

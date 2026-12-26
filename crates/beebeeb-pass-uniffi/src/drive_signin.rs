@@ -111,7 +111,7 @@ impl PassSession {
         ) {
             block_on(g.auth.sign_out_remote());
             g.client.lock();
-            g.client = new_client(&g.driver);
+            g.client = new_client(&g.driver, g.auth.entry_key());
             return Err(err("app_session_bad_key_state"));
         }
         let proven = match g.auth.unlock(&master) {
@@ -122,7 +122,7 @@ impl PassSession {
             // Best-effort revoke with the NEW token, then forget it locally.
             block_on(g.auth.sign_out_remote());
             g.client.lock();
-            g.client = new_client(&g.driver);
+            g.client = new_client(&g.driver, g.auth.entry_key());
             return Err(match e {
                 PassError::Auth(m) if m == "wrong_key" => err("wrong_key"),
                 e => e.into(),
@@ -133,7 +133,7 @@ impl PassSession {
             block_on(g.auth.sign_out_remote());
             g.auth.drop_keys();
             g.client.lock();
-            g.client = new_client(&g.driver);
+            g.client = new_client(&g.driver, g.auth.entry_key());
             return Ok(ContinueResult::NotEnabled);
         }
         Ok(ContinueResult::SignedIn)

@@ -190,8 +190,10 @@ struct SendLinksView: View {
                 Section {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("No Send links yet").font(.body)
-                        Text("Tap New to send a password or a note with a link that stops working by itself.")
-                            .font(.subheadline).foregroundStyle(t.textSecondary)
+                        if app.mayWrite {
+                            Text("Tap New to send a password or a note with a link that stops working by itself.")
+                                .font(.subheadline).foregroundStyle(t.textSecondary)
+                        }
                     }.accessibilityElement(children: .combine).accessibilityIdentifier("send-empty")
                 } footer: { hint }
             }
@@ -221,7 +223,9 @@ struct SendLinksView: View {
         .bbList(t)
         .navigationTitle("Send links").navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { Button("New") { new = true }.accessibilityIdentifier("send-new") }
+            if app.mayWrite {
+                ToolbarItem(placement: .topBarTrailing) { Button("New") { new = true }.accessibilityIdentifier("send-new") }
+            }
         }
         .accessibilityIdentifier("send-links-screen")
         .navigationDestination(isPresented: $new) { NewSendLinkView(model: model) }
@@ -440,7 +444,7 @@ struct NewSendLinkView: View {
                         }
                     }
                 }
-                .tint(t.accent).accessibilityIdentifier("send-password-toggle")
+                .accessibilityIdentifier("send-password-toggle")
                 .padding(.horizontal, 16).padding(.vertical, 10)
                 if askPassword {
                     Divider().overlay(t.separator).padding(.leading, 16)

@@ -157,7 +157,7 @@ impl PassSession {
         .await;
         let ended = lock::lock_state(&self.auth) == LockState::VaultClosed;
         if ended {
-            self.client = crate::session::new_client_for(&self.driver);
+            self.reset_client();
         }
         match r {
             Ok(()) => Ok(()),

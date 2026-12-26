@@ -380,7 +380,7 @@ async fn kept() -> Kept {
     }
 }
 
-// ---- what the account has stays, and nothing on the phone is lost -----------------------------------
+// ---- finding 1: what the account has stays, and nothing on the phone is lost -----------------------------------
 
 async fn assert_kept(k: &Kept, what: &str) {
     let acc = k.w.items(&k.w.account, &k.w.vault).await;
@@ -535,7 +535,7 @@ fn a_newer_account_item_still_gets_a_file_that_never_finished_uploading() {
     }
 }
 
-// ---- only vaults the account owns -------------------------------------------------------------------
+// ---- finding 2: only vaults the account owns -------------------------------------------------------------------
 
 #[test]
 fn merge_into_a_vault_someone_else_owns_is_refused_and_writes_nothing() {
@@ -574,7 +574,7 @@ fn keep_separate_into_a_vault_someone_else_owns_now_is_refused_and_writes_nothin
     });
 }
 
-// ---- "Not now", then the same merge again -------------------------------------------------------------
+// ---- finding 3: "Not now", then the same merge again -------------------------------------------------------------
 
 #[test]
 fn not_now_after_a_failed_merge_then_merging_again_copies_nothing_twice() {

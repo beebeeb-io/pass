@@ -50,10 +50,11 @@ private struct IconPrimaryButton: View {
     /// The drawn key is text-sized (PI-O05): about the label's cap height, growing with the text size.
     @ScaledMetric(relativeTo: .headline) private var keySide: CGFloat = 14
     var body: some View {
-        // Not enabled: the same amber, faded (PI-O05), still not tappable.
-        Button { if enabled { action() } } label: {
+        Button(action: action) {
             ZStack {
-                if busy { ProgressView() } else {
+                if busy {
+                    HStack(spacing: 8) { ProgressView().tint(t.accentTextOn); Text(title) }
+                } else {
                     Group {
                         if icon == "key" {
                             HStack(spacing: 7) {
@@ -62,13 +63,12 @@ private struct IconPrimaryButton: View {
                                 Text(title)
                             }
                         } else { Label(title, systemImage: icon) }
-                    }.font(.headline)
+                    }
                 }
-            }.frame(maxWidth: .infinity)
+            }
         }
-        .buttonStyle(.glassProminent).controlSize(.large).tint(t.accent).foregroundStyle(t.accentTextOn)
-        .opacity(enabled ? 1 : 0.5)
-        .disabled(busy).accessibilityIdentifier(id)    }
+        .buttonStyle(MainButtonStyle(busy: busy)).disabled(busy || !enabled).accessibilityLabel(title).accessibilityIdentifier(id)
+    }
 }
 
 /// The step line of the local setup flow ("1 of 6  Master key") as content under the system navigation bar.
@@ -337,7 +337,7 @@ struct WelcomeView: View {
     }
 
     private var welcome: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        FitOrScroll { VStack(alignment: .leading, spacing: 0) {
             Wordmark().padding(.top, Space.xl)
             Spacer().frame(height: 72)
             Text("Welcome to Pass").font(.largeTitle.weight(.bold)).tracking(-1)
@@ -367,7 +367,7 @@ struct WelcomeView: View {
                 }
                 ErrorLine(text: app.error)
             }
-        }.padding(.horizontal, 20).padding(.bottom, 12)
+        }.padding(.horizontal, 20).padding(.bottom, 12) }
     }
 }
 
@@ -409,6 +409,8 @@ struct LocalMasterKeyView: View {
     @State private var copied = false
     @State private var exporting = false
     @State private var kit = KitDocument(text: "")
+    /// Outside setup: a password AutoFill kept during Go offline that this vault cannot open.
+    @State private var locked: String?
 
     private var shown: [String] { words ?? app.localWords }
     private var text: String { shown.joined(separator: " ") }
@@ -439,8 +441,8 @@ struct LocalMasterKeyView: View {
             VStack(alignment: .leading, spacing: Space.lg) {
                 LocalHeader(lit: step, name: "Master key", total: total)
                 ScreenTitle(title: "Your master key", sub: sub, subPrimary: true)
-                // Three columns as in PI-K10; two at the accessibility text sizes so a word still fits its cell.
-                let cols = sizeCategory.isAccessibilitySize ? 2 : 3
+                // Three columns as in PI-K10; fewer at larger text so a word is never cut off, as in Settings.
+                let cols = WordsGrid.columns(sizeCategory)
                 Grid(horizontalSpacing: 8, verticalSpacing: 8) {
                     ForEach(Array(stride(from: 0, to: shown.count, by: cols)), id: \.self) { r in
                         GridRow {
@@ -459,6 +461,9 @@ struct LocalMasterKeyView: View {
                 Text("Write them on paper. Don't screenshot them or send them.").font(.footnote).foregroundStyle(t.textSecondary)
                 Text("You can show these again in Settings > Master key, and they are kept in the Beebeeb Pass entry at the top of your vault.")
                     .font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("master-settings-line")
+                if let locked {
+                    Text(verbatim: locked).font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("master-locked")
+                }
                 Toggle(isOn: $saved) { Text("I have saved my master key somewhere safe, outside Beebeeb.").font(.footnote).multilineTextAlignment(.leading) }
                     .toggleStyle(CheckToggle(small: true)).accessibilityIdentifier("master-saved")
                 ErrorLine(text: onSaved == nil ? app.error : accountError)
@@ -474,6 +479,7 @@ struct LocalMasterKeyView: View {
         .fileExporter(isPresented: $exporting, document: kit, contentType: .plainText, defaultFilename: "beebeeb-master-key") { _ in
             kit = KitDocument(text: "")
         }
+        .task { if step == nil { locked = await app.lockedInCopyNote() } }
     }
 }
 
@@ -539,6 +545,7 @@ struct LocalLockedView: View {
 
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var mode: Mode = .face
     @State private var alert: LocalLockAlert?
     @State private var password = ""
@@ -723,8 +730,9 @@ struct LocalLockedView: View {
                 ScreenTitle(title: "Recover with your master key", sub: "Enter the 12 words you wrote down when you made this vault.", subPrimary: true)
                 if alert == .wrongWords { lockAlert(.wrongWords) }
                 VStack(spacing: 8) {
-                    ForEach(0..<4, id: \.self) { r in
-                        HStack(spacing: 8) { ForEach(0..<3, id: \.self) { c in box(r * 3 + c) } }
+                    let cols = typeSize.isAccessibilitySize ? 1 : 3   // one a row at the largest text sizes: a word fits its box
+                    ForEach(0..<12 / cols, id: \.self) { r in
+                        HStack(spacing: 8) { ForEach(0..<cols, id: \.self) { c in box(r * cols + c) } }
                     }
                 }
                 ErrorLine(text: app.error)
@@ -788,7 +796,7 @@ struct LocalLockedView: View {
                     alert = nil; app.error = nil; mode = .password
                 }
                 Button { eraseTyped = ""; eraseError = nil; erasing = true } label: {
-                    Text("Erase this vault and start over").font(.headline).foregroundStyle(t.red)
+                    Text("Erase this vault and start over").font(.headline).foregroundStyle(t.redText)
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderless).accessibilityIdentifier("erase-vault-start")
@@ -815,7 +823,10 @@ struct LocalLockedView: View {
                 if let e = eraseError { Section { ErrorLine(text: e) } }
                 Section {
                     Button(role: .destructive) { askCopies = true } label: {
-                        ZStack { if eraseBusy { ProgressView() } else { Text("Erase this vault") } }.frame(maxWidth: .infinity)
+                        HStack(spacing: 8) {
+                            if eraseBusy { ProgressView() }
+                            Text("Erase this vault")
+                        }.frame(maxWidth: .infinity).redWords(busy: eraseBusy)
                     }
                     .disabled(eraseTyped.trimmingCharacters(in: .whitespaces) != "ERASE" || eraseBusy)
                     .accessibilityIdentifier("erase-vault-confirm")

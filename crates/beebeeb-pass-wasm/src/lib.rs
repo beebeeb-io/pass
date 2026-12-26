@@ -11,10 +11,12 @@ pub mod driver;
 pub mod session;
 pub mod tools;
 
+pub mod access;
 pub mod account;
 pub mod attach;
 pub mod devices;
 pub mod emergency;
+pub mod entry;
 pub mod export;
 pub mod health;
 pub mod history;

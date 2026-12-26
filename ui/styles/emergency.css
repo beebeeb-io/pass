@@ -4,6 +4,7 @@
 .em-info { display: flex; gap: 12px; align-items: flex-start; border-radius: 12px; padding: 14px; }
 .em-info { background: var(--paper-3); }
 .em-info p { margin: 2px 0 0; font-size: 13px; color: var(--ink-2); }
+.em-codes button { margin-top: 10px; }
 .em-sec { font-size: var(--fs-sub); font-weight: 600; color: var(--ink-3); padding: 4px 4px 0; }
 .em-card { background: var(--card); border: 1px solid var(--line); border-radius: var(--card-r); display: flex; flex-direction: column; overflow: hidden; }
 .em-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 0; border-bottom: 1px solid var(--line); background: none; text-align: left; width: 100%; }
@@ -25,3 +26,13 @@
 .em-val { font-family: var(--mono); word-break: break-all; } .em-reveal { border: 0; background: none; color: var(--amber-deep); font-size: 12px; padding: 0; }
 .em-notes { margin: 4px 0 0; font-size: 13px; color: var(--ink-2); white-space: pre-wrap; }
 .em-invite:hover { background: none; } .em-invite > button { flex: none; }
+/* A long address breaks; pills and buttons keep their size. */
+.em-who b, .em-person b, .em-info b, .em-info p, .em-info small, .em-foot, .em .error { overflow-wrap: anywhere; }
+.em-person > div, .em-info > div { min-width: 0; }
+.em .avatar, .em .pill, .em-row > .ic { flex: none; }
+.em .pill { white-space: nowrap; }
+.em-acts { display: flex; gap: 8px; flex: none; }
+.em-end { align-self: flex-start; align-items: center; }
+@media (max-width: 719px) {
+  .em-invite { flex-wrap: wrap; } .em-invite .em-who { flex: 1 1 calc(100% - 44px); } .em-invite .em-acts { margin-left: 44px; }
+}

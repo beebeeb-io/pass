@@ -34,6 +34,12 @@ pub struct VaultRow {
     pub wrapped_key: String,
     pub encrypted_meta: String,
     pub revision: u64,
+    /// RFC 3339 time the vault was made (`2026-12-23T22:15:04Z`); absent on an older server.
+    #[serde(default)]
+    pub created_at: Option<String>,
+    /// The owner marked it safe for travel; absent on an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub travel_safe: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

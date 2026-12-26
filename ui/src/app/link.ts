@@ -1,6 +1,7 @@
-// New browser: sign in with another device (QR + code). Signed-in device: Account > Approve a sign-in.
+// New browser: sign in with another device (QR + code). Signed-in device: Account > Sign in a new device.
 import type { LinkRequest, LinkStart, PassApi } from '../pass.ts'
 import { errMessage } from '../pass.ts'
+import { tooMany } from '../rate-limit.ts'
 import type { AppOptions, Ctx, Panel } from './ctx.ts'
 import { h, icon, toast } from './dom.ts'
 import { plainError } from './format.ts'
@@ -13,7 +14,7 @@ const POLL_MS = 2000
 const LIFETIME_S = 300
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
-const fail = (e: unknown): string => errMessage((e as Error).message) || (e as Error).message || String(e)
+const fail = (e: unknown): string => tooMany(e) ?? (errMessage((e as Error).message) || (e as Error).message || String(e))
 const norm = (s: string): string => s.replace(/[^a-z0-9]/gi, '').toUpperCase()
 const pretty = (s: string): string => { const n = norm(s).slice(0, 8); return n.length > 4 ? `${n.slice(0, 4)}-${n.slice(4)}` : n }
 const mmss = (s: number): string => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`

@@ -5,6 +5,10 @@
 
 use super::*;
 use crate::tokens::{theme, type_};
+use objc2::msg_send;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyClass, AnyObject};
+use objc2_foundation::NSString;
 use rune::{Cx, El, col, row, text};
 
 /// Height of the title bar band, in points.
@@ -43,24 +47,42 @@ pub fn panel_wanted(s: &State) -> bool {
     s.quick || (s.quick_pending && s.screen == Screen::Locked)
 }
 
-/// Make the app window a floating panel (`on`) or a normal window again: floating level, no traffic lights.
-/// The 520x440 size itself goes through `Tx::resize_window`.
-pub fn set_panel(on: bool) {
-    use objc2::msg_send;
-    use objc2::runtime::{AnyClass, AnyObject};
-    let Some(c) = AnyClass::get(c"NSApplication") else {
-        return;
-    };
+/// The app window: the key one, else the main one, else the first. None before there is one.
+fn app_window() -> Option<&'static AnyObject> {
+    let c = AnyClass::get(c"NSApplication")?;
     let app: Option<&AnyObject> = unsafe { msg_send![c, sharedApplication] };
-    let Some(app) = app else { return };
+    let app = app?;
     let win: Option<&AnyObject> = unsafe { msg_send![app, keyWindow] };
     let win = match win {
         Some(w) => Some(w),
         None => unsafe { msg_send![app, mainWindow] },
     };
     let all: Option<&AnyObject> = unsafe { msg_send![app, windows] };
-    let win = win.or_else(|| all.and_then(|a| unsafe { msg_send![a, firstObject] }));
-    let Some(win) = win else { return };
+    win.or_else(|| all.and_then(|a| unsafe { msg_send![a, firstObject] }))
+}
+
+/// The look of the window's frame: dark, light, or None to follow the system. False when there is no window yet.
+pub fn set_appearance(dark: Option<bool>) -> bool {
+    let Some(win) = app_window() else {
+        return false;
+    };
+    let look: Option<Retained<AnyObject>> = dark.and_then(|dark| {
+        let c = AnyClass::get(c"NSAppearance")?;
+        let name = NSString::from_str(if dark {
+            "NSAppearanceNameDarkAqua"
+        } else {
+            "NSAppearanceNameAqua"
+        });
+        unsafe { msg_send![c, appearanceNamed: &*name] }
+    });
+    let _: () = unsafe { msg_send![win, setAppearance: look.as_deref()] };
+    true
+}
+
+/// Make the app window a floating panel (`on`) or a normal window again: floating level, no traffic lights.
+/// The 520x440 size itself goes through `Tx::resize_window`.
+pub fn set_panel(on: bool) {
+    let Some(win) = app_window() else { return };
     // NSFloatingWindowLevel = 3, NSNormalWindowLevel = 0
     let level: isize = if on { 3 } else { 0 };
     let _: () = unsafe { msg_send![win, setLevel: level] };

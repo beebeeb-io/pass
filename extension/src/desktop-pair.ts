@@ -79,6 +79,7 @@ export function createDesktopPair(pass: DesktopHost, env: Env, connect: () => Po
   const unlocks = new Map<number, Waiter<void> & { timer: ReturnType<typeof setTimeout> }>()
   let nextUnlockId = 0
   let wantUnlock = false
+  let resuming = 0 // unlocks with a handoff of the app that still run: the state reads locked until they end
 
   const post = (json: string) => port?.postMessage(JSON.parse(json))
   const hasRecord = async () => !!(await env.local.get([KEY]))[KEY]
@@ -140,11 +141,12 @@ export function createDesktopPair(pass: DesktopHost, env: Env, connect: () => Po
       case 'unlock':
         app = 'open'
         if ((await pass.state()) === 'unlocked') { settleUnlock(); break }
-        try { await pass.resumeFromDesktop(pair!); settleUnlock() } catch (e) { settleUnlock(e as Error) }
+        resuming++
+        try { await pass.resumeFromDesktop(pair!); settleUnlock() } catch (e) { settleUnlock(e as Error) } finally { resuming-- }
         break
       case 'lock':
         app = 'locked'
-        if ((await pass.state()) === 'unlocked') await rawLock(); else await dropPending().catch(() => {})
+        if (resuming || (await pass.state()) === 'unlocked') await rawLock(); else await dropPending().catch(() => {})
         break
       case 'signed_out':
         app = 'signed_out'

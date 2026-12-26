@@ -1,4 +1,4 @@
-//! The one-time offer after the first vault open on this PC: put the extension in the default browser.
+//! The one-time offer after the first vault open on this computer: put the extension in the default browser.
 
 #[allow(unused_imports)]
 use super::*;

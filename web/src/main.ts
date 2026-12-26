@@ -5,6 +5,7 @@ import { setLocale } from '../../ui/src/i18n.ts'
 import { Pass } from '../../ui/src/pass.ts'
 import type { PassCore } from '../../ui/src/pass/core.ts'
 import { dropWithoutPersist } from '../../ui/src/pass/lock.ts'
+import { clearSiteIcons } from '../../ui/src/app/icons.ts'
 import { webEnv } from './env.ts'
 import { extension } from './ext.ts'
 
@@ -41,9 +42,10 @@ if (send) {
   const env = webEnv(
     () => { void rawLock().then(redraw) }, // idle timer or another tab locked
     () => { dropWithoutPersist((pass as unknown as { core: PassCore }).core); redraw() }, // another tab signed out: drop the memory session, write nothing (its KV wipe must stay)
-    redraw, // another tab unlocked: refresh the lock screen
+    () => { void pass.state().then((s) => { if (s !== 'unlocked') redraw() }) }, // another tab unlocked: refresh the lock screen, never an open vault with something typed in it
   )
   const pass: Pass = new Pass(env)
+  pass.onLock(() => { void clearSiteIcons() }) // site icons are session memory: gone with every lock and sign-out (also one seen from another tab)
   const rawLock = pass.lock.bind(pass)
   // Tell the other tabs about what this tab does (the receivers call rawLock, so no echo).
   pass.lock = async () => { await rawLock(); env.tabs.lock() }

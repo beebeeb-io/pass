@@ -1,5 +1,5 @@
-//! Local-store root (po-03): a recovery-phrase master sealed under the password, device secrets and
-//! the phrase itself. Every primitive is core's; nothing here touches hkdf, aes or sha directly.
+//! Local-store root (po-03): the master key (12 words) sealed under the password and device secrets, and
+//! the 12 words sealed under it. Every primitive is core's; nothing here touches hkdf, aes or sha directly.
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -171,12 +171,12 @@ impl LocalRootFile {
     }
 }
 
-/// How many words the confirm step asks for (core's sign-up floor).
+/// How many words `confirm_words` asks for (core's sign-up floor).
 const CONFIRM_WORDS: usize = 3;
 
 /// A local create in progress, master key first: the 12 words exist before any password does, the
-/// user confirms them, then `finish` seals the root under the password. Errors carry a code:
-/// `wrong_words` (answers do not match), `phrase_not_confirmed` (finish before confirm).
+/// user says they are saved (or re-types some), then `finish` seals the root under the password. Errors carry a code:
+/// `wrong_words` (answers do not match), `phrase_not_confirmed` (finish before either).
 pub struct LocalCreate {
     phrase: Zeroizing<String>,
     master: Option<MasterKey>,
@@ -203,7 +203,7 @@ impl LocalCreate {
         })
     }
 
-    /// The recovery words, in order.
+    /// The 12 words of the master key, in order.
     pub fn words(&self) -> Vec<Zeroizing<String>> {
         self.phrase
             .split_whitespace()
@@ -310,7 +310,7 @@ impl LocalRoot {
         })
     }
 
-    /// Generates the phrase itself, with no confirm step. Prefer [`LocalCreate`] (master key first).
+    /// Makes the master key itself, without asking whether it is saved. Prefer [`LocalCreate`] (master key first).
     pub fn create(password: &str, now_ms: i64) -> Result<(LocalRoot, LocalRootFile), PassError> {
         check_password(password)?;
         let (phrase, master) = generate_recovery_phrase().map_err(core_err)?;
@@ -473,6 +473,10 @@ impl LocalRoot {
     }
     pub fn master(&self) -> &MasterKey {
         &self.master
+    }
+    /// The slot for a `SyncClient` over this vault (`with_entry_key`): it opens the block of the Beebeeb Pass entry.
+    pub fn entry_key(&self) -> crate::entry_seal::EntryKeySlot {
+        crate::entry_seal::EntryKeySlot::of(&self.master)
     }
     pub fn store_id(&self) -> Uuid {
         self.store_id

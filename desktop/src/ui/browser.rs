@@ -6,6 +6,16 @@ use super::*;
 
 use super::settings::{group, item_row, page_title};
 
+/// The name of the browser an extension says it runs in; None for one we do not know.
+fn browser_title(id: &str) -> Option<&'static str> {
+    match id {
+        "edge" => Some("Microsoft Edge"),
+        "chrome" => Some("Google Chrome"),
+        "firefox" => Some("Firefox"),
+        _ => None,
+    }
+}
+
 /// The prompt a browser's pairing raises: its name, the 6-digit code to compare, Confirm or Not me.
 pub(super) fn pair_card(s: &State, t: &Theme) -> Option<El> {
     let p = s.pair_prompt()?;
@@ -14,6 +24,10 @@ pub(super) fn pair_card(s: &State, t: &Theme) -> Option<El> {
         &p.code[..p.code.len().min(3)],
         p.code.get(3..).unwrap_or("")
     );
+    let title = match browser_title(&p.browser) {
+        Some(name) => format!("Pair the browser extension in {name}?"),
+        None => "Pair the browser extension?".to_string(),
+    };
     Some(
         col()
             .w_full()
@@ -22,7 +36,7 @@ pub(super) fn pair_card(s: &State, t: &Theme) -> Option<El> {
             .gap(8.0)
             .fill(t.paper)
             .border(1.0, t.card_border)
-            .child(label("pair-title", &format!("Pair the browser extension in {}?", p.browser), type_::LABEL, t.text))
+            .child(label("pair-title", &title, type_::LABEL, t.text))
             .child(
                 label("pair-lede", "Check that this code is the one shown in the browser extension. Only confirm if you just started this.", type_::BODY, t.text_secondary)
                     .wrap(),
@@ -37,7 +51,7 @@ pub(super) fn pair_card(s: &State, t: &Theme) -> Option<El> {
     )
 }
 
-/// Settings > Browsers: the paired browser extensions, each with Remove.
+/// Settings > Autofill: the paired browser extensions, each with Remove.
 pub(super) fn view(s: &State, t: &Theme) -> El {
     let list = s.browsers.as_ref().map(|b| b.paired()).unwrap_or_default();
     let body = if list.is_empty() {
@@ -52,11 +66,7 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
             list.iter()
                 .map(|b| {
                     let id = b.pair_id;
-                    let name = match b.browser.as_str() {
-                        "edge" => "Microsoft Edge",
-                        "chrome" => "Google Chrome",
-                        _ => "Browser",
-                    };
+                    let name = browser_title(&b.browser).unwrap_or("Browser");
                     item_row(
                         &format!("browser-{id}"),
                         name,
@@ -75,7 +85,7 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
         .gap(10.0)
         .child(page_title(
             "browsers-title",
-            "Browsers",
+            "Autofill",
             Some("A paired browser extension unlocks, locks and signs out together with this app. Your password never leaves the app."),
             t,
         ))

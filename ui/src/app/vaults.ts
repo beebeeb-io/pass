@@ -1,9 +1,15 @@
 import type { Ctx } from './ctx.ts'
-import type { Vault } from '../pass.ts'
+import type { Invite, Vault } from '../pass.ts'
+import { isKeyEntry, mayWrite, startVault } from '../pass.ts'
 import { h, icon, ICONS } from './dom.ts'
 import { t } from '../i18n.ts'
 import { dialog, field } from './ui.ts'
 import { authShell } from './authshell.ts'
+import { clearClipboardNow } from './clipboard.ts'
+import { sharedPanel } from './share.ts'
+import { askSignOut } from './signout.ts'
+import { confirmOff, travelNow } from './travel.ts'
+import { openPlans, planNow, refusedByPlan } from './plan.ts'
 import { CONFLICT_MSG, isConflict } from '../edit.ts'
 
 const VAULT_ICONS = ['vault', 'lock', 'key', 'card', 'identity', 'note', 'all', 'login']
@@ -42,33 +48,117 @@ export function vaultNav(ctx: Ctx): Node[] {
         h('span', { class: colorOf(v) ? `vc-${colorOf(v)}` : '' }, icon(iconOf(v), 17)),
         h('span', { class: 'nl' }, v.name || t('vaults.default')),
         ...(shared(v) ? [h('span', { class: 'shared' }, t('vaults.shared'))] : []), cnt),
-      h('button', { class: 'vedit', type: 'button', title: t('vaults.edit'), 'aria-label': t('vaults.edit') + ': ' + (v.name || t('vaults.default')), onclick: () => vaultDialog(ctx, v) }, icon('edit', 14)))
+      ...(mayWrite(ctx.plan) && !shared(v) ? [h('button', { class: 'vedit', type: 'button', title: t('vaults.edit'), 'aria-label': t('vaults.edit') + ': ' + (v.name || t('vaults.default')), onclick: () => vaultDialog(ctx, v) }, icon('edit', 14))] : []))
   }
   return [
     h('div', { class: 'sec' }, t('vaults.section')),
     h('button', { class: 'nav vmenu-btn', type: 'button', 'aria-haspopup': 'menu', onclick: () => vaultMenu(ctx) }, icon('vault', 17), h('span', { class: 'nl' }, t('vaults.menu'))),
     ...ctx.vaults.map(row),
-    h('button', { class: 'nav', type: 'button', onclick: () => vaultDialog(ctx) }, icon('plus', 17), h('span', { class: 'nl' }, t('vaults.new'))),
+    ...(mayWrite(ctx.plan) ? [h('button', { class: 'nav', type: 'button', onclick: () => vaultDialog(ctx) }, icon('plus', 17), h('span', { class: 'nl' }, t('vaults.new')))] : []),
   ]
 }
 
-/** Shown instead of the app when the account has no vault: the first unlock offers one. */
+/** Shown instead of the app when the list has no vault: the first unlock offers one. Not while travel mode hides the vaults (or
+ *  could not be checked): a second "Personal" would stand next to the hidden one. */
 export function noVaults(ctx: Ctx): HTMLElement {
-  const name = h('input', { type: 'text', value: t('vaults.none.default'), maxlength: 80, autocomplete: 'off' })
-  const fld = field({ label: t('vaults.none.name'), icon: 'vault', input: name })
-  const err = h('div', { class: 'error', role: 'alert', hidden: true })
-  const go = h('button', { class: 'primary', type: 'submit' }, t('vaults.none.create'))
-  const form = h('form', { class: 'vnone' }, h('h1', {}, t('vaults.none.title')), h('p', { class: 'sub' }, t('vaults.none.body')),
-    fld.el, err, go)
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault()
-    if (!name.value.trim()) { err.hidden = false; err.textContent = t('vaults.nameRequired'); return }
-    if (nameTaken(ctx, name.value.trim())) { err.hidden = false; err.textContent = t('vaults.nameTaken'); return }
-    go.disabled = true
-    try { await ctx.pass.createVault(name.value.trim()); await ctx.render() } catch (x) { err.hidden = false; err.textContent = ctx.fail(x); go.disabled = false }
-  })
-  queueMicrotask(() => name.select())
-  return authShell([form])
+  const page = h('div', {})
+  // There is no sidebar here, so the way out stands under every state of this page.
+  const links = h('div', { class: 'page-links' },
+    h('button', { class: 'link', type: 'button', onclick: async () => { await clearClipboardNow(); try { await ctx.pass.lock() } catch { /* the page is asked again below */ } await ctx.render() } }, t('shell.menu.lock')),
+    h('button', { class: 'link', type: 'button', onclick: async () => {
+      if (!(await askSignOut(ctx.pass))) return
+      await clearClipboardNow()
+      try { await ctx.pass.signOut() } catch { /* goes back to sign-in either way */ }
+      await ctx.render()
+    } }, t('shell.menu.signOut')))
+  let cur: HTMLElement = h('p', { class: 'sub', role: 'status' }, t('shell.loading'))
+  const home = () => page.replaceChildren(authShell([cur, links]))
+  const put = (el: HTMLElement) => { cur.replaceWith(el); cur = el }
+  const say = (title: string, body: string, label: string, run: () => void) => {
+    const go = h('button', { class: 'primary', type: 'button', onclick: run }, label)
+    put(h('div', { class: 'vnone' }, h('h1', {}, title), h('p', { class: 'sub', role: 'status' }, body), go))
+    go.focus()
+  }
+  let needsPlan = false
+  const sayPlan = () => { needsPlan = true; say(t('plan.start.title'), t('plan.start.body'), t('plan.choose'), () => openPlans(ctx.opts)) }
+  /** The invites that wait, asked once and quietly; the page behind the row says it when that changes. No answer: no row. */
+  let invited: Invite[] | undefined
+  let asked = false
+  const inviteRow = h('div', { class: 'nocopy-travel' }, icon('users', 16), h('span', {}, t('vaults.none.invited')),
+    h('button', { class: 'sm', type: 'button', onclick: () => {
+      // There is no app around this page yet: what would redraw it starts it, now that there is a vault.
+      const bare = new Proxy(ctx, { get: (c, k, r) => (k === 'drawAll' || k === 'setVault' ? () => ctx.render() : Reflect.get(c, k, r)) })
+      page.replaceChildren(authShell([sharedPanel(bare, undefined, (l) => { invited = l })], { back: { label: t('plan.none.back'), onClick: () => { home(); form() } } }))
+    } }, t('vaults.none.seeInvite')))
+  const askInvites = async (el: HTMLElement) => {
+    if (!asked) {
+      asked = true
+      const l = await ctx.pass.invites(true).catch(() => undefined)
+      if (!l) return
+      invited = l
+      // Reading them can finish one that the owner had approved: then there is a vault.
+      if ((await ctx.pass.vaults().catch(() => [])).length) { if (el.isConnected) await ctx.render(); return }
+    }
+    if (invited?.length && el.isConnected) el.prepend(inviteRow)
+  }
+  const draw = (travel: boolean | undefined) => {
+    if (travel === false) return mayWrite(ctx.plan) ? form() : sayPlan()
+    if (travel) return say(t('vaults.travel.title'), t('vaults.travel.body'), t('vaults.travel.off'), () => void confirmOff(ctx).then((off) => { if (off) void ctx.render() }))
+    say(t('vaults.unchecked.title'), t('vaults.unchecked.body'), t('shell.state.error.retry'), () => void ctx.render())
+  }
+  const form = () => {
+    needsPlan = false
+    const name = h('input', { type: 'text', value: t('vaults.none.default'), maxlength: 80, autocomplete: 'off' })
+    const fld = field({ label: t('vaults.none.name'), icon: 'vault', input: name })
+    const err = h('div', { class: 'error', role: 'alert', hidden: true })
+    const go = h('button', { class: 'primary', type: 'submit' }, t('vaults.none.create'))
+    const el = h('form', { class: 'vnone' }, h('h1', {}, t('vaults.none.title')), h('p', { class: 'sub' }, t('vaults.none.body')),
+      fld.el, err, go)
+    el.addEventListener('submit', async (e) => {
+      e.preventDefault()
+      if (go.disabled) return
+      if (!name.value.trim()) { err.hidden = false; err.textContent = t('vaults.nameRequired'); return }
+      go.disabled = true
+      try {
+        // Another tab or device, or a press whose answer was lost, may have made the vault meanwhile: open that one.
+        if (!(await ctx.pass.vaults()).length) {
+          const travel = await travelNow(ctx.pass)
+          if (travel !== false) return draw(travel)
+          await ctx.pass.createVault(name.value.trim())
+        }
+        await ctx.render()
+      } catch (x) {
+        if (refusedByPlan(x)) return sayPlan()
+        err.hidden = false; err.textContent = ctx.fail(x); go.disabled = false
+      }
+    })
+    put(el)
+    name.select()
+    void askInvites(el)
+  }
+  void Promise.all([travelNow(ctx.pass), planNow(ctx.pass, true)]).then(([travel, plan]) => { if (plan !== undefined) ctx.plan = plan; draw(travel) })
+  // Nothing else watches here: a lock takes the page away, and typing a name counts as being there.
+  const idle = () => void ctx.pass.touch()
+  page.addEventListener('pointerdown', idle)
+  page.addEventListener('keydown', idle)
+  const timer = setInterval(async () => {
+    if (!page.isConnected) return clearInterval(timer)
+    let s: string | undefined
+    try { s = await ctx.pass.state() } catch { return }
+    if (s !== 'unlocked' && page.isConnected) { clearInterval(timer); void ctx.render() }
+  }, 1000)
+  // Back from the plans page: a plan that is there now opens the next step.
+  const onVis = async () => {
+    if (!page.isConnected) return document.removeEventListener('visibilitychange', onVis)
+    if (document.visibilityState !== 'visible' || !needsPlan) return
+    const plan = await planNow(ctx.pass, true)
+    if (plan === undefined || !page.isConnected || !needsPlan) return
+    ctx.plan = plan
+    if (mayWrite(plan)) form()
+  }
+  document.addEventListener('visibilitychange', onVis)
+  home()
+  return page
 }
 
 function overlay(cls: string, body: HTMLElement): { close(): void } {
@@ -93,7 +183,7 @@ function vaultMenu(ctx: Ctx) {
       h('span', { class: colorOf(v) ? `vc-${colorOf(v)}` : '' }, icon(iconOf(v), 17)),
       h('span', { class: 'tx' }, v.name || t('vaults.default'), h('small', {}, t('vaults.items', { n: counts.get(v.id) ?? (v.id === ctx.vault.id ? liveN(ctx.rows) : 0) }))),
       ...(shared(v) ? [h('span', { class: 'shared' }, t('vaults.shared'))] : []), ...(v.id === ctx.vault.id ? [icon('back', 14)] : []))),
-    h('button', { type: 'button', role: 'menuitem', onclick: () => { m.close(); vaultDialog(ctx) } }, icon('plus', 17), h('span', { class: 'tx' }, t('vaults.create'))),
+    ...(mayWrite(ctx.plan) ? [h('button', { type: 'button', role: 'menuitem', onclick: () => { m.close(); vaultDialog(ctx) } }, icon('plus', 17), h('span', { class: 'tx' }, t('vaults.create')))] : []),
     h('div', { class: 'sec' }, t('vaults.types')),
     h('button', { type: 'button', role: 'menuitem', onclick: () => { m.close(); ctx.setFilter?.({ vaultId: ctx.vault.id }) } }, h('span', { class: 'tx' }, t('vaults.allTypes')), h('span', { class: 'cnt' }, String(ctx.rows.length))),
     ...[...types].map(([ty, n]) => h('button', { type: 'button', role: 'menuitem', onclick: () => { m.close(); ctx.setFilter?.({ vaultId: ctx.vault.id, type: ty as never }) } },
@@ -123,12 +213,21 @@ function vaultDialog(ctx: Ctx, vault?: Vault) {
   const save = h('button', { class: 'primary', type: 'button', onclick: () => form.requestSubmit() }, vault ? t('vaults.save') : t('vaults.add'))
   const cancel = h('button', { type: 'button', onclick: () => m.close() }, t('vaults.cancel'))
   const del = vault && vault.role === 'owner'
-    ? h('button', { class: 'link', type: 'button', onclick: () => { m.close(); deleteDialog(ctx, vault) } }, t('vaults.delete')) : undefined
+    ? h('button', { class: 'link', type: 'button', onclick: () => void askDelete(vault) }, t('vaults.delete')) : undefined
   const form = h('form', { class: 'vform' }, h('label', {}, t('vaults.name'), name), ...pickers(vault, state), err)
   const m = dialog({ title: vault ? t('vaults.edit') : t('vaults.new'), body: [form], actions: [...(del ? [del] : []), cancel, save], focusFirst: name })
   const show = (msg: string, conflict = false) => {
     err.hidden = false
     err.replaceChildren(msg, ...(conflict ? [h('button', { class: 'link', type: 'button', onclick: async () => { m.close(); await ctx.reloadVaults(); ctx.drawAll() } }, t('vaults.reload'))] : []))
+  }
+  /** The vault with the "Beebeeb Pass" entry, also when that entry is in Trash, is never deleted: say so instead of asking. */
+  const askDelete = async (v: Vault) => {
+    del!.disabled = true
+    const rows = v.id === ctx.vault.id ? ctx.rows : await ctx.pass.items(v.id).catch(() => []) // not read: the delete itself refuses
+    del!.disabled = false
+    if (!form.isConnected) return
+    if (rows.some((r) => isKeyEntry(r.item))) return show(t('vaults.delete.keyEntry'))
+    m.close(); deleteDialog(ctx, v)
   }
   form.addEventListener('submit', async (e) => {
     e.preventDefault()
@@ -140,9 +239,9 @@ function vaultDialog(ctx: Ctx, vault?: Vault) {
       let id: string
       if (vault) { await ctx.pass.updateVault(vault.id, { name: n, icon: state.icon, color: state.color }, vault.revision); id = vault.id }
       else {
-        const v = await ctx.pass.createVault(n)
-        await ctx.pass.updateVault(v.id, { name: n, icon: state.icon, color: state.color }, v.revision)
-        id = v.id
+        const travel = await travelNow(ctx.pass) // on: the new vault would be hidden at once
+        if (travel !== false) { show(t(travel ? 'vaults.travel.new' : 'vaults.unchecked.new')); save.disabled = false; return }
+        id = (await ctx.pass.createVault(n, { icon: state.icon, color: state.color })).id
       }
       m.close()
       await ctx.reloadVaults()
@@ -158,32 +257,32 @@ const vaultConflict = (x: unknown) => isConflict(x) || (x instanceof Error && x.
 function deleteDialog(ctx: Ctx, vault: Vault) {
   const typed = h('input', { type: 'text', autocomplete: 'off', 'aria-label': t('vaults.delete.type') })
   const err = h('div', { class: 'error', role: 'alert', hidden: true })
-  const ok = h('button', { class: 'danger', type: 'button', onclick: () => form.requestSubmit() }, t('vaults.delete.confirm'))
+  const ok = h('button', { class: 'danger', type: 'button', onclick: () => void remove() }, t('vaults.delete.confirm'))
   ok.disabled = true
   typed.addEventListener('input', () => { ok.disabled = typed.value !== vault.name })
   const form = h('form', { class: 'vform' }, h('p', {}, t('vaults.delete.body')),
     ...(shared(vault) ? [h('p', {}, t('vaults.delete.shared'))] : []),
     h('label', {}, t('vaults.delete.type'), typed), err)
-  const m = dialog({ title: t('vaults.delete.title', { name: vault.name }), body: [form], role: 'alertdialog',
-    actions: [h('button', { type: 'button', onclick: () => m.close() }, t('vaults.cancel')), ok], focusFirst: typed })
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault()
+  const keep = h('button', { type: 'button', onclick: () => m.close() }, t('vaults.delete.keep'))
+  const m = dialog({ title: t('vaults.delete.title', { name: vault.name }), body: [form], role: 'alertdialog', actions: [keep, ok], focusFirst: keep })
+  form.addEventListener('submit', (e) => e.preventDefault()) // Enter in the name field deletes nothing: only the button does
+  const remove = async () => {
     if (typed.value !== vault.name) return
     ok.disabled = true
     try {
       await ctx.pass.deleteVault(vault.id, vault.revision)
-      const inIt = vault.id === ctx.vault.id // reloadVaults falls back to the first vault, so ask before it
+      const inIt = vault.id === ctx.vault.id // reloadVaults falls back to another vault, so ask before it
       counts.delete(vault.id); stale.delete(vault.id)
       m.close()
       await ctx.reloadVaults()
-      const next = ctx.vaults.find((v) => v.id !== vault.id && ctx.vaults.length) ?? ctx.vaults[0]
+      const next = startVault(ctx.vaults.filter((v) => v.id !== vault.id)) ?? ctx.vaults[0]
       // the rows still belong to the deleted vault: load the next one before drawing, or its count caches the wrong number
-      if (!ctx.vaults.length) await ctx.render(); else if (inIt && next) { counts.delete(next.id); await ctx.setVault(next) } else ctx.drawAll()
+      if (!ctx.vaults.length) await ctx.render(); else if (inIt && next) { counts.delete(next.id); await ctx.setVault(next, true) } else ctx.drawAll()
     } catch (x) {
       err.hidden = false
-      err.replaceChildren(vaultConflict(x) ? t('vaults.conflict') : ctx.fail(x), ...(vaultConflict(x)
+      err.replaceChildren(vaultConflict(x) ? t('vaults.conflict') : /key_entry_protected/.test(String(x)) ? t('vaults.delete.keyEntry') : ctx.fail(x), ...(vaultConflict(x)
         ? [h('button', { class: 'link', type: 'button', onclick: async () => { m.close(); await ctx.reloadVaults(); ctx.drawAll() } }, t('vaults.reload'))] : []))
       ok.disabled = typed.value !== vault.name
     }
-  })
+  }
 }

@@ -1,5 +1,5 @@
 //! The offline banner: why the vault is read-only, when it last synced, and a Try again button that
-//! re-syncs. A failed try replaces the reason in the banner (the app keeps it in `State::note`).
+//! re-syncs. How the last change or try went (`State::note`) takes the place of the reason (`State::offline_why`).
 
 #[allow(unused_imports)]
 use super::*;
@@ -30,12 +30,14 @@ pub(super) fn offline_banner(s: &State, t: &Theme) -> El {
     let Some(open) = &s.open else {
         return el().h(0.0);
     };
-    if open.online {
+    if open.online || s.plan_offline() || open.nothing {
+        // The plan line says it offline; nothing is not a vault at all.
         return el().h(0.0);
     }
     let reason = s
         .note
         .as_deref()
+        .or(s.offline_why)
         .unwrap_or("You're offline. This is your last synced copy; changes can't be saved.");
     // Stacked: the text takes the full width and wraps, the button sits under it, so a narrow window
     // (962 px) never pushes "Try again" out of view.

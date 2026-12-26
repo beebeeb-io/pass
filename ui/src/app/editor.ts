@@ -1,15 +1,17 @@
-import { DEFAULT_GEN } from '../pass.ts'
+import { DEFAULT_GEN, isKeyEntry } from '../pass.ts'
 import type { Field, FieldKind, Item, ItemRow, ItemType } from '../pass.ts'
-import { asTrashed, blankItem, CONFLICT_MSG, CUSTOM_KINDS, defaultFieldName, isDirty, moveInList, newField, newSection, normalizeUrl, NEW_TYPES, prepareItem, TEMPLATES, type Marked } from '../edit.ts'
+import { adoptDraft, asTrashed, blankItem, CONFLICT_MSG, CUSTOM_KINDS, defaultFieldName, isDirty, moveInList, newField, newSection, normalizeUrl, NEW_TYPES, prepareItem, TEMPLATES, type Marked } from '../edit.ts'
 import { t } from '../i18n.ts'
 import { TYPE_LABEL } from '../list.ts'
 import type { Ctx } from './ctx.ts'
 import { h, icon, iconBtn, toast } from './dom.ts'
-import { callout, confirmDialog, dialog as uiDialog, editField, favTile, menu, segmented, strengthMeter, toggleSwitch } from './ui.ts'
+import { callout, confirmDialog, dialog as uiDialog, editField, favTile, menu, segmented, strengthMeter } from './ui.ts'
 import * as generator from './generator.ts'
 import { strengthOf } from './generator.ts'
 import { fmtSize, MAX_BYTES } from './attachments.ts'
 import { copyText } from './clipboard.ts'
+import { itemPanel } from './item.ts'
+import { newIn, newVaults, notSaved, refusedByPlan } from './plan.ts'
 
 type FieldList = { fields: Field[] }
 const MASKED: FieldKind[] = ['hidden', 'pin', 'totp']
@@ -59,8 +61,15 @@ const dobParse = (v: string): string | undefined => {
 const SAVE_EDIT = 'Save' // frames 24 and 51 say "Save changes"; the e2e helpers find the button as ^Save$
 const FIELD_LABEL: Record<string, string> = { 'card:Number': 'Card number', 'card:CVC': 'Security code', 'identity:Birth date': 'Date of birth' }
 
+/** Per editor on the page. Weak: an editor that is gone (a save, a lock) takes its draft along. */
+const unsaved = new WeakMap<Element, () => boolean>()
+/** An item is being typed on this page and not saved yet. Never what was typed. */
+export const typing = (): boolean => [...document.querySelectorAll('.editor')].some((el) => !!unsaved.get(el)?.())
+
 /** Edit an item, or add one. `prefill` is a prefilled new item (e.g. from the generator). Draft rules live in edit.ts. */
 export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, prefill?: Item): HTMLElement {
+  // No editor for the "Beebeeb Pass" entry: whatever asked for it gets the item view.
+  if (row && isKeyEntry(row.item)) return itemPanel(ctx, row)
   const { pass } = ctx
   const draft: Item = row ? structuredClone(row.item) : prefill ? structuredClone(prefill) : blankItem(type)
   draft.sections ??= []
@@ -75,15 +84,41 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
   const bad = new Set<string>()
   let saving = false, confirm: '' | 'leave' | 'trash' | string = '', popFor = '', ssh = '', sshOwn = false, sshErr = '', sshSeq = 0, sshChecking = false
   let focusId = 'title', titleErr = '', urlErr = -1, urlMsg = '', adding = false, commitUrl: () => boolean = () => true
-  let target = ctx.vault
+  let typedSite = '' // a website typed in the Add field, kept across a redraw
+  let siteIn: HTMLInputElement | undefined // the Add field on screen
+  // An item that exists is saved in the vault it was opened in, also when another one came on screen meanwhile (travel mode, a removed member).
+  const home = ctx.vault
+  let target = row ? home : newIn(ctx)
   // Files picked in this editor; uploaded right after the item is saved (a new item has no id before that).
   const pending: File[] = []
   const wrap = h('div', { class: 'editor' })
+  unsaved.set(wrap, () => dirty() || (adding && !!siteIn?.value.trim()))
   const err = h('div', { class: 'error', hidden: true, role: 'alert' })
+  const refused = h('div', { class: 'ed-refused', role: 'alert', hidden: true })
+  const clearRefused = () => { refused.hidden = true; refused.replaceChildren() }
   const live = h('div', { class: 'sr', 'aria-live': 'polite' })
-  const showErr = (msg: string) => {
-    err.replaceChildren(msg, ...(msg === CONFLICT_MSG ? [h('button', { class: 'link', type: 'button', onclick: async () => { await ctx.load(); if (row) ctx.select(row.id); else ctx.go({ k: 'item' }) } }, t('editor.reload'))] : []))
+  const showErr = (msg: string, retry = msg === CONFLICT_MSG) => {
+    err.replaceChildren(msg, ...(retry ? [h('button', { class: 'link', type: 'button', onclick: () => void reload() }, t('editor.reload'))] : []))
     err.removeAttribute('hidden')
+  }
+  // Reload after a refused save: the editor stays, on the item as it is now, with everything typed still in it.
+  // An item deleted or moved away keeps the message and the form: saving it as a new one would bring it back.
+  const reload = async () => {
+    const old = row, vaultId = home.id
+    await ctx.load()
+    if (!old || !wrap.isConnected) return
+    const latest = ctx.vault.id === vaultId ? ctx.rows.find((r) => r.id === old.id) : undefined
+    if (!latest) return showErr(t('editor.reload.gone'))
+    if (latest.revision === old.revision) return showErr(t('editor.reload.failed'), true)
+    let clash = false
+    try { const r = await pass.rebaseItem(draft, old.item, latest.item); adoptDraft(draft, r.item); clash = r.clash } catch (e) { showErr(ctx.fail(e)); return }
+    row = latest
+    base = JSON.stringify({ ...latest.item, sections: latest.item.sections ?? [] })
+    // Moved to Trash elsewhere: Save puts it back in the vault, it never writes the edit into Trash.
+    if (latest.item.trashed) { delete draft.trashed; showErr(t('editor.reload.trashed')) }
+    else if (clash) showErr(t('editor.reload.clash')) // no Reload link: the latest version is taken over, Save works now
+    else err.setAttribute('hidden', '')
+    markStandard(); draw()
   }
   const onUnload = (ev: BeforeUnloadEvent) => { if (!wrap.isConnected) window.removeEventListener('beforeunload', onUnload); else if (dirty()) ev.preventDefault() }
   window.addEventListener('beforeunload', onUnload)
@@ -107,7 +142,8 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
   // Health (frame 24): a password reused on other items shows its banner here, where it can be fixed.
   let reusedN = 0
   const pw0 = row?.item.fields.find((f) => f.kind === 'hidden' && /pass/i.test(f.name) && !/key/i.test(f.name))
-  if (row && pw0?.value) void pass.healthReport([ctx.vault.id]).then((r) => { const g = r.reused.find((x) => x.includes(row.id)); if (g && g.length > 1) { reusedN = g.length - 1; draw() } }).catch(() => undefined)
+  const openedId = row?.id
+  if (openedId && pw0?.value) void pass.healthReport([ctx.vault.id]).then((r) => { const g = r.reused.find((x) => x.includes(openedId)); if (g && g.length > 1) { reusedN = g.length - 1; draw() } }).catch(() => undefined)
   const generateNew = async () => {
     const f = draft.fields.find((x) => canGenerate(x)); if (!f) return
     try { f.value = await pass.generate(DEFAULT_GEN); shown.add(f.id); reusedN = 0; draw() } catch (e) { showErr(ctx.fail(e)) }
@@ -179,9 +215,9 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     if (f.kind === 'multiline' && draft.type === 'identity' && !f.value.includes('\n')) return text(f.value, set, { 'aria-label': label, 'data-fid': f.id })
     if (f.kind === 'month') return maskedParsed(f, expShow, expParse, 'MM/YY')
     if (f.kind === 'date' && draft.type === 'identity') return maskedParsed(f, dobShow, dobParse, '17 Aug 1990')
-    if (f.kind === 'multiline') { const a = h('textarea', { rows: '3', 'aria-label': label }); a.value = f.value; a.addEventListener('input', () => set(a.value)); return a }
+    if (f.kind === 'multiline') { const a = h('textarea', { rows: '3', 'aria-label': label, autocomplete: 'off' }); a.value = f.value; a.addEventListener('input', () => set(a.value)); return a }
     if (sshOwn && (f.kind === 'ssh_private' || f.kind === 'ssh_public')) return sshOwnArea(f, label)
-    if (f.kind === 'ssh_private' || f.kind === 'ssh_public') { const a = h('textarea', { rows: '3', readonly: true, class: 'mono', 'aria-label': label }); a.value = f.value; return a }
+    if (f.kind === 'ssh_private' || f.kind === 'ssh_public') { const a = h('textarea', { rows: '3', readonly: true, class: 'mono', 'aria-label': label, autocomplete: 'off' }); a.value = f.value; return a }
     const masked = MASKED.includes(f.kind) && !shown.has(f.id)
     const type = masked ? 'password' : f.kind === 'date' ? 'date' : f.kind === 'email' ? 'email' : f.kind === 'phone' ? 'tel' : 'text'
     return text(f.value, set, { type, 'aria-label': label, 'data-fid': f.id, ...(fieldPh(f) ? { placeholder: fieldPh(f) } : {}), ...(f.kind === 'pin' ? { inputmode: 'numeric' } : {}) })
@@ -193,8 +229,6 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     if (p) return p(ctx, useValue(f))
     return h('div', { class: 'ed-pop' }, h('button', { class: 'chip', type: 'button', onclick: async () => { try { useValue(f)(await pass.generate(DEFAULT_GEN)) } catch (e) { showErr(ctx.fail(e)) } } }, t('editor.generate')))
   }
-  const askRow = (f: Field) => h('div', { class: 'ed-ask' }, h('span', { title: t('editor.field.askHint') }, t('editor.field.ask') + (f.name ? ': ' + f.name : '')),
-    toggleSwitch({ label: `${t('editor.field.ask')}: ${f.name}`, checked: !!f.requestable, onChange: (v) => { f.requestable = v } }))
   const meterFor = (f: Field, vi: HTMLElement) => {
     const box = h('div', { class: 'ed-meter' })
     let seq = 0
@@ -217,7 +251,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     const label = labelOf(f)
     if (confirm === 'f:' + f.id) return h('div', { class: 'ed-field ed-confirm', role: 'alertdialog' }, h('div', { class: 't' }, t('editor.field.removeAsk', { name: label })),
       h('button', { class: 'danger', type: 'button', onclick: () => { list.fields.splice(list.fields.indexOf(f), 1); confirm = ''; draw() } }, t('editor.field.removeOk')),
-      h('button', { class: 'link', type: 'button', onclick: () => { confirm = ''; draw() } }, t('editor.field.keep')))
+      h('button', { class: 'link', type: 'button', 'data-fid': 'keep', onclick: () => keepIt() }, t('editor.field.keep')))
     const move = (to: number) => { moveInList(list.fields, n, to); live.textContent = t('editor.field.moved', { name: label, n: to + 1 }); focusId = 'h:' + f.id; draw() }
     const head = custom
       ? h('div', { class: 'ed-line' },
@@ -227,11 +261,10 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
             return g })(),
           text(f.name, (v) => { f.name = v }, { placeholder: t('editor.field.name'), 'aria-label': t('editor.field.rename'), class: 'ed-name' }),
           iconBtn('up', t('editor.field.up', { name: label }), () => move(n - 1)), iconBtn('down', t('editor.field.down', { name: label }), () => move(n + 1)),
-          iconBtn('trash', t('editor.field.remove'), () => { confirm = 'f:' + f.id; draw() }))
+          iconBtn('trash', t('editor.field.remove'), () => askRemove('f:' + f.id)))
       : undefined
     const lab = () => h('div', { class: 'ed-label' }, label)
     const masked = MASKED.includes(f.kind) || (sshOwn && f.kind === 'ssh_private')
-    const ask = custom && masked ? [askRow(f)] : []
     const newSsh = draft.type === 'ssh' && !row
     if (newSsh && !sshOwn && f.kind === 'ssh_private') return h('div', { class: 'ed-field', 'data-id': f.id }, head ?? lab(), h('div', { class: 'ed-hidden' }, icon('lock', 14), t('editor.ssh.hidden')))
     const eye = masked ? [iconBtn(shown.has(f.id) ? 'eye-off' : 'eye', shown.has(f.id) ? t('editor.hide') : t('editor.reveal'), () => { shown.has(f.id) ? shown.delete(f.id) : shown.add(f.id); draw() })] : []
@@ -247,7 +280,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     if (copyable && vi instanceof HTMLInputElement) { vi.readOnly = true; vi.classList.add('mono') }
     if (sshOwn && f.name === 'Fingerprint' && vi instanceof HTMLInputElement) vi.readOnly = true
     const row2 = ef({ icon: fieldIcon(f), label, input: vi as HTMLInputElement | HTMLTextAreaElement, actions: [...gen, ...eye] }).el
-    const el = h('div', { class: 'ed-field', 'data-id': f.id }, ...(head ? [head] : []), row2, ...(canGenerate(f) ? [meterFor(f, vi)] : []), ...(popFor === f.id ? [popover(f)] : []), ...ask)
+    const el = h('div', { class: 'ed-field', 'data-id': f.id }, ...(head ? [head] : []), row2, ...(canGenerate(f) ? [meterFor(f, vi)] : []), ...(popFor === f.id ? [popover(f)] : []))
     el.addEventListener('dragover', (ev) => { if (custom) ev.preventDefault() })
     el.addEventListener('drop', (ev) => { const from = list.fields.findIndex((x) => x.id === ev.dataTransfer?.getData('text/plain')); if (custom && from >= 0) { ev.preventDefault(); const to = list.fields.indexOf(f); if (!standard.has(list.fields[from]!.id)) { focusId = 'h:' + list.fields[from]!.id; moveInList(list.fields, from, to); draw() } } })
     return el
@@ -282,6 +315,9 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     return i
   }
   const draw = () => {
+    // Any redraw (eye, generate, a new field, health) keeps a website that is typed but not added; a type without websites has no such field.
+    if (draft.type === 'card' || draft.type === 'note' || (draft.type === 'ssh' && !row)) { adding = false; typedSite = '' }
+    else if (adding && siteIn?.value.trim()) typedSite = siteIn.value.trim()
     const stdFields = draft.fields.filter((f) => standard.has(f.id)), custom = draft.fields.filter((f) => !standard.has(f.id))
     const listOf: FieldList = draft
     const ownBox = () => h('div', { class: 'ed-ssh' }, h('p', { class: 'hint' }, t('editor.ssh.ownHint')), h('div', { class: 'error ed-ssh-err', role: 'alert' }, sshErr),
@@ -301,17 +337,31 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     const rows = (list: FieldList, only: Field[]) => only.map((f) => fieldRow(f, list, list.fields.indexOf(f)))
     // Websites as chips; Add opens an input chip, Enter or leaving it adds the site.
     const hostOf = (u: string) => { try { return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(u) ? u : 'https://' + u).hostname || u } catch { return u } }
-    const addIn = text('', () => { if (urlErr >= 0) { urlErr = -1; siteErr.hidden = true } }, { placeholder: 'https://', 'aria-label': t('editor.website'), class: 'ed-site-in' })
+    const keepSite = (raw: string): boolean => {
+      try { const v = normalizeUrl(raw), p = new URL(v); if (!p.hostname || /%|\s/.test(p.hostname)) throw new Error('bad'); draft.urls = draft.urls.filter(Boolean); draft.urls.push(v); urlErr = -1; adding = false; typedSite = ''; return true } catch { return false }
+    }
+    // Add attachment and removing one redraw the form: a good typed website goes into the draft, a bad one stays in the field.
+    const holdTypedSite = () => {
+      const raw = addIn.value.trim()
+      if (!raw) return
+      if (!keepSite(raw)) { typedSite = raw; adding = true }
+    }
+    const pendingSite = typedSite
+    typedSite = ''
+    if (pendingSite) adding = true
+    const addIn = text(pendingSite, () => { if (urlErr >= 0) { urlErr = -1; siteErr.hidden = true } }, { placeholder: 'https://', 'aria-label': t('editor.website'), class: 'ed-site-in' })
+    siteIn = addIn
     const siteErr = h('div', { class: 'error ed-err', role: 'alert', hidden: !(urlErr >= 0) }, urlMsg)
     const commitSite = (): boolean => {
       const raw = addIn.value.trim()
       if (!raw) { adding = false; return true }
-      try { const v = normalizeUrl(raw), p = new URL(v); if (!p.hostname || /%|\s/.test(p.hostname)) throw new Error('bad'); draft.urls = draft.urls.filter(Boolean); draft.urls.push(v); adding = false; urlErr = -1; draw(); return true } catch { urlErr = draft.urls.length; urlMsg = t('editor.err.url'); siteErr.textContent = urlMsg; siteErr.hidden = false; return false }
+      if (keepSite(raw)) { draw(); return true }
+      urlErr = draft.urls.length; urlMsg = t('editor.err.url'); siteErr.textContent = urlMsg; siteErr.hidden = false; siteErr.scrollIntoView?.({ block: 'nearest' }); return false
     }
     addIn.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); commitSite() } else if (ev.key === 'Escape' && !addIn.value) { adding = false; draw() } })
     commitUrl = commitSite
     const siteList = draft.urls.filter(Boolean)
-    const sitesIn = h('input', { type: 'text', hidden: true, tabindex: '-1', 'aria-hidden': 'true' }) as HTMLInputElement
+    const sitesIn = h('input', { type: 'text', hidden: true, tabindex: '-1', 'aria-hidden': 'true', autocomplete: 'off' }) as HTMLInputElement
     sitesIn.value = siteList.join('\n')
     const chips = h('div', { class: 'ed-chips' },
       ...siteList.map((u) => h('span', { class: 'ed-chip', 'data-url': u }, favTile({ title: hostOf(u) }, 20), h('span', { class: 'v' }, hostOf(u)),
@@ -321,7 +371,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     const sites = h('div', { class: 'ed-sec ed-sites' }, editField({ icon: 'globe', label: t('editor.website') + 's', input: sitesIn, onCopy: async () => { if (siteList.length) await copyText(pass, siteList.join('\n'), t('editor.website')) } }), siteErr)
     sites.querySelector('.col')!.append(chips)
     sites.querySelector('.col')!.querySelector('label')!.removeAttribute('for')
-    const notes = h('textarea', { rows: '1', class: 'ed-notes', 'aria-label': t('editor.notes'), placeholder: t('editor.notes.ph') })
+    const notes = h('textarea', { rows: '1', class: 'ed-notes', 'aria-label': t('editor.notes'), placeholder: t('editor.notes.ph'), autocomplete: 'off' })
     notes.value = draft.notes
     const grow = () => { notes.style.height = 'auto'; notes.style.height = notes.scrollHeight + 'px' }
     notes.addEventListener('input', () => { draft.notes = notes.value; if (draft.type !== 'note') grow() })
@@ -346,18 +396,18 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
       confirm === 's:' + s.id
         ? h('div', { class: 'ed-field ed-confirm', role: 'alertdialog' }, h('div', { class: 't' }, t('editor.section.removeAsk', { name: s.name || '…' })),
             h('button', { class: 'danger', type: 'button', onclick: () => { draft.sections = draft.sections!.filter((x) => x !== s); confirm = ''; draw() } }, t('editor.field.removeOk')),
-            h('button', { class: 'link', type: 'button', onclick: () => { confirm = ''; draw() } }, t('editor.field.keep')))
-        : h('div', { class: 'ed-line' }, text(s.name, (v) => { s.name = v }, { placeholder: t('editor.section.name'), 'aria-label': t('editor.section.name') }), iconBtn('trash', t('editor.section.remove'), () => { confirm = 's:' + s.id; draw() })),
+            h('button', { class: 'link', type: 'button', 'data-fid': 'keep', onclick: () => keepIt() }, t('editor.field.keep')))
+        : h('div', { class: 'ed-line' }, text(s.name, (v) => { s.name = v }, { placeholder: t('editor.section.name'), 'aria-label': t('editor.section.name'), 'data-fid': 's:' + s.id }), iconBtn('trash', t('editor.section.remove'), () => askRemove('s:' + s.id))),
       ...rows(s, s.fields),
       h('button', { class: 'sm', type: 'button', onclick: () => addDialog(s) }, '+ ' + t('editor.field.add'))))
     const picker = h('input', { type: 'file', multiple: true, hidden: true }) as HTMLInputElement
-    picker.addEventListener('change', () => { pending.push(...(picker.files ?? [])); picker.value = ''; draw() })
+    picker.addEventListener('change', () => { holdTypedSite(); pending.push(...(picker.files ?? [])); picker.value = ''; draw() })
     const attach = h('div', { class: 'ed-sec ed-att' }, h('div', { class: 't-label' }, t('attachments.title')),
       ...pending.map((f, n) => h('div', { class: 'ed-line' }, h('span', { class: 'v' }, `${f.name} · ${fmtSize(f.size)}`),
-        iconBtn('trash', t('attachments.deleteFile', { name: f.name }), () => { pending.splice(n, 1); draw() }))),
+        iconBtn('trash', t('attachments.deleteFile', { name: f.name }), () => { holdTypedSite(); pending.splice(n, 1); draw() }))),
       h('button', { class: 'secondary sm add', type: 'button', onclick: () => picker.click() }, icon('paperclip', 14), t('attachments.add')), picker)
-    const vaultRow = h('button', { class: 'ed-vault', type: 'button', disabled: !!row || ctx.vaults.length < 2 || undefined, onclick: (ev: Event) => menu(ev.currentTarget as HTMLElement, [ctx.vaults.map((v) => ({ label: v.name, icon: 'lock', run: () => { target = v; draw() } }))], t('editor.vault')) },
-      icon('lock', 14), h('span', { class: 'k' }, t('editor.vault')), h('span', { class: 'v' }, (row ? ctx.vault : target).name), icon('chevron-right', 14))
+    const vaultRow = h('button', { class: 'ed-vault', type: 'button', disabled: !!row || (!!target && ctx.vaults.length < 2) || undefined, 'data-fid': 'vault', onclick: (ev: Event) => menu(ev.currentTarget as HTMLElement, [newVaults(ctx).map((v) => ({ label: v.name, icon: 'lock', run: () => { target = v; focusId = 'vault'; draw() } }))], t('editor.vault')) },
+      icon('lock', 14), h('span', { class: 'k' }, t('editor.vault')), h('span', { class: 'v' }, target ? target.name : t('editor.vault.choose')), icon('chevron-right', 14))
     const banner = reusedN > 0 && !!pw0 && draft.fields.find((f) => canGenerate(f))?.value === pw0.value
       ? [h('div', { class: 'ed-banner', role: 'status' }, icon('hl-alert', 18), h('div', {}, reusedN === 1 ? 'This password is also used on 1 other site. ' : `This password is also used on ${reusedN} other sites. `,
           h('button', { class: 'link', type: 'button', onclick: () => void generateNew() }, 'Generate a new one')))] : []
@@ -368,20 +418,21 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
       ...(draft.type === 'card' || draft.type === 'note' || (draft.type === 'ssh' && !row) ? [] : [sites]),
       draft.type === 'note' ? noteBox : ef({ label: t('editor.notes'), icon: 'note', input: notes }).el,
       h('div', { class: 'ed-sec' }, h('div', { class: 'ed-fh' }, t('editor.fields')),
-        ...stdFields.filter((f) => MASKED.includes(f.kind)).map(askRow), ...rows(listOf, custom),
+        ...rows(listOf, custom),
         h('div', { class: 'ed-line' }, h('button', { class: 'sm', type: 'button', onclick: () => addDialog(listOf) }, icon('plus', 12), t('editor.field.add')), h('span', { class: 'hint' }, t('editor.fields.kinds'))),
         ...sections),
       attach,
       vaultRow,
       err,
-      ...(row ? [h('div', { class: 'ed-actions' },
-        h('button', { class: 'danger-text', type: 'button', onclick: askDelete }, t('editor.delete')))] : []))
+      ...(row && !row.item.trashed ? [h('div', { class: 'ed-actions' },
+        h('button', { class: 'danger-text', type: 'button', onclick: askDelete }, t('item.act.trash')))] : []))
     form.prepend(h('div', { class: 'ed-head' }, h('div', { class: 'ed-ht' }, favTile({ title: draft.title, type: draft.type }, 36), h('h1', {}, row ? t('editor.edit', { type: sentence(label) }) : t('editor.new', { type: sentence(label) }))),
-      h('div', { class: 'ed-hbtns' }, h('button', { class: 'ghost sm', type: 'button', onclick: cancel }, t('editor.cancel')), save)))
+      h('div', { class: 'ed-hbtns' }, h('button', { class: 'ghost sm', type: 'button', onclick: cancel }, t('editor.cancel')), save), refused))
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
       if (saving) return
       err.setAttribute('hidden', '')
+      clearRefused()
       if (adding && !commitUrl()) return
       if (draft.type === 'card') { const e = draft.fields.find((f) => f.kind === 'month'); if (e?.value) draft.expires = e.value; else delete draft.expires }
       if (draft.type === 'passport' || draft.type === 'driver_licence') { const e = draft.fields.find((f) => f.name === 'Expires'); if (e?.value) draft.expires = e.value; else delete draft.expires }
@@ -394,6 +445,8 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
         try { const v = normalizeUrl(u); if (v) { const p = new URL(v); if (!p.hostname || /%|\s/.test(p.hostname)) bad = true } } catch { bad = true }
         if (bad) { urlErr = n; urlMsg = t('editor.err.url'); draw(); const i = wrap.querySelector<HTMLElement>('.ed-sites'); i?.scrollIntoView?.({ block: 'center' }); return }
       }
+      const into = target
+      if (!into) { showErr(t('editor.err.vault')); vaultRow.focus(); vaultRow.scrollIntoView?.({ block: 'center' }); return }
       let item: Item
       try { item = prepareItem(draft) } catch (e) { showErr((e as Error).message); return }
       const made = draft.type === 'ssh' && !sshOwn && (!!row ? (row.item as Marked).keyOrigin === 'generated' : ssh === 'done')
@@ -404,14 +457,18 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
       const around = [...(wrap.closest('.app')?.querySelectorAll('.side, .topbar, .listcol') ?? [])]
       for (const el of around) el.setAttribute('inert', '')
       try {
-        const id = row ? row.id : await pass.createItem(target.id, item)
-        if (row) await pass.saveItem(ctx.vault.id, row.id, item, row.revision)
+        const id = row ? row.id : await pass.createItem(into.id, item)
+        if (row) await pass.saveItem(into.id, row.id, item, row.revision, row.item)
         window.removeEventListener('beforeunload', onUnload)
         toast(t('editor.saved'))
-        const failed = await uploadPending(id, row ? ctx.vault.id : target.id)
+        const failed = await uploadPending(id, into.id)
         await ctx.load(); ctx.select(id)
         if (failed.length) toast(failed.join(' '))
-      } catch (e) { saving = false; save.removeAttribute('disabled'); save.textContent = row && draft.type !== 'note' ? SAVE_EDIT : draft.type === 'note' ? t('editor.done') : t('editor.save'); showErr((e as Error).message) }
+      } catch (e) {
+        saving = false; save.removeAttribute('disabled'); save.textContent = row && draft.type !== 'note' ? SAVE_EDIT : draft.type === 'note' ? t('editor.done') : t('editor.save')
+        if (refusedByPlan(e)) { refused.replaceChildren(...notSaved(ctx)); refused.removeAttribute('hidden'); refused.scrollIntoView?.({ block: 'nearest' }) }
+        else showErr(ctx.fail(e))
+      }
       finally { for (const el of around) el.removeAttribute('inert') }
     })
     wrap.replaceChildren(form, live)
@@ -427,17 +484,25 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
     pending.length = 0
     return failed
   }
+  /** The inline "Remove?" question: focus starts on "Keep it"; keeping puts it back on the row it was about. */
+  const askRemove = (what: string) => { confirm = what; focusId = 'keep'; draw() }
+  const keepIt = () => { focusId = confirm.startsWith('f:') ? 'h:' + confirm.slice(2) : confirm; confirm = ''; draw() }
   const okLeave = async () => !dirty() || await confirmDialog({ title: t('editor.leave.title'), body: t('editor.leave.body'), confirm: t('editor.leave.ok'), cancel: t('editor.leave.stay'), danger: true })
   ctx.canLeave = () => wrap.isConnected ? okLeave() : true
   const cancel = async () => { if (await okLeave()) leave() }
-  wrap.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !ev.defaultPrevented && !document.querySelector('.menu')) { ev.preventDefault(); ev.stopPropagation(); void cancel() } })
-  const askDelete = async () => { if (await confirmDialog({ title: t('editor.delete.title', { name: draft.title.trim() || t('editor.delete.this') }), body: t('editor.delete.body'), confirm: t('editor.delete.ok'), cancel: t('editor.delete.keep'), danger: true })) await del() }
+  wrap.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !ev.defaultPrevented && !document.querySelector('.menu')) { ev.preventDefault(); ev.stopPropagation(); if (confirm) keepIt(); else void cancel() } })
+  const askDelete = async () => { if (await confirmDialog({ title: t('item.trash.title', { title: row!.item.title }), body: t('editor.delete.body'), confirm: t('item.trash.ok'), cancel: t('editor.delete.keep'), danger: true })) await del() }
   const del = async () => {
     try {
-      await pass.saveItem(ctx.vault.id, row!.id, asTrashed(row!.item), row!.revision)
+      await pass.saveItem(home.id, row!.id, asTrashed(row!.item), row!.revision)
+      toast(t('item.trash.done'))
       window.removeEventListener('beforeunload', onUnload)
       ctx.sel = undefined; await ctx.load(); ctx.go({ k: 'item' }); ctx.drawAll()
-    } catch (e) { confirm = ''; draw(); showErr((e as Error).message) }
+    } catch (e) {
+      confirm = ''
+      if (refusedByPlan(e)) { refused.replaceChildren(...notSaved(ctx)); refused.removeAttribute('hidden'); refused.scrollIntoView?.({ block: 'nearest' }) }
+      else { draw(); showErr(ctx.fail(e)) }
+    }
   }
   draw()
   queueMicrotask(() => wrap.querySelector<HTMLElement>('[data-fid="title"]')?.focus())

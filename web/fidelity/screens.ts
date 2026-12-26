@@ -2,7 +2,7 @@
 // One entry = one state. A screen (e.g. "sign-in") has several states (empty, wrong password, offline ...). capture.ts shoots
 // every state in light and dark at 1440x900 and 390x844 (viewport only changes CSS, so a state is reached once).
 // Sessions (see capture.ts): anon = fresh browser per state; signup = one fresh account walked step by step; a = signed in as
-// account A (3 vaults, every item type, trash, history, attachment, shares from B); c-stub = account C with Pass stubbed off.
+// account A (3 vaults, every item type, trash, history, attachment, shares from B).
 import { expect, type BrowserContext, type Page } from '@playwright/test'
 import { createHash } from 'node:crypto'
 import { createItem, signIn, openItem as openItemE, gotoSettings, lockNow, mailCode, openTool, PASSWORD, rnd, typePin, unlockWithPassword, createFirstVault, signUpWithVault } from '../e2e/lib/app.ts'
@@ -91,24 +91,20 @@ add({ id: 'recover-phrase-wrong', group: 'recover', screen: 'recovery', state: '
 // "Recover: new password" and "done" need the real phrase of a throwaway account; they use the signup session below (recover-pw-*).
 
 // ---------------------------------------------------------------------------------------------------------------- sign-up (one fresh account, walked step by step)
-type SU = { cur: number; email?: string; pw?: string; phrase?: string[] }
+type SU = { cur: number; email?: string; pw?: string }
 const su = (c: Ctx): SU => (c.mem.su ??= { cur: -1 }) as SU
-const STEPS = ['email', 'verify', 'terms', 'phrase', 'confirm', 'password', 'device', 'done', 'vault-none', 'vault-empty'] as const
+const STEPS = ['email', 'verify', 'terms', 'phrase', 'password', 'device', 'done', 'vault-none', 'vault-empty'] as const
 type Step = (typeof STEPS)[number]
 async function enter(c: Ctx, step: Step) {
   const p = c.page, s = su(c)
-  const cont = () => p.getByRole('button', { name: /^(Continue|Send the code|Verify|Confirm)$/ })
+  const cont = () => p.getByRole('button', { name: /^(Continue|Send the code|Verify)$/ })
   switch (step) {
     case 'email': await p.goto('/'); await p.getByRole('button', { name: t('auth.welcome.create') }).click(); await expect(p.getByLabel(t('signup.email.label'))).toBeVisible(); break
     case 'verify': s.email = `pf-cap-${rnd()}@example.com`; await p.getByLabel(t('signup.email.label')).fill(s.email); await cont().click(); await expect(p.getByLabel(/-digit code$/)).toBeVisible(); break
     case 'terms': await p.getByLabel(/-digit code$/).fill(await mailCode(s.email!)); if (await cont().isVisible().catch(() => false)) await cont().click(); await expect(p.getByLabel(t('signup.terms.agree'))).toBeVisible(); break
     case 'phrase': await p.getByLabel(t('signup.terms.agree')).check(); await p.getByLabel(t('signup.terms.know')).check(); await p.getByRole('button', { name: t('signup.continue') }).click()
-      await expect(p.getByRole('heading', { name: t('signup.phrase.title') })).toBeVisible(); s.phrase = await p.locator('.su-words .w').allTextContents(); break
-    case 'confirm': await p.getByLabel(t('signup.phrase.wrote')).check(); await p.getByRole('button', { name: t('signup.phrase.go') }).click(); await expect(p.getByRole('heading', { name: t('signup.confirm.title') })).toBeVisible(); break
-    case 'password': for (const l of await p.getByLabel(/^Word \d+$/).all()) {
-        const n = Number(/Word (\d+)/.exec((await l.evaluate((e) => (e as HTMLInputElement).labels?.[0]?.textContent ?? '')) ?? '')?.[1]); await l.fill(s.phrase![n - 1]!)
-      }
-      await cont().click(); await expect(p.getByLabel(tx('signup.pw.label'))).toBeVisible(); break
+      await expect(p.getByRole('heading', { name: t('signup.phrase.title') })).toBeVisible(); break
+    case 'password': await p.getByLabel(t('signup.phrase.wrote')).check(); await cont().click(); await expect(p.getByLabel(tx('signup.pw.label'))).toBeVisible(); break
     case 'device': s.pw = PASSWORD; await p.getByLabel(tx('signup.pw.label')).fill(s.pw); await p.getByLabel(t('signup.pw.confirm')).fill(s.pw); await cont().click(); await expect(p.getByRole('heading', { name: t('signup.device.title') })).toBeVisible(); break
     case 'done': await p.getByRole('button', { name: t('signup.device.create') }).click(); await expect(p.getByRole('heading', { name: t('signup.done.title') })).toBeVisible({ timeout: 90000 }); break
     case 'vault-none': await p.getByRole('button', { name: t('signup.done.open') }).click(); await expect(p.getByLabel(t('vaults.none.name'))).toBeVisible({ timeout: 60000 }); break
@@ -122,7 +118,7 @@ async function reachSu(c: Ctx, to: Step) {
 }
 const suState = (id: string, screen: string, state: string, to: Step, frame?: string, extra?: (c: Ctx) => Promise<void>) =>
   add({ id: `signup-${id}`, group: 'signup', screen, state, session: 'signup', frame, reach: async (c) => { await reachSu(c, to); await extra?.(c) } })
-const cont = (p: Page) => p.getByRole('button', { name: /^(Continue|Send the code|Verify|Confirm)$/ })
+const cont = (p: Page) => p.getByRole('button', { name: /^(Continue|Send the code|Verify)$/ })
 suState('email', 'sign-up-email', 'step 1 of 6', 'email', 'PI-A31')
 suState('email-invalid', 'sign-up-email', 'invalid address', 'email', undefined, async (c) => { await c.page.getByLabel(t('signup.email.label')).fill('not-an-email'); await cont(c.page).click(); await expect(c.page.getByText(t('signup.email.invalid'))).toBeVisible() })
 suState('verify', 'sign-up-verify', 'step 2 of 6', 'verify', 'PI-A32')
@@ -130,11 +126,6 @@ suState('verify-wrong', 'sign-up-verify', 'wrong or expired code', 'verify', 'PI
 suState('verify-resent', 'sign-up-verify', 'new code sent', 'verify', 'PI-A34', async (c) => { await c.page.getByRole('button', { name: t('signup.verify.resend') }).click({ timeout: 60000 }); await expect(c.page.getByText(t('signup.verify.resent'))).toBeVisible({ timeout: 15000 }) })
 suState('terms', 'sign-up-terms', 'step 3 of 6', 'terms', 'PI-A35')
 suState('phrase', 'sign-up-master-key', 'step 4 of 6, master key shown once', 'phrase', 'PI-A39')
-suState('confirm', 'sign-up-master-key', 'confirm three words', 'confirm', 'PI-A40')
-suState('confirm-wrong', 'sign-up-master-key', 'words do not match', 'confirm', 'PI-A41', async (c) => {
-  for (const l of await c.page.getByLabel(/^Word \d+$/).all()) await l.fill('wrong')
-  await cont(c.page).click(); await expect(c.page.getByText(t('signup.confirm.wrong')).first()).toBeVisible()
-})
 suState('password', 'sign-up-password', 'step 5 of 6', 'password', 'PI-A36')
 const pwTry = (pw: string, conf: string, msg: string) => async (c: Ctx) => { await c.page.getByLabel(tx('signup.pw.label')).fill(pw); await c.page.getByLabel(t('signup.pw.confirm')).fill(conf); await cont(c.page).click(); await expect(c.page.getByText(t(msg)).first()).toBeVisible({ timeout: 20000 }) }
 suState('password-short', 'sign-up-password', 'too short', 'password', 'PI-A37', async (c) => { await c.page.getByLabel(tx('signup.pw.label')).fill('short1!'); await expect(c.page.getByText(/more\./)).toBeVisible() })
@@ -172,11 +163,6 @@ add({ id: 'recover-new-password', group: 'recover', screen: 'recovery', state: '
   await recoverOpt(c, 'recover.opt.phrase.go'); await c.page.getByLabel(t('recover.email')).fill(c.A.email); for (const [i, w] of c.A.phrase.entries()) await c.page.getByLabel(t('recover.phrase') + ' ' + (i + 1), { exact: true }).fill(w)
   await c.page.getByRole('button', { name: t('recover.phrase.go') }).click(); await expect(c.page.getByRole('heading', { name: t('recover.pw.title') })).toBeVisible({ timeout: 60000 })
   // never submitted: account A keeps its password
-} })
-
-// ---------------------------------------------------------------------------------------------------------------- not enabled
-add({ id: 'notenabled', group: 'system', screen: 'not-enabled', state: 'signed in, Pass is off for the account (closed beta)', session: 'c-stub', reach: async (c) => {
-  await expect(c.page.getByRole('button', { name: /^Check again$/ })).toBeVisible()
 } })
 
 // ---------------------------------------------------------------------------------------------------------------- signed-in (account A)
@@ -257,7 +243,7 @@ a({ id: 'editor-edit-login', group: 'editor', screen: 'item-editor', state: 'edi
 a({ id: 'editor-save-empty-title', group: 'editor', screen: 'item-editor', state: 'saved without a title', reach: async (c) => { await home(c); await newItemMenu(c.page, 'login'); await c.page.getByRole('button', { name: tx('editor.save') }).click(); await sleep(400) } })
 a({ id: 'editor-add-field', group: 'editor', screen: 'item-editor', state: 'add a field picker', reach: async (c) => { await home(c); await newItemMenu(c.page, 'custom'); await c.page.getByRole('button', { name: t('editor.field.add') }).first().click(); await expect(c.page.getByText(t('editor.add.title'))).toBeVisible() } })
 a({ id: 'editor-generate-popover', group: 'editor', screen: 'item-editor', state: 'password generator popover', reach: async (c) => { await home(c); await newItemMenu(c.page, 'login'); await c.page.getByRole('button', { name: t('editor.generate') }).first().click(); await sleep(400) } })
-a({ id: 'editor-delete-confirm', group: 'editor', screen: 'item-editor', state: 'Delete item from the editor: the confirm dialog', reach: async (c) => { await openItem(c, 'Personal', 'Streamflix'); await editClick(c.page); await c.page.getByRole('button', { name: t('editor.delete') }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible(); await sleep(400) } })
+a({ id: 'editor-delete-confirm', group: 'editor', screen: 'item-editor', state: 'Move to Trash from the editor: the confirm dialog', reach: async (c) => { await openItem(c, 'Personal', 'Streamflix'); await editClick(c.page); await c.page.getByRole('button', { name: t('item.act.trash') }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible(); await sleep(400) } })
 
 // generator
 const generator = async (c: Ctx) => { await home(c); await c.page.keyboard.press('Control+k'); await c.page.getByPlaceholder(t('cmdk.placeholder')).fill('generator'); await c.page.keyboard.press('Enter'); await expect(c.page.getByRole('heading', { name: t('generator.title') })).toBeVisible() }
@@ -450,7 +436,7 @@ a({ id: 'health-overview', group: 'tools', screen: 'password-health', state: 'be
 /** The checks run on this device when the page opens; "Check again" reruns them, "Check for breaches" asks the breach list (rate limited). */
 const runHealth = async (c: Ctx) => { await c.page.getByRole('button', { name: 'Check again', exact: true }).click(); await sleep(1500) }
 a({ id: 'health-checked', group: 'tools', screen: 'password-health', state: 'after the check (score, groups)', reach: async (c) => { await home(c); await openTool(c.page, 'shell.health'); await runHealth(c); await sleep(800) } })
-for (const [id, text] of [['reused', 'Same password on several sites'], ['weak', 'Short or easy to guess'], ['old', 'Not changed for 2 years'], ['http', 'Old CMS'], ['breached', 'found in breaches']] as const)
+for (const [id, text] of [['reused', 'Same password on several sites'], ['weak', 'Short or easy to guess'], ['old', 'Not changed for over a year'], ['http', 'Old CMS'], ['breached', 'found in breaches']] as const)
   a({ id: `health-${id}`, group: 'tools', screen: 'password-health', state: `${id} group detail`, reach: async (c) => {
     await home(c); await openTool(c.page, 'shell.health'); await expect(c.page.getByText(text).first()).toBeVisible({ timeout: 20000 })
     if (id === 'breached') await c.page.getByText(text).first().scrollIntoViewIfNeeded(); else await c.page.getByText(text).first().click(); await sleep(600)
@@ -484,8 +470,8 @@ const settings = async (c: Ctx, section?: string) => { await home(c); await goto
 for (const [id, pane] of [['general', 'appearance'], ['autolock', 'autolock'], ['autofill', 'autofill'], ['data', 'data'], ['desktop', 'desktop']] as const)
   a({ id: `settings-${id}`, group: 'settings', screen: 'settings', state: `${id} tab`, reach: async (c) => { await settings(c, t(`set2.nav.${pane}`)); await sleep(500) } })
 a({ id: 'settings-pin-form', group: 'settings', screen: 'settings', state: 'auto-lock tab, setting a PIN', reach: async (c) => { await settings(c, t('settings.nav.autolock')); await c.page.getByRole('button', { name: t('settings.pin.set') }).click(); await expect(c.page.getByLabel(t('settings.pin.new'))).toBeVisible() } })
-/** Account pane -> its Devices and sessions row -> the Security tab (devices, activity, sign out, delete are reached from there). */
-const toSecurity = async (c: Ctx) => { await settings(c, t('settings.nav.account')); await c.page.getByRole('button', { name: 'Devices and sessions' }).click(); await sleep(500) }
+/** Account pane -> its Sign-in and security row -> that page (devices, activity, sign out, delete are reached from there). */
+const toSecurity = async (c: Ctx) => { await settings(c, t('settings.nav.account')); await c.page.getByRole('button', { name: t('account.security.title') }).click(); await sleep(500) }
 const accountReach: Record<string, (c: Ctx) => Promise<void>> = {
   account: async (c) => { await settings(c, t('settings.nav.account')) },
   security: toSecurity,
@@ -506,9 +492,6 @@ a({ id: 'account-delete-type', group: 'account', screen: 'account', state: 'dele
   await accountReach.delete!(c)
   await c.page.getByRole('button', { name: t('account.delete.continue') }).click(); await expect(c.page.getByRole('heading', { name: t('account.delete.typeTitle') })).toBeVisible()
   await c.page.getByLabel(t('account.delete.typeLabel')).fill(t('account.delete.word').slice(0, -1)); await sleep(300)
-} })
-a({ id: 'account-devices-signout-all-confirm', group: 'account', screen: 'account', state: 'sign out of all apps, destructive confirm', reach: async (c) => {
-  await toSecurity(c); await c.page.getByRole('button', { name: t('account.security.signoutAll') }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible()
 } })
 a({ id: 'account-devices-signout-this-confirm', group: 'account', screen: 'account', state: 'sign out of this app, destructive confirm', reach: async (c) => {
   await toSecurity(c); await c.page.getByRole('button', { name: t('account.security.signoutPass') }).click(); await expect(c.page.getByRole('alertdialog')).toBeVisible()

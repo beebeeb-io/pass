@@ -1,7 +1,7 @@
 .send .sd-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
 .send h1 { margin: 0; font-size: var(--fs-h1); }
 .sd-muted { color: var(--ink-3); font-size: 13px; margin: 4px 0 0; }
-.sd-err { color: var(--red); font-size: 13px; margin: 6px 0 0; }
+.sd-err { color: var(--red-text); font-size: 13px; margin: 6px 0 0; }
 .sd-err[hidden] { display: none; }
 .sd-lists { margin-top: 16px; display: flex; flex-direction: column; gap: 6px; }
 .sd-gh { margin: 10px 0 2px 14px; }

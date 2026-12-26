@@ -22,7 +22,7 @@ fn area(screen: Screen) -> &'static str {
         Screen::Send => "Send",
         Screen::Emergency => "Emergency access",
         Screen::Travel => "Travel mode",
-        Screen::Link => "Link a device",
+        Screen::Link => "Sign in a new device",
         _ => "Account",
     }
 }

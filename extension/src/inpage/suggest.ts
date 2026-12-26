@@ -1,7 +1,7 @@
 // The login suggestions card (frames 31, 31b): this site's logins first (arrows, Enter fills), a search over the whole vault typed
 // here in the frame (the page sees no key), the password generator on a sign-up field, and the locked card when Pass is locked.
 // A login saved for another site asks inline first: Fill, or Fill and remember this site. A pick goes to the worker, which sends the login straight to the page's field.
-import { el, emit, itemButton, SEARCH_IC, send } from './kit.ts'
+import { copyButton, el, emit, itemButton, SEARCH_IC, send } from './kit.ts'
 import { bar, lockedCard, setRight } from './locked.ts'
 import type { Ctx } from './kit.ts'
 import type { MenuItem, Reply } from '../messages.ts'
@@ -41,9 +41,16 @@ export async function suggestCard(ctx: Ctx): Promise<void> {
       const pw = r.password
       view.replaceChildren(el('div', 'cap', 'Generated password'), el('div', 'pw', pw))
       const m = el('div', 'meter'); for (let i = 0; i < 4; i++) m.append(el('i')); m.append(el('b', '', 'Strong')); view.append(m)
-      view.append(el('button', 'primary', 'Fill password', () => {
-        emit({ t: 'fillPassword', password: pw })
-      }), el('button', 'link', 'Generate another', () => void make()))
+      if (r.unsaved) {
+        view.append(el('div', 'say', "Pass can't save this now. Copy it first."))
+        const a = el('div', 'ab two')
+        a.append(copyButton(pw), el('button', '', 'Fill password', () => { emit({ t: 'fillPassword', password: pw, unsaved: true }) }))
+        view.append(a, el('button', 'link', 'Generate another', () => void make()))
+      } else {
+        view.append(el('button', 'primary', 'Fill password', () => {
+          emit({ t: 'fillPassword', password: pw })
+        }), el('button', 'link', 'Generate another', () => void make()))
+      }
     }
     await make()
     card.append(foot()); return
@@ -82,7 +89,7 @@ export async function suggestCard(ctx: Ctx): Promise<void> {
     asking = it
     const q = el('div', 'q'); q.append(el('b', '', `Saved for ${it.hosts || 'another site'}.`), ` Fill on ${site || 'this site'}?`)
     const a = el('div', 'ab')
-    a.append(el('button', 'primary', 'Fill', (ev) => void fillFrom(it, stamp(ev))), el('button', '', 'Fill and remember this site', (ev) => void fillFrom(it, stamp(ev), true)))
+    a.append(el('button', 'primary', 'Fill', (ev) => void fillFrom(it, stamp(ev))), ...(r.readOnly ? [] : [el('button', '', 'Fill and remember this site', (ev) => void fillFrom(it, stamp(ev), true))]))
     const p = el('div', 'ask'); p.append(q, a); ask.replaceChildren(p); setHint(true, true)
   }
   const pick = (it: Row, ev: Event) => { if (it.other) openAsk(it); else void fillFrom(it, stamp(ev)) }

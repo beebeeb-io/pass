@@ -2,42 +2,61 @@
 
 use beebeeb_pass::api::Role;
 use beebeeb_pass::cache::PassCache;
+use beebeeb_pass::entry_guard::is_protected;
 use beebeeb_pass::peers::PeerStore;
 use beebeeb_pass::share;
-use std::sync::Mutex;
+use beebeeb_pass::travel::{TRAVEL_MODE, refuse_travelling};
+use beebeeb_pass::{PassError, TransportError};
+use std::sync::MutexGuard;
+use uuid::Uuid;
 
-use crate::session::{PassSession, json, uuid};
+use crate::session::{Inner, PassSession, json, uuid};
 use crate::{PassFfiError, block_on};
 
 type R<T> = Result<T, PassFfiError>;
 
-// The pin store of this process (crypto-review H1.4/H1.5), persisted by the host as the sealed `peers` blob
-// (`peers_load` after unlock, `peers_blob` whenever `peers_dirty()`). A call works on a copy and writes it back.
+/// Leaving something that is not there any more (404) counts as done: an earlier try worked, or the other side ended it.
+fn gone(r: Result<(), PassError>) -> Result<(), PassError> {
+    match r {
+        Err(PassError::Transport(TransportError::Http { status: 404, .. })) => Ok(()),
+        r => r,
+    }
+}
+
+/// The server's part of leaving a vault. It answers 404 too for a vault that travel mode hides, and nothing is left then: the
+/// 404 counts as done only when travel mode is known to be off. Else it fails with `travel_mode`, or with why that is not known.
+fn leave(g: &Inner, vault: &Uuid) -> R<()> {
+    match block_on(share::leave_vault(&g.auth, vault)) {
+        Err(PassError::Transport(TransportError::Http { status: 404, .. })) => {
+            block_on(refuse_travelling(&g.auth, TRAVEL_MODE)).map_err(crate::key_entry::ffi_err)
+        }
+        r => Ok(r?),
+    }
+}
+
+// The pin store of a session (crypto-review H1.4/H1.5), persisted by the host as the sealed `peers` blob
+// (`peers_load` after unlock, `peers_blob` whenever `peers_dirty()`). A call works on a copy and writes it back. Each
+// session has its own: a sign-out waits for the call that still runs, and must not empty the store of the next session.
 // Errors that need the user (`compare_required`, `peer_key_changed`, `invite_not_accepted`) reach the host as a failed
 // call whose message is `bad format: <code>:<json>`.
-static PEERS: Mutex<Option<PeerStore>> = Mutex::new(None);
+impl PassSession {
+    fn pins(&self) -> MutexGuard<'_, PeerStore> {
+        self.peers.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
-pub(crate) fn peers_copy() -> PeerStore {
-    let mut p = PEERS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-        .unwrap_or_default();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-    p.set_now(now);
-    p
-}
+    pub(crate) fn peers_copy(&self) -> PeerStore {
+        let mut p = self.pins().clone();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        p.set_now(now);
+        p
+    }
 
-/// Drops the pin store of this process (lock, sign-out).
-pub(crate) fn peers_reset() {
-    *PEERS.lock().unwrap_or_else(|e| e.into_inner()) = None;
-}
-
-pub(crate) fn peers_put(p: PeerStore) {
-    *PEERS.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
+    pub(crate) fn peers_put(&self, p: PeerStore) {
+        *self.pins() = p;
+    }
 }
 
 fn role(s: &str) -> R<Role> {
@@ -70,7 +89,10 @@ impl PassSession {
 
     /// JSON `[{id, vault_id, vault_name, role, inviter_email, status}]`.
     pub fn invites(&self) -> R<String> {
-        json(&block_on(share::invites(&self.ga()?.auth, &peers_copy()))?)
+        json(&block_on(share::invites(
+            &self.ga()?.auth,
+            &self.peers_copy(),
+        ))?)
     }
 
     pub fn vault_invites(&self, vault_id: String) -> R<String> {
@@ -82,18 +104,18 @@ impl PassSession {
 
     pub fn accept_invite(&self, id: String) -> R<()> {
         let g = self.ga()?;
-        let mut store = peers_copy();
+        let mut store = self.peers_copy();
         let r = block_on(share::accept_invite(&g.auth, &mut store, &id));
-        peers_put(store);
+        self.peers_put(store);
         Ok(r?)
     }
 
     /// Invitee declines: the invite is removed on the server and the record this client kept for it is dropped.
     pub fn decline_invite(&self, id: String) -> R<()> {
         let g = self.ga()?;
-        let mut store = peers_copy();
+        let mut store = self.peers_copy();
         let r = block_on(share::decline_invite(&g.auth, &mut store, &id));
-        peers_put(store);
+        self.peers_put(store);
         Ok(r?)
     }
 
@@ -119,7 +141,7 @@ impl PassSession {
     ) -> R<()> {
         let mut g = self.ga()?;
         let g = &mut *g;
-        let mut store = peers_copy();
+        let mut store = self.peers_copy();
         let r = block_on(share::approve_invite(
             &g.auth,
             &mut g.client,
@@ -130,21 +152,21 @@ impl PassSession {
             compared,
             &key_fp,
         ));
-        peers_put(store);
+        self.peers_put(store);
         r.map_err(crate::key_entry::ffi_err)
     }
 
     pub fn finish_invite(&self, invite_id: String) -> R<()> {
         let mut g = self.ga()?;
         let g = &mut *g;
-        let mut store = peers_copy();
+        let mut store = self.peers_copy();
         let r = block_on(share::finish_invite(
             &g.auth,
             &mut g.client,
             &mut store,
             &invite_id,
         ));
-        peers_put(store);
+        self.peers_put(store);
         Ok(r?)
     }
 
@@ -162,11 +184,11 @@ impl PassSession {
         key_fp: String,
     ) -> R<()> {
         let g = self.ga()?;
-        let mut store = peers_copy();
+        let mut store = self.peers_copy();
         let r = block_on(share::repin(
             &g.auth, &mut store, &email, &user_id, compared, &key_fp,
         ));
-        peers_put(store);
+        self.peers_put(store);
         Ok(r?)
     }
 
@@ -174,7 +196,7 @@ impl PassSession {
     pub fn peers_load(&self, blob: String) -> R<()> {
         let g = self.ga()?;
         let master = g.auth.master_key().ok_or(PassFfiError::msg("locked"))?;
-        peers_put(PeerStore::open(master, &blob)?);
+        self.peers_put(PeerStore::open(master, &blob)?);
         Ok(())
     }
 
@@ -183,38 +205,32 @@ impl PassSession {
         let g = self.ga()?;
         let master = g.auth.master_key().ok_or(PassFfiError::msg("locked"))?;
         // Seals a copy: the store stays dirty until the host confirms with `peers_saved`.
-        let blob = peers_copy().seal(master)?;
+        let blob = self.peers_copy().seal(master)?;
         Ok(blob)
     }
 
     /// Call after the `peers_blob` result is stored: clears the dirty mark.
     pub fn peers_saved(&self) {
-        if let Some(p) = PEERS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            p.mark_saved();
-        }
+        self.pins().mark_saved();
     }
 
     pub fn peers_dirty(&self) -> bool {
-        PEERS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .is_some_and(PeerStore::is_dirty)
+        self.pins().is_dirty()
     }
 
     /// JSON `[{email, user_id, key_fp, public_key, compared, pinned_at}]`.
     pub fn peers_list(&self) -> R<String> {
-        json(&peers_copy().peers())
+        json(&self.peers_copy().peers())
     }
 
     pub fn peers_clear(&self) {
-        peers_reset();
+        self.pins().clear();
     }
 
     pub fn peer_mark_compared(&self, user_id: String, key_fp: String) -> R<bool> {
-        let mut store = peers_copy();
+        let mut store = self.peers_copy();
         let r = store.mark_compared(&user_id, &key_fp);
-        peers_put(store);
+        self.peers_put(store);
         Ok(r?)
     }
 
@@ -222,7 +238,7 @@ impl PassSession {
     pub fn my_item_shares(&self) -> R<String> {
         json(&block_on(share::my_item_shares(
             &self.ga()?.auth,
-            &peers_copy(),
+            &self.peers_copy(),
         ))?)
     }
 
@@ -235,8 +251,12 @@ impl PassSession {
 
     /// Recipient: leaves an item that was shared with me (`DELETE /v1/pass/shared-items/{id}`; the server lets sharer or
     /// recipient do it). Same call as `revoke_item_share`, under the recipient's name. Nothing is cached locally.
+    /// Already gone counts as left.
     pub fn leave_item_share(&self, share_id: String) -> R<()> {
-        self.revoke_item_share(share_id)
+        Ok(gone(block_on(share::revoke_item_share(
+            &self.ga()?.auth,
+            &share_id,
+        )))?)
     }
 
     /// The vaults shared with me (every listed vault whose role is not owner). JSON
@@ -257,7 +277,7 @@ impl PassSession {
             return Ok("[]".to_string());
         }
         let me = block_on(share::own_user_id(&g.auth)).unwrap_or_default();
-        let store = peers_copy();
+        let store = self.peers_copy();
         let rows: Vec<serde_json::Value> = shared
             .iter()
             .map(|v| {
@@ -301,7 +321,7 @@ impl PassSession {
         let vid = uuid(&vault_id)?;
         let mut g = self.g();
         let g = &mut *g;
-        block_on(share::leave_vault(&g.auth, &vid))?;
+        leave(g, &vid)?;
         // Forget the key and cached items at once; a later join starts from revision 0.
         g.client.drop_vault(&vid)?;
         g.client.cache_mut().set_vault_revision(&vid, 0)?;
@@ -312,7 +332,7 @@ impl PassSession {
     pub fn member_item_shares(&self, vault_id: String, user_id: String) -> R<String> {
         json(&block_on(share::member_item_shares(
             &self.ga()?.auth,
-            &peers_copy(),
+            &self.peers_copy(),
             &uuid(&vault_id)?,
             &user_id,
         ))?)
@@ -340,19 +360,23 @@ impl PassSession {
         ))?)
     }
 
+    /// The vault with the Beebeeb Pass entry is refused (`key_entry_protected`).
     pub fn transfer_ownership(&self, vault_id: String, user_id: String) -> R<()> {
-        Ok(block_on(share::transfer_ownership(
-            &self.ga()?.auth,
+        let g = self.ga()?;
+        block_on(share::transfer_guarded(
+            &g.auth,
+            &g.client,
             &uuid(&vault_id)?,
             &user_id,
-        ))?)
+        ))
+        .map_err(crate::key_entry::ffi_err)
     }
 
     pub fn leave_vault(&self, vault_id: String) -> R<()> {
         let vid = uuid(&vault_id)?;
         let mut g = self.ga()?;
         let g = &mut *g;
-        block_on(share::leave_vault(&g.auth, &vid))?;
+        leave(g, &vid)?;
         g.client.drop_vault(&vid)?;
         Ok(())
     }
@@ -375,7 +399,7 @@ impl PassSession {
         // and the share would fail with "item not cached" or seal an old copy.
         g.client.cache_mut().set_vault_revision(&vid, 0)?;
         block_on(g.client.pull(&vid))?;
-        let mut store = peers_copy();
+        let mut store = self.peers_copy();
         let r = block_on(share::share_item(
             &g.auth,
             &mut g.client,
@@ -387,14 +411,39 @@ impl PassSession {
             compared,
             &key_fp,
         ));
-        peers_put(store);
+        self.peers_put(store);
         r.map_err(crate::key_entry::ffi_err)
+    }
+
+    /// After the owner saved an item: refreshes the copy of every share of it. Returns how many. An item that is not shared
+    /// costs one request. A copy with another item key is not sent (`share_key_changed`): the recipient could not open the new
+    /// one, and keeps the one they have.
+    pub fn push_item_shares(&self, vault_id: String, item_id: String) -> R<u64> {
+        let (vid, iid) = (uuid(&vault_id)?, uuid(&item_id)?);
+        let mut g = self.ga()?;
+        let g = &mut *g;
+        let mut mine = block_on(share::my_item_shares(&g.auth, &self.peers_copy()))?;
+        mine.retain(|o| o.vault_id == vid && o.item_id == iid);
+        if mine.is_empty() {
+            return Ok(0);
+        }
+        // As `share_item`: the whole vault, so the saved item and its key are the server's.
+        g.client.cache_mut().set_vault_revision(&vid, 0)?;
+        block_on(g.client.pull(&vid))?;
+        // The Beebeeb Pass entry never leaves through a share, not even one an old client made.
+        if let Some(c) = g.client.cache().get_item(&vid, &iid)?
+            && is_protected(&c.item)
+        {
+            return Ok(0);
+        }
+        let n = block_on(share::push_item_shares(&g.auth, &g.client, &vid, &iid))?;
+        Ok(n as u64)
     }
 
     pub fn shared_items(&self) -> R<String> {
         json(&block_on(share::shared_items(
             &self.ga()?.auth,
-            &peers_copy(),
+            &self.peers_copy(),
         ))?)
     }
 
@@ -402,7 +451,7 @@ impl PassSession {
     pub fn open_shared_item(&self, share_id: String) -> R<String> {
         let (id, item) = block_on(share::open_shared_item(
             &self.ga()?.auth,
-            &peers_copy(),
+            &self.peers_copy(),
             &share_id,
         ))?;
         json(&serde_json::json!({"id": id, "item": item}))

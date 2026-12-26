@@ -1,18 +1,21 @@
-import { errMessage } from '../../../ui/src/pass.ts'
 import { groupCode, usageKey, TYPE_LABEL, subtitle } from '../../../ui/src/list.ts'
+import { plainError } from '../../../ui/src/app/format.ts'
 import { pickBlock } from '../../../ui/src/app/pick.ts'
 import { iconFor as siteIcon } from '../../../ui/src/app/icons.ts'
 import { copyField, countdownRing, favTile } from '../../../ui/src/app/ui.ts'
 import { copyText } from '../../../ui/src/app/clipboard.ts'
+import { isKeyEntry } from '../../../ui/src/pass.ts'
 import type { Field, Item, ItemRow } from '../../../ui/src/pass.ts'
 import type { PopupView } from '../popup-state.ts'
-import { pass, app, h, icon, iconBtn, show, toast, track, st, armClear } from './common.ts'
+import { pass, app, h, icon, iconBtn, show, toast, track, st, armClear, readOnly } from './common.ts'
 import { editScreen } from './edit.ts'
 import { popover, popItem } from './menu.ts'
 import { siteOf } from './format.ts'
+import { keyEntryScreen } from './key-entry.ts'
 import { go } from './router.ts'
+import { readPlan } from './ended.ts'
 
-const SECRET_KINDS = new Set(['hidden', 'pin', 'ssh_private'])
+const SECRET_KINDS = new Set(['hidden', 'pin', 'ssh_private', 'otp'])
 const MONO_KINDS = new Set(['hidden', 'pin', 'url', 'date', 'month', 'totp', 'ssh_private', 'ssh_public'])
 const KIND_ICON: Record<string, string> = { email: 'mail', phone: 'phone', date: 'calendar', month: 'calendar', url: 'globe', hidden: 'lock', pin: 'lock', totp: 'clock', ssh_private: 'lock', ssh_public: 'key' }
 
@@ -43,6 +46,8 @@ function keepLastGroup(el: HTMLElement, value: string) {
 }
 
 export function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
+  // The "Beebeeb Pass" entry has its own screen: no Edit, Send or Fill, and its secrets ask for the password.
+  if (isKeyEntry(r.item)) return keyEntryScreen(vaultId, r, back)
   st.onEsc = back
   track('item', vaultId, r.id)
   let it: Item = r.item
@@ -56,7 +61,7 @@ export function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
     try {
       const l = await pass.sendCreate(vaultId, r.id, 86400, 1)
       await navigator.clipboard.writeText(l.url); await pass.touch(); toast('Send link copied (1 view, 24 h)')
-    } catch (e) { toast(errMessage((e as Error).message) || 'Could not create link') }
+    } catch (e) { toast(plainError(e)); if (await readPlan()) draw() }
   }
   const fill = async () => {
     try {
@@ -64,7 +69,7 @@ export function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
       if (!t || !pass.fillPick) return toast('Could not fill')
       await pass.fillPick(vaultId, r.id, t.host)
       toast('Filled'); try { if (!location.hash) window.close() } catch { /* a test */ }
-    } catch (e) { toast((e as Error).message || 'Could not fill') }
+    } catch (e) { toast(plainError(e)) }
   }
   const draw = () => {
     const isCard = it.type === 'card'
@@ -129,7 +134,7 @@ export function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
     } }, icon('menu'))
     show(
       h('div', { class: 'bar' }, h('button', { class: 'ib back', type: 'button', title: 'Back', 'aria-label': 'Back', onclick: back }, icon('back'), h('span', { style: 'position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)' }, 'Back')),
-        h('span', { class: 'bar-r' }, h('button', { class: 'edit', type: 'button', onclick: () => editScreen(vaultId, r, r.item.type, () => itemScreen(vaultId, r, back)) }, icon('edit', 14), 'Edit'), more)),
+        ...(readOnly(vaultId) ? [] : [h('span', { class: 'bar-r' }, h('button', { class: 'edit', type: 'button', onclick: () => editScreen(vaultId, r, r.item.type, () => itemScreen(vaultId, r, back)) }, icon('edit', 14), 'Edit'), more)])),
       h('div', { class: 'head detail' }, favTile(it, 56, d0 ? siteIcon(d0) : undefined),
         h('div', {}, h('h1', {}, it.title), h('span', { class: 'sub' }, subtitle(it) || (TYPE_LABEL[it.type] ?? it.type)))),
       ...rows,
@@ -148,8 +153,9 @@ export function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
 }
 
 export async function screen(_root: HTMLElement, v: PopupView): Promise<void> {
+  if (!st.vaults.length) st.vaults = await pass.vaults().catch(() => [])
   const rows = v.vaultId ? await pass.items(v.vaultId) : []
   const r = rows.find((x) => x.id === v.itemId)
-  const back = () => void go({ ...v, screen: 'list', itemId: undefined })
-  if (r && v.vaultId) itemScreen(v.vaultId, r, back); else back()
+  const back = () => { track('list'); void go({ ...v, screen: 'list', itemId: undefined }) }
+  if (r && v.vaultId && !r.item.trashed) itemScreen(v.vaultId, r, back); else back()
 }

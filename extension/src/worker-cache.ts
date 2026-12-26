@@ -6,8 +6,10 @@
 import type { Sender } from './broker.ts'
 
 export const CACHED_OPS: ReadonlySet<string> = new Set(['email', 'vaults', 'items', 'lastUsed', 'sharedItems', 'emergencyList'])
+/** Reads whose only argument is `quiet` (PassApi). */
+const QUIET_OPS: ReadonlySet<string> = new Set(['sharedItems', 'emergencyList'])
 /** Popup ops that can change what a cached read returns (items, vaults and roles, last uses, the account): writes, lock, sign-in and sign-out, vault and member changes. Any other op (polls, settings, generators, health) leaves the cache alone. */
-const CHANGING = /^(save|create|delete|move|import|restore|purge|attach|update|accept|decline|forget|leaveVault|remove|transfer|rename|lock$|signOut|signIn|signUp|unlock|recover|link|record|markCompared|setRole|invite|share|revoke|stepUp|setPin|enroll|emergency(Invite|Confirm|Request|Decide))/
+const CHANGING = /^(save|create|delete|move|import|restore|purge|emptyOld|attach|update|accept|decline|forget|leaveVault|remove|transfer|rename|lock$|signOut|signIn|signUp|unlock|openCopy|openExport|recover|link|record|markCompared|setRole|travelSet|invite|share|revoke|stepUp|setPin|enroll|emergency(Invite|Accept|Confirm|Request|Decide|Codes|Remove))/
 export const REFRESH_QUIET_MS = 1500
 /** A reply younger than this is served as it is; an older one is served and then refreshed (so a popup that reopens within seconds never triggers a pull). */
 export const STALE_MS = 20_000
@@ -24,10 +26,14 @@ export function createReadCache(inner: OnMessage, isPopup: (s: Sender) => boolea
   const stores = (key: string, m: any, sender: Sender, send: (r: unknown) => void) => {
     const at = epoch
     return (r: unknown) => {
+      // An empty vault list is asked again every time: the first vault is made only when there really is none.
+      const value = (r as { value?: unknown } | undefined)?.value
+      const none = m.op === 'vaults' && Array.isArray(value) && !value.length
       if ((r as { ok?: boolean } | undefined)?.ok && at === epoch) {
         const old = entries.get(key)
         if (old) clearTimeout(old.timer)
-        entries.set(key, { at: Date.now(), reply: r, m, sender })
+        if (none) entries.delete(key)
+        else entries.set(key, { at: Date.now(), reply: r, m, sender })
       }
       send(r)
     }
@@ -46,6 +52,10 @@ export function createReadCache(inner: OnMessage, isPopup: (s: Sender) => boolea
     onMessage(m: any, sender: Sender, send: (r: unknown) => void): boolean {
       if (m && m.t === 'popup' && typeof m.op === 'string') {
         if (!isPopup(sender)) return inner(m, sender, send)
+        if (QUIET_OPS.has(m.op) && m.args?.[0] === true) {
+          // Asked by the page itself, to see what is new: never from the cache. Its answer is the one the next plain read gets.
+          return inner(m, sender, stores(m.op + '[]', m, sender, send))
+        }
         if (CACHED_OPS.has(m.op)) {
           const key = m.op + JSON.stringify(m.args ?? [])
           const hit = entries.get(key)

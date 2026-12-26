@@ -22,11 +22,19 @@ export function placeMenu(
 }
 
 let uid = 0
-const layers: object[] = []
-const isTop = (t: object) => layers[layers.length - 1] === t
-const popLayer = (t: object) => { const i = layers.indexOf(t); if (i >= 0) layers.splice(i, 1) }
+/** The open dialogs and menus, each by its own close. */
+const layers: (() => void)[] = []
+const isTop = (t: () => void) => layers[layers.length - 1] === t
+const popLayer = (t: () => void) => { const i = layers.indexOf(t); if (i >= 0) layers.splice(i, 1) }
 
-export function dialog(o: { title: string; body: (Node | string)[]; actions: HTMLButtonElement[]; label?: string; onClose?: () => void; role?: 'dialog' | 'alertdialog'; focusFirst?: HTMLElement }): { el: HTMLElement; close(): void } {
+/** Pass is locked or signed out: no menu or dialog may stay over the lock screen. */
+export function closeOverlays(): void {
+  for (const close of [...layers].reverse()) close()
+  // the share dialogs, the vaults menu and the palette are not in that list
+  document.querySelectorAll?.('body > .dlg-scrim, body > .menu, body > .vmenu, body > .cmdk-scrim').forEach((e) => e.remove())
+}
+
+export function dialog(o: { title: string; body: (Node | string)[]; actions: HTMLButtonElement[]; label?: string; onClose?: () => void; role?: 'dialog' | 'alertdialog'; focusFirst?: HTMLElement; canClose?: () => boolean }): { el: HTMLElement; close(): void } {
   const prev = document.activeElement as HTMLElement | null
   const titleId = `dlg-t-${++uid}`
   const x = h('button', { class: 'dlg-x ghost', type: 'button', 'aria-label': 'Close', onclick: () => close() }, icon('x', 14))
@@ -36,19 +44,20 @@ export function dialog(o: { title: string; body: (Node | string)[]; actions: HTM
     ...(o.actions.length ? [h('div', { class: 'dlg-foot' }, ...o.actions)] : []))
   const scrim = h('div', { class: 'dlg-scrim' }, card)
   let closed = false
-  const tok = {}
-  layers.push(tok)
-  function close() {
+  const layerClose = () => close(true)
+  layers.push(layerClose)
+  function close(force = false) {
     if (closed) return
+    if (!force && o.canClose && !o.canClose()) return
     closed = true
-    popLayer(tok)
+    popLayer(layerClose)
     document.removeEventListener('keydown', onKey, true)
     scrim.remove()
     try { prev?.focus() } catch { /* element gone */ }
     o.onClose?.()
   }
   function onKey(ev: KeyboardEvent) {
-    if (!isTop(tok)) return
+    if (!isTop(layerClose)) return
     if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); close(); return }
     if (ev.key !== 'Tab') return
     const f = focusables(card)
@@ -58,7 +67,8 @@ export function dialog(o: { title: string; body: (Node | string)[]; actions: HTM
     if (ev.shiftKey && (a === first || !card.contains(a))) { ev.preventDefault(); last.focus() }
     else if (!ev.shiftKey && (a === last || !card.contains(a))) { ev.preventDefault(); first.focus() }
   }
-  scrim.addEventListener('mousedown', (ev) => { if (ev.target === scrim) close() })
+  // Not the second press of the double-click that opened the dialog.
+  scrim.addEventListener('mousedown', (ev) => { if (ev.target === scrim && ev.detail < 2) close() })
   document.addEventListener('keydown', onKey, true)
   document.body.append(scrim)
   const target = o.focusFirst ?? focusables(card).find((e) => e !== x) ?? focusables(card)[0]
@@ -66,13 +76,27 @@ export function dialog(o: { title: string; body: (Node | string)[]; actions: HTM
   return { el: scrim, close }
 }
 
-export function confirmDialog(o: { title: string; body: string; confirm: string; cancel?: string; danger?: boolean }): Promise<boolean> {
+/** A danger button works only after this long: the second click of a double-click, or a second Enter, never lands on it. */
+const ARM_MS = 500
+
+/** A question. `danger`: focus starts on the safe button ("Keep it" unless `cancel` says otherwise) and Enter never confirms by itself.
+ *  `link`: an optional text link in the body; it answers false, closes the question, then runs (no confirm). */
+export function confirmDialog(o: { title: string; body: string; confirm: string; cancel?: string; danger?: boolean; link?: { label: string; run(): void } }): Promise<boolean> {
   return new Promise((resolve) => {
     let done = false
     const settle = (v: boolean) => { if (!done) { done = true; resolve(v) } }
-    const cancel = h('button', { class: 'ghost sm', type: 'button', onclick: () => { settle(false); d.close() } }, o.cancel ?? 'Cancel')
+    const cancel = h('button', { class: 'ghost sm', type: 'button', onclick: () => { settle(false); d.close() } }, o.cancel ?? (o.danger ? 'Keep it' : 'Cancel'))
     const ok = h('button', { class: (o.danger ? 'danger' : 'primary') + ' sm', type: 'button', onclick: () => { settle(true); d.close() } }, o.confirm)
-    const d = dialog({ title: o.title, body: [o.body], actions: [cancel, ok], role: 'alertdialog', focusFirst: o.danger ? cancel : ok, onClose: () => settle(false) })
+    const link = o.link
+      ? h('button', { class: 'link', type: 'button', style: 'align-self:flex-start;font-size:var(--fs-sub);line-height:var(--lh-sub);color:var(--ink);text-decoration:underline;text-underline-offset:2px' }, o.link.label)
+      : undefined
+    const d = dialog({ title: o.title, body: link ? [o.body, link] : [o.body], actions: [cancel, ok], role: 'alertdialog', focusFirst: o.danger ? cancel : ok, onClose: () => settle(false) })
+    if (link && o.link) link.addEventListener('click', () => { settle(false); d.close(); o.link!.run() })
+    if (o.danger) {
+      ok.disabled = true
+      ok.style.opacity = '1' // looks as it will be, instead of fading in
+      setTimeout(() => { ok.disabled = false; ok.style.opacity = '' }, ARM_MS)
+    }
   })
 }
 
@@ -100,12 +124,11 @@ export function menu(anchor: HTMLElement | { x: number; y: number }, groups: Men
   el.style.left = pos.left + 'px'
   el.style.top = pos.top + 'px'
   let closed = false
-  const tok = {}
-  layers.push(tok)
+  layers.push(close)
   function close() {
     if (closed) return
     closed = true
-    popLayer(tok)
+    popLayer(close)
     document.removeEventListener('keydown', onKey, true)
     document.removeEventListener('mousedown', onDown, true)
     el.remove()
@@ -113,7 +136,7 @@ export function menu(anchor: HTMLElement | { x: number; y: number }, groups: Men
   }
   const enabled = () => items.filter((b) => !b.disabled)
   function onKey(ev: KeyboardEvent) {
-    if (!isTop(tok)) return
+    if (!isTop(close)) return
     const list = enabled()
     const i = list.indexOf(document.activeElement as HTMLButtonElement)
     if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); close() }

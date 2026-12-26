@@ -8,6 +8,7 @@ use js_sys::Function;
 use wasm_bindgen::prelude::*;
 
 use crate::driver::FetchDriver;
+use crate::entry::item_json;
 use crate::session::{PassSession, pe, to_js, uuid};
 
 /// `FetchDriver`'s trait impl leaves `request_public` at its erroring default; route it to the inherent
@@ -88,5 +89,5 @@ pub async fn send_open(
     )
     .await
     .map_err(pe)?;
-    to_js(&item)
+    to_js(&item_json(&item)?)
 }

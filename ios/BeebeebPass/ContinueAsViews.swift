@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// Amber action button with a leading icon: same height (50) and corner radius (Radius.xl) as PrimaryButton / PI-A02's primary button.
+/// The main button with a leading icon (PI-A02); `dimmed`: shown, not tappable.
 struct ContinueButton: View {
-    @Environment(\.theme) private var t
     let title: String
     var icon: String? = nil
     var busy = false
@@ -10,21 +9,7 @@ struct ContinueButton: View {
     var id: String
     let action: () -> Void
     var body: some View {
-        Button(action: action) {
-            ZStack {
-                if busy { ProgressView().tint(t.accentTextOn) } else {
-                    Label { Text(title).font(.headline).multilineTextAlignment(.center) } icon: {
-                        if let icon { Image(systemName: icon).font(.subheadline).accessibilityHidden(true) }
-                    }
-                }
-            }
-            .padding(.vertical, 6).padding(.horizontal, 12)
-            .frame(maxWidth: .infinity).frame(minHeight: 50)
-            .foregroundStyle(t.accentTextOn)
-            .background(t.accent, in: RoundedRectangle(cornerRadius: Radius.xl))
-            .compositingGroup().opacity(dimmed ? 0.5 : 1)
-        }
-        .allowsHitTesting(!dimmed).disabled(busy).accessibilityLabel(title).accessibilityIdentifier(id)
+        PrimaryButton(title: title, systemImage: icon, busy: busy, id: id, action: action).disabled(dimmed)
     }
 }
 
