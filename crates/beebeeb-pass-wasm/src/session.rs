@@ -5,15 +5,19 @@ use beebeeb_core::kdf::MasterKey;
 use beebeeb_pass::PassError;
 use beebeeb_pass::auth::{AuthSession, SignInOutcome};
 use beebeeb_pass::cache::MemoryCache;
+use beebeeb_pass::entry_seal::EntryKeySlot;
 use beebeeb_pass::http::HttpTransport;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::Item;
+use beebeeb_pass::peers::PeerStore;
 use beebeeb_pass::sync::SyncClient;
 use js_sys::Function;
+use std::cell::RefCell;
 use uuid::Uuid;
 use wasm_bindgen::prelude::*;
 
 use crate::driver::FetchDriver;
+use crate::entry::Entries;
 
 pub(crate) fn err<E: std::fmt::Display>(e: E) -> JsError {
     JsError::new(&e.to_string())
@@ -47,6 +51,13 @@ pub(crate) fn pe(e: PassError) -> JsError {
         e => err(e),
     }
 }
+/// `pe`, but an auth code goes out bare (`wrong_password`, not `auth: wrong_password`).
+pub(crate) fn code_err(e: PassError) -> JsError {
+    match e {
+        PassError::Auth(code) => JsError::new(&code),
+        e => pe(e),
+    }
+}
 pub(crate) fn uuid(s: &str) -> Result<Uuid, JsError> {
     Uuid::parse_str(s).map_err(err)
 }
@@ -67,16 +78,13 @@ pub(crate) fn now_ms() -> i64 {
 
 pub(crate) type Client = SyncClient<HttpTransport<FetchDriver>, MemoryCache>;
 
-pub(crate) fn new_client_for(driver: &FetchDriver) -> Client {
-    new_client(driver)
-}
-
-fn new_client(driver: &FetchDriver) -> Client {
+fn new_client(driver: &FetchDriver, slot: EntryKeySlot) -> Client {
     SyncClient::new(
         HttpTransport(driver.clone()),
         MemoryCache::new(),
         MergePolicy::LastWriterWins,
     )
+    .with_entry_key(slot)
 }
 
 #[wasm_bindgen]
@@ -84,6 +92,29 @@ pub struct PassSession {
     pub(crate) auth: AuthSession<FetchDriver>,
     pub(crate) client: Client,
     pub(crate) driver: FetchDriver,
+    pub(crate) entries: Entries,
+    /// The pin store of this session, see `share.rs`.
+    pub(crate) peers: RefCell<PeerStore>,
+}
+
+impl PassSession {
+    pub(crate) fn from_parts(auth: AuthSession<FetchDriver>, driver: FetchDriver) -> PassSession {
+        PassSession {
+            client: new_client(&driver, auth.entry_key()),
+            auth,
+            driver,
+            entries: Entries::default(),
+            peers: Default::default(),
+        }
+    }
+
+    /// Drops the vault keys, the decrypted cache and the full key entries.
+    pub(crate) fn reset_client(&mut self) {
+        let st = self.client.pass_state();
+        self.client = new_client(&self.driver, self.auth.entry_key());
+        self.client.set_pass_state(st);
+        self.entries = Entries::default();
+    }
 }
 
 #[wasm_bindgen]
@@ -104,11 +135,7 @@ impl PassSession {
         let driver = FetchDriver::new(fetch);
         let auth = AuthSession::new(driver.clone());
         END_FLAG.with(|f| *f.borrow_mut() = Some(auth.end_flag()));
-        PassSession {
-            auth,
-            client: new_client(&driver),
-            driver,
-        }
+        Self::from_parts(auth, driver)
     }
 
     /// OPAQUE password sign-in (core's flow). Resolves `"signed_in"` or `"second_factor"`; rejects with
@@ -116,6 +143,7 @@ impl PassSession {
     #[wasm_bindgen(js_name = signIn)]
     pub async fn sign_in(&mut self, email: &str, password: &str) -> Result<String, JsError> {
         self.lock();
+        self.client.set_pass_state(None);
         let out = self.auth.sign_in(email, password).await.map_err(pe)?;
         Ok(match out {
             SignInOutcome::SignedIn => "signed_in",
@@ -171,10 +199,10 @@ impl PassSession {
     /// (core lock state `screen_locked`). The sealed copies in the host's KV resume it.
     pub fn lock(&mut self) {
         beebeeb_pass::link::link_clear_all();
-        crate::share::peers_reset();
+        self.peers.borrow_mut().clear();
         beebeeb_pass::lock::lock(&mut self.auth);
         self.client.lock();
-        self.client = new_client(&self.driver);
+        self.reset_client();
     }
 
     /// Drops the master key, `pass_root`, every vault key and the cache, but keeps the token and the sign-in
@@ -183,13 +211,14 @@ impl PassSession {
     pub fn drop_keys(&mut self) {
         self.auth.drop_keys();
         self.client.lock();
-        self.client = new_client(&self.driver);
+        self.reset_client();
     }
 
     /// Locks and forgets the session token (the host revokes the session server-side).
     #[wasm_bindgen(js_name = signOut)]
     pub fn sign_out(&mut self) {
         self.lock();
+        self.client.set_pass_state(None);
         self.auth.sign_out();
     }
 
@@ -200,6 +229,7 @@ impl PassSession {
         // Revoke first: a lock drops the token the revoke call needs.
         self.auth.sign_out_remote().await;
         self.lock();
+        self.client.set_pass_state(None);
     }
 
     #[wasm_bindgen(js_name = isSignedIn)]

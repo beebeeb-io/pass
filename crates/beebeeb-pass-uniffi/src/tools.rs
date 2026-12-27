@@ -29,6 +29,9 @@ pub struct GeneratorSpec {
 pub struct SkippedItem {
     pub label: String,
     pub reason: String,
+    /// The item itself did come in, only a part of it (a file, a passkey) stayed out.
+    #[uniffi(default = false)]
+    pub kept: bool,
 }
 
 /// A CXF collection (Proton vault, Apple group) that becomes a tag, with the items directly in it.
@@ -191,6 +194,7 @@ pub(crate) fn preview_of(import: &Import) -> ImportPreview {
             .map(|s| SkippedItem {
                 label: s.label.clone(),
                 reason: s.reason.clone(),
+                kept: s.kept,
             })
             .collect(),
         collections: p

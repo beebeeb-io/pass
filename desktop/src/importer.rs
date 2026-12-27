@@ -2,6 +2,7 @@
 
 pub use beebeeb_pass_import::{Format, Import};
 use beebeeb_pass_import::{ImportError, guess};
+use std::collections::HashMap;
 
 /// Every source the crate reads, in the crate's order, minus cxf (the desktop has no cxf entry yet).
 pub const FORMATS: [Format; 19] = {
@@ -25,7 +26,8 @@ pub fn parse(
     if format.needs_password() && password.is_none() {
         return Err("This file is protected. Enter its password.");
     }
-    beebeeb_pass_import::import(format, data, now_ms, password).map_err(|e| match e {
+    let read = beebeeb_pass_import::import(format, data, now_ms, password);
+    read.map(files_come_along).map_err(|e| match e {
         ImportError::Encrypted => "That export is encrypted. Export it unencrypted and try again.",
         ImportError::Format(..) if format.needs_password() => {
             "That isn't a valid file, or the password is wrong."
@@ -36,6 +38,34 @@ pub fn parse(
             "That file isn't a valid export in the chosen format."
         }
     })
+}
+
+/// The desktop uploads the files that are in our own export (`item_files`), so the lines that say a file stayed out go. A
+/// file that was missing in the export keeps its line. A line counts all files of an item, `item_files` has those that
+/// were there; they are matched by title, because a line names no more than that.
+fn files_come_along(mut read: Import) -> Import {
+    let mut came: HashMap<String, usize> = HashMap::new();
+    for (item, files) in read.items.iter().zip(&read.item_files) {
+        *came.entry(item.title.clone()).or_default() += files.len();
+    }
+    read.preview.skipped.retain_mut(|line| {
+        let Some(here) = came.get_mut(&line.label).filter(|n| line.kept && **n > 0) else {
+            return true;
+        };
+        let count = line.reason.split(' ').next().map(str::parse::<usize>);
+        let Some(Ok(all)) = count else { return true };
+        let found = all.min(*here);
+        *here -= found;
+        match all - found {
+            0 => return false,
+            1 => line.reason = "1 file was not imported. Add it to the item again.".into(),
+            n => {
+                line.reason = format!("{n} files were not imported. Add them to the item again.");
+            }
+        }
+        true
+    });
+    read
 }
 
 fn clean(path: &str) -> &str {
@@ -140,6 +170,61 @@ mod tests {
         assert_eq!((i.preview.login, i.preview.note, i.items.len()), (1, 1, 2));
         assert!(parse(Format::BitwardenJson, b"nope", 0, None).is_err());
         assert!(read_and_parse(Format::BitwardenJson, "/definitely/not/here.json", None).is_err());
+    }
+
+    #[test]
+    fn a_line_goes_when_its_files_come_along_and_counts_what_is_missing() {
+        use beebeeb_pass::model::{Item, ItemType};
+        use beebeeb_pass_import::{ImportFile, Skipped};
+        let file = |name: &str| ImportFile {
+            name: name.into(),
+            mime: String::new(),
+            bytes: b"x".to_vec().into(),
+        };
+        let line = |label: &str, reason: &str, kept| Skipped {
+            label: label.into(),
+            reason: reason.into(),
+            kept,
+        };
+        let mut read = parse(Format::BitwardenJson, BW.as_bytes(), 0, None).unwrap();
+        read.items = ["Whole", "Half", "None"]
+            .map(|t| Item::new(ItemType::Note, t, 0))
+            .to_vec();
+        read.item_files = vec![vec![file("a"), file("b")], vec![file("c")], vec![]];
+        read.preview.skipped = vec![
+            line(
+                "Whole",
+                "2 files were not imported. Add them to the item again.",
+                true,
+            ),
+            line(
+                "Half",
+                "2 files were not imported. Add them to the item again.",
+                true,
+            ),
+            line(
+                "None",
+                "1 file was not imported. Add it to the item again.",
+                true,
+            ),
+            line("Whole", "item could not be read", false),
+        ];
+        assert_eq!(
+            files_come_along(read).preview.skipped,
+            [
+                line(
+                    "Half",
+                    "1 file was not imported. Add it to the item again.",
+                    true
+                ),
+                line(
+                    "None",
+                    "1 file was not imported. Add it to the item again.",
+                    true
+                ),
+                line("Whole", "item could not be read", false),
+            ]
+        );
     }
 
     #[test]

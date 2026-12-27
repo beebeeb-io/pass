@@ -26,6 +26,8 @@ private final class NothingWaits: EraseGuard, @unchecked Sendable {
 final class UpgradeModel: ObservableObject {
     @Published var step: UpgradeStep = .intro
     @Published var busy = false
+    /// A copy that a lock cut off is still stopping: the prove step says why its button waits.
+    @Published var waitsForEarlier = false
     @Published var error: String?
     @Published var wrongPhrase = false
     @Published var plan: UpgradePlanFfi?
@@ -65,7 +67,7 @@ final class UpgradeModel: ObservableObject {
     private var password = ""
     /// The account's 12 words as typed at the prove step, kept only until the entry Beebeeb Pass has them (`finalize`).
     private var provedWords: String?
-    private var finalized = false
+    private(set) var finalized = false
     private var sealed = false
     private var accountMade = false
     private var needsUpload = false
@@ -161,6 +163,18 @@ final class UpgradeModel: ObservableObject {
         return one ? "Adds it as its own vault, '\(name)', next to the account's vaults." : "Adds each as its own vault, next to the account's vaults."
     }
 
+    /// What Merge does, as the card says it. When the account still has this vault, items merged into another one are there twice.
+    /// Merged into that same vault they are matched with the ones there, so nothing is said then, nor before the choice when
+    /// that vault can be picked.
+    nonisolated static func mergeDetail(_ plan: UpgradePlanFfi?, _ choice: UpgradeChoice? = nil) -> String {
+        let line = String(localized: "Moves every item into a vault you pick. If a login is already in that vault, you choose what happens.")
+        guard let plan, !plan.alreadyInAccount.isEmpty else { return line }
+        var into = mergeTargets(plan).map(\.id)
+        if case .merge(let id) = choice { into = [id] }
+        guard into.allSatisfy({ id in plan.alreadyInAccount.contains { $0 != id } }) else { return line }
+        return line + " " + String(localized: "This vault is already in your account, so its items will be there twice. Choose Keep separate to only update them.")
+    }
+
     /// The vault the done step names: the one the items went into.
     nonisolated static func doneVault(_ choice: UpgradeChoice?, _ plan: UpgradePlanFfi?) -> String {
         if case .merge(let id) = choice, let v = plan?.accountVaults.first(where: { $0.id == id }) { return v.name }
@@ -222,6 +236,7 @@ final class UpgradeModel: ObservableObject {
     nonisolated static func calm(code raw: String) -> String? {
         if let line = passwordLine(raw) { return line }
         let table: [(String, String)] = [
+            ("account_deleted", "This account was deleted. To use Beebeeb again, create an account with another email address."),
             ("needs_account", "Sign-in for sync isn't available yet. Your local vault is untouched."),
             ("not_local", "This vault is already using an account."),
             ("not_proven", "Confirm your master key first, then try again."),
@@ -236,8 +251,9 @@ final class UpgradeModel: ObservableObject {
             ("key_binding_missing", "Sign in with your password once on this device, then try again."),
             ("not_your_vault", "That vault belongs to someone else. Your items stay on this iPhone. Choose a vault of your own."),
             ("travel_mode_on", "Travel mode is on in your account. Turn it off, then try again."),
+            ("key_entry_protected", "Others can open that vault, so your 12 words can't go into it. Make a vault in your account that only you can open, then try again."),
             ("quota", "Your account is out of storage. Free some space and try again."),
-            ("account_vault_empty", "That vault has nothing to merge into. Choose Separate instead."),
+            ("account_vault_empty", "That vault has nothing to merge into. Choose Keep separate instead."),
         ]
         for (k, v) in table where raw.contains(k) { return v }
         let l = raw.lowercased()
@@ -252,6 +268,36 @@ final class UpgradeModel: ObservableObject {
         defer { busy = false }
         do { return try await Task.detached(priority: .userInitiated, operation: body).value }
         catch { fail(error); return nil }
+    }
+
+    // MARK: lock
+
+    /// Pass locked under this flow (and may be open again since): its session does nothing any more. Not on the fresh path,
+    /// which has no lock and drops its session itself.
+    var lockedOut: Bool { !fresh && (app.session !== session || app.stage == .locked || app.stage == .localLocked) }
+
+    /// What was typed goes with the lock. The journal stays: the next unlock offers Resume.
+    func wipe() { password = ""; provedWords = nil; emailCode = "" }
+
+    /// A copy that a lock cut off can still run after the next unlock. It ends first (the lock of its session waits for it):
+    /// two at once would put items in the account twice.
+    private func earlierRunEnds() async {
+        busy = true; waitsForEarlier = true
+        defer { busy = false; waitsForEarlier = false }
+        await app.pendingLock?.value
+    }
+
+    /// The copy was refused before anything was written: the 12 words would go into a vault others can open, and
+    /// the account has none that only this person can open.
+    /// Back to the choice, with that line; the journal of the refused one goes, or the next choice would be refused for it.
+    private func chooseAgain() async -> Bool {
+        let line = error
+        guard line == Self.calm(code: "key_entry_protected") else { return false }
+        let s = session
+        guard await work({ try s.upgradeAbort() }) != nil else { return false }
+        Self.clearChoice()
+        choice = nil; rule = nil; step = .choose; error = line
+        return true
     }
 
     // MARK: steps
@@ -483,11 +529,14 @@ final class UpgradeModel: ObservableObject {
         let keep = generatedPassword
         done = 0; total = 0; step = .progress; error = nil
         touched = true
+        await earlierRunEnds()
+        guard !lockedOut else { wipe(); step = .failed; return }
         if !accountMade {
             let ok: Bool? = await work({
                 UnsavedLogins.flush(session: s)   // they go up with the vault
                 if keep { try s.createAccountGenerated(email: em, password: pw, emailCode: code, apiBase: base) }
                 else { try s.createAccount(email: em, password: pw, emailCode: code, apiBase: base) }
+                Self.saveChoice("separate")   // it wrote the journal: after a lock, Resume goes on with the same choice
                 return true
             })
             guard ok != nil else {
@@ -513,7 +562,7 @@ final class UpgradeModel: ObservableObject {
         }
         if needsUpload {
             let bridge = ProgressBridge { [weak self] d, t in Task { @MainActor in self?.done = d; self?.total = t } }
-            guard let (rep, own) = await work({ UnsavedLogins.flush(session: s); return (try s.upgradeRun(target: .separate, rule: .keepBoth, progress: bridge), Self.keyEntries(s)) }) else { step = .failed; return }
+            guard let (rep, own) = await work({ UnsavedLogins.flush(session: s); Self.saveChoice("separate"); return (try s.upgradeRun(target: .separate, rule: .keepBoth, progress: bridge), Self.keyEntries(s)) }) else { step = .failed; return }
             report = rep; keyEntries = own; needsUpload = false
         }
         await finalize()
@@ -537,13 +586,15 @@ final class UpgradeModel: ObservableObject {
     func prove(phrase: String?) async {
         let s = session
         wrongPhrase = false
+        await earlierRunEnds()
+        guard !lockedOut else { return }   // closed or locked during that wait
         let p = phrase?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard let ok = await work({ try s.upgradeProve(accountPhrase: p) }) else { return }
         guard ok else { wrongPhrase = true; return }
         provedWords = p?.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         // A copy that was left half done (the sheet was closed) is stopped first: this is a new choice, and what is
-        // already in the account is not copied twice.
-        if !resuming { guard await work({ try s.upgradeAbort() }) != nil else { return } }
+        // already in the account is not copied twice. The same when nothing says what was chosen.
+        if !resuming || Self.savedChoice() == nil { guard await work({ try s.upgradeAbort() }) != nil else { return } }
         guard let pl = await work({ Self.shown(try s.upgradePlan(target: nil), s) }) else { return }
         plan = pl
         if resuming, let saved = Self.savedChoice() {
@@ -613,7 +664,10 @@ final class UpgradeModel: ObservableObject {
                 if t > 0 { Self.saveResumeNote(ResumeNote(email: self.email, done: self.itemsDone, total: self.itemsTotal)) }
             }
         }
-        guard let (rep, own) = await work({ UnsavedLogins.flush(session: s); return (try s.upgradeRun(target: target, rule: r, progress: bridge), Self.keyEntries(s)) }) else { step = .failed; return }
+        guard let (rep, own) = await work({ UnsavedLogins.flush(session: s); return (try s.upgradeRun(target: target, rule: r, progress: bridge), Self.keyEntries(s)) }) else {
+            if await !chooseAgain() { step = .failed }
+            return
+        }
         report = rep; keyEntries = own
         await finalize()
     }
@@ -627,8 +681,12 @@ final class UpgradeModel: ObservableObject {
 
     /// After a verified run: finalize (wipes the local copy), then seal the account master as at sign-in.
     func finalize() async {
+        // Locked during the copy: nothing is erased, the next unlock offers Resume.
+        guard !lockedOut else { wipe(); step = .failed; return }
         let s = session
         step = .progress
+        app.offlineCopyBegan()   // a lock between the erase and the seal would leave neither vault open: it waits
+        defer { app.offlineCopyEnded() }
         if !finalized { faceWasOn = app.localFaceIdOn() || faceWanted }   // the finalize below wipes the local store and its Face ID item
         if !finalized {
             // The seal calls need the account side of the session, which exists only after `upgradeFinalize` (in local mode
@@ -636,6 +694,7 @@ final class UpgradeModel: ObservableObject {
             // step (`finalized` stays true, the account is signed in and holds the data).
             // Proves once more that the account has everything; refused when it does not (AutoFill saved a login after
             // the copy, 144): Try again copies it, then finalizes.
+            BackupEngine.shared.noteVault()   // while the vault is still here: the question after it is about this one's backup
             // A password AutoFill kept for this vault goes into it first; while one waits nothing is erased.
             guard await work({ () -> Void in
                 guard let left = UnsavedLogins.settle(session: s) else { throw PassFfiError.Failed(message: Self.stillWaiting) }
@@ -643,14 +702,16 @@ final class UpgradeModel: ObservableObject {
             }) != nil else { report = nil; needsUpload = creating; step = .failed; return }
             finalized = true
             app.handOffToAccount()   // the offline vault file is gone: a lock from here is the account lock
+            BackupEngine.shared.movedToAccount()   // its backup stops; after a lock before the done step's question Home asks it
         }
         if !sealed {
             guard await app.sealAfterUpgrade(email: email, password: password, generated: generatedPassword, faceWasOn: faceWasOn) else { error = app.error; step = .failed; return }
             sealed = true
         }
         // The crate wrote the entry before the upload (create path, words from the vault's seal); this completes or adds
-        // it for the sign-in path. The account password was typed, so it is not in the entry.
-        app.ensureKeyEntryLater(s, words: provedWords)
+        // it for the sign-in path. The account password was typed, so it is not in the entry (Guus 12-22).
+        // Waited for: a lock that came meanwhile happens after it, and takes the words with it.
+        await app.ensureKeyEntry(s, words: provedWords)
         password = ""; provedWords = nil
         Self.clearChoice()
         // Fresh path: the words come next (the account was made at the password step), or, after the paywall, the vault.

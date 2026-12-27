@@ -31,7 +31,7 @@ Keys and the token live in wasm memory only while unlocked. Reload, a new tab or
 | the unlocked page (XSS, malicious extension) | everything the open vault shows; this is why the CSP forbids inline script, `unsafe-eval` and untrusted DOM sinks (Trusted Types) |
 
 ## Password copy on the server
-- **What is stored.** One row per account: the master key sealed with AES-256-GCM under a key from the account
+- **What is stored.** At most one row per account; an account can be without one: the master key sealed with AES-256-GCM under a key from the account
   password (Argon2id 256 MiB, t=4, p=2, random 32-byte salt, then HKDF), bound to the account id, 93 bytes
   (core `password_wrap`, `crates/beebeeb-pass/src/password_copy.rs`). The server seals the row again at rest with its
   own wrapping key. The server never sees the password or the master key.
@@ -98,8 +98,8 @@ host: the master key, vault keys and token are dropped from memory, not just hid
 - **Server rejects the token (401):** full sign-in (password and 2FA). The sealed key stays, so the 12 words are not asked for.
 - **3 wrong PINs:** the server deletes the PIN and revokes the session; the client wipes `pin` and `session` and
   shows sign-in.
-- **Sign-out** revokes the session and wipes every key above except settings. A new browser needs the recovery
-  phrase once, or approval from a signed-in device (QR and code).
+- **Sign-out** revokes the session and wipes every key above except settings. A new browser needs the master key
+  once, or approval from a signed-in device (QR and code).
 - **Auto-lock** is a per-device preset; "never while open" means no idle timer. Lock and sign-out propagate across
   tabs over a BroadcastChannel; an unlock does not unlock other tabs.
 - Core's contract is the source of truth: neither level is encryption of the data, and the vault-closed level opens
@@ -245,6 +245,9 @@ wait period passes without the grantor declining, or when the grantor approves.
 - **Travel mode:** vaults not marked safe vanish from the list and item routes while it is on; this is access
   control on top of encryption, not a replacement for it. Other devices drop hidden vaults only the next time they
   connect; a device that has not synced still opens them offline.
+  While it is on, or when that cannot be learned, no app makes or writes the Beebeeb Pass entry in an account
+  (`travel::refuse_travelling`): the account's own entry may be in a hidden vault, and a second one would show the words. "Turn on
+  sync" of a vault that holds an entry stops before anything is written (`travel_mode_on`); an import leaves the entry out.
 
 ## Desktop and browser pairing
 The Pass desktop app and the browser extension (Chrome, Edge, Windows) can unlock, lock and sign out together
@@ -276,8 +279,10 @@ is nothing to seal it under while locked. Sign-out on either side drops the reco
 links): it can read the extension's storage and talk to the app's pipe. In scope: other local users (pipe DACL is
 the current user only), another program impersonating the host or the app (path and, in release, Authenticode
 publisher check), a man in the middle during pairing (commit/reveal and the on-screen code), and replay or
-tampering on the channel. A sign-out on one side locks the other and drops the handoff; it never deletes the other
-side's keybag. A session token revoked from the devices page stays revoked for the extension.
+tampering on the channel. A sign-out on one side signs the other side out too when both are
+running and connected: that side drops the pair record and the handoff and erases its own sealed keybag, PIN and offline
+copy. When the other side is closed only the pairing ends, and it stays signed in. A session token revoked
+from the devices page stays revoked for the extension.
 
 ### macOS: Touch ID unlock over the release link
 The macOS release build turns the `unix-link` feature on (`scripts/macos/release-macos.sh`; debug builds always have it,
@@ -347,12 +352,18 @@ Each claim below names the function that does it (`crates/beebeeb-pass/src` unle
 - `link::prove_key` runs first (`desktop/src/flow/upgrade.rs` `prove`): the session answers the server's key
   challenge with the key the person gives (the local master, or the account phrase's). A wrong key is refused as
   `wrong_key` (`Fail::WrongKey`) and nothing has been uploaded yet.
-- `upgrade::run` copies every item and file under the account's keys; a file that has to be uploaded again gets a new
-  id. `upgrade::verify` then checks that the account holds everything. Item history is not copied;
-  `PlanVault.history_dropped` counts it so the screen can say so first.
-- The journal is `local/upgrade.json` (`Journal`): ids and hashes, no keys or plaintext. A stopped run goes on without
-  copying an item twice.
-- Mac and Windows 0.1.3 still use the earlier upgrade, which copies a separate vault byte for byte.
+- `upgrade::run` re-wraps only vault keys, and only when the roots differ (`run_separate`: `wrap_vault_key`
+  under the account root; with `same_root` the wrapped key is copied as is).
+  - Separate: items and attachment frames are copied byte for byte (the row ciphertext and `copy_frames`);
+    `upgrade::verify` compares a SHA-256 of every item ciphertext and every frame.
+  - Merge: items go into one existing account vault, so `run_merge` opens each item and re-seals it under that
+    vault's key (`put_resealed` for attachments, with new ids). Duplicates follow `DuplicateRule` (`dup_key`).
+    `verify` compares the opened items.
+  - Item history is dropped in both modes. `upgrade::plan` counts it in `PlanVault.history_dropped` so the
+    screen can say so first.
+- The journal is `local/upgrade.json` (`Journal`, saved through `flow::upgrade::save_journal` after each step;
+  ids only, no keys or plaintext). `run` skips steps already in `journal.done`, so a stop resumes without
+  duplicates and a journal of another target or rule is refused. `flow::upgrade::pending` finds an unfinished one.
 - Local files are wiped only after verify. `flow::upgrade::finalize` needs `journal.verified`, writes the keybag
   (`Keybag::create`), switches the session (`switch_to_account`), saves the snapshot, and only then calls
   `erase_local`, which overwrites every file with zeros and removes it (best effort on SSDs and copy-on-write
@@ -374,13 +385,11 @@ Each claim below names the function that does it (`crates/beebeeb-pass/src` unle
 
 - `backup::backup_write` makes one ZIP (stored, not compressed): `manifest.json`, `root.json`, `store.json`,
   `att/**`. Everything in it is already ciphertext; `LocalRootFile::without_device_secrets` keeps only the password
-  seal (and the phrase seal), so the platform seal is stripped. A backup opens with the password or the phrase
-  (the iPhone's iCloud backup: the 12 words only) and
+  seal (and the phrase seal), so the platform seal is stripped. A backup opens with the password or the phrase and
   not with Face ID or Windows Hello on another device (`flow::backup::restore` opens it with a `Secret`).
 - `backup::backup_restore` checks every entry name (`name_ok`) and size (`MAX_ENTRY`, `MAX_TOTAL`, `MAX_ENTRIES`) before
   it writes anything, and refuses a non-empty destination.
-- A backup file with a password seal is as strong as that password: it has the same offline-guessing exposure as the
-  live files. The iCloud backup has no password seal.
+- A backup file is as strong as the password in it: it has the same offline-guessing exposure as the live files.
 
 ### Passkeys
 
@@ -403,8 +412,8 @@ Each claim below names the function that does it (`crates/beebeeb-pass/src` unle
 
 ### Not covered
 
-- Deleting the app, or its data folder, deletes the vault. Only a backup brings it back: a file the person
-  kept elsewhere, or on the iPhone the iCloud backup when it is on.
-- A lost password and a lost phrase lose the vault. We hold no copy, there is no support reset and no recovery
+- Deleting the app, or its data folder, deletes the vault. Nothing is kept anywhere else. Only a backup the
+  person made and kept elsewhere brings it back.
+- A lost password and a lost phrase lose the vault. There is no server copy, no support reset and no recovery
   path besides the master key: the phrase seal and the password seal are the only ways in, and a backup does not change that.
 - Malware running as the person on an unlocked device, and a key logger, are out of scope, as for account vaults.

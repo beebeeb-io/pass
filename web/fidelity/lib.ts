@@ -24,7 +24,7 @@ export function loadSeed(base?: string): Seed {
   return s
 }
 
-export type Session = 'anon' | 'signup' | 'a' | 'c-stub'
+export type Session = 'anon' | 'signup' | 'a'
 export type Viewport = 'desktop' | 'mobile'
 export const VIEWPORTS: Record<Viewport, { width: number; height: number }> = {
   desktop: { width: 1440, height: 900 },
@@ -87,30 +87,13 @@ export async function dismissOffer(p: Page) {
   if (await b.first().isVisible().catch(() => false)) await b.first().click().catch(() => {})
 }
 
-/** A fresh browser context for a session (anon, signup, a, c-stub), freeze CSS injected, signed in where the session says so. */
+/** A fresh browser context for a session (anon, signup, a), freeze CSS injected, signed in where the session says so. */
 export async function openSession(browser: Browser, seed: Seed, session: Session, outDir: string): Promise<Live> {
   const ctx = await browser.newContext({ baseURL: seed.web, viewport: VIEWPORTS.desktop, deviceScaleFactor: Number(process.env.FID_SCALE ?? 1) })
   await ctx.addInitScript(`document.addEventListener('DOMContentLoaded',()=>{const s=document.createElement('style');s.textContent=${JSON.stringify(FREEZE_CSS)};document.head.append(s)})`)
   const page = await ctx.newPage()
-  const [A, C] = [seed.accounts.find((x) => x.id === 'A')!, seed.accounts.find((x) => x.id === 'C')!]
+  const A = seed.accounts.find((x) => x.id === 'A')!
   const l: Live = { ctx, page, mem: {} }
   if (session === 'a') await signIn(page, A, { restore: true })
-  if (session === 'c-stub') try {
-    await ctx.route('**/api/v1/pass/**', (r) => r.fulfill({ status: 403, contentType: 'application/json', body: '{"error":"pass_not_enabled"}' }))
-    await ctx.route('**/api/v1/auth/me', async (r) => { // BB_PASS_FOR_ALL grants Pass to everyone locally: report the account without it
-      const res = await r.fetch(); const j = await res.json().catch(() => ({})) as Record<string, unknown>
-      await r.fulfill({ response: res, json: { ...j, products: ['drive'] } })
-    })
-    await page.goto('/')
-    await page.getByRole('button', { name: t('auth.welcome.signin') }).click().catch(() => {})
-    await page.getByLabel(t('auth.field.email')).fill(C.email); await page.getByLabel(tx('auth.field.password')).fill(C.password)
-    await page.getByRole('button', { name: tx('auth.signin.submit') }).click()
-    await page.getByRole('button', { name: /^Check again$/ }).waitFor({ timeout: 90000 }).catch(async () => {
-      // a browser without keys may ask for the phrase first; not-enabled is meant to come before it
-      for (let i = 0; i < 12; i++) await page.getByLabel(`Word ${i + 1}`, { exact: true }).fill(C.phrase[i]!).catch(() => {})
-      await page.getByRole('button', { name: /Restore keys/ }).click().catch(() => {})
-      await page.getByRole('button', { name: /^Check again$/ }).waitFor({ timeout: 60000 })
-    })
-  } catch (e) { await page.screenshot({ path: join(outDir, '_failed-open-c-stub.png') }).catch(() => {}); throw e }
   return l
 }

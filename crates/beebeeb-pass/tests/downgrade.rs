@@ -12,10 +12,11 @@ use beebeeb_pass::api::*;
 use beebeeb_pass::attach::{self, CHUNK_SIZE};
 use beebeeb_pass::cache::MemoryCache;
 use beebeeb_pass::downgrade;
+use beebeeb_pass::entry_seal::EntryKeySlot;
 use beebeeb_pass::envelope::{VaultKey, wrap_vault_key};
 use beebeeb_pass::local::{LocalRoot, LocalRootFile};
 use beebeeb_pass::merge::MergePolicy;
-use beebeeb_pass::model::{Item, ItemType, Passkey, VaultMeta};
+use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, Passkey, VaultMeta};
 use beebeeb_pass::store::{LocalTransport, MemoryBackend};
 use beebeeb_pass::sync::SyncClient;
 use uuid::Uuid;
@@ -138,6 +139,7 @@ fn owned_vaults_copy_byte_for_byte_and_shared_is_skipped() {
     block_on(async {
         let account_root =
             derive_product_key(&MasterKey::from_bytes([7; 32]), Product::Pass).unwrap();
+        let entry_key = EntryKeySlot::of(&MasterKey::from_bytes([7; 32]));
         let fake = Fake {
             inner: Rc::new(
                 LocalTransport::open(MemoryBackend::default())
@@ -152,7 +154,8 @@ fn owned_vaults_copy_byte_for_byte_and_shared_is_skipped() {
             fake.clone(),
             MemoryCache::new(),
             MergePolicy::LastWriterWins,
-        );
+        )
+        .with_entry_key(entry_key.clone());
 
         // seed: 3 vaults, the third shared
         let mut ids = vec![];
@@ -173,6 +176,11 @@ fn owned_vaults_copy_byte_for_byte_and_shared_is_skipped() {
             it.notes = format!("note {n}");
             if n == 0 {
                 it.totp = Some("JBSWY3DPEHPK3PXP".into());
+            }
+            if it.is_key_entry() {
+                // Sealed under the account's master key there, and under the new one here.
+                it.fields
+                    .push(Field::new("Master key", FieldKind::Hidden, "twelve words"));
             }
             if *t == ItemType::Passkey {
                 it.passkeys.push(Passkey {
@@ -232,13 +240,16 @@ fn owned_vaults_copy_byte_for_byte_and_shared_is_skipped() {
             .item
             .unwrap();
         want.insert(att_item, att_plain);
+        // The Beebeeb Pass entry is copied too but is no item of the person's, so plan() and the report count it out.
+        let counted = want.values().filter(|i| !i.is_key_entry()).count();
 
         // remote client for the downgrade (fresh: knows nothing)
         let mut remote = SyncClient::new(
             fake.clone(),
             MemoryCache::new(),
             MergePolicy::LastWriterWins,
-        );
+        )
+        .with_entry_key(entry_key);
         fake.writes.set(0);
 
         let plan = downgrade::plan(&mut remote, &account_root).await.unwrap();
@@ -247,7 +258,7 @@ fn owned_vaults_copy_byte_for_byte_and_shared_is_skipped() {
         assert_eq!(plan.skipped_shared[0], (ids[2], "Family".to_string()));
         assert_eq!(
             plan.vaults.iter().map(|v| v.items).sum::<usize>(),
-            want.len()
+            counted
         );
         assert_eq!(plan.vaults.iter().map(|v| v.passkeys).sum::<usize>(), 1);
         assert_eq!(plan.vaults.iter().map(|v| v.attachments).sum::<usize>(), 1);
@@ -304,11 +315,11 @@ fn owned_vaults_copy_byte_for_byte_and_shared_is_skipped() {
         let old = revs.iter().find(|r| r.id == ids[0]).unwrap();
         let now = fake.inner.list_items(&ids[0], 0).await.unwrap();
         assert_ne!(old.items, now.revision);
-        assert_eq!(rep.items_total, want.len());
-        assert_eq!(rep.items_ok, want.len());
+        assert_eq!(rep.items_total, counted);
+        assert_eq!(rep.items_ok, counted);
         assert_eq!((rep.attachments_ok, rep.attachments_total), (1, 1));
         assert!(rep.mismatches.is_empty());
-        assert_eq!(last as usize, want.len() + 1);
+        assert_eq!(last as usize, counted + 1);
         assert_eq!(fake.writes.get(), 0, "remote saw a write");
 
         // reopen on the same backend with the password
@@ -316,7 +327,8 @@ fn owned_vaults_copy_byte_for_byte_and_shared_is_skipped() {
         let reopened = LocalTransport::open(backend.clone()).await.unwrap();
         let file2 = LocalRootFile::load(&backend).await.unwrap().unwrap();
         let root2 = LocalRoot::open_password(&file2, PW).unwrap();
-        let mut lc = SyncClient::new(reopened, MemoryCache::new(), MergePolicy::LastWriterWins);
+        let mut lc = SyncClient::new(reopened, MemoryCache::new(), MergePolicy::LastWriterWins)
+            .with_entry_key(root2.entry_key());
         let vs = lc.list_vaults(root2.pass_root()).await.unwrap();
         assert_eq!(vs.len(), 2);
         assert!(vs.iter().all(|v| v.id != ids[2]));

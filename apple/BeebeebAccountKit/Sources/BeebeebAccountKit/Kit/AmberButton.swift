@@ -1,9 +1,8 @@
 import SwiftUI
 
-/// The sheet's buy button: amber capsule (or rounded rectangle, `shape`), 54 pt, a second line under the title (the trial's price). PrimaryButton
-/// carries one line only.
+/// The buy and sign-up button: the one main button (flat amber, corners of 10), 54 pt, with a second line under the title
+/// (the trial's price). AccPrimaryButton carries one line only.
 struct AmberButton: View {
-    enum Shape { case capsule, rounded }
     @Environment(\.theme) private var t
     @Environment(\.isEnabled) private var isEnabled
     @ScaledMetric(relativeTo: .headline) private var size: CGFloat = 17
@@ -11,7 +10,6 @@ struct AmberButton: View {
     let title: String
     let sub: String?
     var busy = false
-    var shape: Shape = .capsule
     let id: String
     let action: () -> Void
     private var live: Bool { isEnabled || busy }
@@ -34,8 +32,8 @@ struct AmberButton: View {
             .foregroundStyle(label)
             .frame(maxWidth: .infinity, minHeight: 54)
             .padding(.horizontal, Space.lg)
-            .background(fill, in: shapeValue)
-            .contentShape(shapeValue)
+            .background(fill, in: RoundedRectangle(cornerRadius: Radius.main))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.main))
         }
         .modifier(ButtonLook(dark: t.dark))
         .accessibilityElement(children: .combine)
@@ -54,9 +52,5 @@ struct AmberButton: View {
     }
     struct NoDim: ButtonStyle {
         func makeBody(configuration: Configuration) -> some View { configuration.label.opacity(configuration.isPressed ? 0.8 : 1) }
-    }
-
-    private var shapeValue: AnyShape {
-        shape == .capsule ? AnyShape(Capsule()) : AnyShape(RoundedRectangle(cornerRadius: Radius.xl))
     }
 }

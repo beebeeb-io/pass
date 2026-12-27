@@ -71,12 +71,12 @@ struct HealthFixView: View {
                                     .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                             }
                             Spacer(minLength: 0)
-                            Text("Change").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                            if app.mayWrite { Text("Change").font(.footnote.weight(.semibold)).foregroundStyle(.secondary) }
                         }
                     }.navigationLinkIndicatorVisibility(.hidden).accessibilityIdentifier("health-item-\(r.item.title)")
                 }
             }
-            if generate, let first = rows.first {
+            if generate, app.mayWrite, let first = rows.first {
                 Section {
                     PrimaryButton(title: String(localized: "Generate new passwords"), systemImage: "arrow.clockwise", id: "health-generate") { changing = first }
                         .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
@@ -123,11 +123,25 @@ final class HealthStore: ObservableObject {
 
     private func run(app: AppModel) async {
         let s = app.session, ids = app.vaults.map(\.id), gen = generation
-        // Health slow: the local lists (weak, reused, old, ...) come from the cache at once; the breach lookups follow.
-        if summary == nil, !app.localUnlocked,
-           let local = try? await Task.detached(priority: .userInitiated, operation: { try s.healthReportLocal(vaultIds: ids) }).value,
-           gen == generation, app.session === s, VaultIndex.canRefresh(stage: app.stage), summary == nil {
-            summary = HealthSummary(json: local); breachPending = true
+        // Right after an unlock no vault is listed yet: a report over nothing says all is healthy. The last vault gone (travel
+        // mode): its numbers go too.
+        guard !ids.isEmpty else { if summary != nil || failed { clear() }; return }
+        let stopped = app.readOnly || app.syncStopped && !PassAccessStore.readsOpen   // no pull is answered: the copies on this iPhone are the vault
+        // Health slow: the local lists (weak, reused, old, ...) come from the copies at once; the breach lookups follow.
+        if stopped || summary == nil && !app.localUnlocked {
+            let json = await Task.detached(priority: .userInitiated) { () -> String? in
+                var list: [HealthItem] = []
+                for id in ids { list += (ItemCache.rawItems(session: s, vaultId: id) ?? []).map { HealthItem(vaultId: id, itemId: $0.id, item: $0.json) } }
+                return list.isEmpty ? nil : try? s.healthReportOf(items: list)
+            }.value
+            guard gen == generation, app.session === s, VaultIndex.canRefresh(stage: app.stage) else { return }
+            if stopped {
+                breachPending = false
+                guard let json else { failed = summary == nil; return }
+                failed = false; summary = HealthSummary(json: json).breachFailed(); checkedAt = Date()
+                return
+            }
+            if summary == nil, let json { summary = HealthSummary(json: json); breachPending = true }
         }
         let json = await Perf.time("health.report") { try? await Task.detached(priority: .utility, operation: { try s.healthReport(vaultIds: ids) }).value }
         guard gen == generation, app.session === s, VaultIndex.canRefresh(stage: app.stage) else { return }
@@ -160,6 +174,7 @@ struct HealthTabView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @ObservedObject private var store = HealthStore.shared
     @ObservedObject private var index = VaultIndex.shared
+    @ObservedObject private var access = PassAccessStore.shared
     @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 36
     @ScaledMetric(relativeTo: .largeTitle) private var gauge: CGFloat = 64
     /// The tab shows the avatar; Settings > Health keeps its back button.
@@ -172,7 +187,7 @@ struct HealthTabView: View {
         Row(key: "breached", symbol: "exclamationmark.shield", title: "Breached sites", sub: "Change these first", explain: "These passwords appeared in a known breach. Change them first."),
         Row(key: "weak", symbol: "exclamationmark.circle", title: "Weak passwords", sub: "Short or easy to guess", explain: "These passwords are easy to guess. Change them to something stronger."),
         Row(key: "reused", symbol: "heart", title: "Reused passwords", sub: "Same password, several sites", explain: "These items use the same password. If one site leaks it, they are all open."),
-        Row(key: "missing2fa", symbol: "lock.shield", title: "Two-step code available", sub: "Add a one-time code", explain: "These sites offer two-factor sign-in, but it is not set up here."),
+        Row(key: "missing2fa", symbol: "lock.shield", title: "Two-factor code available", sub: "Add a one-time code", explain: "These sites offer two-factor, but it is not set up here."),
         Row(key: "old", symbol: "clock", title: "Not changed in a year", sub: "Older than 12 months", explain: "These passwords have not changed for over a year.")]
 
     private func tint(_ k: String) -> (fill: Color, text: Color) {
@@ -190,6 +205,12 @@ struct HealthTabView: View {
 
     var body: some View {
         let _ = Perf.body("Health", index.all.count)
+        Group {
+            if access.noCopy { NoCopyView().environmentObject(app) } else { list }
+        }
+    }
+
+    private var list: some View {
         List {
             if index.all.isEmpty && !index.loading {
                 // No items: a system empty state, not a score of 100 over nothing (Guus on 2069).
@@ -213,6 +234,9 @@ struct HealthTabView: View {
         .toolbar { if showsAccount { ToolbarItem(placement: .topBarLeading) { AccountMenuButton() } } }
         .refreshable { await store.refresh(app: app) }
         .task { await store.refreshIfNeeded(app: app, count: index.all.count) }
+        .onChange(of: index.all.isEmpty) { _, empty in
+            if empty { Task { await store.refreshIfNeeded(app: app, count: 0) } }
+        }
     }
 
     @ViewBuilder private func content(_ sum: HealthSummary) -> some View {

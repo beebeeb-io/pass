@@ -1,28 +1,31 @@
 import type { PassApi } from '../pass.ts'
 import { errMessage } from '../pass.ts'
 import { t } from '../i18n.ts'
+import { isWrongPassword, rateLimitedUntil, tooManyUntil } from '../rate-limit.ts'
+import { halfSignIn, verifyCode } from '../second-factor.ts'
 import type { AppOptions } from './ctx.ts'
 import { h, icon } from './dom.ts'
 import { callout, field } from './ui.ts'
 import { offerAfterSignIn } from './lockscreen.ts'
+import { clearSiteIcons } from './icons.ts'
 import { linkScreen } from './link.ts'
 import { authShell } from './authshell.ts'
+import { askSignOut } from './signout.ts'
 import { recoverScreen } from './recover.ts'
 import { signupScreen } from './signup.ts'
 
 export type AuthKind = 'sign-in' | 'unlock' | 'phrase' | '2fa'
-/** Passkey sign-in is out of this goal: the button stays hidden. */
-export const PASSKEY_SIGNIN = false
 type View = 'welcome' | 'sign-in' | 'unlock' | '2fa' | 'backup' | 'phrase' | 'lost' | 'passkey-pw'
 
-export type AuthError = { kind: 'wrong' | 'offline' | 'rate' | 'locked' | 'deleted' | 'other'; wait: number; text: string }
+export type AuthError = { kind: 'wrong' | 'offline' | 'rate' | 'locked' | 'deleted' | 'other'; /** Seconds until the next try. */ wait: number; /** When that is, if the server said so. */ until?: number; text: string }
 
 /** Sorts a sign-in failure into the board's states (wrong, offline, 429 with wait, locked, deleted). */
 export function classify(e: unknown, online = true): AuthError {
   const raw = (e as Error)?.message ?? String(e)
   const text = errMessage(raw) || raw
   const m = `${raw} ${text}`.toLowerCase()
-  const wait = Number(/(?:retry[_ -]?after|wait)\D{0,12}(\d+)/.exec(m)?.[1] ?? /(\d+)\s*(?:s\b|sec)/.exec(m)?.[1] ?? 30) || 30
+  const until = rateLimitedUntil(e)
+  const wait = until ? Math.max(1, Math.ceil((until - Date.now()) / 1000)) : Number(/(?:retry[_ -]?after|wait)\D{0,12}(\d+)/.exec(m)?.[1] ?? /(\d+)\s*(?:s\b|sec)/.exec(m)?.[1] ?? 30) || 30
   const kind: AuthError['kind'] =
     !online || /offline|network|failed to fetch|fetch failed|load failed|timed? ?out|econn/.test(m) ? 'offline'
     : /rate[_ -]?limit|429|too many/.test(m) ? 'rate'
@@ -30,7 +33,7 @@ export function classify(e: unknown, online = true): AuthError {
     : /deleted|\b410\b|account[_ -]?gone/.test(m) ? 'deleted'
     : /invalid|credential|wrong[_ -]?password|unauthori[sz]ed|\b401\b|not[_ -]?found/.test(m) ? 'wrong'
     : 'other'
-  return { kind, wait, text }
+  return { kind, wait, until, text }
 }
 
 /** What a failed phrase restore means. Only a failure that is about the words themselves is "words"; anything else (a thrown
@@ -54,11 +57,18 @@ let welcomed = false
 
 /** Sign-in, unlock, phrase and 2FA screens, plus welcome, passkey, lost phrase and the links to sign-up, forgot password
  *  and device link. `done` runs after a successful step (the app re-renders). */
-export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, kind: AuthKind, email: string, done: () => Promise<void>): void {
+export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, kind: AuthKind, email: string, done: () => Promise<void>, recovered?: { password: string; words: string }): void {
+  if (opts.host !== 'extension') void clearSiteIcons() // no vault is open here: no names of sites stay in this tab
   let em = email
-  const finish = async () => { carry = undefined; await done() }
+  // The password just typed on the lock screen or in a recovery; after a recovery its 12 words open the vault without asking for them again.
+  let words = recovered?.words ? { email, phrase: recovered.words } : undefined
+  if (recovered && kind === '2fa') carry = recovered.password
+  let half = halfSignIn()
+  const finish = async () => { carry = undefined; words = undefined; await done() }
   const finishUnlocked = async () => { await finish(); await offerAfterSignIn(pass) }
-  const leave = (fn: () => void) => { carry = undefined; fn() }
+  const leave = (fn: () => void) => { carry = undefined; words = undefined; fn() }
+  /** Back to the sign-in: drops the half-open session, and the password and words this page held for it. */
+  const toSignIn = async () => { carry = undefined; words = undefined; await pass.lock(); show('sign-in') }
   const external = (fn: typeof signupScreen) => leave(() => fn(root, pass, opts, done))
   const input = (attrs: Record<string, unknown>) => h('input', attrs)
   const frame = (kids: (Node | string)[], backOpt?: { label: string; onClick: () => void }, privacy = false) =>
@@ -84,16 +94,24 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
     // A sealed key and the typed password: unlock here, never show the lock screen right after a successful sign-in.
     if (st === 'locked' && carry !== undefined && !(await pass.needsPhrase())) {
       try {
-        if ((await pass.unlock(carry)) === 'second_factor') return show('2fa')
+        if ((await pass.unlock(carry)) === 'second_factor') return askCode()
         st = await pass.state()
       } catch { /* the lock screen below still asks */ }
     }
     if (st === 'unlocked') return finishUnlocked()
-    if (st === 'not-enabled') return finish() // the app shows its own screen, no phrase first
-    if (await pass.needsPhrase()) return show('phrase')
+    if (await pass.needsPhrase()) {
+      if (words && carry !== undefined && words.email.toLowerCase() === em.toLowerCase()) {
+        const phrase = words.phrase
+        words = undefined
+        try { await pass.unlockWithPhrase(phrase, carry); return (await pass.state()) === 'unlocked' ? finishUnlocked() : finish() } catch (e) { return phraseView(phrase, e) }
+      }
+      return show('phrase')
+    }
     if (carry === undefined) return show('passkey-pw')
     return finish()
   }
+
+  const askCode = () => { half = halfSignIn(); show('2fa') }
 
   function show(view: View): void {
     if (view !== 'welcome') welcomed = true
@@ -139,6 +157,14 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
     gone.hidden = true
     const off = callout({ tone: 'bad', icon: 'cloud-off', title: t('auth.err.offline.title'), body: t('auth.err.offline.body') })
     const go = h('button', { class: 'primary lg wide', type: 'submit' }, t(unlocking ? 'auth.unlock.submit' : 'auth.signin.submit'))
+    const ended = h('div', { hidden: true })
+    const askEnded = async () => {
+      const i = await pass.lockInfo()
+      if (!i.ended) return
+      ended.replaceChildren(banner('', t('auth.signin.ended'), t('auth.signin.ended.body') + (i.lost ? ' ' + t('lockscreen.lost') : '')))
+      ended.hidden = false
+    }
+    if (!unlocking) void askEnded().catch(() => undefined) // not known: the plain sign-in
     let timer: ReturnType<typeof setInterval> | undefined
     const setOffline = (on: boolean) => { off.toggleAttribute('hidden', !on); go.toggleAttribute('disabled', on) }
     setOffline(typeof navigator !== 'undefined' && navigator.onLine === false)
@@ -150,12 +176,14 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
       if (c.kind === 'offline') { setOffline(true); idle(); go.setAttribute('disabled', ''); addEventListener('online', () => setOffline(false), { once: true }); return }
       if (c.kind === 'rate') {
         // One timer drives both the message and the button, so the two never disagree.
+        // Without a known time the sentence stays until the person types or tries again: nothing may count down to a guess.
+        if (!c.until) { idle(); pwF.setError(tooManyUntil()); return }
         let n = c.wait
         go.textContent = t(unlocking ? 'auth.unlock.submit' : 'auth.signin.submit')
         go.setAttribute('disabled', '')
         const tick = () => {
           if (!pw.isConnected || n <= 0) { clearInterval(timer); pwF.setError(); idle(); return }
-          pwF.setError(t('auth.err.rate', { n }))
+          pwF.setError(tooManyUntil(c.until))
           n--
         }
         tick()
@@ -176,26 +204,9 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
       emailF.el, pwF.el, info, gone,
       h('div', { class: 'auth-actions' }, go,
         h('div', { class: 'auth-links' },
-          h('button', { class: 'link', type: 'button', onclick: () => external(recoverScreen) }, t('auth.signin.forgot')),
-          ...(unlocking ? [] : [h('span', { 'aria-hidden': 'true' }, '·'), h('button', { class: 'link', type: 'button', onclick: () => external(signupScreen) }, t('auth.signin.create'))]),
-          ...(unlocking || !PASSKEY_SIGNIN ? [] : [h('button', { class: 'link', type: 'button', onclick: () => void passkey() }, icon('passkey', 14), t('auth.signin.passkey'))])),
+          h('button', { class: 'link', type: 'button', onclick: () => { const typed = emailIn.value.trim(); leave(() => recoverScreen(root, pass, opts, done, { email: typed })) } }, t('auth.signin.forgot')),
+          ...(unlocking ? [] : [h('span', { 'aria-hidden': 'true' }, '·'), h('button', { class: 'link', type: 'button', onclick: () => external(signupScreen) }, t('auth.signin.create'))])),
         ...(unlocking ? [] : [dev])))
-    async function passkey() {
-      clear()
-      em = emailIn.value.trim()
-      if (needEmail()) return
-      go.setAttribute('disabled', '')
-      go.textContent = t('auth.passkey.waiting')
-      try {
-        const out = await pass.signInWithPasskey(em)
-        if (out === 'second_factor') return show('2fa')
-        await after()
-      } catch (e) {
-        idle()
-        const c = classify(e)
-        if (c.kind === 'other') pwF.setError(t('auth.passkey.failed')); else showErr(e)
-      }
-    }
     for (const i of [emailIn, pw]) i.addEventListener('input', () => { if (!timer) { emailF.setError(); pwF.setError() } })
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault()
@@ -211,7 +222,7 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
         const password = pw.value
         const out = await (unlocking ? pass.unlock(password) : pass.signIn(em, password))
         carry = password
-        if (out === 'second_factor') return show('2fa')
+        if (out === 'second_factor') return askCode()
         await after()
       } catch (e) {
         showErr(e)
@@ -219,9 +230,10 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
     })
     frame([h('h1', {}, t(unlocking ? 'auth.unlock.title' : 'auth.signin.title')),
       h('p', { class: 'sub' }, t(unlocking ? 'auth.unlock.sub' : 'auth.signin.sub')),
+      ended,
       off,
       form,
-      ...(unlocking ? [h('button', { class: 'link', type: 'button', onclick: async () => { carry = undefined; await pass.signOut(); await done() } }, t('auth.unlock.other'))] : [])],
+      ...(unlocking ? [h('button', { class: 'link', type: 'button', onclick: async () => { if (!(await askSignOut(pass))) return; carry = undefined; await pass.signOut(); await done() } }, t('auth.unlock.other'))] : [])],
       undefined, true)
     ;(unlocking ? pw : em ? pw : emailIn).focus()
   }
@@ -244,14 +256,14 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
       go.setAttribute('disabled', '')
       err.setAttribute('hidden', '')
       try {
-        await pass.verifySecondFactor(v)
+        await verifyCode(pass, v, half, carry === undefined ? undefined : { email: em || await pass.email(), password: carry })
         await after()
       } catch (e) {
         busy = false
         const c = classify(e)
         setInvalid(true)
         err.replaceChildren(c.kind === 'offline' || c.kind === 'rate'
-          ? callout({ tone: 'bad', icon: 'info', body: c.kind === 'rate' ? t('auth.err.rate', { n: c.wait }) : t('auth.err.offline.body') })
+          ? callout({ tone: 'bad', icon: 'info', body: c.kind === 'rate' ? tooManyUntil(c.until) : t('auth.err.offline.body') })
           : callout({ tone: 'bad', icon: 'info', title: t('auth.twofa.wrong.title'), body: t('auth.twofa.wrong.body') }))
         err.removeAttribute('hidden')
         sync();
@@ -296,11 +308,12 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
     form.addEventListener('submit', (ev) => { ev.preventDefault(); void submit() })
     // Leaving the flow drops the half-open session and with it the held password.
     frame([h('h1', {}, t('auth.twofa.title')), h('p', { class: 'sub' }, t(backup ? 'auth.twofa.backup.sub' : 'auth.twofa.sub')), form],
-      { label: t('auth.back.signin'), onClick: async () => { carry = undefined; await pass.lock(); show('sign-in') } })
+      { label: t('auth.back.signin'), onClick: toSignIn })
     ;(backup ? backupIn! : boxes[0]!).focus()
   }
 
-  function phraseView(): void {
+  /** `typed` and `failed`: the words that were tried already, and why they did not open the vault. */
+  function phraseView(typed = '', failed?: unknown): void {
     const boxes = Array.from({ length: 12 }, (_, i) => input({ type: 'text', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false',
       'aria-label': t('auth.phrase.word', { n: i + 1 }) }))
     const fill = (words: string[]) => { boxes.forEach((b, i) => { b.value = words[i] ?? '' }); sync(); boxes[Math.min(words.length, 11)]!.focus() }
@@ -330,27 +343,43 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
       if (go.hasAttribute('disabled')) return
       go.setAttribute('disabled', '')
       err.setAttribute('hidden', '')
+      const phrase = boxes.map((b) => b.value.trim().toLowerCase()).join(' ')
+      const password = carry ?? own?.pw.value ?? ''
       try {
-        await pass.unlockWithPhrase(boxes.map((b) => b.value.trim().toLowerCase()).join(' '), carry ?? own?.pw.value ?? '')
+        try { await pass.unlockWithPhrase(phrase, password) } catch (e) {
+          if (!password || !/not[_ ]signed[_ ]in/i.test((e as Error)?.message ?? '')) throw e
+          // The sign-in went with the extension's idle worker: make it again with the same password.
+          em = em || await pass.email()
+          const out = await pass.signIn(em, password)
+          carry = password
+          if (out === 'second_factor') { words = { email: em, phrase }; return askCode() }
+          await pass.unlockWithPhrase(phrase, password)
+        }
         await finishUnlocked()
-      } catch (e) {
-        const why = phraseFailure(e)
-        // The cause goes to the console (name and message only: errors from the restore never carry the words or keys).
-        if (why === 'other') console.error('restore keys failed:', (e as Error)?.name, (e as Error)?.message ?? e)
-        sync()
-        err.removeAttribute('hidden')
-        err.replaceChildren(why === 'offline'
-          ? callout({ tone: 'bad', icon: 'cloud-off', title: t('auth.err.offline.title'), body: t('auth.err.offline.body') })
-          : why === 'other'
-            ? callout({ tone: 'bad', icon: 'info', title: t('auth.phrase.failed'), body: t('auth.phrase.failed.body') })
-            : callout({ tone: 'bad', icon: 'info', title: t('auth.phrase.wrong'), body: t('auth.phrase.wrong.body') }))
-      }
+      } catch (e) { fail(e) }
     })
+    const fail = (e: unknown) => {
+      const why = phraseFailure(e)
+      const c = classify(e)
+      // The cause goes to the console (name and message only: errors from the restore never carry the words or keys).
+      if (why === 'other') console.error('restore keys failed:', (e as Error)?.name, (e as Error)?.message ?? e)
+      sync()
+      err.removeAttribute('hidden')
+      err.replaceChildren(why === 'offline'
+        ? callout({ tone: 'bad', icon: 'cloud-off', title: t('auth.err.offline.title'), body: t('auth.err.offline.body') })
+        : why === 'words'
+          ? callout({ tone: 'bad', icon: 'info', title: t('auth.phrase.wrong'), body: t('auth.phrase.wrong.body') })
+          : isWrongPassword(e) || c.kind === 'rate'
+            ? callout({ tone: 'bad', icon: 'info', body: c.kind === 'rate' ? tooManyUntil(c.until) : t('auth.err.wrong.unlock') })
+            : callout({ tone: 'bad', icon: 'info', title: t('auth.phrase.failed'), body: t('auth.phrase.failed.body') }))
+    }
     frame([h('h1', {}, t('auth.phrase.title')), h('p', { class: 'sub' }, t('auth.phrase.sub')),
       h('p', { class: 'sub auth-phrase-sub' }, carry !== undefined ? t('auth.phrase.sub2') + ' ' : '', t('auth.phrase.pick'), ' ',
         h('button', { class: 'text', type: 'button', onclick: () => external(linkScreen) }, t('auth.phrase.approve')), '.'), stale,
-      form], { label: t('auth.back.signin'), onClick: async () => { carry = undefined; await pass.lock(); show('sign-in') } })
+      form], { label: t('auth.back.signin'), onClick: toSignIn })
     boxes[0]!.focus()
+    if (typed) fill(parsePhrase(typed).slice(0, 12))
+    if (failed !== undefined) fail(failed)
   }
 
   function lost(): void {
@@ -381,7 +410,7 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
         const password = pw.value
         const out = await pass.unlock(password)
         carry = password
-        if (out === 'second_factor') return show('2fa')
+        if (out === 'second_factor') return askCode()
         await after()
       } catch (e) {
         go.removeAttribute('disabled')
@@ -391,7 +420,7 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
       }
     })
     frame([h('h1', {}, t('auth.passkey.title')), h('p', { class: 'sub' }, t('auth.passkey.sub')), form],
-      { label: t('auth.back.signin'), onClick: async () => { carry = undefined; await pass.lock(); show('sign-in') } })
+      { label: t('auth.back.signin'), onClick: toSignIn })
     pw.focus()
   }
 

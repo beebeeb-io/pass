@@ -140,11 +140,11 @@ test('Stale unlock: Verify in Beebeeb Pass opens the extension window; the passw
     expect(win.url().startsWith(`${L.vaultUrl}#verify=`)).toBe(true) // the extension's own page, in its own window
     expect(await win.evaluate(() => window.opener === null && window.top === window)).toBe(true)
     await expect(win.getByText('localhost', { exact: true })).toBeVisible() // names the site
-    await win.getByLabel('Master password').fill('not the password')
+    await win.getByLabel('Account password').fill('not the password')
     await win.getByRole('button', { name: 'Verify', exact: true }).click()
     await expect(win.getByRole('alert')).toContainText('wrong')
     await expect(site.locator('#out')).not.toContainText('"kind"') // nothing signed yet
-    await win.getByLabel('Master password').fill(acct.password)
+    await win.getByLabel('Account password').fill(acct.password)
     await Promise.all([win.waitForEvent('close'), win.getByRole('button', { name: 'Verify', exact: true }).click()])
   })
   expect(v.error).toBeUndefined()
@@ -160,7 +160,7 @@ test('Stale unlock: closing the verify window declines, the browser flow runs', 
     await userClick(site, 'Continue')
     await expect(verifyPrompt(site)).toBeVisible()
     const win = await verifyWindow(() => userClick(site, 'Verify in Beebeeb Pass'))
-    await expect(win.getByLabel('Master password')).toBeEnabled()
+    await expect(win.getByLabel('Account password')).toBeEnabled()
     await win.close()
   })
   expect(v.error).toBeUndefined()

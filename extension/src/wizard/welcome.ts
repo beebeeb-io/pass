@@ -30,8 +30,8 @@ export function step(w: WizardCtx): HTMLElement {
   return h('div', { class: 'wz-split' },
     h('div', { class: 'wz-cl' }, h('div', {},
       h('h1', {}, 'Your passwords, encrypted before they leave this browser.'),
-      h('p', { class: 'wz-lead' }, 'Beebeeb Pass fills logins, 2FA codes and passkeys on every site, and nobody at Beebeeb can read them. Setup takes about two minutes.'),
-      h('p', { class: 'wz-why' }, 'Hosted in the EU by Initlabs B.V. The client is open source, so you can check what it does.'),
+      h('p', { class: 'wz-lead' }, 'Beebeeb Pass fills logins, two-factor codes and passkeys on every site, and nobody at Beebeeb can read them. Setup takes about two minutes.'),
+      h('p', { class: 'wz-why' }, 'Hosted in Europe by Initlabs B.V. The client is open source, so you can check what it does.'),
       h('div', { class: 'wz-acts' }, h('button', { class: 'wz-pbtn', type: 'button', onclick: () => w.next() }, 'Get started')))),
     h('div', { class: 'wz-vis' }, popPicture()))
 }

@@ -74,8 +74,9 @@ export async function precheckCreate(req: CreateRequest, origin: string, p: Pass
 }
 
 /** Register: the crate makes the key and the "none" attestation; the record goes to the vault. Declines what we cannot do. */
-export async function createPasskey(req: CreateRequest, origin: string, p: PasskeyProvider, store: PasskeyStore, now = Date.now(), userVerified = false): Promise<CredentialJSON> {
+export async function createPasskey(req: CreateRequest, origin: string, p: PasskeyProvider, store: PasskeyStore, now = Date.now(), userVerified = false, into?: string): Promise<CredentialJSON> {
   const { rpId, vault } = await precheckCreate(req, origin, p, store)
+  if (into && vault.id !== into) throw new PasskeyDecline('not the vault that was asked about')
   const { record, credential } = await p.create(JSON.stringify(req), origin, now, userVerified)
   await store.save(vault.id, record, req.rp.name || rpId)
   return credential

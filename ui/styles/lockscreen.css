@@ -57,10 +57,8 @@
 .lock-card .field .inp > input { font-size: var(--fs-body); font-weight: 500; }
 .lock-card .field .inp > .ic, .lock-card .field .inp .act { margin-top: -18px; }
 .lock-card .field .inp:focus-within { border-color: var(--amber-deep); }
-.lock-card button.primary { min-height: 48px; height: 48px; border-radius: 12px; font-weight: 600; color: #1A1714; border: 0;
-  background: var(--amber); box-shadow: 0 6px 22px color-mix(in oklch, var(--amber) 32%, transparent); }
-.lock-card button.primary:disabled { box-shadow: none; }
-.lock-card button.alt.lg { min-height: 48px; border-radius: 12px; font-weight: 600; background: var(--card); border: 1px solid var(--hair); }
+.lock-card button.primary { min-height: 48px; height: 48px; border: 0; }
+.lock-card button.alt.lg { min-height: 48px; border-radius: var(--r-main); font-weight: 600; background: var(--card); border: 1px solid var(--hair); }
 .lock-card > button.alt { margin-top: 0; }
 .lock-links { margin-top: 4px; color: var(--ink-3); font-size: var(--fs-sub); }
 .lock-links button.link { color: var(--ink-2); text-decoration: underline; font-size: var(--fs-sub); }
@@ -73,7 +71,7 @@
 @keyframes lock-pulse { 50% { box-shadow: 0 0 0 18px color-mix(in oklch, var(--amber) 14%, transparent), 0 0 0 34px color-mix(in oklch, var(--amber) 6%, transparent), 0 0 0 52px color-mix(in oklch, var(--ink) 3%, transparent); } }
 @media (prefers-reduced-motion: reduce) { .lock-touch.on { animation: none; } }
 .lock-touch-msg { margin: 28px 0 0; text-align: center; color: var(--ink-2); font-size: var(--fs-sub); }
-.lock-touch-msg.bad { color: var(--red); }
+.lock-touch-msg.bad { color: var(--red-text); }
 
 /* Frame 10: PIN dots and a 3x4 keypad, keys 100x62 */
 .pin-pad { display: flex; flex-direction: column; align-items: center; gap: 22px; width: 100%; }

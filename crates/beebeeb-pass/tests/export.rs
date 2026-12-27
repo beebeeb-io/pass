@@ -57,6 +57,8 @@ impl PassTransport for Server {
             wrapped_key: b.wrapped_key.clone(),
             encrypted_meta: b.encrypted_meta.clone(),
             revision: 1,
+            created_at: None,
+            travel_safe: None,
         });
         Ok(1)
     }

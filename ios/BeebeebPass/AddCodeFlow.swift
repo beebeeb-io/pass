@@ -83,7 +83,7 @@ struct AddCodeFlow: View {
             }
             .navigationTitle("Add verification code").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button(saved == nil ? "Cancel" : "Done") { dismiss() }.accessibilityIdentifier("addcode-close") } }
-            .navigationDestination(isPresented: $showNew) { if let d = creating { ItemEditor(draft: d).navigationBarBackButtonHidden(true) } }
+            .navigationDestination(isPresented: $showNew) { [creating] in if let d = creating { ItemEditor(draft: d).navigationBarBackButtonHidden(true) } }
             .onChange(of: showNew) { _, on in if !on, creating != nil { dismiss() } }
         }
         .environmentObject(app)
@@ -166,6 +166,7 @@ struct AddCodeFlow: View {
 
     private func newDraft(_ st: TotpState) -> Draft {
         var d = AppModel.newDraft(.login)
+        d.vaultId = app.ownVaultId
         d.title = st.issuer ?? ""
         d.totp = link
         if let a = st.account, let i = d.fields.firstIndex(where: { !$0.hidden && $0.slot == "username" }) { d.fields[i].value = a }

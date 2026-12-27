@@ -157,3 +157,60 @@ test('a lock through Pass.lock after a sign-in gives no reload reason; a page st
   await p.lock()
   expect((await lockInfo((p as any).core)).lockReason).toBeUndefined()
 })
+
+/** A session as wasm behaves: while a call runs it is borrowed, and `signOut` throws. */
+function busySession(core: PassCore, log: string[]) {
+  const driver = core.driver
+  let busy = false
+  const run = async (path: string) => { busy = true; try { return await driver('POST', path, '{}', 'tok') } finally { busy = false } }
+  const s = {
+    isUnlocked: () => true, isSignedIn: () => true, run,
+    signOut: () => { if (busy) throw new Error('recursive use of an object detected which would lead to unsafe aliasing in rust'); log.push('signOut') },
+    free: () => void log.push('free'),
+  }
+  core.session = s as unknown as SessionLike
+  return s
+}
+/** A server that never answers: only the signal ends a request. */
+const silent = (signals: (AbortSignal | undefined)[]) => ((_u: string, i?: RequestInit) => new Promise((_ok, no) => {
+  signals.push(i?.signal ?? undefined)
+  i?.signal?.addEventListener('abort', () => no(new Error('aborted')))
+})) as unknown as Env['fetch']
+
+test('a lock while a request never answers stops it, and the wasm object is emptied', async () => {
+  const { core, log } = setup({})
+  const signals: (AbortSignal | undefined)[] = []
+  core.env.fetch = silent(signals)
+  const s = busySession(core, log)
+  const call = s.run('/v1/pass/vaults').catch((e: Error) => e.message)
+  await new Promise((r) => setTimeout(r, 1))
+  core.dropSession()
+  expect(core.session).toBeUndefined()
+  expect(log).toEqual([]) // still held by the call
+  expect(await call).toBe('aborted')
+  await new Promise((r) => setTimeout(r, 200))
+  expect(log).toEqual(['signOut', 'free'])
+})
+
+test('the request that ends the session on the server is not stopped by the drop, and a new session is not either', async () => {
+  const { core } = setup({})
+  const signals: (AbortSignal | undefined)[] = []
+  core.env.fetch = silent(signals)
+  void core.driver('POST', '/v1/auth/logout', undefined, 'tok').catch(() => undefined)
+  const next = core.driver
+  core.dropSession()
+  void next('GET', '/v1/pass/vaults', undefined, 'tok2').catch(() => undefined)
+  await new Promise((r) => setTimeout(r, 1))
+  expect(signals[0]?.aborted).toBe(false) // only its own time limit ends it
+  expect(signals[1]?.aborted).toBe(false)
+  core.dropSession() // stops the second one, so the test leaves nothing running
+})
+
+test('a session the server ended says so until the vault opens again; a removed PIN does not', async () => {
+  const a = setup({ pin: { v: 1 }, session: new Uint8Array([1]) }, async () => { throw new Error('http 401') })
+  await unlockWithPin(a.core, '000000').catch(() => undefined)
+  expect(await lockInfo(a.core)).toMatchObject({ ended: true, lost: false })
+  const b = setup({ pin: { v: 1 }, session: new Uint8Array([1]) }, async () => { throw new Error('http 410') })
+  await unlockWithPin(b.core, '000000').catch(() => undefined)
+  expect((await lockInfo(b.core)).ended).toBe(false)
+})

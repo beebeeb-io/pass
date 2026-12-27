@@ -31,6 +31,7 @@ test('sign-out removes the snapshot (126)', async ({ page }) => {
   await expect.poll(() => kvKeys(page)).toContain('snapshot')
   await page.getByRole('button', { name: t('shell.account.menu') }).click()
   await page.getByRole('menuitem', { name: t('shell.menu.signOut') }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: t('account.security.signout'), exact: true }).click()
   await expect(page.getByRole('button', { name: t('auth.welcome.signin') })).toBeVisible()
   expect(await kvKeys(page)).not.toContain('snapshot')
 })

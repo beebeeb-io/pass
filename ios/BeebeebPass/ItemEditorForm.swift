@@ -34,6 +34,10 @@ import os
     func editorCamera(_ onPhoto: @escaping (Data) -> Void) -> AnyView?
     /// Files were added or removed: reload what the lists and the item view show.
     func editorFilesChanged() async
+    /// The notice above the form when a save was refused for the plan ("Not saved"); nil otherwise.
+    func editorRefusedNotice() -> AnyView?
+    /// True: the save was refused for the plan and `error` says so. The form keeps what was typed.
+    func editorRefused(_ e: Error) -> Bool
 }
 
 extension EditorBackend {
@@ -43,6 +47,8 @@ extension EditorBackend {
     var editorCanTakePhoto: Bool { false }
     func editorCamera(_ onPhoto: @escaping (Data) -> Void) -> AnyView? { nil }
     func editorFilesChanged() async {}
+    func editorRefusedNotice() -> AnyView? { nil }
+    func editorRefused(_ e: Error) -> Bool { false }
 }
 
 /// A file picked in the editor. It is encrypted and stored through core (`attach_upload`) once the item is saved.
@@ -114,7 +120,7 @@ enum EditorAttachments {
         let r = raw.lowercased()
         if r.contains("quota_exceeded") || r.contains("not enough storage") { return noRoomCopy(size: size, left: nil) }
         if r.contains("at most") && r.contains("mib") { return tooBigCopy }
-        if r.contains("pass_not_enabled") || r.contains("plan") && r.contains("402") {
+        if r.contains("pass_not_enabled") || r.contains("plan") && r.contains("402") || planRefusalIn(message: raw, known: nil) != nil {
             return String(localized: "Adding files needs an active Beebeeb plan.", comment: "Attachments: the account has no plan that syncs")
         }
         if r.contains("network") || r.contains("offline") || r.contains("internet") || r.contains("connect") || r.contains("timed out") {
@@ -619,6 +625,7 @@ struct EditorForm<B: EditorBackend>: View {
     @State private var fileProgress: (done: Int, total: Int)?
     /// Reads the stored copy (raw JSON + revision) after the form is on screen.
     @State private var loader: Task<Void, Never>?
+    @State private var inUse: ItemInUse?
     /// The stored item changed since the copy on screen while this edit was already dirty: a save would overwrite it.
     /// DEBUG: ms from the Edit tap to the form's first frame (EditorOpenClock), read by the proof driver.
     @State private var openMs: Int?
@@ -682,9 +689,10 @@ struct EditorForm<B: EditorBackend>: View {
     private var slotKeys: [String] { (NewKind(rawValue: draft.type)?.template ?? []).map { $0.0.lowercased() } }
     private var password: String { draft.fields.first { $0.slot == "password" }?.value ?? "" }
     private var vaultName: String {
-        let id = draft.vaultId ?? app.editorSelectedVaultId
-        return app.editorVaults.first { $0.id == id }?.name ?? app.editorVaults.first { $0.id == app.editorSelectedVaultId }?.name
-            ?? String(localized: "Personal", comment: "Name of the default vault")
+        guard let id = draft.vaultId ?? app.editorSelectedVaultId else { return String(localized: "Personal", comment: "Name of the default vault") }
+        // Never another vault's name: the item stays with its own.
+        return app.editorVaults.first { $0.id == id }?.name
+            ?? String(localized: "Not on this iPhone now", comment: "Editor, in place of a vault's name: travel mode hides the item's vault, or it is gone")
     }
     /// The vault a new item goes into: the draft's own, else the host's default (the last one used).
     private var vaultBinding: Binding<String> {
@@ -748,7 +756,8 @@ struct EditorForm<B: EditorBackend>: View {
         .formStyle(.grouped)
         // A failed save's message is pinned above the form, so it is visible without scrolling.
         .safeAreaInset(edge: .top, spacing: 0) {
-            if let e = app.error { ErrorLine(text: e).padding(.horizontal, Space.lg).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).background(t.bg) }
+            if let v = app.editorRefusedNotice() { v.padding(.horizontal, Space.lg).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).background(t.bg) }
+            else if let e = app.error { ErrorLine(text: e).padding(.horizontal, Space.lg).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).background(t.bg) }
         }
         #if DEBUG
         .overlay(alignment: .topLeading) {   // always in the hierarchy (a Form row off screen is not), for the proof driver
@@ -766,9 +775,9 @@ struct EditorForm<B: EditorBackend>: View {
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button { Task { await save() } } label: {
-                    if saving { ProgressView() } else { Text("Save").foregroundStyle(t.accentTextOn) }
+                    if saving { ProgressView() } else { Text("Save") }
                 }
-                .buttonStyle(.glassProminent).tint(t.accent)   // the frames' amber Save with dark ink
+                .buttonStyle(.main(danger: false, wide: false))
                 .disabled(saving).accessibilityLabel("Save").accessibilityIdentifier("save")
             }
         }
@@ -831,6 +840,7 @@ struct EditorForm<B: EditorBackend>: View {
         }
         .onAppear {
             if warmUp { return }
+            if inUse == nil { inUse = ItemInUse(draft.itemId) }
             // Only when set: any write to an @Published re-renders every view that observes AppModel (the 1000-row
             // lists behind the sheet too), in the middle of the sheet's presentation.
             if !opened, app.error != nil { app.error = nil }
@@ -1232,6 +1242,7 @@ struct EditorForm<B: EditorBackend>: View {
                 try await EditorAttachments.remove(session: s, vaultId: vault, itemId: item, attachmentId: id)
                 removedFiles.remove(id); changed = true
             } catch {
+                if app.editorRefused(error) { if changed { await app.editorFilesChanged() }; return false }
                 fileError = app.editorSignedOutCopy ?? EditorAttachments.message(error)
                 if changed { await app.editorFilesChanged() }
                 return false
@@ -1252,6 +1263,7 @@ struct EditorForm<B: EditorBackend>: View {
                 try await EditorAttachments.upload(session: s, vaultId: vault, itemId: item, file: f)
                 addedFiles.removeAll { $0.id == f.id }; changed = true
             } catch {
+                if app.editorRefused(error) { if changed { await app.editorFilesChanged() }; return false }
                 fileError = app.editorSignedOutCopy ?? EditorAttachments.message(error, size: f.size)
                 if changed { await app.editorFilesChanged() }
                 return false
@@ -1605,8 +1617,6 @@ private struct NameFieldView: View {
                     .background(RoundedRectangle(cornerRadius: Radius.xl).fill(t.field)
                         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(focus ? t.accent : t.cardBorder, lineWidth: focus ? 1.5 : 0.5)))
                     .accessibilityIdentifier("new-field-name")
-                Text("This is also the name an agent uses to ask for it.").font(.footnote).foregroundStyle(t.textSecondary).padding(.leading, 4)
-                    .padding(.bottom, 14)
                 Text("Value", comment: "Label of a custom field's value").font(.footnote.weight(.medium)).foregroundStyle(t.textSecondary).padding(.leading, 4).accessibilityHidden(true)
                 Group {
                     if masked {
@@ -1670,7 +1680,7 @@ struct CustomFieldsView: View {
                         }.buttonStyle(.plain).accessibilityIdentifier("reorder-add")
                         Text("Drag a handle to reorder. Tap a name to rename.").font(.footnote).foregroundStyle(t.textSecondary)
                     }
-                    Text("Remove asks to confirm, and tells you if an agent can ask for the field.")
+                    Text("Remove asks to confirm.")
                         .font(.footnote).foregroundStyle(t.textSecondary)
                 }.textCase(nil)
             }
@@ -1723,16 +1733,15 @@ struct CustomFieldsView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Remove “\(f.name)”?", comment: "Title of the remove-field sheet; the field's name").font(.title3.weight(.semibold)).foregroundStyle(t.text)
                 .accessibilityAddTraits(.isHeader)
-            Text("It's removed from this item on every device. An agent can no longer ask for it. It can't be undone.")
+            Text("It's removed from this item on every device. It can't be undone.")
                 .font(.subheadline).foregroundStyle(t.textSecondary)
             Button(role: .destructive) { fields.removeAll { $0.id == f.id }; confirmRemove = nil } label: {
-                Text("Remove field").font(.headline).foregroundStyle(.white).frame(maxWidth: .infinity, minHeight: 50)
-                    .background(t.red, in: RoundedRectangle(cornerRadius: Radius.xl))
-            }.buttonStyle(.plain).accessibilityIdentifier("remove-confirm").padding(.top, 8)
+                Text("Remove field")
+            }.buttonStyle(.mainDanger).accessibilityIdentifier("remove-confirm").padding(.top, 8)
             Button { confirmRemove = nil } label: {
                 Text("Keep field").font(.body.weight(.semibold)).foregroundStyle(t.text)
-                    .frame(maxWidth: .infinity).padding(.vertical, 14).background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).strokeBorder(t.separatorStrong, lineWidth: 1))
+                    .frame(maxWidth: .infinity, minHeight: 50).background(t.card, in: RoundedRectangle(cornerRadius: Radius.main))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.main).strokeBorder(t.separatorStrong, lineWidth: 1))
             }.buttonStyle(.plain).accessibilityIdentifier("remove-keep")
         }
         .padding(.horizontal, 16).padding(.top, 24).frame(maxWidth: .infinity, alignment: .topLeading)

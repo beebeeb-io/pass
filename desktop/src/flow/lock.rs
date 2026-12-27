@@ -13,6 +13,9 @@ pub enum How {
 
 const PIN_FILE: &str = "pin.json";
 
+/// The note of a copy opened after the session ended on the server: only a new sign-in syncs again.
+const ENDED: &str = "Your session ended. This is your last synced copy; lock Pass and unlock it with your password to sync.";
+
 /// The local half of a PIN: the device id the server knows it by, and the record that is useless alone.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct PinFile {
@@ -131,10 +134,10 @@ pub fn unlock(s: &Shared, dir: &Path, bag: &Keybag, how: How) -> Result<Opened, 
     Ok(opened)
 }
 
-/// A locked app whose keybag refuses the typed password: ask the server with a sign-in. A refusal (or no network)
-/// is a wrong password as before and nothing on disk moves. When it accepts, the password was changed elsewhere:
-/// open through the server's copy and write a new keybag under it. Hello was bound to the old keybag, so it is
-/// offered again (unless this was the Hello opt-in itself).
+/// A locked app whose keybag refuses the typed password: ask the server with a sign-in. A refusal is a wrong
+/// password; when the server cannot be asked, NotChecked says so; nothing on disk moves. When it accepts, the
+/// password was changed elsewhere: open through the server's copy and write a new keybag under it. Hello was bound
+/// to the old keybag, so it is offered again (unless this was the Hello opt-in itself).
 fn reopen_through_copy(
     s: &Shared,
     dir: &Path,
@@ -148,11 +151,24 @@ fn reopen_through_copy(
         // Accepted but a second step is due: the lock screen asks for the code (`unlock_with_code`). The half
         // sign-in stays in the session until then.
         Ok(_) => return Err(Fail::NeedsCode),
-        Err(_) => return Err(Fail::WrongPassword),
+        Err(e) => {
+            return Err(match sign_in_fail(&e) {
+                f @ (Fail::RateLimited | Fail::AccountDeleted) => f,
+                Fail::NoNetwork => Fail::NotChecked,
+                _ if matches!(&e, PassError::Auth(t) if t.starts_with("server (5")) => {
+                    Fail::NotChecked
+                }
+                _ => Fail::WrongPassword,
+            });
+        }
     }
     let r = reopen_signed_in(&mut sess, dir, bag, pw, turn_on_hello);
-    if r.is_err() {
-        sess.sign_out();
+    // A needed code or words keeps the session: that step continues the sign-in. Any other failure ends it.
+    let keep = matches!(&r, Err(Fail::NeedsWords | Fail::NeedsCode));
+    if r.is_err() && !keep {
+        let ended = sess.sign_out();
+        drop(sess);
+        ended.tell();
     }
     r
 }
@@ -176,9 +192,24 @@ pub fn unlock_with_code(
             _ => Fail::WrongCode,
         });
     }
-    let r = reopen_signed_in(&mut sess, dir, bag, pw, turn_on_hello);
-    if r.is_err() {
-        sess.sign_out();
+    // The password is the same as before: the token the keybag keeps opens the vaults again, if it still counts.
+    let disk = Keybag::load(dir).unwrap_or_else(|| bag.clone());
+    let r = match disk.open_password(pw) {
+        Ok((master, _)) => match sess.unlock(&master) {
+            Ok(()) => signed_in_again(&mut sess, dir, &disk, &master),
+            Err(_) => Err(Fail::Failed),
+        },
+        Err(_) => reopen_signed_in(&mut sess, dir, bag, pw, turn_on_hello),
+    };
+    // The 12 words step and a second step continue this sign-in; any other failure ends it.
+    let keep = matches!(
+        &r,
+        Err(Fail::NeedsWords | Fail::NeedsCode | Fail::CodeAgain)
+    );
+    if r.is_err() && !keep {
+        let ended = sess.sign_out();
+        drop(sess);
+        ended.tell();
     }
     r
 }
@@ -197,14 +228,20 @@ pub(super) fn reopen_signed_in(
         pw,
     )) {
         Ok(true) => {}
-        _ => return Err(Fail::WrongPassword),
+        Ok(false) => return Err(Fail::NeedsWords),
+        Err(e) => {
+            return Err(match sign_in_fail(&e) {
+                f @ (Fail::NoNetwork | Fail::RateLimited) => f,
+                _ => Fail::NeedsWords,
+            });
+        }
     }
     let master = sess
         .auth
         .master_key()
         .map(|m| beebeeb_core::kdf::MasterKey::from_bytes(*m.to_bytes()))
         .ok_or(Fail::Failed)?;
-    let (vault, snap) = sess.load_online().map_err(|e| fail(&e))?;
+    let loaded = super::plan::load_vault(sess, dir, &bag.email).map_err(|e| fail(&e))?;
     let token = sess.token().ok_or(Fail::Failed)?;
     let hello = if turn_on_hello {
         Some(hello::secret(true).map_err(Fail::Hello)?)
@@ -214,24 +251,131 @@ pub(super) fn reopen_signed_in(
     let fresh = Keybag::create(&bag.api, &bag.email, &master, &token, pw, hello.as_deref())
         .map_err(|_| Fail::Failed)?;
     fresh.save(dir).map_err(|_| Fail::Disk)?;
-    let _ = snap.save(dir);
+    if let Some(snap) = &loaded.snap {
+        snap.save(dir).map_err(|_| Fail::Disk)?;
+    }
+    end_old_session(sess, bag, &master, &token);
     Ok(Opened {
-        vault,
+        vault: loaded.vault,
         keybag: Some(fresh),
-        note: None,
+        note: loaded.note,
     })
 }
 
-/// After an online password unlock: make sure the server holds a current password copy. In the background, errors
-/// dropped; it waits for the session like any job (core's step-up proves the password is the current one).
+/// The new keybag is saved: the session the old one held, when it is another one than `now`, ends on the server too, over a
+/// client of its own. Its token is read with the master key: the new password does not open the old keybag. In the
+/// background, and a failure changes nothing: this computer uses the new session either way.
+fn end_old_session(sess: &Session, old: &Keybag, master: &beebeeb_core::kdf::MasterKey, now: &str) {
+    use beebeeb_pass::http::HttpDriver;
+    let Ok(token) = old.open_token(master).map(Zeroizing::new) else {
+        return;
+    };
+    if token.as_str() == now {
+        return;
+    }
+    let net = sess.auth().driver().clone();
+    let _ = rune::task::spawn("pass-logout", move || {
+        if let Some(apart) = net.apart(&token) {
+            let _ = crate::net::block_on(apart.request("POST", "/v1/auth/logout", None));
+        }
+    });
+}
+
+/// A failed unlock leaves nothing open: whatever step failed, the keys that were put in the session go again.
+fn locked_on_error<T>(sess: &mut Session, r: Result<T, Fail>) -> Result<T, Fail> {
+    if r.is_err() {
+        sess.lock();
+    }
+    r
+}
+
+/// The new token goes into the keybag first: whatever the vaults answer, signing in counted.
+fn signed_in_again(
+    sess: &mut Session,
+    dir: &Path,
+    bag: &Keybag,
+    master: &beebeeb_core::kdf::MasterKey,
+) -> Result<Opened, Fail> {
+    let token = sess.token().ok_or(Fail::Failed)?;
+    let mut fresh = bag.clone();
+    fresh
+        .replace_token(master, &token)
+        .map_err(|_| Fail::Failed)?;
+    fresh.save(dir).map_err(|_| Fail::Disk)?;
+    let loaded = super::plan::load_vault(sess, dir, &bag.email).map_err(|e| fail(&e))?;
+    if let Some(snap) = &loaded.snap {
+        let _ = snap.save(dir);
+    }
+    Ok(Opened {
+        vault: loaded.vault,
+        keybag: Some(fresh),
+        note: loaded.note,
+    })
+}
+
+/// Back on the code step of an ended session: the password opens the copy, as without a network. Note: ENDED.
+pub fn open_copy(s: &Shared, dir: &Path, bag: &Keybag, pw: &str) -> Result<Opened, Fail> {
+    let (master, old_token) = bag.open_password(pw).map_err(|e| match e {
+        KeyError::Wrong => Fail::WrongPassword,
+        KeyError::Failed => Fail::Failed,
+    })?;
+    let mut sess = lock(s);
+    let ended = sess.sign_out();
+    drop(sess);
+    ended.tell();
+    let mut sess = lock(s);
+    sess.adopt_session(&old_token);
+    let r = last_copy(&mut sess, dir, &master);
+    let vault = locked_on_error(&mut sess, r)?;
+    Ok(Opened {
+        vault,
+        keybag: None,
+        note: Some(ENDED),
+    })
+}
+
+/// Opens the last synced copy with the master key.
+fn last_copy(
+    sess: &mut Session,
+    dir: &Path,
+    master: &beebeeb_core::kdf::MasterKey,
+) -> Result<OpenVault, Fail> {
+    sess.unlock(master).map_err(|_| Fail::Failed)?;
+    let snap = Snapshot::load(dir).ok_or(Fail::Expired)?;
+    let (vault, _) = sess.load_offline(&snap).map_err(|_| Fail::Failed)?;
+    Ok(vault)
+}
+
+/// The code of a failed password-copy write, for the log: the error's category or stable auth code, never the
+/// request, the password or a token.
+fn copy_error_code(e: &PassError) -> String {
+    if is_offline(e) {
+        return "network".into();
+    }
+    match e {
+        PassError::Auth(text) => text.split([' ', '(']).next().unwrap_or("auth").to_string(),
+        PassError::Transport(TransportError::Http { status, .. }) => format!("http_{status}"),
+        _ => "error".into(),
+    }
+}
+
+/// After an online password unlock: make sure the server holds a current password copy. In the background, an
+/// error is logged with its code only; it waits for the session like any job (core's step-up proves the password
+/// is the current one).
 pub fn ensure_copy_later(s: &Shared, password: Zeroizing<String>) {
     let s = s.clone();
     let _ = rune::task::spawn("pass-password-copy", move || {
         let g = lock(&s);
-        if g.auth.is_unlocked() && !g.is_local() {
-            let _ = crate::net::block_on(beebeeb_pass::password_copy::ensure_password_copy(
+        if g.auth.is_unlocked()
+            && !g.is_local()
+            && let Err(e) = crate::net::block_on(beebeeb_pass::password_copy::ensure_password_copy(
                 &g.auth, &password,
-            ));
+            ))
+        {
+            eprintln!(
+                "beebeeb-pass: password copy not stored: {}",
+                copy_error_code(&e)
+            );
         }
     });
 }
@@ -245,6 +389,20 @@ fn open_with(
     token: String,
 ) -> Result<Opened, Fail> {
     let mut sess = lock(s);
+    // A lock keeps a sign-in that waits for its code, so the code step still works after it.
+    let r = open_signed_in(&mut sess, dir, bag, how, master, token);
+    locked_on_error(&mut sess, r)
+}
+
+/// `open_with`, on the held session. Its errors may leave keys in there: only `open_with` calls it.
+fn open_signed_in(
+    sess: &mut Session,
+    dir: &Path,
+    bag: &Keybag,
+    how: How,
+    master: beebeeb_core::kdf::MasterKey,
+    token: String,
+) -> Result<Opened, Fail> {
     sess.adopt_session(&token);
     sess.unlock(&master).map_err(|_| Fail::Failed)?;
     let offline = |sess: &mut Session, note: &'static str| -> Result<Opened, Fail> {
@@ -256,51 +414,52 @@ fn open_with(
             note: Some(note),
         })
     };
-    match sess.load_online() {
-        Ok((vault, snap)) => {
-            let _ = snap.save(dir);
+    match super::plan::load_vault(sess, dir, &bag.email) {
+        Ok(loaded) => {
+            if let Some(snap) = &loaded.snap {
+                let _ = snap.save(dir);
+            }
             Ok(Opened {
-                vault,
+                vault: loaded.vault,
                 keybag: None,
-                note: None,
+                note: loaded.note,
             })
         }
-        Err(e) if is_offline(&e) => offline(
-            &mut sess,
-            "You're offline. This is your last synced copy; changes can't be saved.",
-        ),
+        Err(e) if e.plan_refusal().is_some() || is_offline(&e) => offline(sess, ENDED),
         Err(e) if is_unauthorized(&e) => {
             // The password is at hand: sign in again and keep going. `sign_in` starts by signing out, so on
             // any failure the old session and the unlock are put back before the offline copy opens.
-            if let How::Password(pw) | How::PasswordTurnOnHello(pw) = &how
-                && matches!(sess.sign_in(&bag.email, pw), Ok(SignInOutcome::SignedIn))
-            {
+            if let How::Password(pw) | How::PasswordTurnOnHello(pw) = &how {
+                match sess.sign_in(&bag.email, pw) {
+                    Ok(SignInOutcome::SignedIn) => {
+                        sess.unlock(&master).map_err(|_| Fail::Failed)?;
+                        match signed_in_again(sess, dir, bag, &master) {
+                            Ok(o) => return Ok(o),
+                            Err(Fail::CodeAgain) => return Err(Fail::CodeAgain),
+                            Err(_) => {
+                                // The new session is in the keybag already: the copy opens on that one, not on the ended one.
+                                let now = sess.token();
+                                let fresh = Keybag::load(dir)
+                                    .filter(|k| now.is_some() && k.open_token(&master).ok() == now);
+                                if let Some(fresh) = fresh {
+                                    let mut opened = offline(sess, super::plan::CANT_SYNC)?;
+                                    opened.keybag = Some(fresh);
+                                    return Ok(opened);
+                                }
+                                sess.lock()
+                            }
+                        }
+                    }
+                    // Accepted, but a second step is due: the lock screen asks for the code.
+                    Ok(_) => return Err(Fail::CodeAgain),
+                    Err(_) => sess.lock(),
+                }
+                sess.adopt_session(&token);
                 sess.unlock(&master).map_err(|_| Fail::Failed)?;
-                let (vault, snap) = sess.load_online().map_err(|e| fail(&e))?;
-                let _ = snap.save(dir);
-                let mut fresh = bag.clone();
-                let token = sess.token().ok_or(Fail::Failed)?;
-                fresh
-                    .replace_token(&master, &token)
-                    .map_err(|_| Fail::Failed)?;
-                fresh.save(dir).map_err(|_| Fail::Disk)?;
-                return Ok(Opened {
-                    vault,
-                    keybag: Some(fresh),
-                    note: None,
-                });
+                return offline(sess, ENDED);
             }
-            if !matches!(how, How::Password(_) | How::PasswordTurnOnHello(_)) {
-                // Hello and PIN cannot sign in again: the lock screen asks for the password.
-                sess.lock();
-                return Err(Fail::Expired);
-            }
-            sess.adopt_session(&token);
-            sess.unlock(&master).map_err(|_| Fail::Failed)?;
-            offline(
-                &mut sess,
-                "Your session ended. This is your last synced copy; sign out and sign in to sync.",
-            )
+            // Hello and PIN cannot sign in again: the lock screen asks for the password.
+            Err(Fail::Expired)
         }
         Err(e) => Err(fail(&e)),
     }
@@ -308,20 +467,30 @@ fn open_with(
 
 /// Drop every key and plaintext item the session holds.
 pub fn lock_session(s: &Shared) {
-    lock(s).lock();
+    let ended = lock(s).lock_vault();
+    ended.tell();
+}
+
+/// Lock on the 12-words page of a locked app. The sign-in there is only half done and nothing keeps it, so it ends. Only
+/// a check that has opened the vaults keeps it: the new keybag needs it.
+pub fn lock_words_step(s: &Shared) {
+    let mut g = lock(s);
+    let ended = if g.auth.is_unlocked() {
+        g.lock_vault()
+    } else {
+        g.sign_out()
+    };
+    drop(g);
+    ended.tell();
 }
 
 /// Lock from the calling thread, only if the session is free right now. True when the keys are gone.
 pub fn try_lock_session(s: &Shared) -> bool {
-    match s.try_lock() {
-        Ok(mut g) => {
-            g.lock();
-            true
-        }
-        Err(std::sync::TryLockError::Poisoned(p)) => {
-            p.into_inner().lock();
-            true
-        }
-        Err(std::sync::TryLockError::WouldBlock) => false,
-    }
+    let ended = match s.try_lock() {
+        Ok(mut g) => g.lock_vault(),
+        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().lock_vault(),
+        Err(std::sync::TryLockError::WouldBlock) => return false,
+    };
+    ended.tell();
+    true
 }

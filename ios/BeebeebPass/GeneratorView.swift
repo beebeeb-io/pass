@@ -82,7 +82,7 @@ struct GeneratorSheet: View {
                 Text(verbatim: sample).font(.footnote.monospaced()).foregroundStyle(t.textSecondary)
             }
         }
-        .tint(t.accent).accessibilityIdentifier(id)
+        .accessibilityIdentifier(id)
         .padding(.horizontal, 16).padding(.vertical, 0).frame(minHeight: 44)
     }
 
@@ -135,7 +135,7 @@ struct GeneratorSheet: View {
                     .padding(.horizontal, 16).padding(.vertical, 8).background(t.bg)
             }
         }
-        .tint(t.accent)
+        .tint(t.accent).toggleStyle(BBSwitchStyle())
         .onAppear { regenerate() }
         .onChange(of: length) { _, _ in regenerate() }
         .onChange(of: lower) { _, _ in fix() }

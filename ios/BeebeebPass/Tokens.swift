@@ -39,7 +39,7 @@ struct Theme {
     let bg, surface, card, cardBorder, field: Color
     let text, textSecondary, textTertiary, textQuaternary: Color
     let separator, separatorStrong, tile, badge, selection: Color
-    let accent, accentDeep, accentTextOn, red, redText, green, greenText: Color
+    let accent, accentDeep, accentTextOn, red, redFill, redText, green, greenText: Color
     /// Opaque tints of amber, green and red on a card: pills and tiles that carry text sit on these, not on a translucent fill.
     let accentTint, greenTint, redTint: Color
 
@@ -67,9 +67,11 @@ struct Theme {
                      selection: .solid(light: 0xE9E9EC, dark: 0x3A3A3C),
                      accent: amber, accentDeep: dark ? .oklch(0.76, 0.15, 72) : .oklch(0.52, 0.14, 72),
                      accentTextOn: on,
-                     // Light red is the board's --color-red (fills: Continue on PI-A58, Delete passkey on PI-18). Red text reads redText.
+                     // Light red is the board's --color-red (strokes, dots, icons). Red words read redText, a red button is redFill.
                      red: dark ? .oklch(0.58, 0.21, 25) : .oklch(0.58, 0.21, 25),
-                     redText: dark ? .oklch(0.70, 0.19, 25) : .oklch(0.48, 0.19, 25),
+                     // Under white words (delete, remove): 5.4:1.
+                     redFill: .oklch(0.55, 0.20, 25),
+                     redText: dark ? .oklch(0.71, 0.19, 25) : .oklch(0.48, 0.19, 25),
                      green: dark ? .oklch(0.72, 0.16, 155) : .oklch(0.55, 0.15, 155),
                      greenText: dark ? .oklch(0.72, 0.16, 155) : .oklch(0.48, 0.13, 155),
                      accentTint: .solid(light: 0xFCEBB8, dark: 0x594814), greenTint: .solid(light: 0xD6ECE3, dark: 0x20372B),
@@ -93,12 +95,12 @@ struct Themed<Content: View>: View {
     @ViewBuilder var content: () -> Content
     var body: some View {
         let t = Theme.make(dark: scheme == .dark)
-        content().environment(\.theme, t).tint(t.text)   // text buttons are ink; amber stays on fills and icons (explicit .tint(t.accent))
+        content().environment(\.theme, t).tint(t.text).toggleStyle(BBSwitchStyle())   // text buttons are ink; amber stays on fills and icons (explicit .tint(t.accent))
     }
 }
 
 enum Space { static let xs: CGFloat = 4, sm: CGFloat = 8, md: CGFloat = 12, lg: CGFloat = 18, xl: CGFloat = 24, xxl: CGFloat = 36 }
-enum Radius { static let sm: CGFloat = 4, md: CGFloat = 6, control: CGFloat = 7, lg: CGFloat = 10, xl: CGFloat = 14 }
+enum Radius { static let sm: CGFloat = 4, md: CGFloat = 6, control: CGFloat = 7, lg: CGFloat = 10, xl: CGFloat = 14, main: CGFloat = 10 }
 
 extension Font {
     static let bbMono = Font.body.monospaced()

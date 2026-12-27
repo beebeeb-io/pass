@@ -30,3 +30,14 @@ test('onLock: Pass.lock and Pass.signOut fire it, also through a reference bound
   await pass.lock(); expect(n).toBe(2)
   await pass.signOut(); expect(n).toBe(3)
 })
+
+test('a drop asks the host to stop the requests, after the session is gone and before the subscribers', () => {
+  const seen: string[] = []
+  const e = env()
+  const core = new PassCore(e)
+  e.abortRequests = () => { seen.push(core.session ? 'stop, still open' : 'stop') }
+  core.session = { isUnlocked: () => true, signOut() {}, free() {} } as any
+  core.onLock(() => { seen.push('lock') })
+  core.dropSession()
+  expect(seen).toEqual(['stop', 'lock'])
+})

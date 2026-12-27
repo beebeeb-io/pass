@@ -1,15 +1,17 @@
 // The signed-in app (PM-03): sidebar, top bar, list column and detail column, the lock watch and the shared Ctx.
 import { addCatalog, t } from '../i18n.ts'
 import { filterItems } from '../list.ts'
-import type { Item, ItemRow, ItemType, PassApi, Vault } from '../pass.ts'
-import { errMessage, onVaultChanged } from '../pass.ts'
+import type { Item, ItemRow, ItemType, PassApi, PlanInfo, Vault } from '../pass.ts'
+import { BROWSER_CLOSE_MIN, errMessage, mayWrite, onVaultChanged, startVault } from '../pass.ts'
 import { accountPanel } from './account.ts'
 import { clearClipboardNow } from './clipboard.ts'
 import { openCmdk } from './cmdk.ts'
 import type { AppOptions, Ctx, ListFilter, Panel } from './ctx.ts'
-import { h, icon, lockup } from './dom.ts'
+import { h, icon, lockup, toast } from './dom.ts'
 import { logoMark } from '../logo.ts'
-import { fmtDay, plainError } from './format.ts'
+import { fmtDate, fmtDay, plainError } from './format.ts'
+import { noCopyPage } from './nocopy.ts'
+import { noCopyHere, planBanner, planNow, writable } from './plan.ts'
 import { avatar, emptyState, menu as openMenu, typeMenu } from './ui.ts'
 import { editPanel } from './editor.ts'
 import { emergencyPanel } from './emergency.ts'
@@ -20,8 +22,11 @@ import { historyPanel } from './history.ts'
 import { importPanel } from './import.ts'
 import { itemPanel, revealed } from './item.ts'
 import { itemlistPanel } from './itemlist.ts'
+import { disposeKeyEntry, hideKeyEntry } from './key-entry.ts'
 import { approvePanel } from './link.ts'
 import { sendPanel } from './send.ts'
+import { openKeyEntry } from './key-entry.ts'
+import { askSignOut } from './signout.ts'
 import { applyTheme, settingsPanel } from './settings.ts'
 import { sharePanel, sharedPanel } from './share.ts'
 import { passwordPanel } from './password.ts'
@@ -30,15 +35,12 @@ import { invalidateCounts, noVaults, vaultNav } from './vaults.ts'
 
 const MAIN: ItemType[] = ['login', 'note', 'ssh', 'card', 'identity', 'passkey']
 const MORE: ItemType[] = ['password', 'wifi', 'api_credential', 'passport', 'driver_licence', 'document', 'custom']
-const READ_ONLY = (role: string | undefined) => role === 'viewer' || role === 'reader' || role === 'read'
 const TYPE_ICON: Record<string, string> = {
   login: 'user', note: 'note', ssh: 'server', card: 'card', identity: 'identity', passkey: 'passkey', password: 'key',
   wifi: 'wifi', api_credential: 'code', passport: 'identity', driver_licence: 'identity', document: 'file', custom: 'all',
 }
 const DASH = '\u2013'
 addCatalog('en', {
-  'shell.unlocked': 'Unlocked',
-  'shell.unlockedLeft': 'Unlocked, {n} min left',
   'shell.theme': 'Switch theme',
   'shell.lock': 'Lock now',
   'shell.vault.pick': 'Choose a vault',
@@ -58,11 +60,20 @@ addCatalog('en', {
   'shell.loading': 'Loading your vault',
 })
 
-/** The 403 `pass_not_enabled` was seen: the not-enabled screen, not a sync error, is the answer. */
-const notEnabled = async (pass: PassApi): Promise<boolean> => { try { return (await pass.state()) === 'not-enabled' } catch { return false } }
-
 const same = (a: ListFilter, b: ListFilter) => JSON.stringify(a) === JSON.stringify(b)
 const live = (r: ItemRow) => !r.item.trashed && !r.item.archived
+
+/** How long the vault stays open, for the bottom of the sidebar. `minutes`: the auto-lock (0: no limit), `idleMs`: since the last press or key. */
+export function unlockedText(minutes: number, idleMs: number): string {
+  if (!minutes || minutes >= BROWSER_CLOSE_MIN) return t('shell.unlocked')
+  const left = Math.max(1, Math.ceil(minutes - idleMs / 60_000))
+  if (left >= 2 * 1440) return t('shell.unlockedDays', { n: Math.round(left / 1440) })
+  if (left >= 120) return t('shell.unlockedHours', { n: Math.round(left / 60) })
+  return t('shell.unlockedLeft', { n: left })
+}
+/** Asks for a request of a trusted contact again after this long; when the page comes back into view after a minute. */
+const ASK_EVERY_MS = 5 * 60_000
+const ASK_AGAIN_MS = 60_000
 
 /** Draws the signed-in app into `root`. Resolves to a stop function (clears the lock watch and listeners). */
 /** Wraps a navigation so it runs at once, or only after `may()` agrees while `editing()` (an editor with a leave check is open). */
@@ -70,12 +81,12 @@ export function leaveGuard<A extends unknown[]>(fn: (...a: A) => void, editing: 
   return (...a) => { if (!editing()) return fn(...a); void may().then((ok) => { if (ok) fn(...a) }) }
 }
 /** A vault-level change (deleted, member removed, role changed, a new vault): re-read the list. True when the open vault is gone and
- *  the first one took its place (the caller then reloads the items). A vault that is simply gone is not a sync error. */
+ *  another one took its place (the caller then reloads the items). A vault that is simply gone is not a sync error. */
 export async function refreshVaults(ctx: Pick<Ctx, 'pass' | 'vaults' | 'vault' | 'sel' | 'filter'>): Promise<boolean> {
   const was = ctx.vault.id
   ctx.vaults = await ctx.pass.vaults()
   const cur = ctx.vaults.find((v) => v.id === was)
-  ctx.vault = cur ?? ctx.vaults[0] ?? ctx.vault
+  ctx.vault = cur ?? startVault(ctx.vaults) ?? ctx.vault
   if (cur) return false
   ctx.sel = undefined; ctx.filter = {}
   return true
@@ -83,29 +94,36 @@ export async function refreshVaults(ctx: Pick<Ctx, 'pass' | 'vaults' | 'vault' |
 export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOptions, render: () => Promise<void>): Promise<() => void> {
   const fail = (e: unknown) => plainError(new Error(errMessage((e as Error).message) || (e as Error).message))
   const show = (...n: Node[]) => root.replaceChildren(...n)
-  let vaults: Vault[]
-  try { vaults = await pass.vaults() } catch (e) {
-    if (await notEnabled(pass)) { await render(); return () => {} }
-    show(h('div', { class: 'auth' }, lockup(), h('div', { class: 'error' }, fail(e)), h('button', { onclick: () => void render() }, t('shell.retry'))))
-    return () => {}
-  }
+  const none = await noCopyHere(pass)
+  let vaults: Vault[] = []
+  let vaultsErr: unknown
+  if (!none) { try { vaults = await pass.vaults() } catch (e) { vaultsErr = e } }
   const ctx: Ctx = {
-    pass, opts, vaults, vault: vaults[0]!, rows: [], sel: undefined, filter: {},
+    pass, opts, vaults, vault: startVault(vaults) ?? ({ id: '', name: '', role: '' } as unknown as Vault), plan: await planNow(pass), rows: [], sel: undefined, filter: {},
     load, reloadVaults, setVault, drawAll, go, select, fail, render, setFilter, back,
+    stayChanged: (min) => { lockMin = min; const e = side.querySelector('.acct-left'); if (e) e.textContent = leftText() },
+  }
+  if (none || (vaultsErr !== undefined && ctx.plan?.state === 'offline')) { show(noCopyPage(ctx)); return () => {} }
+  if (vaultsErr !== undefined) {
+    show(h('div', { class: 'auth' }, lockup(), h('div', { class: 'error' }, fail(vaultsErr)), h('button', { onclick: () => void render() }, t('shell.retry'))))
+    return () => {}
   }
   if (!vaults.length) { show(noVaults(ctx)); return () => {} }
 
   let stop: (() => void) | undefined
+  let ended = false
+  let bannerRo: ResizeObserver | undefined
   let panel: Panel = { k: 'item' }
   let view: 'list' | 'detail' = 'list'
   let navOpen = false
   let loadErr = ''
   let online = true
   let synced = 0
-  // Emergency request banner (M2): grants where I am the grantor and someone asked; dismissed for this session only.
-  let asked: { id: string; email: string; opens: number }[] = []
-  let askedDismissed = false
-  let askedFetched = false // fetched once per unlock: a timed refetch would count as activity and stop auto-lock
+  // Emergency request banner (M2): grants where I am the grantor and someone asked. Closing it counts for that one request, until the next unlock.
+  let asked: { id: string; key: string; email: string; opens: number }[] = []
+  const askedClosed = new Set<string>()
+  let askedAt = 0 // the last time the server was asked, always quietly: it never counts as activity
+  let shown: { id: string; revision: number } | undefined // the item in the detail column, as it was drawn
   let email = ''
   let menu: 'none' | 'account' = 'none'
   let loaded = false // the first read of the vault is back: until then the page shows its shape with placeholders (frame 42)
@@ -116,7 +134,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
 
   // While locked (auto-lock, popup Lock, sign-out, a lock in another tab) drop every decrypted row and show the lock or
   // auth screen; touch() only while unlocked, so a page that shows nothing never keeps the session alive.
-  const idle = () => { touchedAt = Date.now(); void pass.touch() }
+  const idle = () => { touchedAt = Date.now(); void pass.touch(); readVaultsSoon() }
   let busy = false
   const watch = async () => {
     if (busy) return
@@ -124,30 +142,41 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     try {
       let s: string
       try { s = await pass.state() } catch { return }
-      if (s === 'unlocked') { void emergencyAsk(); return void status() }
-      askedFetched = false; asked = []
+      if (s === 'unlocked') { if (Date.now() - askedAt >= ASK_EVERY_MS) void emergencyAsk(); return void status() }
+      asked = []
       stop?.(); snaps.clear(); ctx.rows = []; ctx.sel = undefined; revealed.clear(); ctx.filter = {}
       await clearClipboardNow()
       await render()
     } finally { busy = false }
   }
-  // Offline banner state (PM-03e): read-only while the server cannot be reached.
+  // Offline banner state (PM-03e): read-only while the server cannot be reached. The plan's state is read along with it (no request).
   async function status() {
+    const p = await planNow(pass)
+    if (p !== undefined && (p?.state !== ctx.plan?.state || (p?.syncEndsAt ?? null) !== (ctx.plan?.syncEndsAt ?? null))) planChanged(p)
     let on = true, at = synced
     try { on = await pass.online(); at = await pass.lastSynced() } catch { return }
     if (on === online && at === synced) return
     online = on; synced = at
     drawBanners(); drawTop()
   }
+  /** The plan's state changed while the app is open: redraw the shell; a page that shows the plan's text is redrawn whole. */
+  function planChanged(p: PlanInfo | null) {
+    const was = writable(ctx)
+    ctx.plan = p
+    const now = writable(ctx)
+    drawSide(); drawTop(); drawBanners(); drawState()
+    if (panel.k === 'item' || panel.k === 'health' || panel.k === 'generator') { drawList(); drawDetail() }
+    if (!was && now) void reloadVaults().then(load).then(() => { drawSide(); drawList() }).catch(() => undefined)
+  }
 
   async function emergencyAsk() {
-    if (askedFetched) return
-    askedFetched = true
+    askedAt = Date.now()
     let list: Awaited<ReturnType<PassApi['emergencyList']>>
-    try { list = await pass.emergencyList() } catch { return }
+    try { list = await pass.emergencyList(true) } catch { return }
+    if (ended) return
     const DAY = 86_400_000
     const next = list.filter((g) => g.direction === 'grantor' && g.state === 'requested')
-      .map((g) => ({ id: g.id, email: g.email, opens: g.releaseAt ?? (g.waitStartedAt ?? g.requestedAt ?? Date.now()) + g.waitDays * DAY }))
+      .map((g) => ({ id: g.id, key: `${g.id}:${g.requestedAt ?? ''}`, email: g.email, opens: g.releaseAt ?? (g.waitStartedAt ?? g.requestedAt ?? Date.now()) + g.waitDays * DAY }))
     if (JSON.stringify(next) === JSON.stringify(asked)) return
     asked = next; drawBanners()
   }
@@ -160,29 +189,92 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
       ctx.rows = rows; loadErr = ''
     } catch (e) {
       if (want !== ctx.vault.id) return
-      if (/locked/i.test((e as Error).message) || (await notEnabled(pass))) return void render()
+      if (/locked/i.test((e as Error).message)) return void render()
+      if (await noCopyHere(pass)) { stop?.(); return void render() }
       loadErr = fail(e)
       // the vault may simply be gone (deleted, member removed): re-read the list, and show no sync error for that
-      try { if (await refreshVaults(ctx)) { ctx.rows = await pass.items(ctx.vault.id); loadErr = '' } else if (!ctx.vaults.some((v) => v.id === ctx.vault.id)) loadErr = '' } catch { /* keeps the error */ }
+      try {
+        if (await refreshVaults(ctx)) {
+          ctx.rows = [] // they were of the vault that is gone
+          if (!ctx.vaults.length && panel.k !== 'edit') { stop?.(); return void render() } // the only one: the page for no vaults
+          try { ctx.rows = await pass.items(ctx.vault.id); loadErr = '' } finally { if (loaded && panel.k === 'item') drawAll() } // so was the open item
+        } else if (!ctx.vaults.some((v) => v.id === ctx.vault.id)) loadErr = ''
+      } catch { /* keeps the error */ }
     }
     if (ctx.sel && !ctx.rows.some((r) => r.id === ctx.sel)) ctx.sel = undefined
+    if (loaded && panel.k === 'item') itemAgain()
     // every item mutation reloads through here: other vaults' counts are stale (a move changes two), and the sidebar redraws
     invalidateCounts()
     if (sideReady && loaded) drawSide()
+    // After a save: "Saved" has had its time by then.
+    void pass.missedShares?.().then((on) => { if (on) setTimeout(() => { if (!ended) toast(t('shell.shares.behind'), 6000) }, 1500) }, () => undefined)
   }
   async function reloadVaults() {
     ctx.vaults = await pass.vaults()
-    ctx.vault = ctx.vaults.find((v) => v.id === ctx.vault.id) ?? ctx.vaults[0] ?? ctx.vault
+    ctx.vault = ctx.vaults.find((v) => v.id === ctx.vault.id) ?? startVault(ctx.vaults) ?? ctx.vault
   }
-  // A live event for a vault this list does not know (new vault, or the sidebar is behind): re-read the vaults, redraw the sidebar.
-  const unsubVaults = onVaultChanged((id) => {
+  /** The open item after a load: drawn again when it was saved elsewhere or is gone; on a phone width a gone item goes back to the list. */
+  function itemAgain() {
+    if (!shown) return
+    const now = current()
+    if (now && now.id === shown.id && now.revision === shown.revision) return
+    if (!now && view === 'detail' && mobile?.matches) { setView('list'); record('replace') }
+    drawDetail()
+  }
+  // Another device changed a vault (its name, a role, a new or a deleted one): the vaults are read again, once per burst. The rows of
+  // the open vault are the list's own (itemlist.ts). Reading counts as activity, so with nobody there it waits for the next press, key
+  // or look at the page once half of the auto-lock time has gone by: changes made elsewhere never keep this one open.
+  let vaultsBehind = false
+  let vaultsTimer: ReturnType<typeof setTimeout> | undefined
+  const nobody = () => document.visibilityState === 'hidden' || (lockMin > 0 && Date.now() - touchedAt > lockMin * 30_000)
+  const unsubVaults = onVaultChanged(() => {
     if (!root.isConnected) return unsubVaults()
-    if (ctx.vaults.some((v) => v.id === id)) return
-    void refreshVaults(ctx).then(async (moved) => { if (moved) await load(); drawAll() }).catch(() => undefined)
+    vaultsBehind = true
+    readVaultsSoon()
   })
-  async function setVault(v: Vault) {
-    ctx.vault = v; ctx.rows = []; ctx.sel = undefined; ctx.filter = {}; search.value = ''; panel = { k: 'item' }; view = 'list'; setNav(false)
+  function readVaultsSoon() {
+    if (!vaultsBehind || vaultsTimer || nobody()) return
+    vaultsTimer = setTimeout(async () => {
+      try { lockMin = await pass.autoLockMinutes() } catch { /* the time known here */ } // another tab or the popup may have changed it
+      vaultsTimer = undefined
+      if (ended || nobody()) return
+      vaultsBehind = false
+      void readVaults().catch(() => undefined)
+    }, 300)
+  }
+  async function readVaults() {
+    const face = () => JSON.stringify(ctx.vaults.map((v) => [v.id, v.name, v.role, v.icon, v.color]))
+    const was = face(), role = ctx.vault.role
+    const list = await pass.vaults()
+    if (ended) return
+    const cur = list.find((v) => v.id === ctx.vault.id)
+    if (!cur && panel.k === 'edit') { ctx.vaults = list; return drawSide() } // an open editor keeps its vault: its Save says what happened
+    if (!list.length) { stop?.(); return void render() }
+    ctx.vaults = list
+    ctx.vault = cur ?? startVault(list)!
+    if (!cur) {
+      ctx.rows = []; ctx.sel = undefined; ctx.filter = {}; search.value = ''
+      await load()
+      if (ended) return
+      if (panel.k === 'item') { setView('list'); return drawAll() }
+    } else if (face() === was) return
+    drawSide(); drawHead()
+    if (panel.k !== 'edit' && (!cur || cur.role !== role)) { drawTop(); drawList(); if (panel.k === 'item') drawDetail() }
+  }
+  async function setVault(v: Vault, byItself = false) {
+    if (!byItself) ctx.picked = v.id; else if (ctx.picked !== v.id) ctx.picked = undefined
+    ctx.vault = v; ctx.rows = []; ctx.sel = undefined; ctx.filter = {}; search.value = ''; panel = { k: 'item' }; setView('list'); setNav(false)
     await load(); drawAll(); record('push')
+  }
+  /** What has been in Trash for 30 days goes for good; the pass layer decides whether it is time. Not while Trash or an import is on screen. */
+  async function emptyOldTrash() {
+    if (!loaded || filt().trash || panel.k === 'import') return
+    try {
+      const gone = await pass.emptyOldTrash?.([panel.k === 'edit' ? panel.row?.id : undefined, ctx.sel].filter((x): x is string => !!x)) // what is open stays
+      if (!gone?.length || !root.isConnected) return
+      await load()
+      if (filt().trash) drawList()
+    } catch { /* tried again later */ }
   }
   let sideReady = false
 
@@ -208,7 +300,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     const n = visible({ ...f, q: undefined }).length
     const items = (k: number) => `${k} ${k === 1 ? 'item' : 'items'}`
     mTitle.textContent = f.trash ? t('shell.trash') : f.archived ? t('shell.archive') : f.favorites ? t('shell.favorites')
-      : f.type ? t(`shell.type.${f.type}`) : ctx.vaults.length > 1 && ctx.vault.id !== ctx.vaults[0]?.id ? vname : t('shell.all')
+      : f.type ? t(`shell.type.${f.type}`) : ctx.vaults.length > 1 && ctx.vault.id !== startVault(ctx.vaults)?.id ? vname : t('shell.all')
     mSub.textContent = `${vname} \u00b7 ${items(n)}`
     const nn = n.toLocaleString('en')
     search.placeholder = !loaded ? t('shell.search') : n === 1 ? t('itemlist.search', { n: nn }).replace(/items$/, 'item') : t('itemlist.search', { n: nn })
@@ -223,7 +315,16 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   root.addEventListener('pointerdown', idle)
   root.addEventListener('keydown', idle)
   const poll = setInterval(() => void watch(), 1000)
+  if (typeof ResizeObserver !== 'undefined') { bannerRo = new ResizeObserver(() => measure()); bannerRo.observe(banners) }
+  const onVis = () => {
+    if (document.visibilityState !== 'visible') return
+    void planNow(pass, true).then(() => status())
+    if (Date.now() - askedAt >= ASK_AGAIN_MS) void emergencyAsk()
+    readVaultsSoon()
+  }
+  document.addEventListener('visibilitychange', onVis)
   const leftTimer = setInterval(() => { const e = side.querySelector('.acct-left'); if (e) e.textContent = leftText() }, 20_000)
+  const trashTimer = setInterval(() => void emptyOldTrash(), 5 * 60_000)
   // A lock or sign-out in another tab: check right away (the host locks this tab's session on the same message).
   let chan: BroadcastChannel | undefined
   const timers: ReturnType<typeof setTimeout>[] = []
@@ -238,8 +339,10 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   document.addEventListener('pointerdown', onOutside)
   window.addEventListener('popstate', onPop)
   stop = () => {
-    window.removeEventListener('popstate', onPop); snaps.clear()
-    clearInterval(poll); clearInterval(leftTimer); timers.forEach(clearTimeout); chan?.close()
+    ended = true
+    window.removeEventListener('popstate', onPop); document.removeEventListener('visibilitychange', onVis); bannerRo?.disconnect(); bannerRo = undefined
+    snaps.clear(); disposeKeyEntry()
+    clearTimeout(vaultsTimer); clearInterval(poll); clearInterval(leftTimer); clearInterval(trashTimer); timers.forEach(clearTimeout); chan?.close()
     root.removeEventListener('pointerdown', idle); root.removeEventListener('keydown', idle)
     document.removeEventListener('keydown', onKey); document.removeEventListener('pointerdown', onOutside)
     unsubVaults(); stop = undefined
@@ -252,18 +355,18 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     app.setAttribute('data-nav', open ? 'open' : 'closed')
     top.querySelector('.navtoggle')?.setAttribute('aria-expanded', String(open))
   }
-  function setView(v: 'list' | 'detail') { view = v; app.setAttribute('data-view', v) }
+  function setView(v: 'list' | 'detail') { if (v === 'list') hideKeyEntry(); view = v; app.setAttribute('data-view', v) }
 
   // Browser history (pm-3): every panel change, item open and settings page is one entry, so Back stays inside the app.
   // The history state holds only an opaque token and an index; what each index shows lives in `snaps` (page memory),
   // which lock, sign-out and stop clear. A URL never changes. After a lock nothing listens, so Back shows the lock screen.
-  interface Snap { panel: Panel; sel?: string; filter: ListFilter; view: 'list' | 'detail'; vault: string }
+  interface Snap { panel: Panel; sel?: string; filter: ListFilter; view: 'list' | 'detail'; vault: string; picked: boolean }
   const token = Math.random().toString(36).slice(2)
   const snaps = new Map<number, Snap>()
   let idx = 0
   let restoring = false
   let quiet = false
-  const snapNow = (): Snap => ({ panel, sel: ctx.sel, filter: { ...filt() }, view, vault: ctx.vault.id })
+  const snapNow = (): Snap => ({ panel, sel: ctx.sel, filter: { ...filt() }, view, vault: ctx.vault.id, picked: ctx.picked === ctx.vault.id })
   const keyOf = (n: Snap) => JSON.stringify([n.panel.k, (n.panel as { tab?: string; type?: string; view?: string }).tab, (n.panel as { type?: string }).type,
     (n.panel as { row?: ItemRow }).row?.id, n.sel, n.filter, n.view, n.vault])
   function record(mode: 'push' | 'replace') {
@@ -313,34 +416,48 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
       idx = st!.i!
       if (snap.vault !== ctx.vault.id) {
         const v = ctx.vaults.find((x) => x.id === snap.vault)
-        if (v) { ctx.vault = v; await load() }
+        if (v) { ctx.vault = v; ctx.picked = snap.picked ? v.id : undefined; await load() }
       }
-      ctx.filter = { ...snap.filter }
-      search.value = snap.filter.q ?? ''
+      // Its vault is gone (left, or hidden by travel mode): a page of an item or of its people never opens over another vault.
+      const gone = snap.vault !== ctx.vault.id
+      const lost = gone && ['item', 'edit', 'history', 'share'].includes(snap.panel.k)
+      ctx.filter = gone ? {} : { ...snap.filter }
+      search.value = ctx.filter.q ?? ''
       ctx.sel = snap.sel && ctx.rows.some((r) => r.id === snap.sel) ? snap.sel : undefined
       revealed.clear()
-      panel = snap.panel; setNav(false); setView(snap.view)
+      panel = lost ? { k: 'item' } : snap.panel; setNav(false); setView(lost ? 'list' : snap.view)
       drawAll()
     } finally { restoring = false }
   }
+  /** The vault of an editor went while it was open, and its rows stayed for it (`readVaults`): with the editor closed they go. */
+  function closedEditor(was: Panel) {
+    if (was.k === 'edit' && panel.k !== 'edit' && !ctx.vaults.some((v) => v.id === ctx.vault.id)) void readVaults().catch(() => undefined)
+  }
   function setFilter(f: ListFilter) {
+    const was = panel
     const typing = same({ ...filt(), q: undefined }, { ...f, q: undefined }) && panel.k === 'item'
     ctx.filter = f
     if (search.value !== (f.q ?? '')) search.value = f.q ?? ''
     panel = { k: 'item' }; setNav(false); setView('list')
     drawList(); drawDetail(); drawSide()
     record(typing ? 'replace' : 'push')
+    closedEditor(was)
   }
   function go(p: Panel) {
+    if (!mayWrite(ctx.plan) && (p.k === 'edit' || p.k === 'import')) p = p.k === 'import' ? { k: 'export' } : { k: 'item' }
     if (p.k === 'list') return setFilter(p.filter)
-    const leavingEdit = panel.k === 'edit' && p.k === 'item' // a cancelled editor leaves no entry behind
+    const was = panel
+    const leavingEdit = was.k === 'edit' && p.k === 'item' // a cancelled editor leaves no entry behind
     panel = p; setNav(false); setView('detail'); drawDetail(); drawSide()
     record(leavingEdit ? 'replace' : 'push')
+    closedEditor(was)
   }
   function select(id: string) {
-    const leavingEdit = panel.k === 'edit' // a saved editor is replaced by the item it made
+    const was = panel
+    const leavingEdit = was.k === 'edit' // a saved editor is replaced by the item it made
     ctx.sel = id; revealed.clear(); panel = { k: 'item' }; setView('detail'); drawList(); drawDetail(); drawSide()
     record(quiet || leavingEdit ? 'replace' : 'push')
+    closedEditor(was)
   }
   const current = () => ctx.rows.find((r) => r.id === ctx.sel)
 
@@ -398,7 +515,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
       tool('sh-users', t('shell.shared'), { k: 'shared' }),
       tool('clock', t('shell.emergency'), { k: 'emergency' }),
       tool('sh-plane', t('shell.travel'), { k: 'travel' }),
-      navItem('import', t('shell.importExport'), panel.k === 'import' || panel.k === 'export', () => lgo({ k: READ_ONLY(ctx.vault.role) ? 'export' : 'import' })),
+      navItem('import', t('shell.importExport'), panel.k === 'import' || panel.k === 'export', () => lgo({ k: writable(ctx) ? 'import' : 'export' })),
     )
     side.replaceChildren(h('div', { class: 'brand' }, logoMark(26), h('span', { class: 'brand-t' }, 'Beebeeb Pass')), vaultPicker(), nav2, accountFooter())
   }
@@ -406,8 +523,8 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   /** The Vaults section: vaultNav's rows with a "+" in the header instead of its "Vaults and types" and "New vault" rows. */
   function vaultRows(): Node[] {
     const all = vaultNav(ctx)
-    const addBtn = all.at(-1) as HTMLElement | undefined
-    const rows = all.filter((n) => !(n instanceof HTMLElement && (n.classList.contains('vmenu-btn') || n === addBtn || n.classList.contains('sec'))))
+    const addBtn = mayWrite(ctx.plan) ? all.at(-1) as HTMLElement | undefined : undefined
+    const rows = all.filter((n) => !(n instanceof HTMLElement && (n.classList.contains('vmenu-btn') || (addBtn !== undefined && n === addBtn) || n.classList.contains('sec'))))
     let i = 0
     for (const n of rows) {
       if (!(n instanceof HTMLElement) || !n.classList.contains('vrow')) continue
@@ -416,8 +533,8 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
       if (v && ic) ic.replaceChildren(icon('all', 16))
       if (!loaded) n.querySelectorAll('.cnt').forEach((c) => { c.textContent = DASH })
     }
-    const plus = h('button', { class: 'vadd', type: 'button', title: t('shell.vault.add'), 'aria-label': t('shell.vault.add'), onclick: () => addBtn?.click() }, icon('plus', 15))
-    return [h('div', { class: 'sec vsec' }, h('span', {}, t('vaults.section')), plus), ...rows]
+    const plus = mayWrite(ctx.plan) ? h('button', { class: 'vadd', type: 'button', title: t('shell.vault.add'), 'aria-label': t('shell.vault.add'), onclick: () => addBtn?.click() }, icon('plus', 15)) : undefined
+    return [h('div', { class: 'sec vsec' }, h('span', {}, t('vaults.section')), ...(plus ? [plus] : [])), ...rows]
   }
 
   const sunMoon = () => {
@@ -429,10 +546,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     for (const d of ['M12 2v2', 'M12 20v2', 'M4.9 4.9l1.4 1.4', 'M17.7 17.7l1.4 1.4', 'M2 12h2', 'M20 12h2', 'M4.9 19.1l1.4-1.4', 'M17.7 6.3l1.4-1.4']) add('path', { d })
     return svg
   }
-  const leftText = () => {
-    if (!lockMin) return t('shell.unlocked')
-    return t('shell.unlockedLeft', { n: Math.max(1, Math.ceil(lockMin - (Date.now() - touchedAt) / 60_000)) })
-  }
+  const leftText = () => unlockedText(lockMin, Date.now() - touchedAt)
   function accountFooter() {
     const who = h('button', { class: 'who', type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': String(menu === 'account'), 'aria-label': t('shell.account.menu'),
       onclick: () => { menu = menu === 'account' ? 'none' : 'account'; drawSide() } },
@@ -454,15 +568,28 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
         item('log-out', t('shell.menu.signOut'), () => void signOutNow()))] : []))
   }
   async function lockNow() { await clearClipboardNow(); await pass.lock(); await render() }
-  async function signOutNow() { await clearClipboardNow(); await pass.signOut(); await render() }
+  async function signOutNow() {
+    const showWords = async (vaultId: string, itemId: string) => {
+      let v = ctx.vaults.find((x) => x.id === vaultId)
+      if (!v) { try { ctx.vaults = await pass.vaults(); v = ctx.vaults.find((x) => x.id === vaultId) } catch { /* stays on this vault */ } }
+      if (v && v.id !== ctx.vault.id) {
+        if (panel.k === 'edit' && !(await mayLeaveOnce())) return
+        await setVault(v)
+      }
+      await openKeyEntry(cmdkCtx(), itemId)
+    }
+    if (!(await mayLeaveOnce()) || !(await askSignOut(pass, showWords))) return
+    await clearClipboardNow(); await pass.signOut(); await render()
+  }
 
   /** The + menu (the shared typeMenu): the six types, the generator and import. */
   function openNew(anchor: HTMLElement) {
+    if (!mayWrite(ctx.plan)) return
     typeMenu(anchor, (k) => { if (k === 'generator') lgo({ k: 'generator' }); else if (k === 'import') lgo({ k: 'import' }); else lgo({ k: 'edit', type: k }) })
   }
 
   function drawTop() {
-    const canNew = !READ_ONLY(ctx.vault.role)
+    const canNew = writable(ctx)
     const nt = h('button', { class: 'primary sm', type: 'button', 'aria-haspopup': 'menu', disabled: !online || undefined,
       onclick: (e: Event) => openNew(e.currentTarget as HTMLElement) }, icon('plus', 16), h('span', {}, t('shell.newItem')))
     top.replaceChildren(
@@ -480,26 +607,32 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     drawHead()
   }
 
+  function measure() {
+    app.style.setProperty('--banner-h', ((banners.hidden ? 0 : banners.offsetHeight || 36)) + 'px')
+  }
   function drawBanners() {
     const kids: Node[] = []
-    if (!online) {
+    const onAsk = () => { void planNow(pass, true).then(() => status()) }
+    const pb = planBanner(ctx, { onExport: panel.k === 'export' ? undefined : () => lgo({ k: 'export' }), onAsk })
+    if (pb) kids.push(pb)
+    if (!online && ctx.plan?.state !== 'offline') {
       kids.push(h('div', { class: 'banner', role: 'status' }, h('b', {}, icon('sh-offline', 16), t('shell.offline.title')),
-        h('span', {}, t('shell.offline.body', { time: synced ? new Date(synced).toLocaleString() : t('shell.offline.never') }))))
+        h('span', {}, t('shell.offline.body', { time: synced ? fmtDate(synced) : t('shell.offline.never') }))))
     }
     if (loadErr && stateOf() !== 'error') {
       kids.push(h('div', { class: 'banner err', role: 'alert' }, h('span', {}, loadErr || t('shell.syncError')),
         h('button', { type: 'button', onclick: () => void load().then(() => { drawBanners(); drawList(); drawSide() }) }, t('shell.retry'))))
     }
-    const ask = askedDismissed ? undefined : asked[0]
+    const ask = asked.find((x) => !askedClosed.has(x.key))
     if (ask) {
       kids.push(h('div', { class: 'banner warn', role: 'status' },
         h('span', {}, t('shell.emergencyAsked', { contact: ask.email || t('shell.emergencyContact'), date: fmtDay(ask.opens) })),
         h('button', { type: 'button', class: 'sm', onclick: () => lgo({ k: 'emergency' } as Panel) }, t('shell.emergencyReview')),
-        h('button', { type: 'button', class: 'ghost sm', 'aria-label': t('shell.emergencyDismiss'), onclick: () => { askedDismissed = true; drawBanners() } }, icon('x', 14))))
+        h('button', { type: 'button', class: 'ghost sm', 'aria-label': t('shell.emergencyDismiss'), onclick: () => { askedClosed.add(ask.key); drawBanners() } }, icon('x', 14))))
     }
     banners.replaceChildren(...kids)
     banners.hidden = !kids.length
-    app.style.setProperty('--banner-h', kids.length ? '36px' : '0px')
+    measure()
   }
 
   const bar = (w: number, hgt = 10) => { const e = h('span', { class: 'sk-bar' }); e.style.width = w + '%'; e.style.height = hgt + 'px'; return e }
@@ -526,17 +659,22 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   function drawState() {
     const kind = stateOf()
     app.setAttribute('data-state', kind)
-    const key = kind + '|' + (kind === 'none' ? filt().q : '') + '|' + (kind === 'error' ? loadErr : '')
+    const key = kind + '|' + (kind === 'none' ? filt().q : '') + '|' + (kind === 'error' ? loadErr : '') + '|' + writable(ctx)
     if (key === stateKey) return
     stateKey = key
     bigState.hidden = !(kind === 'error' || kind === 'empty' || kind === 'none')
     if (bigState.hidden) return void bigState.replaceChildren()
-    const ro = READ_ONLY(ctx.vault.role)
+    const ro = !writable(ctx)
     const btn = (label: string, fn: () => void, cls = '', ic?: string) => h('button', { class: cls, type: 'button', onclick: fn }, ...(ic ? [icon(ic, 16)] : []), label)
     if (kind === 'error') {
       bigState.replaceChildren(emptyState({ icon: 'alert-circle', title: t('shell.state.error.title'), body: t('shell.state.error.body'), actions: [
         btn(t('shell.state.error.retry'), () => void load().then(() => { drawAll(); drawBanners() }), 'primary', 'refresh'),
-        btn(t('shell.state.error.offline'), () => { offlineCopy = true; drawAll() })] }))
+        btn(t('shell.state.error.offline'), () => { void pass.openCopy().then(async (ok) => {
+          if (!ok) return toast(t('plan.none.noCopy'))
+          offlineCopy = true
+          await reloadVaults(); await load()
+          drawAll(); drawBanners()
+        }).catch((e) => toast(fail(e))) })] }))
     } else if (kind === 'empty') {
       bigState.replaceChildren(emptyState({ icon: 'lock', title: t('shell.state.empty.title'), body: t('shell.state.empty.body'), actions: ro ? [] : [
         btn(t('shell.state.empty.add'), () => lgo({ k: 'edit', type: 'login' }), 'primary', 'plus'),
@@ -576,8 +714,11 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   /** Layout mode from the panel kind: list (sidebar + list + detail), tool (one content column), settings (whole window). */
   const modeOf = (k: string) => k === 'settings' || k === 'account' || k === 'password' ? 'settings' : TOOLS.includes(k) ? 'tool' : 'list'
   function drawDetail() {
+    disposeKeyEntry() // whatever the entry showed goes with the old panel
     app.setAttribute('data-mode', modeOf(panel.k)); drawState()
     ctx.canLeave = undefined
+    const open = panel.k === 'item' ? current() : undefined
+    shown = open && { id: open.id, revision: open.revision }
     const body = (PANEL[panel.k] as (p: Panel) => HTMLElement)(panel)
     detail.replaceChildren(
       h('button', { class: 'backbtn', type: 'button', onclick: () => { back(() => { if (modeOf(panel.k) === 'list') { setView('list'); record('replace') } else setFilter(filt()) }) } }, icon('back', 16), t('shell.back')), body)
@@ -588,6 +729,8 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   function onKey(e: KeyboardEvent) {
     const mod = e.metaKey || e.ctrlKey
     if (mod && e.shiftKey && e.key.toLowerCase() === 'l') { e.preventDefault(); return void lockNow() }
+    // An open question, dialog, menu or the palette has the keyboard: no Escape, Enter or arrow may act on the page behind it.
+    if (document.querySelector('body > .dlg-scrim, body > .cmdk-scrim, body > .menu, body > .vmenu')) return
     if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); return openCmdk(cmdkCtx()) }
     if (e.key === 'Escape') {
       if (menu === 'account') { menu = 'none'; drawTop(); drawSide(); return }
@@ -611,6 +754,9 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
       return
     }
     if (e.key === 'Enter' && !typing(e) || e.key === 'Enter' && e.target === search) {
+      // A menu already took this Enter; its item is gone from the page, so the target check below cannot see it. A key that is
+      // held down began on something else.
+      if (e.defaultPrevented || e.repeat) return
       const rs = visible()
       if (e.target instanceof HTMLButtonElement && e.target.closest('.side, .pop, .banner, .detail')) return
       const pick = rs.find((r) => r.id === ctx.sel) ?? rs[0]
@@ -631,10 +777,12 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     load(),
     Promise.all([pass.online(), pass.lastSynced()]).then(([o, at]) => { online = o; synced = at }, () => undefined),
   ])
+  if (ended) return () => {}
   loaded = true
   // Frame 35 opens with the first item shown in the detail pane (wide layouts only; on a phone the list comes first).
   if (!ctx.sel && !mobile?.matches) ctx.sel = visible()[0]?.id
   drawAll()
   void status()
+  void emptyOldTrash()
   return stopNow
 }

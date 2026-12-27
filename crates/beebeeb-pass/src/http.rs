@@ -359,26 +359,88 @@ fn ok_status(status: u16, body: &[u8]) -> Result<(), TransportError> {
 /// Blocking native driver (the future resolves immediately). Run it off the UI thread.
 #[cfg(feature = "native-http")]
 pub mod native {
+    use std::time::Duration;
+
     use super::*;
+
+    /// Looking up the server's address, and then the connection with TLS: each gets this long.
+    const CONNECT_WITHIN: Duration = Duration::from_secs(15);
+    /// How long the server may take to start its answer.
+    const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+    /// The slowest line an upload must still get through on, in bytes per second.
+    const SLOWEST_LINE: u64 = 16 * 1024;
 
     pub struct UreqDriver {
         base_url: String,
         token: std::sync::Mutex<String>,
         agent: ureq::Agent,
+        /// The server's time in the last answer (unix ms), and when that answer came in.
+        clock: std::sync::Mutex<Option<(i64, std::time::Instant)>>,
+        /// A header the contract signs Pass calls with, sent on `/v1/pass/` paths only.
+        sign: Option<(&'static str, &'static str)>,
+        /// The header that names this app, sent with every request.
+        client: Option<(&'static str, &'static str)>,
     }
 
     impl UreqDriver {
+        /// What time it is now by the server: the `Date` of its last answer and the time that passed since. None
+        /// before the first answer. The clock of this computer has no part in it.
+        pub fn server_now_ms(&self) -> Option<i64> {
+            let (ms, at) = (*self.clock.lock().ok()?)?;
+            let since = i64::try_from(at.elapsed().as_millis()).ok()?;
+            Some(ms.saturating_add(since))
+        }
+
+        fn note_date(&self, headers: &ureq::http::HeaderMap) {
+            let date = headers.get("date").and_then(|v| v.to_str().ok());
+            if let Some(ms) = date.and_then(http_date_ms)
+                && let Ok(mut c) = self.clock.lock()
+            {
+                *c = Some((ms, std::time::Instant::now()));
+            }
+        }
+
         pub fn new(base_url: impl Into<String>, session_token: impl Into<String>) -> Self {
             let agent: ureq::Agent = ureq::Agent::config_builder()
                 .http_status_as_error(false)
+                .timeout_resolve(Some(CONNECT_WITHIN))
+                .timeout_connect(Some(CONNECT_WITHIN))
                 .build()
                 .into();
             Self {
                 base_url: base_url.into(),
                 token: std::sync::Mutex::new(session_token.into()),
                 agent,
+                clock: std::sync::Mutex::new(None),
+                sign: None,
+                client: None,
             }
         }
+
+        /// Signs every call under `/v1/pass/` with the header `name: value`.
+        pub fn signed(mut self, name: &'static str, value: &'static str) -> Self {
+            self.sign = Some((name, value));
+            self
+        }
+
+        /// Names the app on every call: `X-Beebeeb-Client: name`.
+        pub fn named(mut self, name: &'static str) -> Self {
+            self.client = Some(("X-Beebeeb-Client", name));
+            self
+        }
+    }
+
+    /// Limits how long this request may stand still: the wait for the start of the answer, and each wait for more bytes
+    /// to go out or come in. Never how long the whole request takes, so a large file on a slow line gets through. The
+    /// last part of the `sent` bytes can still be on its way when the wait for the answer starts, so that wait grows
+    /// with them.
+    fn limited<B>(r: ureq::RequestBuilder<B>, sent: usize) -> ureq::RequestBuilder<B> {
+        let wait = ANSWER_WITHIN + Duration::from_secs(sent as u64 / SLOWEST_LINE);
+        r.config()
+            .timeout_recv_response(Some(wait))
+            .timeout_per_read(Some(wait))
+            .timeout_per_write(Some(wait))
+            .build()
     }
 
     /// Adds `Authorization` only when there is a token: an empty header makes the server answer 401.
@@ -416,24 +478,31 @@ pub mod native {
             } else {
                 format!("Bearer {token}")
             };
+            let sign = self.sign.filter(|_| path.starts_with("/v1/pass/"));
             let mut resp = match (method, body) {
                 ("GET", _) => {
-                    let mut r = self.agent.get(&url);
+                    let mut r = limited(self.agent.get(&url), 0);
                     if !auth.is_empty() {
                         r = r.header("Authorization", &auth);
                     }
                     for (k, v) in headers {
                         r = r.header(*k, *v);
+                    }
+                    for (k, v) in sign.into_iter().chain(self.client) {
+                        r = r.header(k, v);
                     }
                     r.call()
                 }
                 ("DELETE", _) => {
-                    let mut r = self.agent.delete(&url);
+                    let mut r = limited(self.agent.delete(&url), 0);
                     if !auth.is_empty() {
                         r = r.header("Authorization", &auth);
                     }
                     for (k, v) in headers {
                         r = r.header(*k, *v);
+                    }
+                    for (k, v) in sign.into_iter().chain(self.client) {
+                        r = r.header(k, v);
                     }
                     r.call()
                 }
@@ -444,17 +513,21 @@ pub mod native {
                     } else {
                         self.agent.put(&url)
                     };
-                    let mut r = req.header("Content-Type", "application/json");
+                    let mut r = limited(req, b.len()).header("Content-Type", "application/json");
                     if !auth.is_empty() {
                         r = r.header("Authorization", &auth);
                     }
                     for (k, v) in headers {
                         r = r.header(*k, *v);
                     }
+                    for (k, v) in sign.into_iter().chain(self.client) {
+                        r = r.header(k, v);
+                    }
                     r.send(b)
                 }
             }
             .map_err(net)?;
+            self.note_date(resp.headers());
             let status = resp.status().as_u16();
             let text = resp.body_mut().read_to_string().map_err(net)?;
             Ok((status, text))
@@ -476,9 +549,22 @@ pub mod native {
                 format!("Bearer {token}")
             };
             let ct = content_type.unwrap_or("application/octet-stream");
+            let sign = self.sign.filter(|_| path.starts_with("/v1/pass/"));
             let mut resp = match (method, body) {
-                ("GET", _) => with_auth(self.agent.get(&url), &auth).call(),
-                ("DELETE", _) => with_auth(self.agent.delete(&url), &auth).call(),
+                ("GET", _) => {
+                    let mut r = with_auth(limited(self.agent.get(&url), 0), &auth);
+                    for (k, v) in sign.into_iter().chain(self.client) {
+                        r = r.header(k, v);
+                    }
+                    r.call()
+                }
+                ("DELETE", _) => {
+                    let mut r = with_auth(limited(self.agent.delete(&url), 0), &auth);
+                    for (k, v) in sign.into_iter().chain(self.client) {
+                        r = r.header(k, v);
+                    }
+                    r.call()
+                }
                 (m, b) => {
                     let b = b.unwrap_or_default();
                     let req = if m == "POST" {
@@ -486,12 +572,15 @@ pub mod native {
                     } else {
                         self.agent.put(&url)
                     };
-                    with_auth(req, &auth)
-                        .header("Content-Type", ct)
-                        .send(&b[..])
+                    let mut r = with_auth(limited(req, b.len()), &auth).header("Content-Type", ct);
+                    for (k, v) in sign.into_iter().chain(self.client) {
+                        r = r.header(k, v);
+                    }
+                    r.send(&b[..])
                 }
             }
             .map_err(net)?;
+            self.note_date(resp.headers());
             let status = resp.status().as_u16();
             let bytes = resp
                 .body_mut()
@@ -506,6 +595,43 @@ pub mod native {
             if let Ok(mut t) = self.token.lock() {
                 *t = token.unwrap_or_default().to_string();
             }
+        }
+    }
+
+    /// An HTTP `Date` ("Tue, 22 Dec 2026 22:33:01 GMT") as unix milliseconds.
+    fn http_date_ms(s: &str) -> Option<i64> {
+        const MONTHS: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        let p: Vec<&str> = s.split_ascii_whitespace().collect();
+        let [_, day, month, year, time, "GMT"] = p[..] else {
+            return None;
+        };
+        let (day, year): (i64, i64) = (day.parse().ok()?, year.parse().ok()?);
+        let month = MONTHS.iter().position(|m| *m == month)? as i64 + 1;
+        let hms: Vec<i64> = time.split(':').map_while(|n| n.parse().ok()).collect();
+        let [h, m, sec] = hms[..] else {
+            return None;
+        };
+        if !(1..=31).contains(&day) || !(1970..=9999).contains(&year) {
+            return None;
+        }
+        // Days since 1970-01-01, counting years from March.
+        let y = if month > 2 { year } else { year - 1 };
+        let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+        let days = y * 365 + y / 4 - y / 100 + y / 400 + doy - 719_468;
+        Some((((days * 24 + h) * 60 + m) * 60 + sec) * 1000)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn reads_the_date_header() {
+            let ms = super::http_date_ms;
+            assert_eq!(ms("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
+            assert_eq!(ms("Tue, 22 Dec 2026 22:33:01 GMT"), Some(1_797_978_781_000));
+            assert_eq!(ms("Thu, 29 Feb 2024 12:00:00 GMT"), Some(1_709_208_000_000));
+            assert_eq!(ms("tomorrow"), None);
         }
     }
 }

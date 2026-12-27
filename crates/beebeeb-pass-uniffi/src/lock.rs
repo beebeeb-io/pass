@@ -58,7 +58,7 @@ impl PassSession {
             now_ms().max(0) as u64,
         ));
         if lock::lock_state(&g.auth) == LockState::VaultClosed {
-            g.client = new_client(&g.driver);
+            g.client = new_client(&g.driver, g.auth.entry_key());
         }
         r.map_err(|e| match e {
             beebeeb_pass::PassError::Auth(code) => PassFfiError::msg(code),
@@ -86,7 +86,7 @@ impl PassSession {
             &device_id,
         ));
         if lock::lock_state(&g.auth) == LockState::VaultClosed {
-            g.client = new_client(&g.driver);
+            g.client = new_client(&g.driver, g.auth.entry_key());
         }
         r.map_err(|e| match e {
             beebeeb_pass::PassError::Auth(code) => PassFfiError::msg(code),
@@ -200,7 +200,7 @@ impl PassSession {
         let token = beebeeb_pass::persist::open_session(&master, &device_id, &sealed_session)?;
         let r = block_on(lock::resume(&mut g.auth, &master, &token, Proof::Platform));
         if lock::lock_state(&g.auth) == LockState::VaultClosed {
-            g.client = new_client(&g.driver);
+            g.client = new_client(&g.driver, g.auth.entry_key());
         }
         Ok(r?)
     }

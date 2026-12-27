@@ -1,6 +1,9 @@
 import { groupCode, TYPE_LABEL, usageKey } from '../list.ts'
 import { t } from '../i18n.ts'
+import { isKeyEntry, mayWrite } from '../pass.ts'
+import { writable } from './plan.ts'
 import type { Field, Item, ItemRow, PassApi, PasskeyRecord } from '../pass.ts'
+import { keyEntryPanel } from './key-entry.ts'
 import { attachmentsList } from './attachments.ts'
 import type { Marked } from '../edit.ts'
 import { copyText as copyTextRaw } from './clipboard.ts'
@@ -13,8 +16,6 @@ import { openSendFor } from './send.ts'
 
 /** Hidden fields the user chose to show. The shell clears it when the selection changes or the app locks. */
 export const revealed = new Set<string>()
-/** Item the "Ask before revealing" proof was given for; reset when another item or revision is shown. */
-let provenFor = ''
 let shown = ''
 
 const SSH_FINGERPRINT = /fingerprint/i
@@ -39,8 +40,8 @@ export function ringOffset(remaining: number, period: number, circ = 2 * Math.PI
   return circ * (1 - f)
 }
 
-/** A field is masked until revealed: hidden, PIN and private-key kinds. */
-export const isSecret = (f: Pick<Field, 'kind'>) => f.kind === 'hidden' || f.kind === 'pin' || f.kind === 'ssh_private'
+/** A field is masked until revealed: hidden, PIN, private-key and one-time code (its setup key) kinds. */
+export const isSecret = (f: Pick<Field, 'kind'>) => f.kind === 'hidden' || f.kind === 'pin' || f.kind === 'ssh_private' || f.kind === 'otp'
 
 export const isExpired = (expires: string | undefined, now = Date.now()) => {
   if (!expires) return false
@@ -58,54 +59,22 @@ export const cardLabel = (name: string): string => { const k = CARD_LABEL[name.t
 export const fmtExpiry = (v: string): string => { const m = /^(\d{4})-(\d{2})/.exec(v.trim()); return m ? `${m[2]}/${m[1]!.slice(2)}` : v }
 /** One dot per character, at most 16. */
 export const maskDots = (v: string): string => '\u2022'.repeat(Math.min(16, Math.max(v.length, 1)))
-/** "Ask before revealing": PIN when the device has one, else the account password. Resolves true when it matched. */
-async function proof(pass: PassApi, secret: string): Promise<boolean> {
-  try {
-    if ((await pass.lockInfo()).pin) await pass.unlockWithPin(secret)
-    else await pass.stepUp(secret)
-    return true
-  } catch { return false }
-}
-
 export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
   const { pass } = ctx
   const it = r.item
+  if (isKeyEntry(it)) {
+    revealed.clear(); shown = ''
+    const a = actions(ctx, r)
+    const extra = [
+      ...(it.totp ? [totpField(ctx, it.totp, (c) => copyTextRaw(pass, c, t('item.code'), true))] : []),
+      ...(it.attachments?.length ? [attachmentsList(ctx, r, true)] : []),
+    ]
+    return keyEntryPanel(ctx, r, { slot: a.slot, extra })
+  }
   const copyText = (p: PassApi, text: string, label: string, secret = true) => { void p.recordUse(ctx.vault.id, r.id, usageKey(it), Date.now()); return copyTextRaw(p, text, label, secret) }
   const key = `${r.id}:${r.revision}`
-  if (shown !== key) { revealed.clear(); provenFor = ''; shown = key }
+  if (shown !== key) { revealed.clear(); shown = key }
   const rid = (id: string) => `${key}:${id}`
-
-  const askBox = h('div', { class: 'ask-slot' })
-  let askOn = false
-  let askAlways = false // askMasterKey 'always': the proof counts for one reveal only
-  let proofOnce = false
-  void Promise.resolve(pass.getSetting('askReveal')).then((v) => { askOn = !!v }, () => undefined)
-  void Promise.resolve(pass.getSetting('askMasterKey')).then((v) => { askAlways = v === 'always' }, () => undefined)
-  /** "Ask before revealing": the eye of copyField is held back until the PIN or password matched, then clicked again. */
-  const guardEye = (root: HTMLElement) => {
-    const eye = root.querySelector('.cf-eye') as HTMLElement | null
-    if (!eye) return
-    eye.addEventListener('click', (e) => {
-      if (proofOnce) { proofOnce = false; return }
-      if (eye.getAttribute('aria-pressed') === 'true' || !askOn || (!askAlways && provenFor === key)) return
-      e.stopImmediatePropagation(); e.stopPropagation()
-      void ask(() => eye.click())
-    }, true)
-  }
-  const ask = async (then: () => void) => {
-    const pin = (await pass.lockInfo().catch(() => ({ pin: false }))).pin
-    const input = h('input', { type: 'password', autocomplete: 'off', 'aria-label': t(pin ? 'item.ask.pin' : 'item.ask.password'), placeholder: t(pin ? 'item.ask.pin' : 'item.ask.password') }) as HTMLInputElement
-    const err = h('div', { class: 'error' })
-    err.hidden = true
-    const go = async () => {
-      if (await proof(pass, input.value)) { if (askAlways) proofOnce = true; else provenFor = key; askBox.replaceChildren(); then() } else { err.textContent = t('item.ask.bad'); err.hidden = false; input.value = '' }
-    }
-    input.addEventListener('keydown', (e) => { if ((e as KeyboardEvent).key === 'Enter') void go() })
-    askBox.replaceChildren(h('div', { class: 'ask', role: 'group' }, h('div', { class: 't' }, t('item.ask.title')), input,
-      h('button', { class: 'primary', type: 'button', onclick: () => void go() }, t('item.ask.ok')),
-      h('button', { class: 'link', type: 'button', onclick: () => askBox.replaceChildren() }, t('item.ask.cancel')), err))
-    input.focus()
-  }
 
   const isCard = it.type === 'card'
   /** What the field shows (the copy always takes the stored value). */
@@ -122,7 +91,6 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
     const root = copyField({ icon: o.icon, label: o.label, value: o.value, secret: o.secret, mono: o.mono, actions: o.actions,
       onCopy: () => copyText(pass, o.copy ?? o.value, o.label, !!o.sensitive) })
     if (o.multi) root.setAttribute('data-multi', '1')
-    guardEye(root)
     return root
   }
   const iconFor = (f: Pick<Field, 'kind' | 'name'> & { value?: string }) => /^user ?name$/i.test(f.name.trim()) ? (/^[^@\s]+@[^@\s]+$/.test(f.value ?? '') ? 'mail' : 'user') : /expir/i.test(f.name) ? 'calendar' : isCard && /^number$/i.test(f.name.trim()) ? 'card' : (Object.hasOwn(KIND_ICON, f.kind) ? KIND_ICON[f.kind]! : 'user')
@@ -140,12 +108,15 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
   }
   const pair = (...xs: HTMLElement[]) => xs.length > 1 ? h('div', { class: 'pair' }, ...xs) : xs[0]!
 
+  /** Under each other on a phone width: a code and a website are both too long for half of it. */
+  const codeAndSite = (code: HTMLElement, site: HTMLElement) => h('div', { class: 'pair pair-code' }, code, site)
+
   const isSsh = it.type === 'ssh'
   const sshKeys = isSsh ? it.fields.filter((f) => f.kind === 'ssh_public' || f.kind === 'ssh_private' || SSH_FINGERPRINT.test(f.name)) : []
   const main = it.fields.filter((f) => !sshKeys.includes(f) && (f.value !== '' || isSsh))
   const sshOrder = [...sshKeys].sort((a, b) => rank(a) - rank(b))
   const ownsPrivate = sshKeys.some((f) => f.kind === 'ssh_private' && f.value)
-  const canWrite = ctx.vault.role !== 'viewer'
+  const canWrite = writable(ctx)
   const trashed = !!it.trashed
 
   const code = it.totp ? totpField(ctx, it.totp, (c) => copyText(pass, c, t('item.code'), true)) : undefined
@@ -181,6 +152,7 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
   const groups = (): MenuItem[][] => [
     [{ label: t('item.act.history'), icon: 'history', run: () => ctx.go({ k: 'history', row: r }) },
       ...(canWrite && !trashed ? [{ label: t('item.act.send'), icon: 'send', run: () => { openSendFor(ctx.sel!); ctx.go({ k: 'send' }) } }, { label: t('item.move.to'), icon: 'vault', run: acts.move }] : [])],
+    [...(!mayWrite(ctx.plan) && !trashed && (ctx.vault.role === 'owner' || ctx.vault.role === 'manager') ? [{ label: t('share.people'), icon: 'users' as const, run: share }] : [])],
     [...(user ? [{ label: t('item.copy', { name: t('item.username') }), icon: 'copy', run: copy(t('item.username'), user.value, false) }] : []),
       ...(pw ? [{ label: t('item.copy', { name: t('item.password') }), icon: 'copy', run: copy(t('item.password'), pw.value) }] : []),
       ...(it.totp ? [{ label: t('item.copyCode'), icon: 'copy', run: () => void ctx.pass.totp(it.totp!).then((c) => copyText(pass, c.code, t('item.code'), true)).catch((e) => toast(ctx.fail(e))) }] : []),
@@ -213,9 +185,8 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
         moreBtn())),
     ...(isSsh && ownsPrivate && sshAlg(it) === 'ed25519' && Date.now() - it.created < 10 * 60_000 && (it as Marked).keyOrigin === 'generated'
       ? [callout({ tone: 'warn', icon: 'key', title: t('item.sshMade.title'), body: t('item.sshMade.body') })] : []),
-    askBox,
     ...mainRows,
-    ...(code && it.urls.length ? [pair(code, website(it.urls[0]!))] : code ? [code] : []),
+    ...(code && it.urls.length ? [codeAndSite(code, website(it.urls[0]!))] : code ? [code] : []),
     ...(code ? it.urls.slice(1) : it.urls).map(website),
     ...(sshOrder.length ? [h('div', { class: 'sec' }, t('item.sshKey'), ...(sshAlg(it) ? [pill(sshAlg(it)!)] : [])), ...sshOrder.map(field)] : []),
     ...(it.sections ?? []).flatMap((s) => [...(s.name ? [h('div', { class: 'sec' }, s.name)] : []), ...s.fields.filter((f) => f.value !== '').map(field)]),
@@ -248,9 +219,10 @@ function passkeyRows(p: PasskeyRecord, plain: (id: string, name: string, value: 
 }
 
 async function deletePasskey(ctx: Ctx, r: ItemRow, p: PasskeyRecord): Promise<void> {
+  const vaultId = ctx.vault.id // as it is now: another vault can come on screen behind the question
   if (!(await confirmDialog({ title: t('item.passkey.delete'), body: t('item.passkey.confirm', { site: p.rp_id }), confirm: t('item.passkey.delete'), danger: true }))) return
   try {
-    await ctx.pass.saveItem(ctx.vault.id, r.id, { ...r.item, passkeys: (r.item.passkeys ?? []).filter((x) => x.id !== p.id), updated: Date.now() }, r.revision)
+    await ctx.pass.saveItem(vaultId, r.id, { ...r.item, passkeys: (r.item.passkeys ?? []).filter((x) => x.id !== p.id), updated: Date.now() }, r.revision)
     toast(t('item.passkey.deleted'))
     await ctx.load(); ctx.drawAll()
   } catch (e) { toast(ctx.fail(e)) }
@@ -267,8 +239,9 @@ async function loadWho(ctx: Ctx, box: HTMLElement): Promise<void> {
 
 function actions(ctx: Ctx, r: ItemRow): { slot: HTMLElement; move: () => void; trash: () => void } {
   const slot = h('div', {})
+  const vaultId = ctx.vault.id // of this item, also when another vault comes on screen behind a question
   const move = () => {
-    const others = ctx.vaults.filter((v) => v.id !== ctx.vault.id && v.role !== 'viewer')
+    const others = ctx.vaults.filter((v) => v.id !== vaultId && v.role !== 'viewer')
     if (!others.length) return
     let to = others[0]!
     const pick = segmented({ label: t('item.move.to'), options: others.map((v) => ({ value: v.id, label: v.name })), value: to.id,
@@ -276,22 +249,22 @@ function actions(ctx: Ctx, r: ItemRow): { slot: HTMLElement; move: () => void; t
     const cancel = h('button', { class: 'ghost sm', type: 'button', onclick: () => d.close() }, t('item.cancel'))
     const ok = h('button', { class: 'primary sm', type: 'button', onclick: async () => {
       d.close()
-      try { await ctx.pass.moveItem(ctx.vault.id, to.id, r.id); toast(t('item.move.done', { vault: to.name })); ctx.sel = undefined; await ctx.load(); ctx.drawAll() } catch (e) { toast(ctx.fail(e)) }
+      try { await ctx.pass.moveItem(vaultId, to.id, r.id); toast(t('item.move.done', { vault: to.name })); ctx.sel = undefined; await ctx.load(); ctx.drawAll() } catch (e) { toast(ctx.fail(e)) }
     } }, t('item.move.ok'))
     const d = dialog({ title: t('item.move.to'), body: [pick], actions: [cancel, ok] })
   }
   const trash = async () => {
-    if (!await confirmDialog({ title: t('item.trash.title', { title: r.item.title }), body: t('item.trash.body'), confirm: t('item.trash.ok'), cancel: t('item.cancel'), danger: true })) return
-    try { await ctx.pass.saveItem(ctx.vault.id, r.id, { ...r.item, trashed: Date.now(), updated: Date.now() }, r.revision); toast(t('item.trash.done')); ctx.sel = undefined; await ctx.load(); ctx.drawAll() } catch (e) { toast(ctx.fail(e)) }
+    if (!await confirmDialog({ title: t('item.trash.title', { title: r.item.title }), body: t('item.trash.body'), confirm: t('item.trash.ok'), cancel: t('itemlist.keep'), danger: true })) return
+    try { await ctx.pass.saveItem(vaultId, r.id, { ...r.item, trashed: Date.now(), updated: Date.now() }, r.revision); toast(t('item.trash.done')); ctx.sel = undefined; await ctx.load(); ctx.drawAll() } catch (e) { toast(ctx.fail(e)) }
   }
   return { slot, move, trash: () => void trash() }
 }
 
 /** One-time code as a copyField: the code text and the countdown ring update every second; a click copies the current code. */
-function totpField(ctx: Ctx, secret: string, onCopy: (code: string) => Promise<void>): HTMLElement {
+export function totpField(ctx: Pick<Ctx, 'pass'>, secret: string, onCopy: (code: string) => Promise<void>, label = t('item.code')): HTMLElement {
   const { pass } = ctx
   const ring = h('span', { class: 'ringwrap', role: 'timer' })
-  const root = copyField({ icon: 'lock', label: t('item.code'), value: '', mono: true, actions: [ring],
+  const root = copyField({ icon: 'lock', label, value: '', mono: true, actions: [ring],
     onCopy: async () => { const st = await pass.totp(secret); await onCopy(st.code) } })
   const vl = root.querySelector('.vl') as HTMLElement
   root.classList.add('totp')

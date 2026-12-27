@@ -1,7 +1,8 @@
 // The item list column: letter groups with an index rail, type chips, ListFilter, pinned on top, row menu, trash view.
-import { applyFilter, daysLeft, expiryState, expiryEnd, listSections, purgeable, railLetters, subtitle, usageKey, TRASH_DAYS, CHIP_TYPES, TYPE_PLURAL } from '../list.ts'
+import { applyFilter, daysLeft, expiryState, expiryEnd, listSections, railLetters, subtitle, usageKey, CHIP_TYPES, TYPE_PLURAL } from '../list.ts'
 import type { Item, ItemRow, ItemType, Vault } from '../pass.ts'
-import { onVaultChanged } from '../pass.ts'
+import { isKeyEntry, onVaultChanged } from '../pass.ts'
+import { keyTile, openKeyEntry } from './key-entry.ts'
 import { matchTier } from '../pass/search.ts'
 import { t } from '../i18n.ts'
 import { safeHref } from './item.ts'
@@ -12,6 +13,7 @@ import { iconDomain, iconFor } from './icons.ts'
 import { listMetrics, windowedList } from './vlist.ts'
 import { callout, confirmDialog, emptyState, favTile, menu as popMenu } from './ui.ts'
 import type { MenuItem } from './ui.ts'
+import { writable } from './plan.ts'
 
 declare const BB_E2E: string | undefined
 const T0 = typeof performance !== 'undefined' ? performance.now() : 0
@@ -25,7 +27,6 @@ const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? '\u2318' : 'Ctrl+'
 const shift = /Mac|iPhone|iPad/.test(navigator.platform) ? '\u21e7' : 'Shift+'
 const alt = /Mac|iPhone|iPad/.test(navigator.platform) ? '\u2325' : 'Alt+'
 
-const purged = new WeakMap<Ctx, Set<string>>() // trash purge: once per vault per unlock (a new Ctx = a new unlock)
 const usernameOf = (i: Item) => i.fields.find((f) => f.kind !== 'hidden' && /user|email/i.test(f.name) && f.value)?.value
 const passwordOf = (i: Item) => (i.fields.find((f) => f.kind === 'hidden' && /pass/i.test(f.name) && f.value) ?? i.fields.find((f) => f.kind === 'hidden' && f.value))?.value
 const fmtExpiry = (e: string) => { const end = expiryEnd(e); return end ? new Date(end - 1).toISOString().slice(0, e.length > 7 ? 10 : 7) : e }
@@ -68,7 +69,7 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
 
   async function reload() {
     const target = f.vaultId ?? ctx.vault.id
-    if (target === ctx.vault.id) { await ctx.load(); rows = ctx.rows; vid = target } else {
+    if (target === ctx.vault.id) { await ctx.load(); rows = ctx.rows; vid = ctx.vault.id /* another one when the vault was gone */ } else {
       loading = true; draw()
       try { rows = await ctx.pass.items(target); vid = target } catch (e) {
         // the other vault may be gone (deleted, member removed): re-read the vault list; no error toast for that
@@ -79,12 +80,6 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     }
     draw()
   }
-  async function purge() {
-    const done = purged.get(ctx) ?? new Set<string>()
-    if (done.has(vid) || !purgeable(rows).length) return
-    done.add(vid); purged.set(ctx, done)
-    try { await ctx.pass.purgeTrash(vid, TRASH_DAYS * 86_400_000); await reload() } catch { /* retried next unlock */ }
-  }
 
   const save = async (r: ItemRow, patch: Partial<Item>, done: string) => {
     const next: Item = { ...r.item, ...patch, updated: Date.now() }
@@ -93,23 +88,45 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     await reload()
   }
   const remove = async (list: ItemRow[], done: string) => {
-    try { for (const r of list) await ctx.pass.deleteItem(vid, r.id, r.revision); toast(done) } catch (e) { toast(ctx.fail(e)) }
+    try { for (const r of list) await ctx.pass.deleteItem(vid, r.id, r.revision); toast(done) } catch (e) { toast(/key_entry_protected/.test(String(e)) ? t('itemlist.keyEntry') : ctx.fail(e)) }
     await reload()
   }
   const copied = (r: ItemRow) => void ctx.pass.recordUse(vid, r.id, usageKey(r.item), Date.now())
   const copyField = (r: ItemRow, label: string, val: string | undefined, none: string) => () =>
     val ? (copied(r), copyText(ctx.pass, val, t(label))) : toast(t(none))
 
+  /** The vault on screen may be changed by this person (read-only members see no action that writes). */
+  const canWrite = () => writable(ctx, (ctx.vaults.find((v) => v.id === vid) ?? ctx.vault).role)
+
+  /** The "Beebeeb Pass" entry is changed only by the owner of its vault. */
+  const canChange = (i: Item) => canWrite() && (!isKeyEntry(i) || (ctx.vaults.find((v) => v.id === vid) ?? ctx.vault).role === 'owner')
+
   function groups(r: ItemRow): MenuItem[][] {
     const i = r.item
-    if (i.trashed) return [
+    const write = canChange(i)
+    if (i.trashed) return !write ? [] : [
       [{ label: t('itemlist.restore'), run: () => void save(r, { trashed: undefined }, t('itemlist.done.restore')) }],
+      // The "Beebeeb Pass" entry is never deleted for good.
+      isKeyEntry(i) ? [] :
       [{ label: t('itemlist.deleteForever'), danger: true, run: async () => {
-        if (await confirmDialog({ title: t('itemlist.confirmDeleteTitle', { title: i.title }), body: t('itemlist.confirmBody'), confirm: t('itemlist.deleteForever'), danger: true }))
+        if (await confirmDialog({ title: t('itemlist.confirmDeleteTitle', { title: i.title }), body: t('itemlist.confirmBody'), confirm: t('itemlist.deleteForever'), cancel: t('itemlist.keep'), danger: true }))
           await remove([r], t('itemlist.done.delete')) } }],
     ]
     const others = ctx.vaults.filter((v: Vault) => v.id !== vid && (v.role === 'owner' || v.role === 'manager' || v.role === 'editor'))
     const site = i.urls[0] ? safeHref(i.urls[0]) : undefined
+    const state: MenuItem[] = !write ? [] : [{ label: t(i.favorite ? 'itemlist.favOff' : 'itemlist.favOn'), run: () => void save(r, { favorite: !i.favorite }, '') },
+      { label: t(i.pinned ? 'itemlist.pinOff' : 'itemlist.pinOn'), run: () => void save(r, { pinned: !i.pinned }, '') },
+      i.archived
+        ? { label: t('itemlist.unarchive'), run: () => void save(r, { archived: undefined }, t('itemlist.done.unarchive')) }
+        : { label: t('itemlist.archive'), run: () => void save(r, { archived: Date.now() }, t('itemlist.done.archive')) }]
+    const toTrash: MenuItem[] = !write ? [] : [{ label: t('itemlist.trashItem'), hint: mod + '\u232b', danger: true, run: () => void save(r, { trashed: Date.now() }, t('itemlist.done.trash')) }]
+    // The "Beebeeb Pass" entry: "Copy password" opens it with the confirm card; no Share, Edit, Move or website.
+    if (isKeyEntry(i)) return [
+      [{ label: t('itemlist.open'), hint: '\u21b5', run: () => ctx.select(r.id) },
+        ...(usernameOf(i) ? [{ label: t('itemlist.copyUser'), hint: mod + 'U', run: copyField(r, 'itemlist.labelUser', usernameOf(i), 'itemlist.noUser') }] : []),
+        { label: t('itemlist.copyPass'), hint: shift + mod + 'C', run: () => openKeyEntry(ctx, r.id) }],
+      state,
+    ]
     return [
       [{ label: t('itemlist.open'), hint: '\u21b5', run: () => ctx.select(r.id) },
         ...(usernameOf(i) ? [{ label: t('itemlist.copyUser'), hint: mod + 'U', run: copyField(r, 'itemlist.labelUser', usernameOf(i), 'itemlist.noUser') }] : []),
@@ -117,24 +134,22 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
         ...(i.totp ? [{ label: t('itemlist.copyCode'), hint: alt + mod + 'C', run: async () => {
           try { const c = (await ctx.pass.totp(i.totp!)).code; copied(r); await copyText(ctx.pass, c, t('itemlist.labelCode')) } catch (e) { toast(ctx.fail(e)) } } }] : []),
         ...(site ? [{ label: t('itemlist.openSite'), hint: shift + mod + 'O', run: () => { window.open(site, '_blank', 'noopener,noreferrer') } }] : [])],
-      [{ label: t('itemlist.share'), hint: shift + mod + 'S', run: () => ctx.go({ k: 'share', vaultId: vid, itemId: r.id }) },
+      !write ? [] : [{ label: t('itemlist.share'), hint: shift + mod + 'S', run: () => ctx.go({ k: 'share', vaultId: vid, itemId: r.id }) },
         { label: t('itemlist.edit'), hint: mod + 'E', run: () => ctx.go({ k: 'edit', row: r, type: i.type }) }],
-      [{ label: t(i.favorite ? 'itemlist.favOff' : 'itemlist.favOn'), run: () => void save(r, { favorite: !i.favorite }, '') },
-        { label: t(i.pinned ? 'itemlist.pinOff' : 'itemlist.pinOn'), run: () => void save(r, { pinned: !i.pinned }, '') },
-        i.archived
-          ? { label: t('itemlist.unarchive'), run: () => void save(r, { archived: undefined }, t('itemlist.done.unarchive')) }
-          : { label: t('itemlist.archive'), run: () => void save(r, { archived: Date.now() }, t('itemlist.done.archive')) },
-        ...others.map((v) => ({ label: t('itemlist.move', { vault: v.name }), run: async () => {
+      [...state,
+        ...(!write ? [] : others).map((v) => ({ label: t('itemlist.move', { vault: v.name }), run: async () => {
           try { await ctx.pass.moveItem(vid, v.id, r.id); toast(t('itemlist.done.move', { vault: v.name })) } catch (e) { toast(ctx.fail(e)) }
           await reload() } }))],
-      [{ label: t('itemlist.trashItem'), hint: mod + '\u232b', danger: true, run: () => void save(r, { trashed: Date.now() }, t('itemlist.done.trash')) }],
+      toTrash,
     ]
   }
 
   function closeMenu(_refocus = true) { const m = menu; menu = undefined; m?.close() }
   function openMenu(r: ItemRow, at: { x: number; y: number }, anchor?: HTMLElement) {
     closeMenu(false)
-    menu = popMenu(anchor ?? at, groups(r), t('itemlist.menu'))
+    const gs = groups(r)
+    if (!gs.length) return
+    menu = popMenu(anchor ?? at, gs, t('itemlist.menu'))
   }
 
   function rowEl(r: ItemRow, first = true, last = true): HTMLElement {
@@ -145,10 +160,10 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
       onclick: (e: Event) => { e.stopPropagation(); openMenu(r, { x: 0, y: 0 }, e.currentTarget as HTMLElement) } }, icon('more', 16))
     const main = h('button', { class: 'row il-row' + (r.id === ctx.sel ? ' sel' : ''), type: 'button', 'data-id': r.id, 'aria-haspopup': 'menu',
       onclick: () => ctx.select(r.id) },
-      favTile(i, 42, siteIcon(i)),
+      isKeyEntry(i) ? keyTile(42) : favTile(i, 42, siteIcon(i)),
       h('span', { class: 'txt' },
         h('span', { class: 't' }, i.title || t('itemlist.title')),
-        h('span', { class: 's' + (i.type === 'ssh' && !f.trash && usernameOf(i) ? ' mono' : '') }, f.trash ? t(daysLeft(i) === 1 ? 'itemlist.dayLeft' : 'itemlist.daysLeft', { n: daysLeft(i) }) : subtitle(i))),
+        h('span', { class: 's' + (i.type === 'ssh' && !f.trash && usernameOf(i) ? ' mono' : '') }, f.trash ? t(isKeyEntry(i) ? 'itemlist.dayKey' : daysLeft(i) === 0 ? 'itemlist.dayNone' : daysLeft(i) === 1 ? 'itemlist.dayLeft' : 'itemlist.daysLeft', { n: daysLeft(i) }) : subtitle(i))),
       ...(ex ? [h('span', { class: 'il-exp ' + ex, title: t(ex === 'expired' ? 'itemlist.expiredTip' : 'itemlist.expiringTip', { d: fmtExpiry(i.expires!) }) },
         t(ex === 'expired' ? 'itemlist.expired' : 'itemlist.expiring'))] : []),
       ...(who ? [h('span', { class: 'il-av', title: t('itemlist.sharedBy', { who }), 'aria-label': t('itemlist.sharedBy', { who }) }, who.trim()[0]?.toUpperCase() ?? '?')] : []),
@@ -162,7 +177,7 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
         all[all.indexOf(main) + (ke.key === 'ArrowDown' ? 1 : -1)]?.focus(); ke.preventDefault()
       }
     })
-    return h('div', { class: 'il-item' + (first ? ' first' : '') + (last ? ' last' : '') }, main, more)
+    return h('div', { class: 'il-item' + (first ? ' first' : '') + (last ? ' last' : '') }, main, ...(i.trashed && !canChange(i) ? [] : [more]))
   }
 
   const skeleton = () => h('div', { class: 'group il-skel', role: 'status', 'aria-label': t('itemlist.loading') },
@@ -176,7 +191,7 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
       h('button', { class: 'chip' + (f.type === type ? ' on' : ''), type: 'button', 'aria-pressed': String(f.type === type),
         onclick: () => { f = { ...f, type }; if (!type) delete f.type; sync(); draw() } }, label)
     const empty = (ic: string, title: string, body?: string, actions?: HTMLButtonElement[]) => emptyState({ icon: ic, title, body, actions })
-    const ro = ctx.vault.role === 'viewer' || ctx.vault.role === 'reader' || ctx.vault.role === 'read'
+    const ro = !writable(ctx)
     const first = (): HTMLButtonElement[] => ro ? [] : [
       h('button', { class: 'primary', type: 'button', onclick: () => ctx.go({ k: 'edit', type: 'login' }) }, icon('plus', 14), t('itemlist.addItem')),
       h('button', { type: 'button', onclick: () => ctx.go({ k: 'import' }) }, icon('upload', 14), t('itemlist.importPw'))]
@@ -209,13 +224,13 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
         h('button', { type: 'button', tabindex: '-1', onclick: () => wl.scrollTo(entries.findIndex((e) => e.k === 'h' && e.letter === l)) }, l))))
     }
     body.replaceChildren(...list)
-    const trashed = rows.filter((r) => r.item.trashed)
+    const trashed = rows.filter((r) => r.item.trashed && !isKeyEntry(r.item))
     root.replaceChildren(
       h('div', { class: 'chips il-chips', role: 'group', 'aria-label': t('itemlist.chips') },
         chipBtn(t('itemlist.chipAll'), undefined), ...CHIP_TYPES.map((ty) => chipBtn(TYPE_PLURAL[ty]!, ty))),
       ...(f.trash ? [h('div', { class: 'il-trashbar' }, callout({ tone: 'info', icon: 'trash', body: t('itemlist.trashNote') }),
-        h('button', { class: 'edit danger', type: 'button', disabled: trashed.length ? false : true, onclick: async () => {
-          if (trashed.length && await confirmDialog({ title: trashed.length === 1 ? t('itemlist.confirmEmptyTitleOne') : t('itemlist.confirmEmptyTitle', { n: trashed.length }), body: t('itemlist.confirmBody'), confirm: t('itemlist.deleteForever'), danger: true })) void remove(trashed, t('itemlist.done.empty')) } }, icon('trash', 14), t('itemlist.emptyTrashBtn')))] : []),
+        ...(!canWrite() ? [] : [h('button', { class: 'edit danger', type: 'button', disabled: trashed.length ? false : true, onclick: async () => {
+          if (trashed.length && await confirmDialog({ title: trashed.length === 1 ? t('itemlist.confirmEmptyTitleOne') : t('itemlist.confirmEmptyTitle', { n: trashed.length }), body: t('itemlist.confirmBody'), confirm: t('itemlist.deleteForever'), cancel: t('itemlist.keep'), danger: true })) void remove(trashed, t('itemlist.done.empty')) } }, icon('trash', 14), t('itemlist.emptyTrashBtn'))]))] : []),
       body)
   }
 
@@ -223,7 +238,6 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   void (async () => {
     if (f.vaultId && f.vaultId !== ctx.vault.id) await reload()
     try { const s = await ctx.pass.sharedItems(); shared = new Map(s.filter((x) => x.vaultId === vid && x.from).map((x) => [x.itemId, x.from!])); if (shared.size) draw() } catch { /* sharing not available */ }
-    await purge()
   })()
   return root
 }

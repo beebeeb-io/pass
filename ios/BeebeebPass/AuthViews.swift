@@ -19,17 +19,17 @@ struct AuthBack: ViewModifier {
     }
 }
 
-/// The frames' secondary button: a field-coloured pill with a hairline border (the system glass reads light grey in dark).
+/// The frames' secondary button, with the main button's corners and height: field-coloured with a hairline border (the system glass reads light grey in dark).
 struct OutlineButtonStyle: ButtonStyle {
     @Environment(\.theme) private var t
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .padding(.horizontal, 14).padding(.vertical, 11).frame(minHeight: 44)
-            .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
-            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.75))
+            .padding(.horizontal, 14).padding(.vertical, 11).frame(minHeight: 50)
+            .background(t.field, in: RoundedRectangle(cornerRadius: Radius.main))
+            .overlay(RoundedRectangle(cornerRadius: Radius.main).stroke(t.cardBorder, lineWidth: 0.75))
             .opacity(configuration.isPressed ? 0.6 : enabled ? 1 : 0.5)
-            .contentShape(RoundedRectangle(cornerRadius: Radius.xl))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.main))
     }
 }
 
@@ -86,11 +86,17 @@ struct SignInView: View {
                 ContinueNotice(title: notice, text: String(localized: "Your session on this iPhone ended, so your passwords can't be opened here. Signing in brings them back."),
                                icon: "clock", id: "session-ended-sign-in")
                     .padding(.horizontal, 20).padding(.top, 8)
+            } else if let notice = app.error, notice == AppModel.signedOutElsewhereCopy {
+                ContinueNotice(title: notice, text: String(localized: "This iPhone was signed out from another device, for example because your password was changed there. Sign in with your current password. You may need your 12 words."),
+                               icon: "clock", id: "signed-out-elsewhere")
+                    .padding(.horizontal, 20).padding(.top, 8)
             }
             AccountKitThemed {
                 BeebeebAccountKit.SignInView(backend: NotingBackend(PassAuthBackend(app: app), typed), onDone: {}, onTrouble: { app.error = nil; trouble = true },
                                              appName: "Pass", onOtherDevice: viaDevice, onCreateAccount: app.store.hasAccount ? nil : { app.startSignUp() },
                                              onSecondFactor: {})
+                    .logo(Image("PassLogo"))
+                    .onEmail { typed.value = $0 }
                     .continueAs(continueAs) { Task { await app.continueAsDrive() } }
             }
         }
@@ -137,8 +143,8 @@ struct SecondFactorView: View {
     }
 }
 
-/// PI-K50/K51: no device is left, so the 12 words bring the master key. One box per word; pasting the whole
-/// phrase into any box spreads it. The words are proved against the account before anything is stored.
+/// PI-K50/K51: no device is left, so the 12 words bring the master key. One box per word; pasting all 12
+/// into any box spreads it. The words are proved against the account before anything is stored.
 struct RecoveryView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
@@ -281,11 +287,11 @@ struct UnlockView: View {
             }
             if !app.isLinked, !ended {
                 Button("Sign out") { confirmSignOut = true }.foregroundStyle(t.textTertiary).accessibilityIdentifier("unlock-sign-out")
-                    .confirmationDialog("Sign out of this iPhone?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+                    .confirmationDialog("Sign out of Pass?", isPresented: $confirmSignOut, titleVisibility: .visible) {
                         Button("Sign out", role: .destructive) { Task { await app.signOut() } }
                         Button("Cancel", role: .cancel) {}
                     } message: {
-                        Text(verbatim: [String(localized: "Your items stay in your account. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device."),
+                        Text(verbatim: [app.signOutText(String(localized: "Your items stay in your account. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device.")),
                                         UnsavedLogins.signOutNote].compactMap { $0 }.joined(separator: "\n\n"))
                     }
             }

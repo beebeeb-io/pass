@@ -153,10 +153,10 @@ export const iconBtn = (name: string, label: string, on: () => void) =>
   h('button', { class: 'ib', type: 'button', title: label, 'aria-label': label, onclick: on }, icon(name))
 export const tile = (item: { title: string; type?: string }, big = false) =>
   h('span', { class: 'tile' + (big ? ' lg' : '') }, item.type && Object.hasOwn(TILE_GLYPH, item.type) ? icon(TILE_GLYPH[item.type]!, big ? 22 : 16) : (item.title.trim()[0] ?? '?').toUpperCase())
-export function toast(msg: string) {
+export function toast(msg: string, ms = 1500) {
   const t = h('div', { class: 'toast', role: 'status' }, msg)
   document.body.append(t)
-  setTimeout(() => t.remove(), 1500)
+  setTimeout(() => t.remove(), ms)
 }
 
 export const navBtn = (ic: string, text: string, on: boolean, fn: () => void, count?: number) =>

@@ -44,7 +44,7 @@ enum PasswordTrouble: Equatable, CaseIterable {
 
 /// Trouble signing in (PI-K53), the email and 12 words (PI-K55, wrong words K56), the new password (PI-K57), the two-step code
 /// when the account has one (PI-A26), then "Password updated" (PI-A50).
-/// One box per word; pasting the whole phrase into any box spreads it. Words and passwords are cleared as each step ends
+/// One box per word; pasting all 12 into any box spreads it. Words and passwords are cleared as each step ends
 /// and are never logged.
 public struct RecoverWordsView: View {
     /// `changed`: the new password works but this recovery could not open the vault with it.
@@ -438,16 +438,16 @@ private struct PasswordBox: View {
     }
 }
 
-/// PI-K53's secondary buttons: page-paper fill (darker than the card in dark), hairline, as tall as the amber button.
+/// PI-K53's secondary buttons: page-paper fill (darker than the card in dark), hairline, as tall and as round as the amber button.
 private struct OptionButtonStyle: ButtonStyle {
     let t: AccountKitTheme
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .foregroundStyle(t.text)
             .frame(maxWidth: .infinity, minHeight: 50)
-            .background(t.bg, in: RoundedRectangle(cornerRadius: Radius.xl))
-            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+            .background(t.bg, in: RoundedRectangle(cornerRadius: Radius.main))
+            .overlay(RoundedRectangle(cornerRadius: Radius.main).stroke(t.cardBorder, lineWidth: 0.5))
             .opacity(configuration.isPressed ? 0.6 : 1)
-            .contentShape(RoundedRectangle(cornerRadius: Radius.xl))
+            .contentShape(RoundedRectangle(cornerRadius: Radius.main))
     }
 }

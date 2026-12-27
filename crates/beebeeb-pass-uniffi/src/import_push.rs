@@ -143,6 +143,7 @@ fn push_bulk(client: &mut Client, vid: &Uuid, chunk: Vec<Job>) -> Result<ChunkRe
             Err(e) => r.failed.push(SkippedItem {
                 label: job.1.title.clone(),
                 reason: e.to_string(),
+                kept: false,
             }),
         }
     }
@@ -181,6 +182,7 @@ fn push_bulk(client: &mut Client, vid: &Uuid, chunk: Vec<Job>) -> Result<ChunkRe
                     Err(e) => r.failed.push(SkippedItem {
                         label: item.title.clone(),
                         reason: e.to_string(),
+                        kept: false,
                     }),
                 }
             }
@@ -196,6 +198,7 @@ fn push_bulk(client: &mut Client, vid: &Uuid, chunk: Vec<Job>) -> Result<ChunkRe
                         None => r.failed.push(SkippedItem {
                             label: item.title.clone(),
                             reason: e.to_string(),
+                            kept: false,
                         }),
                     },
                 }
@@ -203,6 +206,7 @@ fn push_bulk(client: &mut Client, vid: &Uuid, chunk: Vec<Job>) -> Result<ChunkRe
             Some(x) => r.failed.push(SkippedItem {
                 label: item.title.clone(),
                 reason: format!("rejected: {}", x.error.unwrap_or(x.status)),
+                kept: false,
             }),
             // A reply that does not line up with the request: send the rest again.
             None => {
@@ -275,6 +279,7 @@ pub(crate) fn push_chunk(
                 None => r.failed.push(SkippedItem {
                     label: item.title.clone(),
                     reason: e.to_string(),
+                    kept: false,
                 }),
             },
         }
@@ -290,6 +295,7 @@ pub(crate) fn push_chunk(
             .extend(written.into_iter().map(|label| SkippedItem {
                 label,
                 reason: why.clone(),
+                kept: false,
             }));
     }
     r
@@ -405,6 +411,7 @@ pub(crate) fn push_all(
                     label: item.title,
                     reason: "not saved yet: the server asked to wait, import the same file again"
                         .into(),
+                    kept: false,
                 })
                 .collect();
             progress.on_progress(saved, total, 0);

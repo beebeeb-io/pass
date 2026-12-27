@@ -1,5 +1,5 @@
 // Settings (PM-15, 15c, 15e, 15f): a view with its own sidebar. General, Auto-lock, Autofill (extension) and Data live here;
-// Account, Security and Devices open the account panel. Every key step is a PassApi call; this file only draws.
+// Account, Sign-in and security and Devices open the account panel. Every key step is a PassApi call; this file only draws.
 import { t } from '../i18n.ts'
 import { BROWSER_CLOSE_MIN, DEFAULT_AUTOLOCK_MIN, STAY_UNLOCKED_CHOICES } from '../pass/types.ts'
 import type { Autofill, Settings } from '../pass.ts'
@@ -8,6 +8,9 @@ import { logoMark } from '../logo.ts'
 import type { Ctx, Panel } from './ctx.ts'
 import { h, icon, toast } from './dom.ts'
 import { callout, confirmDialog, dialog, field, menu, pill, segmented, toggleSwitch } from './ui.ts'
+import { askSignOut } from './signout.ts'
+import { openKeyEntry } from './key-entry.ts'
+import { writable } from './plan.ts'
 
 type Tab = 'general' | 'autolock' | 'autofill' | 'appearance' | 'data' | 'desktop' | 'about'
 
@@ -34,14 +37,20 @@ function valueBtn(label: string, opts: [string, string][], cur: string, on: (v: 
   return btn
 }
 const row = (ic: string, title: string, sub: string | undefined, ctl: Node | undefined) =>
-  h('div', { class: 'set-row' }, icon(ic, 18), h('div', { class: 'txt' }, h('span', { class: 't' }, title), ...(sub ? [h('span', { class: 's' }, sub)] : [])),
+  h('div', { class: 'set-row' }, ...(ic ? [icon(ic, 18)] : []), h('div', { class: 'txt' }, h('span', { class: 't' }, title), ...(sub ? [h('span', { class: 's' }, sub)] : [])),
     ...(ctl ? [h('div', { class: 'ctl' }, ctl)] : []))
 const group = (label: string | undefined, ...rows: Node[]) =>
   [...(label ? [h('div', { class: 't-label gl' }, label)] : []), h('div', { class: 'group' }, ...rows)]
 
 type RailTab = Tab | 'account' | 'security' | 'devices'
 const RAIL: [Tab | 'account', string][] = [['account', 'user'], ['autolock', 'fingerprint'], ['autofill', 'bolt'], ['appearance', 'sparkle'], ['desktop', 'laptop'], ['data', 'download'], ['about', 'info']]
-/** The settings rail (frames 37 to 59): the back button with "Settings", then the seven panes. account.ts renders it next to its own content. */
+const EXTENSION_ONLY: string[] = ['autofill', 'desktop']
+/** Filling pages and the desktop app only work in the extension: the web vault has no such panes. */
+export const railTabs = (extension: boolean): [Tab | 'account', string][] => RAIL.filter(([k]) => extension || !EXTENSION_ONLY.includes(k))
+/** The pane a link opens: "General" of older links, no pane, and one that only the extension has, are Auto-lock. */
+export const paneOf = (want: string | undefined, extension: boolean): Tab =>
+  !want || want === 'general' || (!extension && EXTENSION_ONLY.includes(want)) ? 'autolock' : (want as Tab)
+/** The settings rail (frames 37 to 59): the back button with "Settings", then the panes. account.ts renders it next to its own content. */
 export function settingsRail(ctx: Ctx, active: string, onTab?: (k: Tab) => void): HTMLElement {
   const cur: RailTab = active === 'security' || active === 'devices' || active === 'activity' || active === 'delete' ? 'account' : (active as RailTab)
   const link = (k: Tab | 'account', ic: string) =>
@@ -52,7 +61,7 @@ export function settingsRail(ctx: Ctx, active: string, onTab?: (k: Tab) => void)
     h('div', { class: 'set-top' },
       h('button', { type: 'button', class: 'set-back', 'aria-label': t('settings.back'), onclick: () => ctx.go({ k: 'item' }) }, icon('back', 14)),
       h('span', { class: 'set-ttl' }, t('settings.sec.settings'))),
-    ...RAIL.map(([k, ic]) => link(k, ic)))
+    ...railTabs(ctx.opts.host === 'extension').map(([k, ic]) => link(k, ic)))
   const onKey = (ev: KeyboardEvent) => {
     if (!nav.isConnected) { document.removeEventListener('keydown', onKey); return }
     if (ev.key !== 'Escape' || ev.defaultPrevented || document.querySelector('.menu, .dlg-scrim')) return
@@ -63,11 +72,10 @@ export function settingsRail(ctx: Ctx, active: string, onTab?: (k: Tab) => void)
 }
 
 const DENSITY_KEY = 'bb-pass-density'
-const loadedAt = Date.now()
 const isMac = (): boolean => /Mac/i.test(typeof navigator === 'undefined' ? '' : navigator.platform || navigator.userAgent)
+const isWindows = (): boolean => /Win/i.test(typeof navigator === 'undefined' ? '' : navigator.platform || navigator.userAgent)
 const browserName = (): string => { const u = typeof navigator === 'undefined' ? '' : navigator.userAgent; return /Firefox/.test(u) ? 'Firefox' : /Edg\//.test(u) ? 'Edge' : /Chrome/.test(u) ? 'Chrome' : 'browser' }
 const chromeApi = (): any => (globalThis as any).chrome
-const ago = (ms: number): string => { const m = Math.floor(ms / 60000); return m < 1 ? t('set2.ago.now') : m < 60 ? t('set2.ago.min', { n: m }) : t('set2.ago.h', { n: Math.floor(m / 60) }) }
 const STAY_KEY: Record<number, string> = { 15: 'set2.us.15', 60: 'set2.us.60', 240: 'set2.us.240', [BROWSER_CLOSE_MIN]: 'set2.us.close' }
 /** The Stay-unlocked segments: the four wizard choices; the 30-day default (persisted) gets its own segment while it is the current value. */
 export const stayChoices = (min: number): [number, string][] => {
@@ -84,16 +92,23 @@ const arrow = (ic: string, title: string, go: () => void, ctl?: Node) =>
 
 export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   const { pass } = ctx
-  const wrap = h('div', { class: 'panel set', 'data-view': 'section' })
+  const ext = ctx.opts.host === 'extension'
+  const want = panel?.k === 'settings' ? panel.tab : undefined
+  // On a phone width: the list of sections, or one section. Wider, both stand next to each other.
+  const wrap = h('div', { class: 'panel set', 'data-view': want ? 'section' : 'list' })
   const main = h('div', { class: 'set-main' })
-  const want = panel?.k === 'settings' && panel.tab ? (panel.tab as string) : 'autolock'
-  let tab: Tab = want === 'general' ? 'autolock' : (want as Tab)
+  const mback = h('button', { type: 'button', class: 'link set-mback', onclick: () => { wrap.dataset.view = 'list' } }, icon('back', 14), t('settings.sec.settings'))
+  const tab = paneOf(want, ext)
   let pinForm: 'none' | 'edit' = 'none'
   let focusAfter: (() => void) | undefined
 
   const saved = (p: Promise<unknown>) => p.then(() => toast(t('settings.saved')), (e) => toast(ctx.fail(e) || t('settings.failed')))
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => saved(pass.setSetting(k, v))
-  const goTab = (k: Tab) => { tab = k; pinForm = 'none'; void draw() }
+  // A section is a page of its own, so Back goes to the list, and a redraw of the app keeps it open.
+  const goTab = (k: Tab) => {
+    if (pairing && 'code' in pairing) void pass.desktopPairCancel?.().catch(() => {}) // its code is gone with this page
+    ctx.go({ k: 'settings', tab: k as 'general' })
+  }
   const seg = <T extends string>(label: string, options: { value: T; label: string }[], value: T, onChange: (v: T) => void) => segmented({ label, options, value, onChange })
 
   function pinBox(): HTMLElement {
@@ -123,7 +138,7 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     try { return pass.desktopStatus ? await pass.desktopStatus() : undefined } catch { return undefined }
   }
   const unpair = async (): Promise<boolean> => {
-    if (!await confirmDialog({ title: t('set2.desk.unpair.confirm'), body: t('set2.desk.unpair.body'), confirm: t('set2.dk.unpair'), danger: true })) return false
+    if (!await confirmDialog({ title: t('set2.desk.unpair.confirm'), body: t('set2.desk.unpair.body'), confirm: t('set2.dk.unpair'), cancel: t('settings.desktop.cancel'), danger: true })) return false
     try { await pass.desktopUnpair!(); toast(t('settings.desktop.removed')); return true } catch (e) { toast(ctx.fail(e) || t('settings.desktop.failed')); return false }
   }
   /** The "via the desktop" switch: on while paired. Switching on without a pairing takes you to the Desktop app pane; off unpairs. */
@@ -136,7 +151,7 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   }
 
   async function autolock(): Promise<Node[]> {
-    const [min, ask, sleep, info, dk] = await Promise.all([pass.autoLockMinutes(), pass.getSetting('askMasterKey'), pass.getSetting('lockOnSleep'), pass.lockInfo(), desktopState()])
+    const [min, sleep, info, dk] = await Promise.all([pass.autoLockMinutes(), pass.getSetting('lockOnSleep'), pass.lockInfo(), desktopState()])
     const pinCtl = h('div', { class: 'ctl' },
       ...(info.pin ? [h('button', { type: 'button', onclick: () => void pass.removePin().then(() => { toast(t('settings.pin.removed')); void draw() }, (e) => toast(ctx.fail(e))) }, t('settings.pin.remove'))] : []),
       h('button', { type: 'button', onclick: () => { pinForm = 'edit'; void draw() } }, info.pin ? t('settings.pin.change') : t('settings.pin.set')))
@@ -150,32 +165,31 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
       }).finally(() => { pk.disabled = false })
     } })
     const choices = stayChoices(min)
-    const stay = seg('Stay unlocked', choices.map(([m, l]) => ({ value: String(m), label: l })), String(choices.find(([m]) => m === min)?.[0] ?? ''), (v) => void saved(pass.setAutoLockMinutes(Number(v))))
-    const touchLabel = isMac() ? t('set2.us.touch') : t('set2.us.hello')
-    const at = (info as { unlockedAt?: number }).unlockedAt ?? loadedAt
-    const line = h('div', { class: 'callout ok set-line', role: 'status' }, icon('check', 16), h('div', {}, t(ask === 'always' ? 'set2.mk.line.always' : 'set2.mk.line.once', { n: ago(Date.now() - at) })))
-    const mkRow = row('key', t('set2.mk.ask'), t('set2.mk.ask.sub'),
-      seg(t('set2.mk.ask'), [{ value: 'once', label: t('set2.mk.once') }, { value: 'always', label: t('set2.mk.always') }], ask, (v) => { void set('askMasterKey', v); line.lastElementChild!.textContent = t(v === 'always' ? 'set2.mk.line.always' : 'set2.mk.line.once', { n: ago(Date.now() - at) }) }))
+    const stay = seg('Stay unlocked', choices.map(([m, l]) => ({ value: String(m), label: l })), String(choices.find(([m]) => m === min)?.[0] ?? ''), (v) => void saved(pass.setAutoLockMinutes(Number(v)).then(() => ctx.stayChanged?.(Number(v)))))
+    const touchLabel = t(isMac() ? 'set2.us.touch' : isWindows() ? 'set2.us.hello' : 'set2.dk.unlock')
     return [h('h1', {}, t('set2.us.title')),
       card(
-        row('fingerprint', touchLabel, t('set2.us.touch.sub'), desktopSwitch(touchLabel, !!dk?.paired)),
+        // Only the extension can ask the desktop app.
+        ...(ext ? [row('fingerprint', touchLabel, t(isMac() || isWindows() ? 'set2.us.touch.sub' : 'set2.us.desk.sub'), desktopSwitch(touchLabel, !!dk?.paired))] : []),
         row('lock', t('settings.pin'), t('set2.us.pin.sub'), pinCtl),
         ...(pinForm === 'edit' ? [pinBox()] : []),
         ...(info.passkeyAvailable && typeof PublicKeyCredential !== 'undefined' ? [row('passkey', t('settings.passkey'), t('settings.passkey.sub'), pk)] : []),
         row('clock', t('set2.us.stay'), t('set2.us.stay.sub'), stay),
-        row('lock', t('set2.us.sleep'), undefined, toggleSwitch({ label: t('set2.us.sleep'), checked: sleep, onChange: (on) => void set('lockOnSleep', on) }))),
-      h2(t('set2.mk.title'), t('set2.mk.sub')), card(mkRow), line]
+        // Only the extension hears from the browser that the computer sleeps.
+        ...(ext ? [row('lock', t('set2.us.sleep'), undefined, toggleSwitch({ label: t('set2.us.sleep'), checked: sleep, onChange: (on) => void set('lockOnSleep', on) }))] : [])),
+      card(row('key', t('set2.mk.title'), t('set2.mk.sub'), undefined))]
   }
 
   async function autofill(): Promise<Node[]> {
     const [never, cur] = await Promise.all([pass.neverOfferList(), pass.getSetting('autofill')])
     const sw = (k: Exclude<keyof Autofill, 'never'>, key: string, sub?: boolean) => row('', t('set2.af.' + key), sub ? t('set2.af.' + key + '.sub') : undefined,
       toggleSwitch({ label: t('set2.af.' + key), checked: cur[k], onChange: (on) => { cur[k] = on; void saved(pass.setSetting('autofill', { ...cur })) } }))
+    const setNever = async (site: string, on: boolean) => { try { await pass.setNeverOffer(site, on); void draw() } catch (e) { toast(ctx.fail(e) || t('settings.failed')) } }
     const add = h('input', { type: 'text', placeholder: t('set2.af.add'), 'aria-label': t('settings.never.site'), autocomplete: 'off' }) as HTMLInputElement
     const addForm = h('form', { class: 'set-add' }, icon('plus', 16), add)
-    addForm.addEventListener('submit', async (ev) => { ev.preventDefault(); if (add.value.trim()) { await pass.setNeverOffer(add.value, true); void draw() } })
+    addForm.addEventListener('submit', async (ev) => { ev.preventDefault(); if (add.value.trim()) await setNever(add.value, true) })
     const sites = never.map((x) => h('div', { class: 'set-row set-site' }, h('div', { class: 'txt' }, h('span', { class: 't' }, x)),
-      h('button', { class: 'set-x', type: 'button', 'aria-label': t('set2.af.remove', { site: x }), onclick: async () => { await pass.setNeverOffer(x, false); void draw() } }, icon('x', 14))))
+      h('button', { class: 'set-x', type: 'button', 'aria-label': t('set2.af.remove', { site: x }), onclick: () => void setNever(x, false) }, icon('x', 14))))
     return [h('h1', {}, t('set2.af.title')),
       card(sw('enabled', 'enabled', true), sw('fillOnClick', 'click', true), sw('suggestOtp', 'otp', true), sw('offerSave', 'save'), sw('offerUpdate', 'update')),
       h2(t('set2.af.never')), card(...sites, addForm)]
@@ -250,9 +264,10 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     const drop = h('button', { type: 'button', class: 'set-drop', onclick: toImport }, icon('upload', 16), t('set2.ie.drop'))
     drop.addEventListener('dragover', (ev) => ev.preventDefault())
     drop.addEventListener('drop', (ev) => { ev.preventDefault(); toImport() })
+    const may = writable(ctx)
     return [h('h1', {}, t('set2.ie.title')),
-      h('div', { class: 'set-src' }, ...SOURCES.map(([n, ic]) => h('button', { type: 'button', class: 'set-srcb', onclick: toImport }, icon(ic, 16), h('span', {}, n)))),
-      drop, h2(t('set2.ie.export')),
+      ...(may ? [h('div', { class: 'set-src' }, ...SOURCES.map(([n, ic]) => h('button', { type: 'button', class: 'set-srcb', onclick: toImport }, icon(ic, 16), h('span', {}, n)))),
+        drop] : []), h2(t('set2.ie.export')),
       card(row('lock', t('set2.ie.enc'), t('set2.ie.enc.sub'), h('button', { type: 'button', onclick: () => ctx.go({ k: 'export' }) }, t('set2.ie.enc.btn'))),
         row('file', t('set2.ie.csv'), t('set2.ie.csv.sub'), h('button', { type: 'button', onclick: () => ctx.go({ k: 'export' }) }, t('set2.ie.csv.btn')))),
       callout({ tone: 'warn', icon: 'info', body: t('set2.ie.warn' ) })]
@@ -261,7 +276,6 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   async function about(): Promise<Node[]> {
     const [email, dk] = await Promise.all([pass.email().catch(() => ''), desktopState()])
     const cr = chromeApi()
-    const ext = ctx.opts.host === 'extension'
     const version: string = (ext && cr?.runtime?.getManifest?.().version) || 'web'
     const update = () => {
       if (!cr?.runtime?.requestUpdateCheck) return toast(t('set2.ab.upd.store'))
@@ -270,17 +284,17 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
         toast(status === 'update_available' ? t('set2.ab.upd.new') : status === 'throttled' ? t('set2.ab.upd.wait') : t('set2.ab.upd.ok'))
       }, () => toast(t('set2.ab.upd.store')))
     }
-    const setup = () => { location.hash = '#welcome'; location.reload() }
+    const setup = () => { location.hash = '#welcome-again'; location.reload() }
     const licences = () => {
       const d = dialog({ title: t('set2.ab.licences'), body: [h('p', {}, t('set2.ab.lic.body')), h('a', { href: 'https://beebeeb.io/licenses', target: '_blank', rel: 'noopener noreferrer' }, t('set2.ab.lic.link'))],
         actions: [h('button', { type: 'button', class: 'primary', onclick: () => d.close() }, t('set2.ab.close')) as HTMLButtonElement] })
     }
-    const signOut = h('button', { type: 'button', class: 'set-signout', onclick: async () => { try { await pass.signOut() } catch { /* wiped locally either way */ } await ctx.render() } }, icon('x', 14), t('set2.ab.signout'))
+    const signOut = h('button', { type: 'button', class: 'set-signout', onclick: async () => { if (!(await askSignOut(pass, (vaultId, itemId) => openKeyEntry(ctx, itemId, vaultId)))) return; try { await pass.signOut() } catch { /* wiped locally either way */ } await ctx.render() } }, icon('x', 14), t('set2.ab.signout'))
     return [h('div', { class: 'set-about' }, h('span', { class: 'set-logo' }, logoMark(56)),
         h('div', {}, h('h1', {}, t('set2.ab.name')), h('div', { class: 'ver' }, t('set2.ab.version', { v: version, browser: browserName() })))),
       card(h('div', { class: 'set-row' }, h('div', { class: 'txt' }, h('span', { class: 't' }, t('set2.ab.account'))), h('div', { class: 'ctl set-mail' }, email)),
-        h('div', { class: 'set-row' }, icon('laptop', 18), h('div', { class: 'txt' }, h('span', { class: 't' }, t('set2.ab.desktop')), h('span', { class: 's' }, dk?.paired ? t('set2.dk.connected') : t('set2.dk.notpaired'))),
-          h('div', { class: 'ctl' }, pill(dk?.paired ? t('set2.dk.connected') : t('set2.dk.not'), dk?.paired ? 'ok' : 'neutral'))),
+        ...(ext ? [h('div', { class: 'set-row' }, icon('laptop', 18), h('div', { class: 'txt' }, h('span', { class: 't' }, t('set2.ab.desktop')), h('span', { class: 's' }, dk?.paired ? t('set2.dk.connected') : t('set2.dk.notpaired'))),
+          h('div', { class: 'ctl' }, pill(dk?.paired ? t('set2.dk.connected') : t('set2.dk.not'), dk?.paired ? 'ok' : 'neutral')))] : []),
         arrow('chevron-right', t('set2.ab.updates'), update)),
       card(...(ext ? [arrow('chevron-right', t('set2.ab.setup'), setup)] : []),
         h('a', { class: 'set-row set-btn set-plain', href: 'https://beebeeb.io/privacy', target: '_blank', rel: 'noopener noreferrer' }, h('div', { class: 'txt' }, h('span', { class: 't' }, t('set2.ab.privacy'))), h('div', { class: 'ctl' }, icon('link-out', 14))),
@@ -295,7 +309,7 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
     let body: Node[]
     try { body = await BODY[tab]() } catch (e) { body = [h('div', { class: 'error', role: 'alert' }, ctx.fail(e))] }
     if (mine !== seq) return
-    main.replaceChildren(newDeviceBtn(ctx), ...body)
+    main.replaceChildren(mback, newDeviceBtn(ctx), ...body)
     wrap.replaceChildren(settingsRail(ctx, tab, goTab), main)
     const f = focusAfter; focusAfter = undefined
     if (f) setTimeout(f, 0)

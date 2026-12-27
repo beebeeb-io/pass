@@ -110,6 +110,9 @@ impl State {
         self.touch();
         self.health.detail = None;
         self.screen = Screen::Vault;
+        if self.still_editing() {
+            return;
+        }
         self.pick(index);
         self.edit_item();
     }
@@ -119,6 +122,9 @@ impl State {
         self.touch();
         self.health.detail = None;
         self.screen = Screen::Vault;
+        if self.still_editing() {
+            return;
+        }
         self.open_generator();
     }
 }

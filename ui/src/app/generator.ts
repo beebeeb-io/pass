@@ -1,4 +1,5 @@
 import { DEFAULT_GEN } from '../pass.ts'
+import { writable } from './plan.ts'
 import type { GenOptions } from '../pass.ts'
 import { blankItem } from '../edit.ts'
 import { t } from '../i18n.ts'
@@ -137,7 +138,8 @@ function build(ctx: Ctx, extra: ((get: () => string) => HTMLElement) | null, pri
 
 export function generatorPanel(ctx: Ctx): HTMLElement {
   // Full page: "Use this password" opens a new login with the password filled in.
-  const g = build(ctx, (get) => h('button', { class: 'primary gen-use', type: 'button', onclick: () => {
+  const can = writable(ctx)
+  const g = build(ctx, can ? (get) => h('button', { class: 'primary gen-use', type: 'button', onclick: () => {
     const v = get()
     if (!v) return
     const draft = blankItem('login')
@@ -145,8 +147,9 @@ export function generatorPanel(ctx: Ctx): HTMLElement {
     if (f) f.value = v
     g.wipe()
     ctx.go({ k: 'edit', type: 'login', draft })
-  } }, t('generator.use')), true, true)
-  return h('div', { class: 'panel gen-page' }, h('h1', {}, t('generator.title')), h('p', { class: 'sub' }, t('generator.sub')), g.root)
+  } }, t('generator.use')) : null, true, true)
+  return h('div', { class: 'panel gen-page' }, h('h1', {}, t('generator.title')), h('p', { class: 'sub' }, t('generator.sub')),
+    ...(can ? [] : [h('p', { class: 'sub', role: 'note' }, t('plan.gen'))]), g.root)
 }
 
 /** Popover for the editor: "Use this password" hands the value to `onUse`; nothing is kept afterwards. */

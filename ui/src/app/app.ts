@@ -15,8 +15,7 @@ import { importPanel } from './import.ts'
 import { itemPanel } from './item.ts'
 import { itemlistPanel } from './itemlist.ts'
 import { approvePanel, linkScreen } from './link.ts'
-import { lockScreen } from './lockscreen.ts'
-import { notEnabledScreen } from './notenabled.ts'
+import { clearPinTries, lockScreen } from './lockscreen.ts'
 import { onboard } from './onboard.ts'
 import { passwordPanel } from './password.ts'
 import { sendPanel } from './send.ts'
@@ -24,6 +23,7 @@ import { settingsPanel } from './settings.ts'
 import { sharePanel, sharedPanel } from './share.ts'
 import { vaultApp } from './shell.ts'
 import { travelPanel } from './travel.ts'
+import { closeOverlays } from './ui.ts'
 
 export type { AppOptions } from './ctx.ts'
 
@@ -56,8 +56,9 @@ export function mountApp(root: HTMLElement, pass: PassApi, opts: AppOptions): { 
   async function render() {
     stop?.(); stop = undefined
     const s = await pass.state()
+    // Emptied first: a dialog's close must find its panel gone and draw nothing.
+    if (s !== 'unlocked') { root.replaceChildren(); closeOverlays() } else clearPinTries()
     if (s === 'signed-out') authScreen(root, pass, opts, 'sign-in', await pass.email(), render)
-    else if (s === 'not-enabled') notEnabledScreen(root, pass, opts, render)
     else if (s === 'locked') {
       if (await pass.needsPhrase()) authScreen(root, pass, opts, 'phrase', await pass.email(), render)
       else lockScreen(root, pass, opts, render)

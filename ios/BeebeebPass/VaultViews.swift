@@ -18,7 +18,8 @@ struct VaultListView: View {
     @State private var sharedOpen = false
     @Environment(\.scenePhase) private var phase
     @State private var wasBackgrounded = false   // reload on .active only after a real .background; the live socket covers inactive flips
-    @State private var sharingVault = false
+    /// What the Sharing page was opened for: a row of that vault. It stays the same when the selected vault changes.
+    @State private var sharingVault: VaultItem?
     @State private var chip = "All"
     @State private var vaultsOpen = false
     /// Where the "<vault> · n items" line sits in the window, and whether this list is the page on screen.
@@ -111,9 +112,14 @@ struct VaultListView: View {
         return !shares.sharedVaults.contains { $0.vaultId == v.id }
     }
 
+    /// Somebody has this vault, is invited to it, or still has items of it. Taking that back works on an ended plan too.
+    private var hasPeople: Bool {
+        guard let v = app.selected else { return false }
+        return !shares.vaultInvites.isEmpty || !shares.leftBehind.isEmpty || shares.membersVault == v.id && shares.members.count > 1
+    }
+
     private var showLeft: Bool {
-        (SharedGate.isLeftVault(app.error) && app.selected.map { app.sharedVaultIds.contains($0.id) } == true)
-            || shares.leftVault != nil || (app.leftMarker != nil && app.selected == nil) || debugLeft
+        shares.leftVault != nil || (app.leftMarker != nil && app.selected == nil) || debugLeft
     }
     private var plainTop: Bool { typeFilter.isEmpty && query.isEmpty }
     private var searching: Bool { !query.isEmpty }
@@ -219,7 +225,7 @@ struct VaultListView: View {
             } else if source.isEmpty && !(allScope ? index.loading : app.busy) {
                 Section {
                     ContentUnavailableView("No items yet", systemImage: "key",
-                                           description: Text(allScope ? "Nothing of this kind in your vaults." : "Add an item to this vault with the + button."))
+                                           description: Text(verbatim: allScope ? String(localized: "Nothing of this kind in your vaults.") : (app.mayWrite ? String(localized: "Add an item to this vault with the + button.") : "")))
                         .listRowBackground(Color.clear).accessibilityIdentifier("vault-empty")
                 }
             }
@@ -278,15 +284,17 @@ struct VaultListView: View {
                 }
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                if canShareVault && !allScope {
-                    Button { sharingVault = true } label: { Label("Share vault", systemImage: "point.3.connected.trianglepath.dotted") }
+                if canShareVault && !allScope && (app.mayWrite || hasPeople) {
+                    Button { sharingVault = app.selected.flatMap(anchor) } label: { Label("Share vault", systemImage: "point.3.connected.trianglepath.dotted") }
                         .accessibilityIdentifier("share-vault")
                 }
-                Button { adding = true } label: { Label("New item", systemImage: "plus") }
-                    .accessibilityIdentifier("add-item")
+                if app.mayWrite {
+                    Button { adding = true } label: { Label("New item", systemImage: "plus") }
+                        .accessibilityIdentifier("add-item")
+                }
             }
         }
-        .refreshable { await app.loadVaults(); await shares.refresh(app: app) }
+        .refreshable { if app.syncStopped { await app.askPlan() } else { await app.loadVaults(); await shares.refresh(app: app) } }
         .onChange(of: phase) { _, p in
             if p == .background { wasBackgrounded = true }
             if p == .active, wasBackgrounded { wasBackgrounded = false; if app.stage == .unlocked { Task { await app.loadVaults(); await shares.refresh(app: app) } } }
@@ -297,20 +305,23 @@ struct VaultListView: View {
             guard app.stage == .unlocked else { return }
             if app.selected != nil { shares.leftVault = nil }
             await shares.refresh(app: app)
+            if !app.mayWrite, canShareVault, let v = app.selected?.id { await shares.refreshOwner(app: app, vault: v) }
         }
         .navigationDestination(isPresented: $sharedOpen) { SharedWithMeView().environmentObject(shares) }
-        .sheet(isPresented: $sharingVault) {
-            if let row = app.items.first ?? app.selected.flatMap({ VaultItem.anchor(vault: $0.id) }) { ShareSheet(row: row, startWhole: true).environmentObject(app).environmentObject(shares) }
-        }
+        .sheet(item: $sharingVault) { ShareSheet(row: $0, startWhole: true).environmentObject(app).environmentObject(shares) }
         .sheet(item: $sharingRow) { ShareSheet(row: $0).environmentObject(app).environmentObject(shares) }
         .sheet(item: $movingRow) { MoveToVaultSheet(row: $0).environmentObject(app) }
-        .confirmationDialog("Delete this item?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                            titleVisibility: .visible) {
-            Button("Delete", role: .destructive) { if let r = deleting { Task { _ = await app.trash(r) } }; deleting = nil }
-        } message: { Text(TrashCopy.confirm(local: app.localUnlocked)) }
+        .sheet(item: $deleting) { row in
+            DeleteSheet(title: String(localized: "Delete \(row.item.title)?", comment: "Title of the delete sheet; the item's title"),
+                        message: TrashCopy.confirm(local: app.localUnlocked),
+                        action: String(localized: "Delete item"), id: "confirm-delete-row") {
+                deleting = nil
+                Task { _ = await app.trash(row) }
+            } cancel: { deleting = nil }
+        }
         // PI-03h: the sheet stops under the title and the "<vault> · n items" line; it can be pulled to full height.
         .sheet(isPresented: $vaultsOpen) { VaultsSheet().presentationDetents([.fraction(0.86), .large]) }
-        .sheet(isPresented: $adding) { NewItemFlow().presentationDetents([.medium, .large]).presentationBackground(t.bg) }
+        .sheet(isPresented: $adding) { NewItemFlow(vault: allScope || app.selected?.id != app.pickedVaultId ? nil : app.pickedVaultId).presentationDetents([.medium, .large]).presentationBackground(t.bg) }
         .environmentObject(shares)
     }
 
@@ -321,11 +332,13 @@ struct VaultListView: View {
                         }
                         .accessibilityIdentifier("row-\(row.item.title)")
                         .onAppear { LaunchTiming.mark("first_row") }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: row.item.type != "account") {
-                            // The Beebeeb Pass entry is protected: no swipe delete (its own view has the typed confirm).
-                            // It still gets an action, so a swipe is never read as a tap that opens it.
-                            if row.item.type != "account" { Button("Delete", systemImage: "trash", role: .destructive) { deleting = row } }
-                            else {
+                        .swipeActions(edge: .trailing, allowsFullSwipe: canDelete(row)) {
+                            // The Beebeeb Pass entry is protected: no delete.
+                            // It still gets an action, so a swipe is never read as a tap that opens it; not in a vault somebody
+                            // else owns, where only the owner changes it.
+                            // No destructive role: iOS takes such a row away before the question is answered.
+                            if canDelete(row) { Button("Delete", systemImage: "trash") { deleting = row }.tint(.red) }
+                            else if row.item.type == "account", app.mayWrite, !row.isOthersEntry(app.vaults) {
                                 Button(row.item.favorite ? "Unfavorite" : "Favorite", systemImage: row.item.favorite ? "star.slash" : "star") {
                                     Task { _ = await app.setFavorite(row, on: !row.item.favorite) }
                                 }.tint(t.accent)
@@ -334,14 +347,28 @@ struct VaultListView: View {
                         .contextMenu {
                             if let u = row.item.username, !u.isEmpty { Button("Copy username", systemImage: "person") { copy(u) } }
                             if let p = row.item.password, !p.isEmpty { Button("Copy password", systemImage: "key") { copy(p) } }
-                            Button(row.item.favorite ? "Remove from favorites" : "Add to favorites", systemImage: row.item.favorite ? "star.slash" : "star") {
-                                Task { _ = await app.setFavorite(row, on: !row.item.favorite) }
-                            }.accessibilityIdentifier("favorite-row-toggle")
-                            Button("Share", systemImage: "square.and.arrow.up") { sharingRow = row }
-                            if row.item.type != "account", index.vaults.filter(\.canWrite).count > 1 { Button("Move to vault...", systemImage: "folder") { movingRow = row } }
-                            if row.item.type != "account" { Button("Delete", systemImage: "trash", role: .destructive) { deleting = row } }
+                            if app.mayWrite {
+                                if !row.isOthersEntry(app.vaults) {
+                                    Button(row.item.favorite ? "Remove from favorites" : "Add to favorites", systemImage: row.item.favorite ? "star.slash" : "star") {
+                                        Task { _ = await app.setFavorite(row, on: !row.item.favorite) }
+                                    }.accessibilityIdentifier("favorite-row-toggle")
+                                }
+                                if row.item.type != "account" { Button("Share", systemImage: "square.and.arrow.up") { sharingRow = row } }
+                                if row.item.type != "account", index.vaults.filter(\.canWrite).count > 1 { Button("Move to vault...", systemImage: "folder") { movingRow = row } }
+                                if canDelete(row) { Button("Delete", systemImage: "trash", role: .destructive) { deleting = row } }
+                            }
                         }
                     }
+    }
+
+    /// An item of the vault for its Sharing page, or a stand-in when it has none.
+    private func anchor(_ v: VaultInfo) -> VaultItem? {
+        app.items.first { $0.vaultId == v.id && $0.item.type != "account" } ?? VaultItem.anchor(vault: v.id)
+    }
+
+    /// Not the Beebeeb Pass entry, and not in a shared vault this person can only read.
+    private func canDelete(_ row: VaultItem) -> Bool {
+        row.item.type != "account" && index.vaults.first { $0.id == row.vaultId }?.canWrite ?? true
     }
 
     private func copy(_ s: String) {
@@ -495,7 +522,7 @@ extension AppModel {
         await focus(vaultOf: row)
         guard let d = await draft(for: row) else { return error ?? String(localized: "Could not read the item.") }
         if let a = d.raw["attachments"] as? [Any], !a.isEmpty {
-            return String(localized: "This item has attachments. Remove them first, then move the item.", comment: "Move to vault: why an item with files cannot move")
+            return AppModel.moveHasFilesCopy
         }
         let s = session, from = row.vaultId, id = row.id
         let ok = await runDetached({ try s.moveItem(fromVaultId: from, toVaultId: target.id, itemId: id) }) != nil
@@ -503,16 +530,23 @@ extension AppModel {
         await loadItems()
         await VaultIndex.shared.refresh(app: self)
         if ok { return nil }
+        if message == AppModel.moveHasFilesCopy { return message }   // refused by the core, nothing written
         return String(localized: "\(message ?? "") The item is still in its vault; check \(target.name) for a copy.", comment: "Move to vault failed; the reason and the target vault name")
     }
 }
 
 extension VaultInfo {
     /// Owner, manager and editor write; a viewer does not. A vault with no role (the offline vault) writes.
-    var canWrite: Bool { role.map { ["owner", "manager", "editor"].contains($0) } ?? true }
+    var canWrite: Bool { (role.map { ["owner", "manager", "editor"].contains($0) } ?? true) && (role == nil || PassAccessStore.allowsWrites) }
+    /// This account's own vault. A vault with no role (the offline vault) is its own.
+    var isOwn: Bool { role.map { $0 == "owner" } ?? true }
 }
 
 extension VaultItem {
+    /// The Beebeeb Pass entry in a vault that somebody else owns: only the owner changes it.
+    func isOthersEntry(_ vaults: [VaultInfo]) -> Bool {
+        item.type == "account" && vaults.first { $0.id == vaultId }?.isOwn == false
+    }
     /// The newest copy of `row`: from `primary` (the selected vault's list), else `secondary` (the all-vaults index), else `row` itself.
     static func latest(of row: VaultItem, in primary: [VaultItem], then secondary: [VaultItem]) -> VaultItem {
         primary.first { $0.id == row.id && $0.vaultId == row.vaultId }
@@ -591,6 +625,8 @@ struct ItemView: View {
     var onSavedAsNew: ((VaultItem) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var savedAsNew: String?
+    @State private var vaultGone = false
+    @State private var goneWhileEditing = false
     @State private var reveal = false
     @State private var revealed: Set<String> = []
     @State private var editing: Draft?
@@ -643,7 +679,18 @@ struct ItemView: View {
 
     /// Item type "account" (the Beebeeb account entry) has its own screen.
     var body: some View {
-        if item.type == "account" { AccountEntryView(itemId: row.id) } else { itemBody.remaskOnBackground { reveal = false; revealed = [] } }
+        Group {
+            if vaultGone { Color.clear }
+            else if item.type == "account" { AccountEntryView(itemId: row.id) } else { itemBody.remaskOnBackground { reveal = false; revealed = [] } }
+        }
+        // Its vault went away while this page is open (travel mode, left, taken back): nothing of the item stays on screen, and the
+        // page closes. Only a vault that was in the list can go: an item shared by itself is in none.
+        .onChange(of: app.vaults.contains { $0.id == row.vaultId }) { was, here in
+            guard was, !here, app.stage == .unlocked else { return }
+            if editing != nil { goneWhileEditing = true; return }   // what is typed there is nowhere else: the page closes after the editor
+            vaultGone = true
+            Task { try? await Task.sleep(nanoseconds: 400_000_000); dismiss() }   // a sheet on it closes first
+        }
     }
 
     private var itemBody: some View {
@@ -769,24 +816,31 @@ struct ItemView: View {
             lastUsedAt = await Task.detached { LoginUsage.load(session: s, vaultId: v).lastUsed(itemId: id) }.value
         }
         .toolbar {
+            // On an ended plan too: the page then only shows who has the item, to stop sharing it.
             ToolbarItem(placement: .primaryAction) {
                 Button { sharing = true } label: { Image(systemName: "point.3.connected.trianglepath.dotted") }
                     .foregroundStyle(t.text).accessibilityIdentifier("share").accessibilityLabel("Share")
             }
             ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Button("Edit", systemImage: "pencil") { openEditor() }.accessibilityIdentifier("edit")
-                    Button(item.favorite ? "Remove from favorites" : "Add to favorites", systemImage: item.favorite ? "star.slash" : "star") {
-                        Task { _ = await app.setFavorite(row, on: !item.favorite) }
-                    }.accessibilityIdentifier("favorite-toggle")
-                    if item.type != "account", index.vaults.filter(\.canWrite).count > 1 {
-                        Button("Move to vault...", systemImage: "folder") { moving = true }.accessibilityIdentifier("move-to-vault")
-                    }
-                    if item.type != "account" { Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = true }.accessibilityIdentifier("delete") }
-                } label: { Image(systemName: "ellipsis") }.foregroundStyle(t.text).accessibilityIdentifier("item-menu").accessibilityLabel("More")
+                if app.mayWrite {
+                    Menu {
+                        Button("Edit", systemImage: "pencil") { openEditor() }.accessibilityIdentifier("edit")
+                        if !row.isOthersEntry(app.vaults) {
+                            Button(item.favorite ? "Remove from favorites" : "Add to favorites", systemImage: item.favorite ? "star.slash" : "star") {
+                                Task { _ = await app.setFavorite(row, on: !item.favorite) }
+                            }.accessibilityIdentifier("favorite-toggle")
+                        }
+                        if item.type != "account", index.vaults.filter(\.canWrite).count > 1 {
+                            Button("Move to vault...", systemImage: "folder") { moving = true }.accessibilityIdentifier("move-to-vault")
+                        }
+                        if item.type != "account", index.vaults.first(where: { $0.id == row.vaultId })?.canWrite ?? true { Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = true }.accessibilityIdentifier("delete") }
+                    } label: { Image(systemName: "ellipsis") }.foregroundStyle(t.text).accessibilityIdentifier("item-menu").accessibilityLabel("More")
+                }
             }
-            ToolbarItem(placement: .primaryAction) {
-                Button("Edit") { openEditor() }.foregroundStyle(t.text).accessibilityIdentifier("edit-header")
+            if app.mayWrite {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Edit") { openEditor() }.foregroundStyle(t.text).accessibilityIdentifier("edit-header")
+                }
             }
         }
         .sheet(isPresented: $sharing) { ShareSheet(row: row).environmentObject(app).environmentObject(shares) }
@@ -826,6 +880,10 @@ struct ItemView: View {
 
     /// "Save as new item" in the editor: this screen's item is gone, so on to the new one, else back to the list.
     private func showSavedAsNew() {
+        if goneWhileEditing {
+            goneWhileEditing = false
+            if !app.vaults.contains(where: { $0.id == row.vaultId }) { vaultGone = true; savedAsNew = nil; dismiss(); return }
+        }
         guard let id = savedAsNew else { return }
         savedAsNew = nil
         if let show = onSavedAsNew, let new = (app.items + index.all).first(where: { $0.id == id }) { show(new) } else { dismiss() }
@@ -937,12 +995,14 @@ extension ItemView {
             .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
             Section {
-                Button(role: .destructive) { deletingPasskey = p } label: {
-                    Label("Delete passkey", systemImage: "trash").font(.body.weight(.bold)).frame(maxWidth: .infinity).padding(.vertical, 12)
-                        .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                        .overlay(RoundedRectangle(cornerRadius: Radius.xl).strokeBorder(t.separatorStrong, lineWidth: 1))
-                }.buttonStyle(.plain).foregroundStyle(t.red).padding(.top, Space.sm).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
-                    .accessibilityIdentifier("delete-passkey")
+                if app.mayWrite {
+                    Button(role: .destructive) { deletingPasskey = p } label: {
+                        Label("Delete passkey", systemImage: "trash").font(.body.weight(.bold)).frame(maxWidth: .infinity).padding(.vertical, 12)
+                            .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+                            .overlay(RoundedRectangle(cornerRadius: Radius.xl).strokeBorder(t.separatorStrong, lineWidth: 1))
+                    }.buttonStyle(.plain).foregroundStyle(t.redText).padding(.top, Space.sm).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                        .accessibilityIdentifier("delete-passkey")
+                }
             }
         }
     }
@@ -1003,7 +1063,7 @@ extension ItemView {
             if copiedId == id {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark").foregroundStyle(t.textSecondary).accessibilityHidden(true)
-                    HStack(spacing: 4) { Image(systemName: "checkmark").accessibilityHidden(true); Text("Copied") }.font(.footnote.weight(.semibold)).foregroundStyle(t.green)
+                    HStack(spacing: 4) { Image(systemName: "checkmark").accessibilityHidden(true); Text("Copied") }.font(.footnote.weight(.semibold)).foregroundStyle(t.greenText)
                         .padding(.horizontal, 10).padding(.vertical, 4).background(t.green.opacity(0.15), in: Capsule())
                         .accessibilityIdentifier("copied-pill")
                 }
@@ -1050,13 +1110,12 @@ struct DeleteSheet: View {
             Text(title).font(.title2.weight(.bold)).accessibilityAddTraits(.isHeader)
             Text(message).font(.subheadline).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
             Button(action: confirm) {
-                Label(action, systemImage: "trash").font(.body.weight(.semibold)).foregroundStyle(.white)
-                    .frame(maxWidth: .infinity).padding(.vertical, 14).background(t.red, in: RoundedRectangle(cornerRadius: Radius.xl))
-            }.buttonStyle(.plain).accessibilityIdentifier(id).padding(.top, Space.sm)
+                Label(action, systemImage: "trash")
+            }.buttonStyle(.mainDanger).accessibilityIdentifier(id).padding(.top, Space.sm)
             Button(action: cancel) {
                 Text("Cancel").font(.body.weight(.semibold)).foregroundStyle(t.text)
-                    .frame(maxWidth: .infinity).padding(.vertical, 14).background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.xl).strokeBorder(t.separatorStrong, lineWidth: 1))
+                    .frame(maxWidth: .infinity, minHeight: 50).background(t.card, in: RoundedRectangle(cornerRadius: Radius.main))
+                    .overlay(RoundedRectangle(cornerRadius: Radius.main).strokeBorder(t.separatorStrong, lineWidth: 1))
             }.buttonStyle(.plain).accessibilityIdentifier("cancel-delete")
         }
         .padding(.horizontal, Space.lg).padding(.top, Space.xl)

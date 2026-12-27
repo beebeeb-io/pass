@@ -192,7 +192,7 @@ pub(crate) fn emit(b: &mut Builder, rec: Rec, now: i64, fallback_label: &str) {
         item.trashed = Some(now);
     }
     for a in &rec.attachments {
-        b.skip(label.clone(), format!("attachment \"{a}\" not imported"));
+        b.part(label.clone(), format!("attachment \"{a}\" not imported"));
     }
     b.push(item);
 }

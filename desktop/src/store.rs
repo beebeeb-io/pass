@@ -1,6 +1,7 @@
 //! What the screens show: the opened vault. Keys never leave the session (`session`); this holds plaintext only
 //! while unlocked and is dropped on lock.
 
+use beebeeb_pass::api::Role;
 use beebeeb_pass::model::{Item, ItemType};
 use uuid::Uuid;
 
@@ -13,6 +14,12 @@ pub struct OpenVault {
     pub online: bool,
     /// Unix ms of the last successful sync (from the crate snapshot); 0 = never. Shown as "last synced" offline.
     pub last_synced: u64,
+    /// There is no vault to show, and Travel mode is not why.
+    pub nothing: bool,
+    /// Somebody else's vault: the Beebeeb Pass entry in it is theirs.
+    pub received: bool,
+    /// What this account may do in it.
+    pub role: Role,
 }
 
 impl OpenVault {
@@ -24,7 +31,34 @@ impl OpenVault {
             items,
             online,
             last_synced: 0,
+            nothing: false,
+            received: false,
+            role: Role::Owner,
         }
+    }
+
+    /// Nothing to show: the account has no vault listed and the plan does not let one be made.
+    pub fn nothing() -> Self {
+        Self {
+            name: "Personal".into(),
+            vault_id: Uuid::nil(),
+            items: Vec::new(),
+            online: false,
+            last_synced: 0,
+            nothing: true,
+            received: false,
+            role: Role::Owner,
+        }
+    }
+
+    /// Somebody else's vault that this account may only look at.
+    pub fn only_look(&self) -> bool {
+        self.role == Role::Viewer
+    }
+
+    /// Whether this account decides who else gets in.
+    pub fn may_share(&self) -> bool {
+        matches!(self.role, Role::Owner | Role::Manager)
     }
 
     pub fn synced(mut self, unix_ms: u64) -> Self {

@@ -28,6 +28,7 @@ pub(super) fn page(
     row().w_full().h_full().px(32.0).py(24.0).child(
         col()
             .w(592.0)
+            .h_full()
             .gap(12.0)
             .child(
                 row()
@@ -36,7 +37,18 @@ pub(super) fn page(
                     .child(spacer())
                     .child(close),
             )
-            .child(body),
+            // Only what stands under the title scrolls when it is higher than the window.
+            .child(
+                col()
+                    .key(format!("{key}-scroll"))
+                    .w_full()
+                    .shrink()
+                    .min_h(0.0)
+                    .scroll(rune::ScrollSpec {
+                        stick_bottom: false,
+                    })
+                    .child(body),
+            ),
     )
 }
 
@@ -68,9 +80,13 @@ pub(super) fn card(t: &Theme) -> El {
     col().fill(t.paper).border(1.0, t.card_border).radius(10.0)
 }
 
-/// A switch: amber when on.
+/// A switch: amber with a dark dot when on.
 pub(super) fn toggle(key: &str, words: &str, on: bool, t: &Theme) -> El {
-    let knob = el().w(14.0).h(14.0).radius(7.0).fill(t.white);
+    let knob = el()
+        .w(14.0)
+        .h(14.0)
+        .radius(7.0)
+        .fill(if on { t.accent_text_on } else { t.white });
     let track = row()
         .w(36.0)
         .h(20.0)
@@ -117,10 +133,10 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
                             t.text_secondary,
                         )),
                 )
-                .child(
+                .children((tv.on || !s.plan_ended()).then(|| {
                     toggle("travel-switch", "Travel mode", tv.on, t)
-                        .on_press(|s: &mut State| s.travel_toggle()),
-                ),
+                        .on_press(|s: &mut State| s.travel_toggle())
+                })),
         ),
     );
     if tv.on {
@@ -189,9 +205,10 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
     }
     if !tv.vaults.is_empty() {
         let mut list = card(t);
-        for (i, (id, name)) in tv.vaults.iter().enumerate() {
+        for (i, (id, name, role)) in tv.vaults.iter().enumerate() {
             let id = *id;
-            let safe = tv.safe.contains(&id);
+            let safe = tv.is_safe(&id);
+            let own = *role == beebeeb_pass::api::Role::Owner;
             if i > 0 {
                 list = list.child(el().h(1.0).fill(t.separator));
             }
@@ -213,20 +230,24 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
                             ))
                             .child(label(
                                 &format!("travel-vault-{i}-sub"),
-                                safe_words(safe),
+                                &if own {
+                                    safe_words(safe).to_string()
+                                } else {
+                                    format!("{}. The owner decides this.", safe_words(safe))
+                                },
                                 type_::BODY,
                                 t.text_secondary,
                             )),
                     )
-                    .child(
+                    .children((own && !s.plan_ended()).then(|| {
                         toggle(
                             &format!("travel-vault-{i}-safe"),
                             &format!("{name} safe for travel"),
                             safe,
                             t,
                         )
-                        .on_press(move |s: &mut State| s.travel_safe_toggle(id)),
-                    ),
+                        .on_press(move |s: &mut State| s.travel_safe_toggle(id))
+                    })),
             );
         }
         body = body
@@ -243,7 +264,7 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
     body = body.child(
         label(
             "travel-foot",
-            "Turning it off brings the hidden vaults back after you unlock with your password.",
+            "Turning it off brings the hidden vaults back.",
             type_::BODY,
             t.text_secondary,
         )

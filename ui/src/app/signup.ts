@@ -1,20 +1,19 @@
-// Create an account (PM-A31..A44, PM-K01..K06): email, code, terms, master key (12 words, shown once) + three-word check, password
+// Create an account (PM-A31..A44, PM-K01..K06): email, code, terms, master key (12 words, shown once, ticked as saved), password
 // for this device, device name, done.
 // Every key and account step goes through PassApi (wasm); the screen only collects text.
 import type { PassApi } from '../pass.ts'
 import { errMessage } from '../pass.ts'
-import { ConfirmPositions } from '../pass/signup.ts'
 import type { AppOptions } from './ctx.ts'
 import { copyText } from './clipboard.ts'
 import { h, icon } from './dom.ts'
 import { authShell } from './authshell.ts'
-import { plainError } from './format.ts'
 import { callout, field, strengthMeter } from './ui.ts'
 import { t } from '../i18n.ts'
+import { tooMany } from '../rate-limit.ts'
 
-type Step = 'email' | 'verify' | 'terms' | 'phrase' | 'confirm' | 'password' | 'device' | 'creating' | 'done'
-const NAMES: Record<string, string> = { email: 'email', verify: 'verify', terms: 'terms', phrase: 'phrase', confirm: 'confirm', password: 'password', device: 'device' }
-const NUM: Record<string, number> = { email: 1, verify: 2, terms: 3, phrase: 4, confirm: 4, password: 5, device: 6 }
+type Step = 'email' | 'verify' | 'terms' | 'phrase' | 'password' | 'device' | 'creating' | 'done'
+const NAMES: Record<string, string> = { email: 'email', verify: 'verify', terms: 'terms', phrase: 'phrase', password: 'password', device: 'device' }
+const NUM: Record<string, number> = { email: 1, verify: 2, terms: 3, phrase: 4, password: 5, device: 6 }
 const TERMS_URL = 'https://beebeeb.io/terms'
 const PRIVACY_URL = 'https://beebeeb.io/privacy'
 /** Fallback only: the real minimum is core's `minLength()` via PassApi.signUpMinLength. */
@@ -25,12 +24,18 @@ const raw = (e: unknown): string => {
   const m = (e as Error)?.message ?? String(e)
   return `${m} ${errMessage(m)}`.toLowerCase()
 }
+/** The sign-up in progress is gone (the browser stopped the extension's idle worker): no step can go on, only a new start. */
+const isGone = (e: unknown): boolean => /sign-up not (started|complete)|wrong_state/.test(raw(e))
+/** The last step was refused before an account was made. Any other failure there leaves that open: the answer may have been lost. */
+const notCreated = (e: unknown): boolean => tooMany(e) !== undefined || /sign-up not (started|complete)|ticket_expired/.test(raw(e))
+const why = (e: unknown): string => tooMany(e) ?? (errMessage((e as Error).message) || t('signup.error'))
 
 export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, done: () => Promise<void>): void {
   void opts
   let email = ''
   let codeLength = 0 // from core's policy, set by signUpStart
   let phrase: string[] = []
+  let shown = false // this sign-up's master key was on screen: a restart must say those words will not work
   type Back = { label: string; onClick: () => void }
   const draw = (backTo: Back | undefined, ...kids: (Node | string)[]) =>
     root.replaceChildren(h('div', { class: 'signup' }, authShell(kids.map((k) => (typeof k === 'string' ? document.createTextNode(k) : k)), backTo ? { back: backTo } : {})))
@@ -51,7 +56,8 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
     btn.setAttribute('disabled', '')
     out.setError()
     try { await fn() } catch (e) {
-      show(out, map?.(e) ?? (errMessage((e as Error).message) || t('signup.error')))
+      if (isGone(e)) return restart()
+      show(out, map?.(e) ?? why(e))
       btn.removeAttribute('disabled')
     }
   }
@@ -61,7 +67,17 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
     return f
   }
 
+  /** Back to the start. The sign-up that was under way cannot be used again. */
+  const restart = (reason?: string) => {
+    const next = t(shown ? 'signup.pw.restart' : 'signup.stopped')
+    stepEmail(reason ? `${reason} ${next}` : next)
+  }
+
+  const toEmail = () => shown ? restart() : stepEmail()
+
   const stepEmail = (notice?: string) => {
+    shown = false
+    phrase = []
     const em = h('input', { type: 'email', autocomplete: 'email', value: email, required: true })
     const out = txt({ label: t('signup.email.label'), icon: 'mail', input: em, hint: t('signup.email.hint', { n: codeLength || 8 }) })
     const go = h('button', { class: 'primary', type: 'submit' }, t('signup.email.go'))
@@ -71,7 +87,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
       codeLength = await pass.signUpStart(v)
       email = v
       stepVerify()
-    }, (e) => (e as Error).message === t('signup.email.invalid') ? t('signup.email.invalid') : errMessage((e as Error).message) || t('signup.error'))
+    }, (e) => (e as Error).message === t('signup.email.invalid') ? t('signup.email.invalid') : why(e))
     draw(back(() => void done(), t('signup.welcome')), bar('email'), h('h1', {}, t('signup.title')), h('p', { class: 'sub' }, t('signup.email.sub')),
       h('div', { class: 'hint', role: 'status', hidden: !notice }, notice ?? ''),
       form(run, out.el, go),
@@ -80,15 +96,17 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
   }
 
   const stepVerify = (notice = '') => {
+    // A new code is a new sign-up with a new master key: never ask for it silently once words were on screen.
+    if (shown) return restart()
     const code = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: String(codeLength), required: true })
     const out = txt({ label: t('signup.verify.label', { n: codeLength }), input: code })
     const info = h('div', { class: 'hint', role: 'status', hidden: !notice }, notice)
     const go = h('button', { class: 'primary', type: 'submit', disabled: true }, t('signup.verify.go'))
     code.addEventListener('input', () => (code as HTMLInputElement).value.trim().length >= codeLength ? go.removeAttribute('disabled') : go.setAttribute('disabled', ''))
     const run = guard(go, out, async () => { await pass.signUpVerifyEmail((code as HTMLInputElement).value); stepTerms() },
-      (e) => /wrong_code/.test(raw(e)) ? t('signup.verify.wrong') : errMessage((e as Error).message) || t('signup.error'))
+      (e) => /wrong_code/.test(raw(e)) ? t('signup.verify.wrong') : why(e))
     const resend = h('button', { class: 'link', type: 'button', hidden: true, onclick: async () => {
-      try { codeLength = await pass.signUpStart(email); stepVerify(t('signup.verify.resent')) } catch (e) { show(out, errMessage((e as Error).message) || t('signup.error')) }
+      try { codeLength = await pass.signUpStart(email); stepVerify(t('signup.verify.resent')) } catch (e) { show(out, why(e)) }
     } }, t('signup.verify.resend'))
     const timer = h('span', { class: 'mono' })
     const wait = h('div', { class: 'hint' }, ...t('signup.verify.wait', { time: '\u0000' }).split('\u0000').flatMap((x, i) => i ? [timer, x] : [x]))
@@ -99,10 +117,10 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
       left--; setTimeout(() => { if (timer.isConnected) tick() }, 1000)
     }
     tick()
-    draw(back(stepEmail), ...head('verify', t('signup.verify.title'), t('signup.verify.sub', { email })),
+    draw(back(toEmail), ...head('verify', t('signup.verify.title'), t('signup.verify.sub', { email })),
       form(run, out.el, info, wait, go),
       resend,
-      h('button', { class: 'link', type: 'button', onclick: stepEmail }, t('signup.verify.other')))
+      h('button', { class: 'link', type: 'button', onclick: toEmail }, t('signup.verify.other')))
     code.focus()
   }
 
@@ -117,7 +135,8 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
     const link = (href: string, ic: string, title: string, sub: string) => h('a', { class: 'row', href, target: '_blank', rel: 'noopener noreferrer' },
       icon(ic, 18), h('span', { class: 'txt' }, h('span', { class: 't' }, title), h('span', { class: 's' }, sub)), icon('chevron-right', 16).cloneNode(true))
     const check = (box: HTMLInputElement, text: string) => h('label', { class: 'row su-check', for: box.id }, box, text)
-    draw(back(() => stepVerify()), ...head('terms', t('signup.terms.title'), t('signup.terms.sub')),
+    // Not to the code step: the server takes a code only once.
+    draw(back(toEmail, t(shown ? 'signup.again' : 'signup.back')), ...head('terms', t('signup.terms.title'), t('signup.terms.sub')),
       form(run,
         h('div', { class: 'group' }, link(TERMS_URL, 'file', t('signup.terms.tos'), t('signup.terms.opens', { url: 'beebeeb.io/terms' })),
           link(PRIVACY_URL, 'shield', t('signup.terms.privacy'), t('signup.terms.opens', { url: 'beebeeb.io/privacy' }))),
@@ -173,10 +192,10 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
       if (/breach/.test(r)) { known = true; meter.replaceChildren(strengthMeter(1, t('signup.pw.known'))); queueMicrotask(sync); pwf.setError(t('signup.pw.breached')); return '' }
       if (/short|min_?len|too_?short/.test(r)) return t('signup.pw.short', { n: min })
       if (/weak/.test(r)) return t('signup.pw.weak')
-      return errMessage((e as Error).message) || t('signup.error')
+      return why(e)
     })
     const pwf = txt({ label: t('signup.pw.label'), icon: 'lock', input: pw, actions: [eye] })
-    draw(back(() => stepEmail(t('signup.pw.restart')), t('signup.name.phrase')), ...head('password', t('signup.pw.title'), t('signup.pw.sub')),
+    draw(back(() => restart(), t('signup.again')), ...head('password', t('signup.pw.title'), t('signup.pw.sub')),
       form(run, h('input', { type: 'text', name: 'username', autocomplete: 'username', value: email, readonly: true, tabindex: '-1', 'aria-hidden': 'true', class: 'pw-username' }), pwf.el, meter, weakMsg, out.el, h('p', { class: 'su-note' }, t('signup.pw.note')), go))
     pw.focus()
   }
@@ -184,8 +203,13 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
   const focusHead = () => (root.querySelector('h1') as HTMLElement | null)?.focus()
   const stepPhrase = async () => {
     phrase = await pass.signUpPhrase()
+    shown = true
     const wrote = h('input', { type: 'checkbox', id: 'su-wrote' })
-    const go = h('button', { class: 'primary', type: 'button', disabled: true, onclick: () => void stepConfirm() }, t('signup.phrase.go'))
+    const err = h('div', { class: 'error', role: 'alert', hidden: true })
+    const out: Out = { setError(m) { err.textContent = m ?? ''; err.hidden = !m } }
+    const go = h('button', { class: 'primary', type: 'button', disabled: true }, t('signup.continue'))
+    // Core drops the words at this point: from here on Back starts the sign-up again.
+    go.addEventListener('click', guard(go, out, async () => { await pass.signUpAcknowledgeSaved(); phrase = []; stepPassword() }))
     wrote.addEventListener('change', () => (wrote as HTMLInputElement).checked ? go.removeAttribute('disabled') : go.setAttribute('disabled', ''))
     const sm = (ic: string, label: string, fn: () => void) => h('button', { type: 'button', class: 'sm', onclick: fn }, icon(ic, 14), label)
     const saveFile = () => {
@@ -200,46 +224,8 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
         sm('download', t('signup.phrase.save'), saveFile),
         sm('file', t('signup.phrase.print'), () => window.print())),
       h('p', { class: 'su-note' }, t('signup.phrase.warn')),
-      h('label', { class: 'su-check', for: 'su-wrote' }, wrote, t('signup.phrase.wrote')), go)
+      h('label', { class: 'su-check', for: 'su-wrote' }, wrote, t('signup.phrase.wrote')), err, go)
     focusHead()
-  }
-
-  const stepConfirm = async (positions?: number[]) => {
-    if (!positions) {
-      try { await pass.signUpConfirmWords({}); return } catch (e) {
-        if (!(e instanceof ConfirmPositions)) throw e
-        positions = e.positions
-      }
-    }
-    const asked = positions
-    const inputs = asked.map((p) => h('input', { type: 'text', class: 'mono', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required: true }))
-    const fields = asked.map((p, i) => txt({ label: t('signup.confirm.word', { n: p }), input: inputs[i]! }))
-    const [a = 0, b = 0, c = 0] = asked
-    const errBox = h('div', { class: 'error', role: 'alert', hidden: true })
-    const out = { setError(m?: string) {
-      if (m === undefined) fields.forEach((f) => f.setError())
-      errBox.textContent = m ?? ''
-      errBox.hidden = !m
-    } }
-    const go = h('button', { class: 'primary', type: 'submit' }, t('signup.confirm.go'))
-    const run = guard(go, out, async () => {
-      const words: Record<number, string> = {}
-      asked.forEach((p, i) => { words[p] = inputs[i]!.value })
-      await pass.signUpConfirmWords(words)
-      stepPassword()
-    }, (e) => {
-      if (!/wrong|words|match/.test(raw(e))) return plainError(new Error(errMessage((e as Error).message) || (e as Error).message))
-      // Only the field that differs is marked, and only on the field itself.
-      const bad = asked.map((p, i) => inputs[i]!.value.trim().toLowerCase() !== (phrase[p - 1] ?? '').toLowerCase())
-      if (!bad.some(Boolean)) bad.fill(true)
-      fields.forEach((f, i) => f.setError(bad[i] ? t('signup.confirm.wrong') : undefined))
-      go.removeAttribute('disabled')
-      return ''
-    })
-    draw(back(() => void stepPhrase(), t('signup.name.phrase')), ...head('confirm', t('signup.confirm.title'), t('signup.confirm.sub', { a, b, c })),
-      form(run, ...fields.map((f) => f.el), errBox, go),
-      h('button', { class: 'link', type: 'button', onclick: () => void stepPhrase() }, t('signup.confirm.show')))
-    inputs[0]?.focus()
   }
 
   const stepDevice = () => {
@@ -249,19 +235,28 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
     const run = async () => {
       const n = name.value.trim()
       if (!n) return
+      // Offline the call would fail and use the sign-up up: keep it for when the connection is back.
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return out.setError(t('recover.offline'))
       go.setAttribute('disabled', '')
       out.setError()
       draw(undefined, h('div', { class: 'su-spin', role: 'status', 'aria-label': t('signup.creating.title') }), h('h1', {}, t('signup.creating.title')), h('p', { class: 'sub' }, t('signup.creating.sub')))
       try { await pass.signUpFinish(n); stepDone() } catch (e) {
-        stepDevice()
-        const m = errMessage((e as Error).message) || t('signup.error')
-        const er = root.querySelector('.error') as HTMLElement
-        er.textContent = m; er.hidden = false
+        // Core uses the sign-up up with this call, so the same button cannot work twice.
+        if (!notCreated(e)) return stepUnsure()
+        restart(tooMany(e) ?? (/ticket_expired/.test(raw(e)) ? t('signup.expired') : undefined))
       }
     }
     draw(back(stepPassword, t('signup.name.password')), ...head('device', t('signup.device.title'), t('signup.device.sub')),
       form(run, out.el, go))
     name.focus()
+  }
+
+  /** No clear answer to the last step: the account may exist, so signing in comes before the saved words are given up. */
+  const stepUnsure = () => {
+    draw(undefined, h('h1', { tabindex: '-1' }, t('signup.unsure.title')), h('p', { class: 'sub', role: 'status' }, t('signup.unsure.sub', { email })),
+      h('button', { class: 'primary', type: 'button', onclick: () => void done() }, t('signup.unsure.signin')),
+      h('button', { class: 'link', type: 'button', onclick: () => restart() }, t('signup.again')))
+    focusHead()
   }
 
   const stepDone = () => {

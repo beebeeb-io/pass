@@ -1,7 +1,8 @@
 // Device link: a new browser asks (QR + code), a signed-in device approves. Every key step runs in wasm.
-import { registerDevice } from './auth.ts'
+import { leaveOther, registerDevice } from './auth.ts'
 import { ensureCopy } from './password.ts'
 import { adoptLinked } from './lock.ts'
+import { askSoon, loadPlan } from './plan.ts'
 import type { PassCore } from './core.ts'
 import type { LinkClaim, PassApi, SessionLike } from './types.ts'
 
@@ -84,9 +85,14 @@ export async function linkFinishDevice(core: PassCore, linkId: string): Promise<
   // No password here, so no `sealed`: the account email (GET /auth/me) is what makes a later lock a lock, not a sign-out.
   try {
     const em = (await s.accountEmail?.())?.trim()
-    if (em) await core.env.local.set({ email: em })
+    if (em) {
+      await leaveOther(core, em)
+      await loadPlan(core, em)
+      await core.env.local.set({ email: em })
+    }
   } catch { /* best effort: registerDevice below still reports its own failures */ }
   core.touch()
+  askSoon(core)
   return registerDevice(core)
 }
 

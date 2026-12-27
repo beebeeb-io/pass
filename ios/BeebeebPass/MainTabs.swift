@@ -138,6 +138,8 @@ struct MainTabs: View {
                 root()
                     .navigationDestination(item: Binding(get: { accountOpen[t] }, set: { accountOpen[t] = $0 })) { accountScreen($0) }
             }
+            // Open Pass after Turn on sync: an item page of the offline vault, and its Share sheet, go too.
+            .id(app.vaultTabRequests)
         }
     }
 
@@ -147,6 +149,7 @@ struct MainTabs: View {
         switch route {
         case .settings: SettingsView()
         case .activity: ActivityView()
+        case .export: ExportView()
         }
     }
 
@@ -168,6 +171,7 @@ struct MainTabs: View {
             Tab("Search", systemImage: "magnifyingglass", value: MainTab.search, role: .search) { stack(.search) { SearchView() } }
         }
         // Selecting the round search button activates the search field of the search tab (iOS 26).
+        .fullScreenCover(isPresented: $app.goingOffline) { DowngradeFlow(session: app.session) }
         .tabViewSearchActivation(.searchTabSelection)
         .environment(\.selectTab, SelectTabAction { tab = $0 })
         .environment(\.appHandle, AppHandle(model: app))
@@ -195,6 +199,7 @@ struct MainTabs: View {
                 ImportView(entry: .settings)
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { showExchangeImport = false } } }
             }
+            .toggleStyle(BBSwitchStyle())
         }
         .alert("Move from Apple Passwords", isPresented: Binding(get: { exchange.failure != nil }, set: { if !$0 { exchange.failure = nil } })) {
             Button("OK", role: .cancel) {}

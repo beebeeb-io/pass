@@ -10,6 +10,7 @@ use beebeeb_core::recovery::generate_recovery_phrase;
 use beebeeb_pass::api::*;
 use beebeeb_pass::attach;
 use beebeeb_pass::cache::{MemoryCache, PassCache};
+use beebeeb_pass::entry_seal::EntryKeySlot;
 use beebeeb_pass::envelope::VaultKey;
 use beebeeb_pass::error::TransportError;
 use beebeeb_pass::history;
@@ -354,8 +355,10 @@ fn a_vault_with_a_login_not_seen_here_is_not_deleted() {
 
 #[test]
 fn one_key_entry_from_two_writers() {
-    let (r, mut app, mut ext) = rig();
+    let (r, app, ext) = rig();
     let (phrase, master) = generate_recovery_phrase().unwrap();
+    let mut app = app.with_entry_key(EntryKeySlot::of(&master));
+    let mut ext = ext.with_entry_key(EntryKeySlot::of(&master));
     let ensure = |c: &mut Client| {
         block_on(ensure_key_entry(
             c,

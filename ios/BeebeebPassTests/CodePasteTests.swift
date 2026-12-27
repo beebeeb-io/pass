@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 import XCTest
-@testable import Beebeeb_Pass
+@testable import BeebeebAccountKit
 
 /// pass-ios-launch 125: the two-step code boxes take a paste. The boxes are hosted in a window and "123 456" goes through
 /// the field's own Paste action (the one iOS's hold menu sends), then through the keyboard's code AutoFill path.
@@ -10,14 +10,15 @@ final class CodePasteTests: XCTestCase {
     private final class Box { var code = ""; var submitted: [String] = [] }
 
     func testCleanKeepsTheDigitsOfAPastedCode() {
-        XCTAssertEqual(CodeEntry.clean("123 456", length: 6), "123456")
-        XCTAssertEqual(CodeEntry.clean("123-456", length: 6), "123456")
-        XCTAssertEqual(CodeEntry.clean(" 123456\n", length: 6), "123456")
-        XCTAssertEqual(CodeEntry.clean("Your code: 123 456", length: 6), "123456")
-        XCTAssertEqual(CodeEntry.clean("1234 5678", length: 8), "12345678")
-        XCTAssertEqual(CodeEntry.clean("1234567", length: 6), "123456")
-        XCTAssertEqual(CodeEntry.clean("１２３", length: 6), "", "only ASCII digits go to the server")
-        XCTAssertEqual(CodeEntry.clean("abc", length: 6), "")
+        XCTAssertEqual(CodeEntry.full("123 456", length: 6), "123456")
+        XCTAssertEqual(CodeEntry.full("123-456", length: 6), "123456")
+        XCTAssertEqual(CodeEntry.full(" 123456\n", length: 6), "123456")
+        XCTAssertEqual(CodeEntry.full("Your code: 123 456", length: 6), "123456")
+        XCTAssertEqual(CodeEntry.full("1234 5678", length: 8), "12345678")
+        XCTAssertNil(CodeEntry.full("1234567", length: 6), "a longer number is another code, never the start of this one")
+        XCTAssertNil(CodeEntry.full("1234 5678", length: 6))
+        XCTAssertEqual(CodeEntry.clean("１２３"), "", "only ASCII digits go to the server")
+        XCTAssertEqual(CodeEntry.clean("abc"), "")
     }
 
     func testDeleteCodeCompactsOnlyAllDigitValues() {
@@ -70,7 +71,7 @@ final class CodePasteTests: XCTestCase {
         XCTAssertEqual(box.code, "654321")
         XCTAssertEqual(box.submitted, ["123456", "654321"])
 
-        // Part of a code is added after the digits already typed; more than six digits are cut.
+        // Part of a code is added after the digits already typed; one that does not fit changes nothing.
         field.text = "12"
         field.sendActions(for: .editingChanged)
         board.string = "34 5"
@@ -78,7 +79,19 @@ final class CodePasteTests: XCTestCase {
         XCTAssertEqual(box.code, "12345")
         board.string = "6789"
         field.paste(nil)
+        XCTAssertEqual(box.code, "12345")
+        board.string = "6"
+        field.paste(nil)
         XCTAssertEqual(box.code, "123456")
+        XCTAssertEqual(box.submitted, ["123456", "654321", "123456"])
+
+        // A longer number, pasted or filled in, is not cut to six digits and sends nothing.
+        board.string = "7654321"
+        field.paste(nil)
+        XCTAssertEqual(box.code, "123456")
+        field.text = "7654321"
+        field.sendActions(for: .editingChanged)
+        XCTAssertEqual(field.text, "123456")
         XCTAssertEqual(box.submitted, ["123456", "654321", "123456"])
 
         board.string = "no digits"

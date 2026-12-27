@@ -9,8 +9,11 @@ import UIKit
 @MainActor
 enum PrivacyCover {
     private static var windows: [UIWindow] = []
+    /// A lock on return is being waited for: becoming active (also after the Face ID prompt) does not lift the cover meanwhile.
+    private static var holding = false
 
     static func set(_ on: Bool) {
+        guard on || !holding else { return }
         guard on else { windows.forEach { $0.isHidden = true }; windows.removeAll(); return }
         guard windows.isEmpty else { return }
         for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
@@ -19,6 +22,27 @@ enum PrivacyCover {
             w.rootViewController = UIHostingController(rootView: Themed { PrivacyCoverView() })
             w.isHidden = false   // visible without becoming key: the keyboard and first responder stay where they are
             windows.append(w)
+        }
+    }
+
+    /// Keeps the cover until the auto-lock screen stands (at most 2 s) and the sheets and full-screen pages that were open before the
+    /// lock are gone from the screen: they slide away some time after it (at most 3 s). Lifts only while the app is active;
+    /// otherwise the next time it becomes active does.
+    static func releaseAfterLock(_ app: AppModel) {
+        app.clearLockOnReturn()   // once: a Face ID prompt right after the lock makes the app active again
+        guard !holding else { return }
+        holding = true
+        let open = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+            .filter { w in !windows.contains { $0 === w } }.compactMap { $0.rootViewController?.presentedViewController }
+        Task { @MainActor in
+            for _ in 0..<40 where app.stage == .unlocked { try? await Task.sleep(nanoseconds: 50_000_000) }
+            if app.stage != .unlocked {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                for _ in 0..<60 where open.contains(where: { $0.presentingViewController != nil }) { try? await Task.sleep(nanoseconds: 50_000_000) }
+                try? await Task.sleep(nanoseconds: 200_000_000)   // the lock screen is drawn
+            }
+            holding = false
+            if UIApplication.shared.applicationState == .active { set(false) }
         }
     }
 }
@@ -48,13 +72,21 @@ extension View {
 enum PasswordCheck {
     struct Wrong: Error {}
 
-    nonisolated static func token(session: PassSession, local: Bool, password: String) throws -> String {
+    /// `here`: only for what is on this iPhone already. When the server gives no answer, the password has to open the key kept here.
+    nonisolated static func token(session: PassSession, local: Bool, password: String, here: Bool = false) throws -> String {
         guard !local else {
             let f = URLSessionFetch(base: "http://localhost:0")
             guard (try? PassSession.localOpenPassword(storage: GroupStorage.shared, fetch: f, password: password)) != nil else { throw Wrong() }
             return "offline"
         }
-        return try session.stepUp(password: password)
+        do { return try session.stepUp(password: password) } catch let unanswered {
+            let st = KeyStore()
+            guard here, ItemCache.isOffline(unanswered) || "\(unanswered)".contains("auth: server"),
+                  let sealed = st.sealed, let sealedSession = st.sealedSession else { throw unanswered }
+            do { try PassSession.signedOut(fetch: EndedSessionFetch()).unlockPassword(sealed: sealed, password: password, sealedSession: sealedSession, deviceId: st.deviceId) }
+            catch PassFfiError.Failed(let m) where m == "local_check_off" { throw unanswered }
+            return "offline"
+        }
     }
 
     static func isWrongPassword(_ error: Error) -> Bool {
@@ -74,6 +106,8 @@ struct IdentityRequest: Identifiable {
     /// Try Face ID / Touch ID first (biometrics only, never the device passcode); the password when it is unavailable or fails.
     var biometryFirst = false
     var reason = ""
+    /// It only shows what is on this iPhone already, so it works without a network too (`PasswordCheck.token`).
+    var here = false
     /// Runs once the person is confirmed, after the sheet has fully closed. The token is set when a password was checked.
     var action: @MainActor (_ token: String?) async -> Void
 }
@@ -81,10 +115,10 @@ struct IdentityRequest: Identifiable {
 extension IdentityRequest {
     /// A destructive or vault-releasing action (erase, vault delete, emergency approve): Face ID / Touch ID without
     /// the passcode fallback, else the account (or vault) password.
-    static func destructive(_ sheetId: String, title: String, reason: String, action: @escaping @MainActor (_ token: String?) async -> Void) -> IdentityRequest {
+    static func destructive(_ sheetId: String, title: String, reason: String, here: Bool = false, action: @escaping @MainActor (_ token: String?) async -> Void) -> IdentityRequest {
         IdentityRequest(sheetId: sheetId, title: title,
                         message: String(localized: "Confirm it's you with your password."),
-                        button: String(localized: "Confirm"), biometryFirst: true, reason: reason, action: action)
+                        button: String(localized: "Confirm"), biometryFirst: true, reason: reason, here: here, action: action)
     }
 }
 
@@ -164,9 +198,9 @@ private struct PasswordConfirmSheet: View {
         guard !pw.isEmpty else { err = String(localized: "Enter your password."); return }
         guard !working else { return }
         working = true
-        let s = app.session, local = app.localUnlocked
+        let s = app.session, local = app.localUnlocked, here = request.here
         do {
-            let token = try await Task.detached(priority: .userInitiated) { try PasswordCheck.token(session: s, local: local, password: pw) }.value
+            let token = try await Task.detached(priority: .userInitiated) { try PasswordCheck.token(session: s, local: local, password: pw, here: here) }.value
             password = ""; working = false
             onConfirmed(token)
             dismiss()

@@ -77,7 +77,7 @@ pub fn recover(
     r
 }
 
-/// First sign-in, after the password, any two-step code and the Pass check: try the server's password copy. `Ok(None)`:
+/// First sign-in, after the password, any two-factor code and the Pass check: try the server's password copy. `Ok(None)`:
 /// no usable copy (none stored, a stale one, an older server, offline); nothing is installed and the sign-in
 /// stays, so the master key step shows. `Ok(Some)`: finished exactly as after the 12 words.
 pub fn open_with_copy(
@@ -125,7 +125,7 @@ fn recover_finish(
 ) -> Result<Opened, Fail> {
     // `load_online` opens every vault the account owns with this key (a wrong key fails as `WrongKey`) before
     // anything is stored below; the keybag is written only after that.
-    let (vault, snap) = sess.load_online().map_err(|e| fail(&e))?;
+    let loaded = super::plan::load_vault(sess, dir, email).map_err(|e| fail(&e))?;
     let token = sess.token().ok_or(Fail::Failed)?;
     let hello = if want_hello {
         hello::secret(true).ok()
@@ -136,11 +136,13 @@ fn recover_finish(
     let bag = Keybag::create(api, email, master, &token, password, hello.as_deref())
         .map_err(|_| Fail::Failed)?;
     bag.save(dir).map_err(|_| Fail::Disk)?;
-    snap.save(dir).map_err(|_| Fail::Disk)?;
+    if let Some(snap) = &loaded.snap {
+        snap.save(dir).map_err(|_| Fail::Disk)?;
+    }
     Ok(Opened {
-        vault,
+        vault: loaded.vault,
         keybag: Some(bag),
-        note: None,
+        note: loaded.note,
     })
 }
 
@@ -195,7 +197,8 @@ impl PhraseStep {
 }
 
 pub fn sign_out_session(s: &Shared) {
-    lock(s).sign_out();
+    let ended = lock(s).sign_out();
+    ended.tell();
 }
 
 #[cfg(test)]
@@ -327,10 +330,10 @@ mod tests {
         let r = crate::flow::unlock(&s, &dir, &bag, How::Password(Zeroizing::new(NEW.into())));
         assert!(matches!(r, Err(Fail::WrongPassword)));
         assert_eq!(keybag_bytes(&dir), before);
-        // Offline: still a wrong password, still untouched.
+        // Offline: the password was not checked, still untouched.
         server.offline.store(true, Ordering::SeqCst);
         let r = crate::flow::unlock(&s, &dir, &bag, How::Password(Zeroizing::new(NEW.into())));
-        assert!(matches!(r, Err(Fail::WrongPassword)));
+        assert!(matches!(r, Err(Fail::NotChecked)));
         assert_eq!(keybag_bytes(&dir), before);
         // The old keybag still opens with the old password.
         assert!(Keybag::load(&dir).unwrap().open_password(OLD).is_ok());
@@ -365,7 +368,7 @@ mod tests {
         sess.adopt_session("tok-new");
         let r =
             crate::flow::lock::reopen_signed_in(&mut sess, &dir, &bag, "a typo password 99", false);
-        assert!(matches!(r, Err(Fail::WrongPassword)));
+        assert!(matches!(r, Err(Fail::NeedsWords)));
         assert!(!sess.auth.is_unlocked());
         assert_eq!(keybag_bytes(&dir), before);
         let _ = std::fs::remove_dir_all(dir);

@@ -66,7 +66,11 @@ pub(super) fn item_row_ic(
     red: bool,
     t: &Theme,
 ) -> El {
-    let color = if red { t.red } else { t.text };
+    let color = if red {
+        crate::tokens::red_text(t.dark)
+    } else {
+        t.text
+    };
     let has_icon = icon.is_some();
     let mut words = col().gap(1.0).justify_center().child(label(
         &format!("{key}-title"),
@@ -199,21 +203,15 @@ pub(super) fn shell(s: &State, t: &Theme, page: El) -> El {
             Section::Account,
             t,
         ));
-    }
-    // A vault on this PC has no account page behind Security: the row goes to General.
-    sidebar = sidebar.child(side(
-        "set-security",
-        "Security",
-        security,
-        shield_icon(t),
-        if local {
-            Section::General
-        } else {
-            Section::Security
-        },
-        t,
-    ));
-    if !local {
+        // A vault on this computer has no sign-in: no such row there.
+        sidebar = sidebar.child(side(
+            "set-security",
+            "Sign-in and security",
+            security,
+            shield_icon(t),
+            Section::Security,
+            t,
+        ));
         sidebar = sidebar.child(side(
             "set-devices",
             "Devices and sessions",
@@ -367,7 +365,9 @@ fn general(s: &State, t: &Theme) -> El {
 }
 
 fn vault_rows_view(s: &State, t: &Theme) -> Vec<El> {
-    let items = s.open.as_ref().map_or(0, |o| o.items.len());
+    let items = s.open.as_ref().map_or(0, |o| {
+        o.items.iter().filter(|(_, i)| i.trashed.is_none()).count()
+    });
     vault_rows(s.is_local())
         .into_iter()
         .map(|r| {
@@ -499,7 +499,10 @@ fn data(s: &State, t: &Theme) -> El {
                 .children(s.is_local().then(|| {
                     label(
                         "data-title-lede",
-                        "Everything here stays on this PC. Nothing is sent anywhere.",
+                        &format!(
+                            "Everything here stays on {}. Nothing is sent anywhere.",
+                            crate::platform::device_name()
+                        ),
                         type_::BODY,
                         t.text_secondary,
                     )
@@ -508,12 +511,20 @@ fn data(s: &State, t: &Theme) -> El {
         )
         .child(section_label("data-label", "Data", t))
         .child(group(
-            vec![
-                go("data-import", "Import from another manager", Ic::Export)
-                    .on_press(|s: &mut State| s.data_import()),
-                go("data-export", "Export a vault", Ic::Import)
-                    .on_press(|s: &mut State| s.data_go(Screen::Export)),
-            ],
+            {
+                let mut rows = Vec::new();
+                if !s.plan_ended() {
+                    rows.push(
+                        go("data-import", "Import from another manager", Ic::Export)
+                            .on_press(|s: &mut State| s.data_import()),
+                    );
+                }
+                rows.push(
+                    go("data-export", "Export a vault", Ic::Import)
+                        .on_press(|s: &mut State| s.open_export()),
+                );
+                rows
+            },
             t,
         ))
         .child(section_label("tools-label", "Vault tools", t))
@@ -539,7 +550,10 @@ fn data(s: &State, t: &Theme) -> El {
             .child(group(
                 vec![item_row_ic(
                     "data-remove",
-                    "Remove this vault from this PC",
+                    &format!(
+                        "Remove this vault from {}",
+                        crate::platform::device_name()
+                    ),
                     None,
                     Some(trash_icon(t.red)),
                     chevron("data-remove-chev", t),
@@ -877,7 +891,10 @@ fn remove_view(s: &State, t: &Theme) -> El {
                 .child(trust(
                     "trust-1",
                     0,
-                    "Stays on this PC. Nothing is sent anywhere.",
+                    &format!(
+                        "Stays on {}. Nothing is sent anywhere.",
+                        crate::platform::device_name()
+                    ),
                     t,
                 ))
                 .child(trust(
@@ -904,7 +921,7 @@ fn remove_view(s: &State, t: &Theme) -> El {
         .child(
             label(
                 "remove-warning",
-                "This deletes the only copy of this vault on this device. There is no account behind it, so nothing can bring it back.",
+                "This deletes the only copy of this vault on this device. There is no account behind it. Only a backup file can bring it back.",
                 type_::BODY,
                 t.text_secondary,
             )
@@ -930,7 +947,7 @@ fn remove_view(s: &State, t: &Theme) -> El {
                             "remove-wrong-mark",
                             "i",
                             TextStyle::new(10.0, 500.0).lh(12.0),
-                            red,
+                            crate::tokens::red_text(t.dark),
                         )),
                 )
                 .child(

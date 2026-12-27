@@ -1,11 +1,12 @@
-//! State of the downgrade screens (po-24): "Go offline", and "Keep a copy on this PC" at sign-out.
+//! State of the downgrade screens (po-24): "Go offline", and "Keep a copy" at sign-out.
 //! Steps: the plan, a new vault password, the copy with progress, the verified report (with the optional
-//! delete of the account vaults), then sign-out, the local vault and po-17's phrase step.
+//! delete of the account vaults), then sign-out, the local vault and its new master key.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
 use beebeeb_pass::downgrade::DowngradePlan;
 use beebeeb_pass::local::LocalRoot;
+use beebeeb_pass::patient::Waiting;
 use rune::TextEdit;
 use zeroize::Zeroizing;
 
@@ -14,6 +15,8 @@ use crate::flow::downgrade::Copied;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DownStep {
+    /// Offline state: the account password that opens reads for an hour.
+    Account,
     /// What would be copied.
     Plan,
     /// The new vault password.
@@ -27,18 +30,48 @@ pub enum DownStep {
 /// The word that arms deleting the account vaults.
 pub const DELETE_WORD: &str = "DELETE";
 
+const PARTLY: &str =
+    "Pass couldn't delete every vault from your account. What is left there stays in your account.";
+
+const NOT_OFFLINE: &str = "Going offline isn't finished. Your account was not changed.";
+
+/// The words of a copy or a finish that stopped. The general ones are about signing in and opening a vault.
+fn stopped_words(f: &Fail, dir: &std::path::Path) -> &'static str {
+    match f {
+        Fail::Failed if crate::local::has_local(dir) => super::local::already_local(dir),
+        Fail::Failed | Fail::Auth | Fail::WrongKey | Fail::NoPassApi => NOT_OFFLINE,
+        f => f.words(),
+    }
+}
+
+/// The numbers of a finished copy, for the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Counted {
+    pub items: usize,
+    pub attachments: usize,
+    /// The entry "Beebeeb Pass" came along too; it is in neither number.
+    pub entry: bool,
+}
+
 pub struct DowngradeUi {
     pub step: DownStep,
     pub plan: Option<DowngradePlan>,
+    /// Another job was running: the plan is loaded when that one ends.
+    pub owed: bool,
+    pub account: TextEdit,
     pub password: TextEdit,
     pub confirm: TextEdit,
     /// (done, total) of the copy, written by the worker.
     pub progress: Arc<Mutex<(u64, u64)>>,
+    /// Whether the copy waits because the server asked it to slow down; stopping it ends the copy.
+    pub waiting: Arc<Waiting>,
     pub copied: Option<Copied>,
+    /// What the finished copy holds. It stays while "Go offline" is on its way, when `copied` is with the worker.
+    pub counted: Option<Counted>,
     /// "Delete these vaults from your Beebeeb account".
     pub delete: bool,
     pub typed: TextEdit,
-    /// The sign-out card's checkbox "Keep a copy on this PC as an offline vault".
+    /// The sign-out card's checkbox "Keep a copy on this Mac / this PC as an offline vault".
     pub keep_copy: bool,
 }
 
@@ -47,10 +80,14 @@ impl Default for DowngradeUi {
         Self {
             step: DownStep::Plan,
             plan: None,
+            owed: false,
+            account: TextEdit::default().secure(),
             password: TextEdit::default().secure(),
             confirm: TextEdit::default().secure(),
             progress: Arc::new(Mutex::new((0, 0))),
+            waiting: Arc::default(),
             copied: None,
+            counted: None,
             delete: false,
             typed: TextEdit::default(),
             keep_copy: false,
@@ -94,10 +131,38 @@ impl DowngradeUi {
             .unwrap_or_default()
     }
 
+    /// What the finished copy holds, and what comes next. `None` while there is no finished copy.
+    pub fn copied_words(&self) -> Option<String> {
+        let n = self.counted?;
+        let s = |n: usize| if n == 1 { "" } else { "s" };
+        let entry = if n.entry {
+            ", and your Beebeeb Pass entry too"
+        } else {
+            ""
+        };
+        Some(format!(
+            "{} item{} and {} attachment{} are on {}, byte for byte{entry}. Next, Pass signs out of your account here and opens the copy.",
+            n.items,
+            s(n.items),
+            n.attachments,
+            s(n.attachments),
+            crate::platform::device_name(),
+        ))
+    }
+
     pub fn fraction(&self) -> f32 {
         let (d, t) = *self.progress.lock().unwrap_or_else(PoisonError::into_inner);
         if t == 0 { 0.0 } else { d as f32 / t as f32 }
     }
+}
+
+/// Does one of these vaults hold the entry "Beebeeb Pass"? The copy takes it along without counting it.
+fn has_key_entry(session: &Shared, vaults: &[Uuid]) -> bool {
+    let sess = session.lock().unwrap_or_else(PoisonError::into_inner);
+    vaults.iter().any(|v| {
+        sess.full_items(v)
+            .is_ok_and(|items| items.iter().any(|(_, i)| i.is_key_entry()))
+    })
 }
 
 impl State {
@@ -108,21 +173,80 @@ impl State {
             flow::downgrade::discard(&self.dir);
         }
         self.downgrade.reset();
+        if self.plan_offline() {
+            // Offline: the account password first; the server opens reads for an hour, and then the plan.
+            self.downgrade.step = DownStep::Account;
+            return;
+        }
         self.load_downgrade_plan();
     }
 
-    fn load_downgrade_plan(&mut self) {
+    /// The account password step of "Go offline" in the offline state: check it on a worker, then load the plan.
+    pub fn downgrade_account_next(&mut self) {
+        self.touch();
         if self.busy {
             return;
         }
+        if self.downgrade.account.text.is_empty() {
+            self.problem = Some("Enter your account password.");
+            return;
+        }
+        let pw = Zeroizing::new(self.downgrade.account.text.clone());
+        self.downgrade.account.clear();
+        self.problem = None;
         let session = self.session.clone();
+        let generation = self.live_gen;
+        let visit = self.downgrade.progress.clone();
         self.spawn(move || {
-            let result = flow::downgrade::plan(&session);
+            let result = flow::open_reads(&session, &pw).map_err(|e| flow::reads_fail(&e));
             Done::Apply(Box::new(move |s: &mut State| match result {
-                Ok(p) => s.downgrade.plan = Some(p),
+                _ if s.locked_since(generation) => {}
+                _ if !Arc::ptr_eq(&visit, &s.downgrade.progress) => {}
+                Ok(_) => {
+                    s.problem = None;
+                    s.downgrade.step = DownStep::Plan;
+                    s.load_downgrade_plan();
+                }
                 Err(f) => s.problem = Some(f.words()),
             }))
         });
+    }
+
+    pub(super) fn load_downgrade_plan(&mut self) {
+        self.downgrade.owed = self.busy;
+        if self.busy {
+            return;
+        }
+        self.downgrade.waiting = self.session_waiting();
+        let session = self.session.clone();
+        let generation = self.live_gen;
+        // Every visit has its own.
+        let visit = self.downgrade.progress.clone();
+        self.spawn(move || {
+            let result = flow::downgrade::plan(&session);
+            Done::Apply(Box::new(move |s: &mut State| match result {
+                _ if s.locked_since(generation) => {}
+                // Cancelled meanwhile. Back again already: that visit's own plan is `owed`.
+                _ if !Arc::ptr_eq(&visit, &s.downgrade.progress) => {}
+                Ok(p) => {
+                    s.problem = None;
+                    s.downgrade.plan = Some(p);
+                }
+                Err(f) => s.problem = Some(stopped_words(&f, &s.dir)),
+            }))
+        });
+    }
+
+    /// A lock or a sign-out ends "Go offline" and "Turn on sync": a running copy stops at its next request, an unused
+    /// one goes, and so does what was typed. What "Turn on sync" copied is in the journal: the next unlock offers to
+    /// finish it.
+    pub(super) fn drop_copies(&mut self) {
+        self.waiting.stop();
+        if self.downgrade.copied.is_some() {
+            flow::downgrade::discard(&self.dir);
+        }
+        self.downgrade.reset();
+        self.upgrade.reset();
     }
 
     /// The sign-out card's checkbox.
@@ -137,6 +261,9 @@ impl State {
             return;
         }
         self.acct.confirm = None;
+        if self.back_to_editor() {
+            return;
+        }
         self.begin_downgrade();
         self.screen = Screen::Downgrade;
     }
@@ -163,15 +290,22 @@ impl State {
             self.problem = Some("Choose a password that passes, and type it twice.");
             return;
         }
+        if crate::local::has_local(&self.dir) {
+            self.problem = Some(super::local::already_local(&self.dir));
+            return;
+        }
         self.problem = None;
         let password = Zeroizing::new(self.downgrade.password.text.clone());
         let ids = self.downgrade.owned_ids();
         let session = self.session.clone();
         let dir = self.dir.clone();
         let progress = self.downgrade.progress.clone();
+        self.downgrade.waiting = self.session_waiting();
         let waker = self.waker.clone();
         *progress.lock().unwrap_or_else(PoisonError::into_inner) = (0, 0);
+        self.downgrade.counted = None;
         self.downgrade.step = DownStep::Running;
+        let generation = self.live_gen;
         self.spawn(move || {
             let result = flow::downgrade::run(&session, &dir, password, &ids, &mut |p| {
                 *progress.lock().unwrap_or_else(PoisonError::into_inner) = (p.done, p.total);
@@ -179,29 +313,53 @@ impl State {
                     w();
                 }
             });
+            let entry = result.is_ok() && has_key_entry(&session, &ids);
             Done::Apply(Box::new(move |s: &mut State| match result {
+                // Locked meanwhile: the copy goes too, as it does when the lock finds one.
+                _ if s.locked_since(generation) => flow::downgrade::discard(&s.dir),
                 Ok(copied) => {
+                    s.problem = None;
                     s.downgrade.password.clear();
                     s.downgrade.confirm.clear();
+                    s.downgrade.counted = Some(Counted {
+                        items: copied.report.items_ok,
+                        attachments: copied.report.attachments_ok,
+                        entry,
+                    });
                     s.downgrade.copied = Some(copied);
                     s.downgrade.step = DownStep::Verified;
                 }
                 Err(f) => {
                     s.downgrade.step = DownStep::Password;
-                    s.problem = Some(f.words());
+                    s.problem = Some(stopped_words(&f, &s.dir));
                 }
             }))
         });
     }
 
-    /// The delete choice on the verified step.
+    /// The person ends the wait for the server: the copy stops and nothing of it stays.
+    pub fn downgrade_stop_waiting(&mut self) {
+        self.downgrade.waiting.stop();
+    }
+
+    /// The delete choice on the verified step. Not offered while the account holds a file the copy lacks,
+    /// nor while the plan has ended (the server refuses the delete).
     pub fn downgrade_toggle_delete(&mut self) {
+        if self.plan_ended()
+            || self
+                .downgrade
+                .copied
+                .as_ref()
+                .is_some_and(|c| !c.missing.is_empty())
+        {
+            return;
+        }
         self.downgrade.delete = !self.downgrade.delete;
         self.downgrade.typed.clear();
     }
 
     /// Verified step: "Go offline". Delete (if chosen) and save the root on a worker; then sign out, open the
-    /// local vault and show the new phrase. Sign-out happens only after a verified copy.
+    /// local vault and show the new master key. Sign-out happens only after a verified copy.
     pub fn downgrade_finish(&mut self) {
         if self.busy || !self.downgrade.finish_ok() {
             return;
@@ -213,10 +371,27 @@ impl State {
         let delete = self.downgrade.delete.then(|| copied.revisions.clone());
         let session = self.session.clone();
         let dir = self.dir.clone();
+        let generation = self.live_gen;
         self.spawn(move || {
+            // A lock from here on takes it out of the session, and ending the sign-in needs it.
+            let token = session
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .token();
             let step = flow::downgrade::finish(&session, &dir, &copied.file, delete.as_deref());
             Done::Apply(Box::new(move |s: &mut State| match step {
-                Ok(()) => s.downgrade_go_local(copied.root),
+                Ok(()) => {
+                    s.downgrade_go_local(copied.root, None, s.locked_since(generation), token)
+                }
+                // There is no way back to the account's vaults: the copy has everything, so it goes on with that.
+                Err(flow::downgrade::Finish::Partly) => s.downgrade_go_local(
+                    copied.root,
+                    Some(PARTLY),
+                    s.locked_since(generation),
+                    token,
+                ),
+                // Locked meanwhile and nothing changed: the account's vault stays the one here.
+                Err(_) if s.locked_since(generation) => flow::downgrade::discard(&s.dir),
                 Err(flow::downgrade::Finish::Changed) => {
                     // The account changed after the copy; nothing was deleted. Copy again.
                     flow::downgrade::discard(&s.dir);
@@ -229,16 +404,32 @@ impl State {
                 }
                 Err(flow::downgrade::Finish::Fail(f)) => {
                     s.downgrade.copied = Some(copied);
-                    s.problem = Some(f.words());
+                    s.problem = Some(stopped_words(&f, &s.dir));
                 }
             }))
         });
     }
 
-    /// The copy is saved: the existing sign-out, then the local vault, then po-17's phrase step.
-    fn downgrade_go_local(&mut self, root: LocalRoot) {
-        self.sign_out();
+    /// The copy is saved: the existing sign-out, then the local vault with its new master key. `left` says what stayed in
+    /// the account. After a lock (`locked`) it stops at the copy's lock screen; its new password opens it. `token` is the
+    /// account's, from before that lock.
+    fn downgrade_go_local(
+        &mut self,
+        root: LocalRoot,
+        left: Option<&'static str>,
+        locked: bool,
+        token: Option<String>,
+    ) {
+        self.sign_out_with(token);
         self.downgrade.reset();
+        if locked {
+            self.local.file = flow::local::load_file(&self.dir);
+            self.screen = Screen::Locked;
+            self.problem = left;
+            return;
+        }
+        // After the sign-out, which counts as a lock.
+        let generation = self.live_gen;
         let session = self.session.clone();
         let dir = self.dir.clone();
         self.spawn(move || {
@@ -248,10 +439,19 @@ impl State {
                 Ok((o, file, words))
             });
             Done::Apply(Box::new(move |s: &mut State| match result {
+                Ok((_, file, _)) if s.locked_since(generation) => {
+                    s.local.file = Some(file);
+                    s.stay_locked();
+                    s.problem = left;
+                }
                 Ok((opened, file, words)) => {
                     s.local.file = Some(file);
                     s.opened(opened);
+                    // On the words' card now, and above the list after it.
+                    s.problem = left;
+                    s.note = left.map(str::to_string);
                     s.local.words = words;
+                    s.local.saved_ack = false;
                     s.local.step = LocalStep::Phrase;
                     s.screen = Screen::Local;
                 }
@@ -267,11 +467,13 @@ impl State {
 
     /// Cancel / back: drop an unused copy and return to the vault.
     pub fn close_downgrade(&mut self) {
-        if self.busy && self.downgrade.step == DownStep::Running {
+        // Also while "Go offline" is on its way: what it does cannot be called back.
+        if self.busy && matches!(self.downgrade.step, DownStep::Running | DownStep::Verified) {
             return;
         }
         self.touch();
         self.problem = None;
+        self.waiting.stop();
         if self.downgrade.copied.is_some() {
             flow::downgrade::discard(&self.dir);
         }
@@ -465,11 +667,18 @@ mod tests {
         assert_eq!(s.downgrade.step, DownStep::Verified, "{:?}", s.problem);
         let rep = &s.downgrade.copied.as_ref().unwrap().report;
         assert_eq!((rep.items_ok, rep.items_total), (3, 3));
+        let counted = s.downgrade.counted.unwrap();
+        assert_eq!((counted.items, counted.attachments), (3, 0));
         assert!(
             Keybag::load(&s.dir).is_some(),
             "still signed in before the verify is accepted"
         );
         s.downgrade_finish();
+        assert_eq!(
+            s.downgrade.counted,
+            Some(counted),
+            "the numbers stay while it runs"
+        );
         settle(&mut s);
         assert!(Keybag::load(&s.dir).is_none(), "the keybag is gone");
         assert!(!s.session.lock().unwrap().auth().is_signed_in());

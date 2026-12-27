@@ -1,11 +1,11 @@
 /* The in-page card styles (task 28; looked over in task 38 to frames 31, 12, 33, 34, 64). The frame is an extension page: fonts are its own files.
    Dark is the drawn card; the light tokens follow the system theme (frame 64). */
 :root{color-scheme:dark light;--bg:linear-gradient(180deg,oklch(.228 .008 70),oklch(.2 .007 70));--fg:oklch(.95 .006 85);--mut:oklch(.64 .01 78);--hair:oklch(1 0 0/.06);
- --sel:oklch(1 0 0/.06);--field:oklch(.14 .006 70);--btn2:oklch(1 0 0/.08);--btn2h:oklch(1 0 0/.12);--kbd:oklch(1 0 0/.08);--amber:oklch(.82 .17 84);--ink:oklch(.18 .01 70);
- --prim:linear-gradient(180deg,oklch(.85 .17 86),oklch(.78 .16 76));--digit:oklch(.78 .12 240);--sym:oklch(.76 .14 10);--focus:oklch(.78 .15 80);--err:oklch(.74 .15 25);
+ --sel:oklch(1 0 0/.06);--field:oklch(.14 .006 70);--btn2:oklch(1 0 0/.08);--btn2h:oklch(1 0 0/.12);--kbd:oklch(1 0 0/.08);--amber:oklch(.82 .17 84);--ink:oklch(.22 .01 70);
+ --prim:var(--amber);--primh:oklch(.78 .165 84);--primp:oklch(.72 .16 82);--digit:oklch(.78 .12 240);--sym:oklch(.76 .14 10);--focus:oklch(.78 .15 80);--err:oklch(.7 .19 25);
  --sh:inset 0 1px 0 oklch(1 0 0/.07),0 0 0 1px oklch(1 0 0/.05),0 1px 2px oklch(0 0 0/.35),0 14px 28px -14px oklch(0 0 0/.6)}
 @media(prefers-color-scheme:light){:root{--bg:oklch(.985 .004 85);--fg:oklch(.18 .01 70);--mut:oklch(.5 .01 78);--hair:oklch(0 0 0/.08);--sel:oklch(.94 .008 82);--field:oklch(.96 .005 85);
- --btn2:oklch(0 0 0/.06);--btn2h:oklch(0 0 0/.1);--kbd:oklch(0 0 0/.06);--digit:oklch(.5 .15 250);--sym:oklch(.55 .18 15);--focus:oklch(.62 .15 70);--err:oklch(.55 .18 25);
+ --btn2:oklch(0 0 0/.06);--btn2h:oklch(0 0 0/.1);--kbd:oklch(0 0 0/.06);--digit:oklch(.5 .15 250);--sym:oklch(.55 .18 15);--focus:oklch(.62 .15 70);--err:oklch(.48 .19 25);
  --sh:0 0 0 1px oklch(0 0 0/.08),0 4px 12px oklch(0 0 0/.14)}}
 html,body{margin:0;padding:0;background:transparent;overflow:hidden}
 @font-face{font-family:'BB Inter';font-weight:400;font-display:swap;src:url(fonts/inter-latin-400-normal.woff2) format('woff2')}
@@ -17,9 +17,8 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden}
 /* header: the old kit header (otp card) and the new bar */
 .hd,.bar{display:flex;align-items:center;gap:8px;height:36px;padding:0 14px;font-weight:600}
 .hd{border-bottom:1px solid var(--hair)}
-.hd .io{color:oklch(.72 .16 80);font-weight:600}.hd .p,.bar .rt,.bar .nm{font-family:'BB Inter',Inter,system-ui,sans-serif}
+.hd .io{color:var(--amber);font-weight:600}.hd .p,.bar .rt,.bar .nm{font-family:'BB Inter',Inter,system-ui,sans-serif}
 .hd .p{font-family:'BB Mono',ui-monospace,monospace;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--mut);font-weight:500}
-.dot{width:16px;height:16px;border-radius:5px;background:var(--amber);color:var(--ink);display:grid;place-items:center;font-weight:700;font-size:10px;line-height:1}
 .bar{height:36px;padding:0 16px 0 14px;font-size:12px;color:var(--mut)}.bar .nm{font-weight:500;font-size:12px}
 .bar .rt{margin-left:auto;display:flex;align-items:center;gap:5px;font-weight:400;font-size:12px}
 .bar .x{all:unset;margin-left:auto;width:20px;height:20px;min-height:0;padding:0;display:grid;place-items:center;border-radius:6px;cursor:pointer}.bar .x:hover{background:var(--sel)}
@@ -53,11 +52,13 @@ button.sel .ret,button:hover .ret,button:focus-visible .ret{display:grid}
 .ab{display:flex;gap:8px;flex-wrap:wrap}
 .ab button{width:auto;min-height:36px;padding:0 14px;border-radius:10px;justify-content:center;background:var(--btn2);font-weight:600}
 .ab button:hover{background:var(--btn2h)}
-button.primary,.ab button.primary{background:var(--prim);color:var(--ink);font-weight:600;border-radius:12px;justify-content:center;box-shadow:inset 0 1px 0 oklch(1 0 0/.35)}
-button.primary:hover{filter:brightness(1.04);background:var(--prim)}
+button.primary,.ab button.primary{background:var(--prim);color:var(--ink);font-weight:600;border-radius:10px;justify-content:center}
+button.primary:hover{background:var(--primh)}button.primary:active{background:var(--primp)}
 button.primary:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .gen{padding:12px 16px 14px;display:flex;flex-direction:column;gap:8px}
 .gen .cap{font-size:12px;line-height:14px;color:var(--mut)}
+.gen .say{font-size:13px;line-height:18px;color:var(--fg)}
+.gen .ab.two button.primary{flex:1}
 .pw,.gen .pw{min-height:36px;border-radius:10px;background:var(--field);padding:0 12px;display:flex;align-items:center;font-family:'BB Mono',ui-monospace,monospace;font-size:13px;overflow:hidden;white-space:nowrap}
 .pw *{font-family:'BB Mono',ui-monospace,monospace}
 .pw .d{color:var(--digit)}.pw .y{color:var(--sym)}
@@ -70,9 +71,9 @@ button.primary:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .lock{display:flex;flex-direction:column;align-items:center;text-align:center;gap:4px;padding:10px 16px 14px}
 .lock .et{font-size:15px;line-height:20px}
 .lock .acts{display:flex;gap:8px;width:100%;margin-top:10px}
-.lock .acts button{width:auto;min-height:42px;justify-content:center;border-radius:12px;padding:0 18px;background:var(--btn2);font-weight:600}
+.lock .acts button{width:auto;min-height:42px;justify-content:center;border-radius:10px;padding:0 18px;background:var(--btn2);font-weight:600}
 .lock .acts button:hover{background:var(--btn2h)}
-.lock .acts button.primary{flex:1;background:var(--prim);gap:8px}
+.lock .acts button.primary{flex:1;background:var(--prim);gap:8px}.lock .acts button.primary:hover{background:var(--primh)}.lock .acts button.primary:active{background:var(--primp)}
 .lock .pr{display:flex;align-items:center;gap:14px;width:100%;text-align:left;padding:6px 4px}
 .lock .pr .fp{flex:none;width:48px;height:48px;border-radius:50%;background:oklch(.16 .01 70);color:var(--amber);display:grid;place-items:center;box-shadow:0 0 0 1px color-mix(in oklch,var(--amber) 35%,transparent);animation:pulse 1.6s ease-in-out infinite}
 .lock .pr .et{font-size:15px}
@@ -97,10 +98,10 @@ button.primary:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .vp:hover,.vp:focus-within{background:var(--sel)}.vp .nm{pointer-events:none}.vp svg{flex:none;pointer-events:none}
 .vp.one{pointer-events:none}
 .row{display:flex;gap:8px;padding:2px 12px 14px}
-.row button{width:auto;min-height:48px;justify-content:center;border-radius:12px;padding:0 18px;background:var(--btn2);font-weight:600;flex:1}
+.row button{width:auto;min-height:48px;justify-content:center;border-radius:10px;padding:0 14px;white-space:nowrap;background:var(--btn2);font-weight:600;flex:1}
 .row button:hover{background:var(--btn2h)}
 .row button.primary{flex:1.4;background:var(--prim)}
-.row button.primary:hover{background:var(--prim)}
+.row button.primary:hover{background:var(--primh)}.row button.primary:active{background:var(--primp)}
 .row button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .body{padding:6px 16px 12px;line-height:20px}
 .of .cap{padding:6px 16px 4px;font-size:10px;line-height:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--mut)}

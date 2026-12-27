@@ -47,9 +47,9 @@ fn list(s: &State, t: &Theme) -> El {
                         )),
                 )
                 .child(spacer())
-                .child(
-                    primary("send-new", "New Send link", t).on_press(|s: &mut State| s.new_send()),
-                )
+                .children((!s.plan_ended()).then(|| {
+                    primary("send-new", "New Send link", t).on_press(|s: &mut State| s.new_send())
+                }))
                 .child(outline("send-close", "Close", t).on_press(|s: &mut State| s.close_send())),
         )
         .child(note(s, t));

@@ -1,6 +1,7 @@
 //! Vault methods of `PassSession`.
 
 use beebeeb_pass::model::VaultMeta;
+use beebeeb_pass::vault_delete::refuse_key_entry;
 use wasm_bindgen::prelude::*;
 
 use crate::session::{PassSession, pe, to_js, uuid};
@@ -69,15 +70,18 @@ impl PassSession {
             .map_err(pe)
     }
 
-    /// Deletes a vault (owner only).
+    /// Deletes a vault (owner only). The one with the Beebeeb Pass entry is refused (`key_entry_protected`).
     #[wasm_bindgen(js_name = deleteVault)]
     pub async fn delete_vault(
         &mut self,
         vault_id: &str,
         base_revision: f64,
     ) -> Result<(), JsError> {
+        let vid = uuid(vault_id)?;
+        self.load_keys(&[vid]).await?;
+        refuse_key_entry(&self.client, &vid).await.map_err(pe)?;
         self.client
-            .delete_vault(&uuid(vault_id)?, base_revision as u64)
+            .delete_vault(&vid, base_revision as u64)
             .await
             .map_err(pe)
     }

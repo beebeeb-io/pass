@@ -38,6 +38,7 @@ test('after sign-up the step shows; Not now opens the vault and it never comes b
   // Sign out and in again: the answer belongs to the device, not the account session.
   await page.getByRole('button', { name: t('shell.account.menu') }).click()
   await page.getByRole('menuitem', { name: t('shell.menu.signOut') }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: t('account.security.signout'), exact: true }).click()
   await expect(page.getByLabel(t('auth.field.email')).or(page.getByRole('button', { name: t('auth.welcome.signin') }))).toBeVisible()
   await signIn(page, a, { restore: true })
   await expect(inShell(page)).toBeVisible()
@@ -60,10 +61,3 @@ test('Install opens the store in a new tab, then continues to the vault', async 
   await expect(step(page)).toHaveCount(0)
 })
 
-test('an account without Pass (403) gets the not-enabled screen, never the step', async ({ page }) => {
-  await page.route('**/api/v1/pass/**', (r) => r.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'pass_not_enabled', message: "Pass isn't enabled for your account yet." }) }))
-  await signUp(page)
-  await page.getByRole('button', { name: t('signup.done.open') }).click()
-  await expect(page.getByRole('heading', { name: /isn't enabled for your account/ })).toBeVisible()
-  await expect(step(page)).toHaveCount(0)
-})

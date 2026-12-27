@@ -57,6 +57,21 @@ export function itemButton(it: { title: string; sub: string }, on: (e: Event) =>
   return b
 }
 
+/** Copy a password to the clipboard (kept: this text stands nowhere else). The label says it was copied. */
+export function copyButton(text: string): HTMLButtonElement {
+  const b = el('button', 'primary', 'Copy', () => {
+    void send({ t: 'frameCopy', text }).then((r) => {
+      if (r.ok) b.textContent = 'Copied'
+      else emit({ t: 'toast', msg: 'Could not copy' })
+    })
+  })
+  return b
+}
+/** Open the plans page in a new tab; the card stays open. */
+export function plansButton(): HTMLButtonElement {
+  return el('button', '', 'Choose a plan', () => void send({ t: 'openPlans' }))
+}
+
 /** What a card module gets from frame.ts. */
 export interface Ctx {
   open: FrameOpen

@@ -129,7 +129,8 @@ struct ImportPending {
     /// "Keep Proton's vaults" (on by default when the file has vaults); off imports into the chosen vault with the vault names as tags.
     var keepVaults = true
     var keepsVaults: Bool { keepVaults && !preview.vaults.isEmpty }
-    var found: Int { Int(preview.total) + preview.skipped.count }
+    /// Items only: a line about a part of an item is no item.
+    var found: Int { Int(preview.total) + preview.skipped.items.count }
     /// The exchange path names the sending app; file imports keep their source's title.
     var title: String { source == .appleDirect ? "Import from \(fileName)" : source.title }
 }
@@ -138,6 +139,29 @@ struct ImportPending {
 enum ImportCopy {
     static let keeps = String(localized: "Nothing you have in Pass is removed. Where a password differs, both are kept: one as \"Old password\".",
                               comment: "Import preview: what updating matching items does")
+}
+
+/// A reason and how many lines have it.
+struct ImportReason: Equatable {
+    /// How the crate begins the reason of an item it left out itself.
+    static let notImported = "not imported: "
+    /// The Beebeeb Pass entry of a backup that is in the vault: nothing to do, so not a failure.
+    static let hasIt = notImported + "your vault already has it"
+    let reason: String
+    let count: Int
+}
+
+extension [SkippedItem] {
+    /// The lines that are items: they stayed out whole.
+    var items: [SkippedItem] { filter { !$0.kept } }
+    /// The lines about a part of an item that did come in.
+    var parts: [SkippedItem] { filter(\.kept) }
+    /// Grouped by reason, the biggest group first.
+    var byReason: [ImportReason] {
+        Dictionary(grouping: self) { $0.reason.hasPrefix(ImportReason.notImported) ? String($0.reason.dropFirst(ImportReason.notImported.count)) : $0.reason }
+            .map { ImportReason(reason: $0.key, count: $0.value.count) }
+            .sorted { ($1.count, $0.reason) < ($0.count, $1.reason) }
+    }
 }
 
 struct ImportDone {
@@ -154,6 +178,8 @@ struct ImportDone {
     let found: Int
     /// What the file could not give (parser), shown and reported as skipped.
     let skipped: [SkippedItem]
+    /// Parts that stayed out of items that did come in: no items, so in no count.
+    var parts: [SkippedItem] = []
     /// Items the vault refused for good.
     var failed: [SkippedItem] = []
     /// Items not saved yet because the server kept asking to wait; importing the same file again saves them.
@@ -163,10 +189,24 @@ struct ImportDone {
     /// Every found item in one bucket: added + updated + unchanged + identical + skipped + failed + not saved yet.
     var accounted: Int { imported + updated + unchanged + identical + skipped.count + failed.count + pending.count }
 
+    /// Why items stayed out, for the page itself; what is not saved yet has its own sentence.
+    var reasons: [ImportReason] { (skipped + failed).byReason }
+
     /// The report rows, grouped by kind then reason.
     var report: [(kind: String, item: SkippedItem)] {
-        let kinds = [("skipped", skipped), ("failed", failed), ("not saved yet", pending)]
+        let kinds = [("skipped", skipped), ("failed", failed), ("not saved yet", pending), ("came in without a part", parts)]
         return kinds.flatMap { k, rows in rows.sorted { ($0.reason, $0.label) < ($1.reason, $1.label) }.map { (k, $0) } }
+    }
+}
+
+extension ImportDone {
+    /// What became of `p`: a line of a part is no item, and an item the vault had already is unchanged.
+    init(_ p: ImportPending, imported: Int, updated: Int, unchanged: Int, duplicates: Int, identical: Int, vaults: [ImportVaultResult] = [],
+         failed: [SkippedItem], pending: [SkippedItem]) {
+        let lost = failed.filter { $0.reason != ImportReason.hasIt }
+        self.init(source: p.source, fileName: p.fileName, imported: imported, updated: updated, unchanged: unchanged + failed.count - lost.count,
+                  duplicates: duplicates, identical: identical, vaults: vaults, found: p.found, skipped: p.preview.skipped.items,
+                  parts: p.preview.skipped.parts, failed: lost, pending: pending, partial: !lost.isEmpty || !pending.isEmpty)
     }
 }
 
@@ -201,7 +241,7 @@ final class ImportModel: ObservableObject {
     @Published var screen: ImportScreen = .offer
     /// Progress of the import on the running screen.
     @Published var run = ImportRun()
-    /// The vault the import writes into (set by the view from the selected vault).
+    /// The vault the import writes into: one of their own (set by the view), or the one picked.
     @Published var targetVaultId: String? { didSet { if oldValue != targetVaultId { refreshPlan() } } }
     /// Set by the view; the plan is worked out against this session's vault.
     var session: PassSession?
@@ -313,6 +353,8 @@ final class ImportModel: ObservableObject {
 
     /// Writes into the chosen vault off the main thread. A thrown commit shows the failed screen with the error as body.
     func commit(_ p: ImportPending, session: PassSession, vaultId: String) async {
+        TrashSweep.shared.pause()   // the import plans with items it read before
+        defer { TrashSweep.shared.resume() }
         run = ImportRun(total: p.preview.total)
         screen = .running(p)
         let fmt = p.format, data = p.data, pw = p.password, upd = p.updateMatching
@@ -325,19 +367,25 @@ final class ImportModel: ObservableObject {
                 } catch { return .failure(error) }
             }.value
             switch v {
-            case .failure(let e): screen = .failed(p.source, AppModel.message(e))
+            case .failure(let e):
+                // New vaults would be hidden at once: refused before anything is written.
+                screen = .failed(p.source, "\(e)".contains("travel_mode") ? String(localized: "Travel mode is on in your account. Turn it off, then try again.")
+                                                                          : AppModel.message(e))
             case .success(let o):
                 func rows(_ l: [String], _ fallback: String) -> [SkippedItem] {
                     l.map { f in
+                        // A title can hold a colon itself.
+                        if let r = f.range(of: ": " + ImportReason.notImported) {
+                            return SkippedItem(label: String(f[..<r.lowerBound]), reason: ImportReason.notImported + f[r.upperBound...])
+                        }
                         let parts = f.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
                         return SkippedItem(label: parts.first ?? f, reason: parts.count > 1 ? parts[1] : fallback)
                     }
                 }
-                screen = .done(ImportDone(source: p.source, fileName: p.fileName, imported: o.vaults.reduce(0) { $0 + Int($1.imported) },
-                                          updated: o.vaults.reduce(0) { $0 + Int($1.updated) }, unchanged: o.vaults.reduce(0) { $0 + Int($1.unchanged) },
-                                          duplicates: Int(o.duplicatesFound), identical: Int(o.identicalInFile), vaults: o.vaults,
-                                          found: p.found, skipped: p.preview.skipped, failed: rows(o.failed, "save failed"),
-                                          pending: rows(o.pending, "not saved yet"), partial: !o.failed.isEmpty || !o.pending.isEmpty))
+                screen = .done(ImportDone(p, imported: o.vaults.reduce(0) { $0 + Int($1.imported) }, updated: o.vaults.reduce(0) { $0 + Int($1.updated) },
+                                          unchanged: o.vaults.reduce(0) { $0 + Int($1.unchanged) }, duplicates: Int(o.duplicatesFound),
+                                          identical: Int(o.identicalInFile), vaults: o.vaults, failed: rows(o.failed, "save failed"),
+                                          pending: rows(o.pending, "not saved yet")))
             }
             return
         }
@@ -347,9 +395,8 @@ final class ImportModel: ObservableObject {
         switch r {
         case .failure(let e): screen = .failed(p.source, AppModel.message(e))
         case .success(let o):
-            screen = .done(ImportDone(source: p.source, fileName: p.fileName, imported: Int(o.imported), updated: Int(o.updated), unchanged: Int(o.unchanged),
-                                      duplicates: Int(o.duplicatesFound), identical: Int(o.identicalInFile), found: p.found, skipped: p.preview.skipped,
-                                      failed: o.failed, pending: o.pending, partial: !o.failed.isEmpty || !o.pending.isEmpty))
+            screen = .done(ImportDone(p, imported: Int(o.imported), updated: Int(o.updated), unchanged: Int(o.unchanged), duplicates: Int(o.duplicatesFound),
+                                      identical: Int(o.identicalInFile), failed: o.failed, pending: o.pending))
         }
     }
 
@@ -472,7 +519,7 @@ struct LocalImportView: View {
                                        back: { filePassword = ""; model.screen = .offer }))
         .onAppear {
             model.session = app.session
-            model.targetVaultId = app.selected?.id
+            if model.targetVaultId == nil { model.targetVaultId = app.ownVaultId }   // coming back keeps the vault that was picked
             takeExchange()
             #if DEBUG
             if let n = app.debugStageName, n.hasPrefix("import-") { model.debug(n) }
@@ -544,7 +591,7 @@ struct LocalImportView: View {
                         sub: String(localized: "Enter the password you set when you exported \(f.fileName). It is used on this iPhone only."))
             BBField(label: String(localized: "File password"), icon: "lock", text: $filePassword, secure: true, id: "import-file-password",
                     onSubmit: { Task { await openLocked(f) } }) { EmptyView() }
-            if f.wrong { Text("That password didn't open the file. Check it and try again.").font(.subheadline).foregroundStyle(t.red).accessibilityIdentifier("import-wrong-password") }
+            if f.wrong { Text("That password didn't open the file. Check it and try again.").font(.subheadline).foregroundStyle(t.redText).accessibilityIdentifier("import-wrong-password") }
             Spacer(minLength: 0)
             PrimaryButton(title: String(localized: "Open file"), busy: false, id: "import-open-file") { Task { await openLocked(f) } }
                 .disabled(filePassword.isEmpty)
@@ -567,8 +614,7 @@ struct LocalImportView: View {
 
     // PI-O60
     private func preview(_ p: ImportPending) -> some View {
-        let groups = Dictionary(grouping: p.preview.skipped, by: { $0.reason }).sorted { $0.value.count > $1.value.count || ($0.value.count == $1.value.count && $0.key < $1.key) }
-        return VStack(alignment: .leading, spacing: Space.lg) {
+        let content = VStack(alignment: .leading, spacing: Space.lg) {
             if !inSettings { LocalHeader(lit: 6, name: "Import") }
             ScreenTitle(title: p.title, sub: readNote)
             VStack(alignment: .leading, spacing: 8) {
@@ -583,7 +629,7 @@ struct LocalImportView: View {
                 }.padding(.horizontal, 16).padding(.vertical, 12).card(t)
             }
             VStack(alignment: .leading, spacing: 8) {
-                sectionLabel("\(p.found) FOUND, \(p.preview.skipped.count) SKIPPED").accessibilityIdentifier("preview-found")
+                sectionLabel("\(p.found) FOUND, \(p.preview.skipped.items.count) SKIPPED").accessibilityIdentifier("preview-found")
                 VStack(spacing: 0) {
                     HStack(spacing: 14) {
                         Image(systemName: "checkmark").font(.footnote.weight(.semibold)).foregroundStyle(t.green)
@@ -619,31 +665,46 @@ struct LocalImportView: View {
                             Spacer(minLength: 0)
                         }.padding(.horizontal, 16).padding(.vertical, 10).accessibilityIdentifier("preview-collections")
                     }
-                    ForEach(groups, id: \.key) { g in
+                    ForEach(p.preview.skipped.items.byReason, id: \.reason) { g in
                         Divider().padding(.leading, 66)
-                        HStack(spacing: 14) {
-                            Image(systemName: "info.circle").font(.callout).foregroundStyle(t.textSecondary)
-                                .frame(width: 36, height: 36).background(t.tile, in: RoundedRectangle(cornerRadius: 9))
-                            Text("\(g.value.count) skipped: \(g.key)").font(.body)
-                            Spacer(minLength: 0)
-                        }.padding(.horizontal, 16).padding(.vertical, 10)
+                        reasonRow(Text("\(g.count) skipped: \(g.reason)"))
+                    }
+                    ForEach(p.preview.skipped.parts.byReason, id: \.reason) { g in
+                        Divider().padding(.leading, 66)
+                        reasonRow(partText(g))
                     }
                 }.card(t)
             }
             if !p.preview.vaults.isEmpty { keepVaultsRow(p) }
-            if app.vaults.count > 1 { targetPicker }
+            if app.vaults.count > 1 || target?.isOwn != true && !writable.isEmpty { targetPicker }
             modeRow(p)
-            Spacer(minLength: 0)
+        }
+        return VStack(alignment: .leading, spacing: Space.lg) {
+            ScrollView { content }
             PrimaryButton(title: "Import \(p.preview.total) \(p.preview.total == 1 ? "item" : "items")", busy: false, id: "import-commit") {
-                guard let vid = model.targetVaultId ?? app.selected?.id else {
-                    model.screen = .failed(p.source, "That file couldn't be read. Choose another file, or pick another source.")
+                guard let vid = target?.id else {
+                    model.screen = .failed(p.source, String(localized: "There is no vault on this iPhone now that you can add items to."))
                     return
                 }
                 let s = app.session
                 Task { await model.commit(p, session: s, vaultId: vid) }
-            }
+            }.disabled(target == nil && !writable.isEmpty)
         }.padding(.horizontal, 20).padding(.bottom, 12)
         .modifier(SetupBack(active: !inSettings) { model.screen = .offer })
+    }
+
+    /// Why something stays out, whole: the reason can be a sentence.
+    private func reasonRow(_ text: Text) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: "info.circle").font(.callout).foregroundStyle(t.textSecondary)
+                .frame(width: 36, height: 36).background(t.tile, in: RoundedRectangle(cornerRadius: 9)).accessibilityHidden(true)
+            text.font(.body).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+        }.padding(.horizontal, 16).padding(.vertical, 10).accessibilityElement(children: .combine)
+    }
+
+    /// Items that are in the vault without a file, a passkey or another part.
+    private func partText(_ g: ImportReason) -> Text {
+        Text(verbatim: bbPlural("\(g.count) came in without a part: \(g.reason)"))
     }
 
     /// "Keep Proton's vaults": on, each source vault becomes a vault; off, everything goes into the chosen vault with the vault names as tags.
@@ -654,7 +715,7 @@ struct LocalImportView: View {
                 Text(p.keepVaults ? "Each vault is made here, or filled if you have one with that name." : "Everything goes into one vault. The vault names become tags.")
                     .font(.callout).foregroundStyle(t.textTertiary).fixedSize(horizontal: false, vertical: true)
             }
-        }.tint(t.accent).padding(.horizontal, 16).padding(.vertical, 12).card(t).accessibilityIdentifier("import-keep-vaults")
+        }.padding(.horizontal, 16).padding(.vertical, 12).card(t).accessibilityIdentifier("import-keep-vaults")
     }
 
     /// "Update matching items" (default on when the vault has items) or "Add everything as new", with the counts.
@@ -678,20 +739,27 @@ struct LocalImportView: View {
                     Text(sub).font(.callout).foregroundStyle(t.textTertiary).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("import-mode-counts")
                 }
-            }.tint(t.accent).padding(.horizontal, 16).padding(.vertical, 12).card(t).accessibilityIdentifier("import-update-matching")
+            }.padding(.horizontal, 16).padding(.vertical, 12).card(t).accessibilityIdentifier("import-update-matching")
         }
     }
 
+    /// The vaults an import may go into.
+    private var writable: [VaultInfo] { app.vaults.filter { $0.role == nil || $0.role == "owner" || $0.role == "manager" || $0.role == "editor" } }
+
+    /// The vault shown is the vault written to. Nil when it went away (travel mode, left), or when none is their own: then the person picks.
+    private var target: VaultInfo? {
+        let id = model.targetVaultId ?? app.ownVaultId
+        return writable.first { $0.id == id }
+    }
+
     private var targetPicker: some View {
-        let writable = app.vaults.filter { $0.role == nil || $0.role == "owner" || $0.role == "manager" || $0.role == "editor" }
-        let current = writable.first { $0.id == model.targetVaultId } ?? writable.first
-        return VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
             sectionLabel(String(localized: "IMPORT INTO"))
             Menu {
                 ForEach(writable) { v in Button(v.name) { model.targetVaultId = v.id } }
             } label: {
                 HStack {
-                    Text(current?.name ?? "").font(.body)
+                    Text(target?.name ?? String(localized: "Choose a vault", comment: "Import: no vault is picked yet")).font(.body)
                     Spacer()
                     Image(systemName: "chevron.up.chevron.down").font(.footnote).foregroundStyle(t.textQuaternary).accessibilityHidden(true)
                 }.padding(.horizontal, 16).padding(.vertical, 14).card(t).foregroundStyle(t.text)
@@ -727,7 +795,8 @@ struct LocalImportView: View {
 
     // PI-O62 / PI-O62b
     private func done(_ d: ImportDone) -> some View {
-        let skipped = d.report.count
+        let rows = d.report.count, out = d.skipped.count
+        let reasons = d.reasons, parts = d.parts.byReason
         let title = !d.pending.isEmpty ? "Not all saved yet"
             : d.partial ? "Imported most of it"
             : d.updated > 0 ? "\(d.imported) added, \(d.updated) updated"
@@ -740,23 +809,35 @@ struct LocalImportView: View {
                          (d.pending.count, "not saved yet")].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
             body = "\(d.found) found: " + parts.joined(separator: ", ") + "."
                 + (d.pending.isEmpty ? "" : " The server asked Pass to slow down. Import the same file again with \"Update matching items\" to save the rest.")
-                + (skipped > 0 ? " The report lists each with a reason." : "")
+                + (rows > 0 ? " The report lists each with a reason." : "")
         }
         else if d.updated > 0 || d.unchanged > 0 { body = "\(d.unchanged) were already up to date." + (d.duplicates > 0 ? " \(d.duplicates) duplicates found in your vault were left as they are." : "") }
-        else if skipped > 0 { body = "They're encrypted in your vault on this iPhone. The \(skipped) skipped are in the report." }
+        else if out > 0 { body = "They're encrypted in your vault on this iPhone. The \(out) skipped are in the report." }
         else { body = "They're encrypted in your vault on this iPhone." }
-        return VStack(spacing: Space.lg) {
+        let content = VStack(spacing: Space.lg) {
             Spacer().frame(height: 60)
             tile(d.partial ? "info.circle" : "checkmark", fill: d.partial ? t.tile : t.green.opacity(0.16), tint: d.partial ? t.text : t.green)
             Text(title).font(.largeTitle.weight(.bold)).tracking(-0.8).multilineTextAlignment(.center).accessibilityIdentifier("import-done-title")
             Text(body).font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center).accessibilityIdentifier("import-done-body")
-            if skipped > 0 {
+            if !reasons.isEmpty || !parts.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(reasons, id: \.reason) { g in
+                        if g != reasons.first { Divider().padding(.leading, 66) }
+                        reasonRow(Text(verbatim: bbPlural("\(g.count) not imported: \(g.reason)")))
+                    }
+                    ForEach(parts, id: \.reason) { g in
+                        if !reasons.isEmpty || g != parts.first { Divider().padding(.leading, 66) }
+                        reasonRow(partText(g))
+                    }
+                }.card(t).accessibilityIdentifier("import-done-reasons")
+            }
+            if rows > 0 {
                 Button { shareReport(d.report) } label: {
                     HStack(spacing: 14) {
                         Image(systemName: "arrow.down.to.line").font(.body.weight(.light)).foregroundStyle(t.textSecondary).frame(width: 28)
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Skipped items report").font(.body)
-                            Text("import-report.csv · \(skipped) \(skipped == 1 ? "row" : "rows")").font(.system(.footnote, design: .monospaced)).foregroundStyle(t.textTertiary)
+                            Text("import-report.csv · \(rows) \(rows == 1 ? "row" : "rows")").font(.system(.footnote, design: .monospaced)).foregroundStyle(t.textTertiary)
                         }
                         Spacer()
                         Image(systemName: "chevron.right").font(.footnote).foregroundStyle(t.textQuaternary)
@@ -769,7 +850,7 @@ struct LocalImportView: View {
                         if i > 0 { Divider().padding(.leading, 16) }
                         HStack(spacing: 8) {
                             Text("\(v.name): \(v.imported) added" + (v.updated > 0 ? ", \(v.updated) updated" : "")).font(.body)
-                            if v.created { Text("new").font(.footnote.weight(.semibold)).foregroundStyle(t.green)
+                            if v.created { Text("new").font(.footnote.weight(.semibold)).foregroundStyle(t.greenText)
                                 .padding(.horizontal, 7).padding(.vertical, 2).background(t.green.opacity(0.16), in: Capsule()) }
                             Spacer(minLength: 0)
                         }.padding(.horizontal, 16).padding(.vertical, 12).accessibilityElement(children: .combine)
@@ -777,7 +858,8 @@ struct LocalImportView: View {
                     }
                 }.card(t)
             }
-            if d.source != .appleDirect { HStack(alignment: .top, spacing: 12) {
+            // Not while something stayed out: the file may be the only place that has it. A backup of Pass itself is encrypted.
+            if d.source != .appleDirect, d.source != .beebeeb, rows == 0 { HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "trash").font(.body.weight(.light)).foregroundStyle(t.textSecondary)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Delete the export file").font(.callout.weight(.semibold))
@@ -785,7 +867,9 @@ struct LocalImportView: View {
                 }
                 Spacer(minLength: 0)
             }.padding(14).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl)).accessibilityIdentifier("delete-note") }
-            Spacer()
+        }.frame(maxWidth: .infinity)
+        return VStack(spacing: Space.lg) {
+            ScrollView { content }
             if inSettings {
                 PrimaryButton(title: String(localized: "Done"), busy: false, id: "import-done") { Task { await app.loadVaults(); await VaultIndex.shared.refresh(app: app); dismiss() } }
             } else {
@@ -817,7 +901,7 @@ struct LocalImportView: View {
             .frame(width: 72, height: 72).background(fill, in: RoundedRectangle(cornerRadius: 22))
     }
 
-    /// import-report.csv: kind, label and reason per item not added, grouped by kind then reason; no field values.
+    /// import-report.csv: kind, label and reason per item not added and per part that stayed out, grouped by kind then reason; no field values.
     /// Deleted after the share sheet closes.
     private func shareReport(_ rows: [(kind: String, item: SkippedItem)]) {
         func q(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }

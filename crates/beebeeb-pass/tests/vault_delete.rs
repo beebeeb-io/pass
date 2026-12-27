@@ -41,6 +41,7 @@ fn info(role: Role, revision: u64) -> VaultInfo {
         name: "v".into(),
         icon: String::new(),
         color: String::new(),
+        created_at: None,
     }
 }
 

@@ -198,7 +198,8 @@ final class AFEditorHost: ObservableObject, EditorBackend {
     let editorVaults: [VaultInfo]
     let editorSelectedVaultId: String?
     let editorSession: PassSession
-    /// Called the moment the login is in the vault, and again when the QuickType list has it too.
+    /// `onWritten` is called the moment the login is in the vault and starts what follows it (the last use, the QuickType list);
+    /// `onSaved` comes right after it and does not wait for that work.
     private let onWritten: @MainActor (AFWritten) async -> Void, onSaved: (AFWritten) -> Void
     /// The write failed and the login is kept sealed on this iPhone, or its vault is gone; the form's password goes along.
     private let onKept: (AFNotSaved, String) -> Void
@@ -246,7 +247,6 @@ final class AFEditorHost: ObservableObject, EditorBackend {
             let w = AFWritten(vault: vault, id: id, title: d.title, user: d.fields.first { $0.name.lowercased() == "username" }?.value ?? "")
             saved = true
             await onWritten(w)
-            await PasskeyIdentities.sync(session: s)   // QuickType offers the new login
             onSaved(w)
             return true
         }

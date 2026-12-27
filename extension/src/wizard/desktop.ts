@@ -3,6 +3,7 @@
 import { h, icon } from '../../../ui/src/app/dom.ts'
 import type { DesktopStatus } from '../../../ui/src/pass/types.ts'
 import type { WizardCtx } from './index.ts'
+import { bioName, isLinux } from '../platform.ts'
 
 const DOWNLOAD = 'https://beebeeb.io/pass'
 
@@ -23,7 +24,7 @@ function model(os: string): HTMLElement {
   return h('div', { class: 'wz-vis' }, h('div', { class: 'wz-flow narrow' },
     opt('globe', 'Browser extension', 'Fills, suggests, saves'),
     h('span', { class: 'wz-tag' }, icon('lock', 12), 'Encrypted channel'),
-    opt('laptop', 'Pass for ' + os, 'Touch ID, offline vault, sync')))
+    opt('laptop', 'Pass for ' + os, (isLinux() ? 'Unlock together' : bioName()) + ', offline vault, sync')))
 }
 
 export function step(w: WizardCtx): HTMLElement {
@@ -35,7 +36,7 @@ export function step(w: WizardCtx): HTMLElement {
   const skip = () => { cancel(); w.summary.desktop = 'skipped'; w.skip() }
   const column = (...kids: Node[]) => h('div', { class: 'wz-cl' }, h('div', {},
     h('h1', {}, 'Pair with the Pass desktop app.'), h('p', { class: 'wz-lead' }, 'Optional, but it makes everything quicker.'), ...kids))
-  const why = h('p', { class: 'wz-why' }, 'With the app paired, the extension unlocks with Touch ID, works offline, and never asks for your password in the browser. Skip it and pair later in Settings.')
+  const why = h('p', { class: 'wz-why' }, 'With the app paired, the extension unlocks ' + (isLinux() ? 'together with it' : 'with ' + bioName()) + ", works offline, and you don't type your password in the browser to unlock. Skip it and pair later in Settings.")
   const draw = (...kids: Node[]) => main.replaceChildren(column(...kids), model(os))
   const skipBtn = () => h('button', { class: 'wz-ghost', type: 'button', onclick: skip }, 'Skip for now')
   const backBtn = () => h('button', { class: 'wz-ghost', type: 'button', onclick: () => { cancel(); w.back() } }, 'Back')

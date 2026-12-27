@@ -8,6 +8,7 @@ use std::sync::{Arc, MutexGuard};
 use beebeeb_core::kdf::MasterKey;
 use beebeeb_pass::auth::SignInOutcome;
 use beebeeb_pass::cache::MemoryCache;
+use beebeeb_pass::entry_seal::EntryKeySlot;
 use beebeeb_pass::http::HttpTransport;
 use beebeeb_pass::local::{LocalRoot, LocalRootFile, ROOT_FILE};
 use beebeeb_pass::merge::MergePolicy;
@@ -15,11 +16,13 @@ use beebeeb_pass::model::{AccountEntry, KeyEntryUpdate};
 use beebeeb_pass::patient::{Patient, Waiting};
 use beebeeb_pass::store::{LocalBackend, LocalTransport};
 use beebeeb_pass::sync::SyncClient;
+use beebeeb_pass::travel::refuse_travelling;
 use beebeeb_pass::upgrade::{self as up, DuplicateRule, Journal, Target};
 use beebeeb_pass::{backup, downgrade, link, share, PassError};
 use uuid::Uuid;
 
 use crate::driver::NativeDriver;
+use crate::export::MissingFile;
 use crate::local::{open_new_store, LocalStorage, StorageBackend};
 use crate::session::{new_client, new_local_client, uuid, Inner, PassSession, SignInResult};
 use crate::{block_on, now_ms, PassFfiError};
@@ -101,6 +104,13 @@ pub struct VerifyReportFfi {
     pub items_total: u64,
     pub attachments_ok: u64,
     pub attachments_total: u64,
+}
+
+/// What Go offline copied and checked, and the files that could not be fetched: those are only in the account.
+#[derive(uniffi::Record, Clone, Debug, PartialEq)]
+pub struct DowngradeReportFfi {
+    pub report: VerifyReportFfi,
+    pub missing: Vec<MissingFile>,
 }
 
 #[uniffi::export(with_foreign)]
@@ -234,12 +244,14 @@ fn save_journal(b: &StorageBackend, j: &Journal) -> Result<(), PassError> {
 fn patient_client(
     driver: &NativeDriver,
     waiting: &Arc<Waiting>,
+    slot: EntryKeySlot,
 ) -> SyncClient<HttpTransport<Patient<NativeDriver>>, MemoryCache> {
     SyncClient::new(
         HttpTransport(Patient::new(driver.clone(), waiting.clone())),
         MemoryCache::new(),
         MergePolicy::LastWriterWins,
     )
+    .with_entry_key(slot)
 }
 
 impl PassSession {
@@ -300,7 +312,7 @@ impl PassSession {
         .map_err(code)?;
         let local_root = g.local.as_ref().ok_or(PassError::Locked)?.pass_root();
         let account_root = g.auth.pass_root().map_err(|_| not_proven())?;
-        let mut remote = patient_client(&g.driver, &self.waiting);
+        let mut remote = patient_client(&g.driver, &self.waiting, g.auth.entry_key());
         let mut journal = up::Journal::default();
         block_on(up::run(
             &mut g.client,
@@ -403,7 +415,7 @@ impl PassSession {
         let target = target.as_ref().map(target_in).transpose()?;
         let local_root = g.local.as_ref().ok_or(PassError::Locked)?.pass_root();
         let account_root = g.auth.pass_root().map_err(|_| not_proven())?;
-        let mut remote = new_client(&g.driver);
+        let mut remote = new_client(&g.driver, g.auth.entry_key());
         let plan = block_on(up::plan(
             &mut g.client,
             local_root,
@@ -417,7 +429,7 @@ impl PassSession {
         for v in out.account_vaults.iter_mut().filter(|v| v.role == "owner") {
             let id = uuid(&v.id)?;
             v.shared = block_on(share::has_others(&g.auth, &id)).map_err(code)?;
-            let (_, rows) = block_on(remote.fetch_since(&id, 0)).map_err(code)?;
+            let (_, rows) = block_on(remote.fetch_live(&id, 0)).map_err(code)?;
             v.items = rows
                 .iter()
                 .filter_map(|r| r.item.as_ref())
@@ -440,7 +452,7 @@ impl PassSession {
         let target = target_in(&target)?;
         let local_root = g.local.as_ref().ok_or(PassError::Locked)?.pass_root();
         let account_root = g.auth.pass_root().map_err(|_| not_proven())?;
-        let mut remote = patient_client(&g.driver, &self.waiting);
+        let mut remote = patient_client(&g.driver, &self.waiting, g.auth.entry_key());
         let mut journal = load_journal(&b)?.unwrap_or_default();
         journal.device = Some(DEVICE.into());
         let jb = b.clone();
@@ -511,7 +523,7 @@ impl PassSession {
         }
         let local_root = g.local.as_ref().ok_or(PassError::Locked)?.pass_root();
         let account_root = g.auth.pass_root().map_err(|_| not_proven())?;
-        let mut remote = patient_client(&g.driver, &self.waiting);
+        let mut remote = patient_client(&g.driver, &self.waiting, g.auth.entry_key());
         let store = block_on(LocalTransport::open(b.clone()))?;
         // Root first: a crash later leaves no root (the account has the data), never a root over an empty store.
         block_on(up::finish(
@@ -526,7 +538,7 @@ impl PassSession {
             &|| check.may_erase(),
         ))
         .map_err(code)?;
-        g.client = new_client(&g.driver);
+        g.client = new_client(&g.driver, g.auth.entry_key());
         g.local = None;
         g.storage = None;
         Ok(())
@@ -536,7 +548,7 @@ impl PassSession {
     /// step), writes the words and the account fields into the key entry ("Beebeeb Pass", one per root), then
     /// uploads the local vaults and verifies. The session stays local and is also signed in and unlocked for the
     /// account. `api_base` is only recorded in the entry (this crate does not know the host's base URL). The person
-    /// typed `password`, so it is not written into the key entry.
+    /// typed `password`, so it is not written into the key entry (Guus 12-22, epic Decisions).
     pub fn create_account(
         &self,
         email: String,
@@ -565,10 +577,12 @@ impl PassSession {
         Ok(block_on(up::abort(&b))?)
     }
 
-    /// What leaving the account for a local vault would copy (account mode, unlocked).
+    /// What leaving the account for a local vault would copy (account mode, unlocked). `travel_mode_on` while travel mode
+    /// is on: the vaults it hides would not be copied. When that is not known, the failure itself.
     pub fn downgrade_plan(&self) -> R<DowngradePlanFfi> {
         let mut g = self.ga()?;
         let g = &mut *g;
+        block_on(refuse_travelling(&g.auth, up::TRAVEL_MODE_ON)).map_err(code)?;
         let root = g.auth.pass_root().map_err(code)?;
         let p = block_on(downgrade::plan(&mut g.client, root)).map_err(code)?;
         Ok(DowngradePlanFfi {
@@ -587,13 +601,15 @@ impl PassSession {
     /// Creates the local vault set (`password`) in `storage`, copies `vault_ids`, verifies. On success the
     /// session is in local mode, unlocked, and signed out of the account here; the host still ends that session on
     /// the server. On any failure the store is wiped and there is no root. What an earlier, cut-off run left is removed first.
+    /// A file that could not be fetched is no failure: it is in `missing` and its item is copied without it.
+    /// Refused in travel mode as `downgrade_plan`, and without any vault to copy (`no_vault`).
     pub fn downgrade_run(
         &self,
         storage: Arc<dyn LocalStorage>,
         password: String,
         vault_ids: Vec<String>,
         progress: Arc<dyn ProgressSink>,
-    ) -> R<VerifyReportFfi> {
+    ) -> R<DowngradeReportFfi> {
         let mut g = self.ga()?;
         let g = &mut *g;
         let b = StorageBackend(storage.clone());
@@ -604,10 +620,14 @@ impl PassSession {
             .iter()
             .map(|v| uuid(v))
             .collect::<R<Vec<Uuid>>>()?;
+        if vaults.is_empty() {
+            return Err(PassFfiError::msg("no_vault"));
+        }
+        block_on(refuse_travelling(&g.auth, up::TRAVEL_MODE_ON)).map_err(code)?;
         let account_root = g.auth.pass_root().map_err(code)?;
         let (root, file) = LocalRoot::create(&password, now_ms()).map_err(code)?;
         let store = open_new_store(&b)?;
-        let report = block_on(downgrade::run(
+        let copied = block_on(downgrade::run_with_missing(
             &mut g.client,
             account_root,
             &store,
@@ -615,8 +635,8 @@ impl PassSession {
             &vaults,
             &mut |p| progress.on_progress(p.done, p.total),
         ));
-        let report = match report {
-            Ok(r) if verified(&r) => r,
+        let copied = match copied {
+            Ok(c) if verified(&c.report) => c,
             Ok(_) => {
                 let _ = block_on(store.wipe());
                 return Err(verify_failed());
@@ -630,12 +650,23 @@ impl PassSession {
             let _ = block_on(store.wipe());
             return Err(e.into());
         }
-        g.client = new_local_client(store);
+        g.client = new_local_client(store, root.entry_key());
         g.local = Some(root);
         g.storage = Some(storage);
         // The old account's token and keys go now: a later "Turn on sync" must never upload into it.
         g.auth.sign_out();
-        Ok(report_out(&report))
+        Ok(DowngradeReportFfi {
+            report: report_out(&copied.report),
+            missing: copied
+                .missing
+                .into_iter()
+                .map(|m| MissingFile {
+                    vault: m.vault,
+                    item: m.item,
+                    file: m.file,
+                })
+                .collect(),
+        })
     }
 
     /// The backup file (ZIP, ciphertext only, device seals stripped) of this local vault set.
@@ -923,7 +954,7 @@ mod tests {
     fn account_vault(server: &Arc<Server>, s: &PassSession, name: &str, role: &str) -> String {
         let id = {
             let g = s.g();
-            let mut c = new_client(&g.driver);
+            let mut c = new_client(&g.driver, g.auth.entry_key());
             let meta = beebeeb_pass::model::VaultMeta {
                 name: name.into(),
                 icon: String::new(),
@@ -1147,6 +1178,7 @@ mod tests {
                     name: "Work".into(),
                     icon: String::new(),
                     color: String::new(),
+                    created_at: None,
                 }],
                 same_root: true,
                 duplicates: vec![up::Duplicate {

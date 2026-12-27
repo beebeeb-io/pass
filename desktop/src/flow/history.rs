@@ -3,6 +3,7 @@
 #[allow(unused_imports)]
 use super::*;
 
+use beebeeb_pass::entry_guard::{is_protected, withhold};
 use beebeeb_pass::history::{self, Revision};
 
 use crate::flow::why;
@@ -11,19 +12,38 @@ use crate::net::block_on;
 /// The item's past versions, newest first.
 pub fn load_history(s: &Shared, vault: Uuid, item: Uuid) -> Result<Vec<Revision>, String> {
     let mut guard = lock(s);
-    block_on(history::item_history(&mut guard.sync, &vault, &item)).map_err(|e| why(&e))
+    refuse_key_entry(&guard, &vault, &item)?;
+    let mut revisions =
+        block_on(history::item_history(&mut guard.sync, &vault, &item)).map_err(|e| why(&e))?;
+    for r in &mut revisions {
+        r.item = withhold(&r.item);
+    }
+    Ok(revisions)
 }
 
-/// Save an old version as a new one, then show the vault as the server now has it.
+/// The key entry has no history: old versions would show its words, and a restore would rewrite it.
+fn refuse_key_entry(
+    sess: &crate::session::Session,
+    vault: &Uuid,
+    item: &Uuid,
+) -> Result<(), String> {
+    match sess.full_item(vault, item).map_err(|e| why(&e))? {
+        Some(i) if is_protected(&i) => Err("The Beebeeb Pass entry has no history.".into()),
+        _ => Ok(()),
+    }
+}
+
+/// Save an old version as a new one, then show the vault as the server now has it. The flag: see `refresh_shares`.
 pub fn restore(
     s: &Shared,
     dir: &Path,
     vault: Uuid,
     item: Uuid,
     revision: u64,
-) -> Result<OpenVault, String> {
+) -> Result<(OpenVault, bool), String> {
     let mut guard = lock(s);
     let sess = &mut *guard;
+    refuse_key_entry(sess, &vault, &item)?;
     block_on(history::restore_revision(
         &mut sess.sync,
         &vault,
@@ -31,11 +51,12 @@ pub fn restore(
         revision,
     ))
     .map_err(|e| why(&e))?;
-    let (vault, snap) = sess.current(true).map_err(|e| why(&e))?;
+    let behind = refresh_shares(sess, &vault, &item);
+    let (vault, snap) = sess.current_of(&vault, true).map_err(|e| why(&e))?;
     if !snap.is_empty() {
         let _ = snap.save(dir);
     }
-    Ok(vault)
+    Ok((vault, behind))
 }
 
 /// What differs between a past version and the live item, as short phrases: "Title", "Password", "Notes".
@@ -124,7 +145,7 @@ mod tests {
         let revs = load_history(&shared, vault, id).unwrap();
         assert_eq!(revs.len(), 2, "two past versions");
         let first = revs.iter().find(|r| r.item.title == "first").unwrap();
-        let v = restore(&shared, &dir, vault, id, first.revision).unwrap();
+        let (v, _) = restore(&shared, &dir, vault, id, first.revision).unwrap();
         assert_eq!(
             v.items.iter().find(|(i, _)| *i == id).unwrap().1.title,
             "first"

@@ -99,10 +99,12 @@ struct PassItem: Codable, Hashable {
     var apps: [LinkedApp] = []
     /// The item's files (pass-ios-launch 124), [] when absent; a malformed entry is left out.
     var attachments: [PassAttachment] = []
+    /// The Beebeeb Pass entry holds 12 words that this session's master key does not open. Decode only, never written.
+    var lockedWords: Bool = false
 
     enum CodingKeys: String, CodingKey { case type, title, fields, urls, totp, notes, created, updated, trashed, passkeys, favorite, tags, apps, attachments }
     /// The key entry's wire marker (crates/beebeeb-pass/src/model.rs ACCOUNT_MARK). Decode only: never written from here.
-    private enum MarkKey: String, CodingKey { case bbAccount = "bb_account" }
+    private enum MarkKey: String, CodingKey { case bbAccount = "bb_account", bbSealed = "bb_sealed" }
 
     /// The type the app works with. The crate writes the Beebeeb Pass entry (ItemType::Account) on the wire as type
     /// "login" plus "bb_account": true, so older builds still read it; every check here reads "account".
@@ -131,6 +133,8 @@ struct PassItem: Codable, Hashable {
         apps = linked.compactMap(\.app).filter { !$0.id.isEmpty }
         let files = ((try? c.decodeIfPresent([LenientAttachment].self, forKey: .attachments)) ?? nil) ?? []
         attachments = files.compactMap(\.file).filter { !$0.id.isEmpty }
+        let blocks = ((try? d.container(keyedBy: MarkKey.self).decodeIfPresent([String].self, forKey: .bbSealed)) ?? nil) ?? []
+        lockedWords = type == "account" && !blocks.isEmpty
     }
 
     /// The value of the first field with this name, compared case-insensitively ("Password" finds "password").
@@ -213,6 +217,11 @@ enum Decode {
     /// login or passkey saved by the extension must not land in another person's vault.
     static func ownedVault(_ json: String) throws -> VaultInfo? {
         try vaults(json).first { $0.role == "owner" }
+    }
+    /// The vault that opens by itself: the first one this account owns (no role: the offline vault). Somebody else's only when
+    /// there is no other.
+    static func firstVault(_ list: [VaultInfo]) -> VaultInfo? {
+        list.first { $0.role == nil || $0.role == "owner" } ?? list.first
     }
     static func items(_ json: String, vault: String) throws -> [VaultItem] {
         try JSONDecoder().decode(PullReply.self, from: Data(json.utf8)).items.compactMap { e in
@@ -411,7 +420,14 @@ enum InviteMap {
         return before.values.filter { !ids.contains($0.id) && !($0.inviteeId.isEmpty ? false : memberIds.contains($0.inviteeId)) }.sorted { $0.id < $1.id }
     }
 
-    static func roleWord(_ role: String) -> String { role == "viewer" ? String(localized: "Can view", comment: "Role: may open the items") : String(localized: "Can edit", comment: "Role: may open and change the items") }
+    /// "Can view", "Can edit" or "Can manage" for a member's or an invite's role.
+    static func roleWord(_ role: String) -> String {
+        switch role {
+        case "viewer": return String(localized: "Can view", comment: "Role: may open the items")
+        case "manager": return String(localized: "Can manage", comment: "Role: may change the items and let people in")
+        default: return String(localized: "Can edit", comment: "Role: may open and change the items")
+        }
+    }
 
     /// "22 Nov" for a Unix-seconds date; nil for none.
     static func shortDate(_ unix: Int64) -> String? {

@@ -4,7 +4,7 @@ import { saveButton, createItem, newUser, openItem, openTool, recordRequests, rn
 import { t, tx } from './lib/t.ts'
 
 /** Open the item's Share dialog (scope "This item"), type the address, press Share. `compare`: the 60-digit safety-number card must come
- *  first and Share stays off until it is ticked; otherwise it must not appear at all. Ends on the "Waiting for <email>" notice. */
+ *  first and Share stays off until it is ticked; otherwise it must not appear at all. Ends on the "Shared with <email>" notice. */
 async function shareItemTo(page: Page, title: string, email: string, opts: { compare: boolean }): Promise<void> {
   await openItem(page, title)
   await page.getByRole('button', { name: t('item.act.share'), exact: true }).click()
@@ -18,7 +18,7 @@ async function shareItemTo(page: Page, title: string, email: string, opts: { com
     await match.check()
     await page.getByRole('button', { name: tx('share.send') }).click()
   }
-  await expect(page.getByText(t('share.waiting', { email }))).toBeVisible()
+  await expect(page.getByText(t('share.sent.item', { email }))).toBeVisible()
   if (!opts.compare) await expect(match).toHaveCount(0)
 }
 const closeShare = (page: Page) => page.getByRole('button', { name: t('share.close'), exact: true }).click()

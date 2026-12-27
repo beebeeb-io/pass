@@ -14,7 +14,7 @@
 .shr-lfoot[hidden] { display: none; }
 .shr-rv { margin-right: auto; }
 .shr-ok { display: flex; align-items: center; gap: 8px; min-height: var(--field); padding: 0 14px; border-radius: 999px; background: var(--card); box-shadow: 0 0 0 .5px var(--hair); color: var(--ink); font-size: var(--fs-body); }
-.shr-ok svg { color: var(--green); flex: none; }
+.shr-ok svg { color: var(--green-text); flex: none; }
 .shr-cp { flex: none; padding: 2px 4px; color: var(--ink-3); }
 .shr-badge { width: 34px; height: 34px; flex: none; border-radius: 50%; border: 2px solid var(--ink); display: grid; place-items: center; font-size: 11px; font-weight: 700; }
 .shr-who small.mono { font-family: var(--mono); }
@@ -22,7 +22,7 @@
 .shr-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 button.sm { padding: 6px 12px; border-radius: 10px; }
 button.wide { width: 100%; padding: 12px; }
-.danger-text { color: var(--red); }
+.danger-text { color: var(--red-text); }
 .shr-people { display: flex; flex-direction: column; gap: 0; }
 .shr-sec { font-size: var(--fs-cap); line-height: var(--lh-cap); font-weight: 600; color: var(--ink-3); padding: 14px 4px 6px; }
 .shr-empty { color: var(--ink-3); font-size: 13px; padding: 8px 4px; }
@@ -71,3 +71,31 @@ button.wide { width: 100%; padding: 12px; }
 .shr-link .shr-cp svg { width: 16px; height: 16px; }
 .shr-link .callout { font-size: 13px; }
 .shr-link .shr-badge { border-width: 3px; }
+
+/* Leave a shared vault (PM-22n / PM-22p) */
+.shr-lv-sub { font-size: 13px; }
+.shr-lv-err[hidden] { display: none; }
+.shr-lv-rows { margin: 2px 0; }
+.shr-lv-row { min-height: 52px; }
+.shr-lv-row .s { white-space: normal; }
+
+/* After sharing: who it went to, and what comes next, under each other. */
+.shr-wait { display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-body); }
+.shr-wait[hidden] { display: none; }
+.shr-wait b { font-weight: 600; overflow-wrap: anywhere; }
+
+/* An invite on a narrow page (a phone, or the page without a vault, WB-27d): Decline and Accept stand under the text. */
+.authshell .shr-page { padding: 0; }
+.authshell .shr-inv { flex-wrap: wrap; padding: 10px var(--pad); }
+.authshell .shr-inv .txt { flex: 1 1 calc(100% - 44px); }
+.authshell .shr-inv .s { white-space: normal; overflow-wrap: anywhere; }
+.authshell .shr-inv .txt .shr-acts { justify-content: flex-start; margin-top: 4px; }
+.authshell .shr-inv > .shr-acts, .authshell .shr-inv > .pill { margin-left: 38px; }
+@media (max-width: 719px) {
+  .shr-inv { flex-wrap: wrap; }
+  .shr-card .shr-inv { padding: 10px var(--pad); }
+  .shr-inv .txt { flex: 1 1 calc(100% - 44px); }
+  .shr-inv .s { white-space: normal; overflow-wrap: anywhere; }
+  .shr-inv .txt .shr-acts { justify-content: flex-start; margin-top: 4px; }
+  .shr-inv > .shr-acts, .shr-inv > .pill { margin-left: 38px; }
+}

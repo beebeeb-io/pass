@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import Beebeeb_Pass
 
@@ -34,5 +35,55 @@ final class ReviewFixesAuthTests: XCTestCase {
         XCTAssertTrue(forbidden.contains("password once"))
         XCTAssertEqual(ApproveModel.findError(PassFfiError.Failed(message: "http 404: not_found")), ApproveModel.noMatchCopy)
         XCTAssertFalse(ApproveModel.approveError("confirmation_failed").contains("confirmation_failed"))
+    }
+
+    func testTheProtectedEntryIsExplained() {
+        XCTAssertEqual(AppModel.message(PassFfiError.Failed(message: "key_entry_protected")),
+                       "The entry with your 12 words can't be shared, moved or deleted, and neither can the vault it is in.")
+    }
+
+    // MARK: the lock screen of a signed-in iPhone
+
+    /// The app after a relaunch on an account whose password was `old password 1234` at the sign-in. Simulator only: it writes
+    /// and wipes the Pass keychain items.
+    @MainActor private func lockedAccount(_ server: FakePassServer) throws -> AppModel {
+        #if !targetEnvironment(simulator)
+        throw XCTSkip("simulator only: this test writes and wipes the Pass keychain items")
+        #endif
+        let store = KeyStore()
+        store.wipe()
+        let enabled = PasskeyIdentities.isEnabled
+        PasskeyIdentities.isEnabled = { false }
+        addTeardownBlock { PasskeyIdentities.isEnabled = enabled; KeyStore().wipe() }
+        let master = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
+        let signedIn = try PassSession.withMasterKey(fetch: server, masterKey: master)
+        // The session seal, as in SessionOfflineTests.
+        let key = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: master), salt: Data(),
+                                         info: Data("beebeeb/pass/web-session/v1".utf8), outputByteCount: 32)
+        let session = try AES.GCM.seal(Data("token-1".utf8), using: key, authenticating: Data(store.deviceId.utf8)).combined!
+        store.save(sealed: try signedIn.sealMasterKey(password: "old password 1234"), session: session, email: "anna@beebeeb.io")
+        let m = AppModel()
+        m.session = PassSession.signedOut(fetch: server)
+        m.seam.detect = { _ in nil }
+        return m
+    }
+
+    @MainActor func testAWrongPasswordOnTheLockScreenNamesTheOldOne() async throws {
+        let m = try lockedAccount(FakePassServer())
+        await m.unlock(password: "new password 1234")
+        XCTAssertEqual(m.stage, .locked)
+        XCTAssertEqual(m.error, "That password doesn't open Pass on this iPhone. If you changed it on another device, use your old one here, or sign out and sign in again with the new one and your 12 words.")
+        XCTAssertTrue(KeyStore().hasAccount, "nothing leaves this iPhone")
+    }
+
+    @MainActor func testSignedOutFromAnotherDeviceLeadsToTheSignInThatSaysSo() async throws {
+        let server = FakePassServer()
+        let m = try lockedAccount(server)
+        server.mode = .refused(#"{"error":"device_revoked"}"#)
+        await m.unlock(password: "old password 1234")
+        XCTAssertEqual(m.stage, .signedOut)
+        XCTAssertTrue(m.showSignIn)
+        XCTAssertEqual(m.error, "You were signed out")
+        XCTAssertFalse(KeyStore().hasAccount)
     }
 }

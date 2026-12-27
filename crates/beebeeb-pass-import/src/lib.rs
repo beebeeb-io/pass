@@ -1,8 +1,8 @@
 //! Importers that turn other password managers' exports into Beebeeb Pass items.
 //!
 //! Pure functions over bytes: no I/O, no network. Nothing here logs or prints item content.
-//! Entries that cannot be represented are reported in [`Preview::skipped`] with a reason, never
-//! dropped silently. The caller passes `now_ms` (unix ms) for the created/updated stamps: there is no
+//! Entries that cannot be represented, and parts of an item that stay behind, are reported in
+//! [`Preview::skipped`] with a reason, never dropped silently. The caller passes `now_ms` (unix ms) for the created/updated stamps: there is no
 //! clock here, so the crate builds on wasm32.
 
 mod beebeeb;
@@ -31,6 +31,7 @@ mod time;
 use std::collections::BTreeMap;
 
 use beebeeb_pass::model::{Field, FieldKind, Item};
+use zeroize::Zeroizing;
 
 pub use bitwarden::import_bitwarden_json;
 pub use chrome::import_chrome_csv;
@@ -87,6 +88,8 @@ pub struct Skipped {
     /// Title of the skipped entry (may be empty), or `row N` for csv rows without a title.
     pub label: String,
     pub reason: String,
+    /// The item itself did come in, only a part of it (a file, a passkey) stayed out. Such a line is no item of its own.
+    pub kept: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -121,6 +124,24 @@ impl Preview {
     }
 }
 
+/// A file of an imported item, to upload once the item is saved.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ImportFile {
+    pub name: String,
+    pub mime: String,
+    pub bytes: Zeroizing<Vec<u8>>,
+}
+
+impl std::fmt::Debug for ImportFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImportFile")
+            .field("name", &self.name)
+            .field("mime", &self.mime)
+            .field("len", &self.bytes.len())
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Import {
     pub items: Vec<Item>,
@@ -129,12 +150,52 @@ pub struct Import {
     /// Empty when the source has no vaults (every format but Proton Pass); `None` for an item outside one.
     /// The vault name is also a tag on the item, so a single-vault commit keeps it.
     pub item_vaults: Vec<Option<String>>,
+    /// The files of each item (same order as `items`). Empty when the source has none (every format but Beebeeb's own).
+    /// `preview.skipped` names them too, with `kept`: a host that uploads them takes that line out itself.
+    pub item_files: Vec<Vec<ImportFile>>,
 }
 
 impl Import {
     /// The source vault of item `i`, if the source has vaults and the item is in a named one.
     pub fn vault_of(&self, i: usize) -> Option<&str> {
         self.item_vaults.get(i).and_then(|v| v.as_deref())
+    }
+
+    /// The Beebeeb Pass entries in the file (a Beebeeb backup; more than one only after a merge left two). They must not
+    /// go into every vault: see `beebeeb_pass::entry_guard::keep_entries_out`.
+    pub fn key_entries(&self) -> impl Iterator<Item = &Item> {
+        self.items.iter().filter(|i| i.is_key_entry())
+    }
+
+    /// Takes those of [`Self::key_entries`] out of `items` that have a reason in `why` (same order); the lines say so,
+    /// to report them as not imported.
+    pub fn leave_key_entries(&mut self, why: &[Option<&str>]) -> Vec<Skipped> {
+        let mut why = why.iter().copied();
+        let reasons: Vec<Option<&str>> = self
+            .items
+            .iter()
+            .map(|i| i.is_key_entry().then(|| why.next().flatten()).flatten())
+            .collect();
+        // Empty for a source without vaults.
+        let mut n = reasons.iter();
+        self.item_vaults
+            .retain(|_| n.next().is_none_or(Option::is_none));
+        // Empty for a source without files.
+        let mut n = reasons.iter();
+        self.item_files
+            .retain(|_| n.next().is_none_or(Option::is_none));
+        let mut n = reasons.iter();
+        let mut out = Vec::new();
+        self.items.retain(|i| {
+            let why = n.next().copied().flatten();
+            out.extend(why.map(|why| Skipped {
+                label: i.title.clone(),
+                reason: format!("not imported: {why}"),
+                kept: false,
+            }));
+            why.is_none()
+        });
+        out
     }
 }
 
@@ -143,6 +204,7 @@ pub(crate) struct Builder {
     items: Vec<Item>,
     preview: Preview,
     item_vaults: Vec<Option<String>>,
+    item_files: Vec<Vec<ImportFile>>,
 }
 
 impl Builder {
@@ -158,6 +220,15 @@ impl Builder {
         *self.preview.type_counts.entry(name).or_insert(0) += 1;
         self.items.push(item);
         self.item_vaults.push(None);
+        self.item_files.push(Vec::new());
+    }
+
+    /// `push` for an item whose files are in the source (our own export).
+    pub fn push_with_files(&mut self, item: Item, files: Vec<ImportFile>) {
+        self.push(item);
+        if let Some(last) = self.item_files.last_mut() {
+            *last = files;
+        }
     }
 
     /// `push` for an item from a source vault (Proton Pass); an empty name is no vault.
@@ -176,11 +247,34 @@ impl Builder {
         }
     }
 
+    /// An entry that does not come in.
     pub fn skip(&mut self, label: impl Into<String>, reason: impl Into<String>) {
         self.preview.skipped.push(Skipped {
             label: label.into(),
             reason: reason.into(),
+            kept: false,
         });
+    }
+
+    /// A part that stays out of an item that does come in.
+    pub fn part(&mut self, label: impl Into<String>, reason: impl Into<String>) {
+        self.preview.skipped.push(Skipped {
+            label: label.into(),
+            reason: reason.into(),
+            kept: true,
+        });
+    }
+
+    /// How many lines there are now, for [`Self::left_out`].
+    pub fn lines(&self) -> usize {
+        self.preview.skipped.len()
+    }
+
+    /// The item of the lines from `from` on stays out after all: they are no parts.
+    pub fn left_out(&mut self, from: usize) {
+        for line in self.preview.skipped.iter_mut().skip(from) {
+            line.kept = false;
+        }
     }
 
     /// Collection paths seen by a source that has them (CXF); they were applied as tags.
@@ -199,10 +293,16 @@ impl Builder {
         } else {
             Vec::new()
         };
+        let item_files = if self.item_files.iter().any(|f| !f.is_empty()) {
+            self.item_files
+        } else {
+            Vec::new()
+        };
         Import {
             items: self.items,
             preview: self.preview,
             item_vaults,
+            item_files,
         }
     }
 }

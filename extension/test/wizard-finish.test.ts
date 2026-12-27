@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { BROWSER_CLOSE_MIN } from '../../ui/src/pass/types.ts'
-import { bioName, pinShape, recommended, stayLabel, unlockSummary } from '../src/wizard/unlock.ts'
+import { bioName } from '../src/platform.ts'
+import { pinShape, recommended, stayLabel, unlockSummary } from '../src/wizard/unlock.ts'
 import { onToolbar } from '../src/wizard/toolbar.ts'
 import { doneLines } from '../src/wizard/done.ts'
 

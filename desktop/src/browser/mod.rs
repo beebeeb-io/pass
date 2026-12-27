@@ -47,7 +47,7 @@ pub enum BrowserEvent {
     RequestUnlock,
     /// A pairing waits for the person's yes or no (see `pending`).
     PairPrompt,
-    /// The pending pairing or the paired list changed.
+    /// The pending pairing, the paired list or what is connected changed.
     Changed,
 }
 
@@ -138,6 +138,22 @@ impl Browsers {
             .collect()
     }
 
+    /// A paired browser has its channel open now.
+    pub fn connected(&self) -> bool {
+        let st = lock(&self.shared.st);
+        st.open
+            .values()
+            .any(|p| st.records.iter().any(|s| s.record.pair_id == *p))
+    }
+
+    /// A paired browser has no channel open now: a sign-out does not reach it.
+    pub fn any_closed(&self) -> bool {
+        let st = lock(&self.shared.st);
+        st.records
+            .iter()
+            .any(|s| !st.open.values().any(|p| *p == s.record.pair_id))
+    }
+
     /// End one pairing: tell the browser, delete the record.
     pub fn unpair(&self, pair_id: Uuid) {
         self.shared.unpair(pair_id);
@@ -196,6 +212,8 @@ struct State<S> {
     app: AppState,
     records: Vec<Stored>,
     conns: HashMap<u64, Conn<S>>,
+    /// The pair whose channel is open, per connection: known here without waiting for a writer.
+    open: HashMap<u64, Uuid>,
     pending: Option<Pend>,
     /// A lock/sign-out that arrived from this connection: its own broadcast skips it (never echoed).
     skip: Option<(u64, AppState)>,
@@ -223,6 +241,7 @@ impl<S: Stream> Shared<S> {
                 app: AppState::Locked,
                 records,
                 conns: HashMap::new(),
+                open: HashMap::new(),
                 pending: None,
                 skip: None,
                 next_conn: 1,
@@ -471,7 +490,12 @@ impl<S: Stream> Shared<S> {
                         return;
                     }
                     // The pair ended (sign-out, unpair): the connection may pair again.
-                    if !self.channel_loop(id, conn, stream) {
+                    lock(&self.st).open.insert(id, pair_id);
+                    self.emit(BrowserEvent::Changed);
+                    let idle = self.channel_loop(id, conn, stream);
+                    lock(&self.st).open.remove(&id);
+                    self.emit(BrowserEvent::Changed);
+                    if !idle {
                         return;
                     }
                     Step::Idle

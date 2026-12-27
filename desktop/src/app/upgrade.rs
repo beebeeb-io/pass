@@ -12,10 +12,10 @@ use beebeeb_pass::upgrade::{DuplicateRule, Journal, Progress, Target, UpgradePla
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum UpStep {
-    /// What sync needs; sign in, get Beebeeb, show the phrase. A pending journal shows "Finish turning on sync".
+    /// What sync needs; sign in, get Beebeeb, show the master key. A pending journal shows "Finish turning on sync".
     #[default]
     Intro,
-    /// Signed in: prove this vault's phrase (or the account's) opens the account.
+    /// Signed in: prove this vault's master key (or the account's) opens the account.
     Prove,
     Preview,
     /// Keep as a separate vault, or merge into one of the account's.
@@ -43,6 +43,8 @@ pub struct Bar {
 pub struct UpgradeUi {
     /// The person started "Turn on sync" and the sign-in screens are theirs for this purpose.
     pub active: bool,
+    /// Every visit has its own: the answer of a cancelled one is not this one's.
+    pub visit: Arc<()>,
     pub resume: bool,
     /// The account's only vault has no live item: Keep separate / Merge is skipped.
     pub only_empty: bool,
@@ -92,6 +94,18 @@ impl UpgradeUi {
             .map(|v| v.name.clone())
     }
 
+    /// The vault of the account that a stopped merge was copying into, by name. `None` when the run was no merge.
+    pub fn stopped_merge(&self, dir: &std::path::Path) -> Option<&str> {
+        let Some(Target::Merge { into }) = &self.pending(dir)?.target else {
+            return None;
+        };
+        let vaults = &self.plan.as_ref()?.account_vaults;
+        vaults
+            .iter()
+            .find(|v| v.id == *into)
+            .map(|v| v.name.as_str())
+    }
+
     /// Continue is enabled once one card is chosen (and, for Merge, a vault).
     pub fn choice_ready(&self) -> bool {
         match self.pick {
@@ -99,12 +113,6 @@ impl UpgradeUi {
             Some(Pick::Merge) => self.merge_into.is_some(),
             None => false,
         }
-    }
-
-    /// (done, total) of the last run, if core reported a count.
-    pub fn progress(&self) -> Option<(u64, u64)> {
-        let total = self.bar.total.load(Ordering::Relaxed);
-        (total > 0).then(|| (self.bar.done.load(Ordering::Relaxed).min(total), total))
     }
 
     pub fn fraction(&self) -> f32 {
@@ -126,43 +134,91 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// The preview's two lines.
-pub fn preview_lines(plan: &UpgradePlan) -> (String, Option<String>) {
+/// The preview's two lines; `size` words a number of bytes.
+pub fn preview_lines(plan: &UpgradePlan, size: fn(u64) -> String) -> (String, Option<String>) {
     let items: usize = plan.vaults.iter().map(|v| v.items).sum();
     let keys: usize = plan.vaults.iter().map(|v| v.passkeys).sum();
     let bytes: u64 = plan.vaults.iter().map(|v| v.attachment_bytes).sum();
     let past: usize = plan.vaults.iter().map(|v| v.history_dropped).sum();
-    let up = format!(
-        "{}, {}, {}, {:.1} MB attachments will be uploaded, encrypted on this computer. Beebeeb can't read them.",
+    let mut what = vec![
         plural(plan.vaults.len(), "vault", "vaults"),
         plural(items, "item", "items"),
-        plural(keys, "passkey", "passkeys"),
-        bytes as f64 / 1_048_576.0,
+    ];
+    if keys > 0 {
+        what.push(plural(keys, "passkey", "passkeys"));
+    }
+    if bytes > 0 {
+        what.push(format!("{} of attachments", size(bytes)));
+    }
+    let up = format!(
+        "{} will be uploaded, encrypted on {}. Beebeeb can't read them.",
+        what.join(", "),
+        crate::platform::device_name(),
     );
-    let hist = (past > 0).then(|| {
-        format!(
-            "{} stay on this computer only.",
-            plural(past, "past version", "past versions")
-        )
-    });
+    // Done erases the local files, and the history is only there.
+    let hist = match past {
+        0 => None,
+        1 => Some("1 past version is not copied and is removed when sync is on.".to_string()),
+        n => Some(format!(
+            "{n} past versions are not copied and are removed when sync is on."
+        )),
+    };
     (up, hist)
 }
 
-/// The line on the card "Keep as a separate vault".
-pub fn separate_line(plan: &UpgradePlan) -> String {
-    let kept = |v: &&beebeeb_pass::sync::VaultInfo| plan.already_in_account.contains(&v.id);
-    match (plan.account_vaults.iter().find(kept), plan.vaults.len()) {
-        (None, _) => "Your vault is added next to the others.".into(),
-        (Some(v), 1) => format!(
-            "'{}' is already in your account. Your items go into that vault.",
-            v.name
-        ),
-        _ => "Vaults your account already has are updated, not added again.".into(),
+/// The account's vault that a vault of this device already belongs to, if it has one.
+fn already_there(plan: &UpgradePlan) -> Option<&str> {
+    plan.account_vaults
+        .iter()
+        .find(|v| plan.already_in_account.contains(&v.id))
+        .map(|v| v.name.as_str())
+}
+
+/// The first card: a vault of its own, or back into the one the account already has.
+pub fn separate_name(plan: &UpgradePlan) -> String {
+    match (already_there(plan), plan.vaults.len()) {
+        (None, _) => "Keep as a separate vault".into(),
+        (Some(name), 1) => format!("Put them back in \"{name}\""),
+        _ => "Keep your own vaults".into(),
     }
 }
 
-const NOT_FINISHED: &str = "The copy isn't finished. Nothing was removed from this computer.";
-const WRONG_PHRASE: &str = "That phrase doesn't belong to this account. Nothing was uploaded.";
+/// The line on that card.
+pub fn separate_line(plan: &UpgradePlan) -> &'static str {
+    match (already_there(plan), plan.vaults.len()) {
+        (None, _) => "Your vault is added next to the others.",
+        (Some(_), 1) => {
+            "This vault is already in your account. What changed here goes back into it."
+        }
+        _ => "Vaults your account already has are updated, not added again.",
+    }
+}
+
+/// The line on the Merge card.
+pub fn merge_line(plan: &UpgradePlan) -> String {
+    match already_there(plan) {
+        None => "Your items join that vault.".into(),
+        Some(name) => format!(
+            "\"{name}\" is already in your account. Merging puts a second copy of its items in the vault you choose."
+        ),
+    }
+}
+
+const NOT_FINISHED: &str = crate::platform::by_device(
+    "The copy isn't finished. Nothing was removed from this Mac.",
+    "The copy isn't finished. Nothing was removed from this PC.",
+);
+const NOT_CHECKED: &str = "Beebeeb couldn't check your account. Your vault is unchanged.";
+const WRONG_PHRASE: &str = "That master key doesn't belong to this account. Nothing was uploaded.";
+
+/// The words of a step that stopped. The general ones are about signing in and opening a vault: `general` takes their
+/// place.
+fn stopped_words(f: &Fail, general: &'static str) -> &'static str {
+    match f {
+        Fail::Failed | Fail::Auth | Fail::WrongKey | Fail::NoPassApi => general,
+        f => f.words(),
+    }
+}
 
 impl State {
     /// Re-read the journal: call at app start (a pending upgrade shows "Finish turning on sync").
@@ -205,6 +261,19 @@ impl State {
         self.screen = Screen::Upgrade;
     }
 
+    /// A worker of "Turn on sync" ended after a lock: the vault stays locked. What was copied is in the journal, and the
+    /// next unlock offers to finish it.
+    pub(super) fn up_locked(&mut self) {
+        self.upgrade.reset();
+        self.signin_password = None;
+        self.stay_locked();
+    }
+
+    /// "Turn on sync" was cancelled (and perhaps begun again) since `visit` was read.
+    fn left_upgrade(&self, visit: &Arc<()>) -> bool {
+        !Arc::ptr_eq(visit, &self.upgrade.visit)
+    }
+
     fn ending_session(&mut self) {
         let session = self.session.clone();
         self.spawn(move || {
@@ -220,6 +289,7 @@ impl State {
             return;
         }
         let signed_in = self.upgrade.step != UpStep::Intro;
+        self.waiting.stop();
         self.upgrade.reset();
         self.signin_password = None;
         self.phrase.clear();
@@ -265,9 +335,12 @@ impl State {
     fn start_over(&mut self) {
         let dir = self.dir.clone();
         self.problem = None;
+        let visit = self.upgrade.visit.clone();
         self.spawn(move || {
             let result = flow::upgrade::start_over(&dir);
             Done::Apply(Box::new(move |s: &mut State| match result {
+                // Cancelled meanwhile: only what is on disk changed.
+                _ if s.left_upgrade(&visit) => s.check_pending_upgrade(),
                 Ok(()) => {
                     s.check_pending_upgrade();
                     s.upgrade.resume = false;
@@ -280,7 +353,7 @@ impl State {
                         UpStep::Prove
                     };
                 }
-                Err(f) => s.problem = Some(f.words()),
+                Err(f) => s.problem = Some(stopped_words(&f, NOT_FINISHED)),
             }))
         });
     }
@@ -299,7 +372,7 @@ impl State {
             Some("Pass isn't enabled for that account yet. Your vault is unchanged.".into());
     }
 
-    /// Prove: `own` uses this vault's phrase; otherwise the account's phrase from the field.
+    /// Prove: `own` uses this vault's master key; otherwise the account's from the field.
     pub fn up_prove(&mut self, own: bool) {
         if self.busy || !self.upgrade.active {
             return;
@@ -309,7 +382,7 @@ impl State {
         } else {
             let w = Zeroizing::new(self.upgrade.account_phrase.text.trim().to_string());
             if w.is_empty() {
-                self.problem = Some("Enter your account's recovery phrase.");
+                self.problem = Some("Enter your account's master key (12 words).");
                 return;
             }
             Some(w)
@@ -317,9 +390,19 @@ impl State {
         self.upgrade.account_phrase.clear();
         self.problem = None;
         let session = self.session.clone();
+        let generation = self.live_gen;
+        let visit = self.upgrade.visit.clone();
         self.spawn(move || {
             let result = flow::upgrade::prove(&session, words.as_deref().map(String::as_str));
-            Done::Apply(Box::new(move |s: &mut State| s.prove_done(result)))
+            Done::Apply(Box::new(move |s: &mut State| {
+                if s.locked_since(generation) {
+                    return s.up_locked();
+                }
+                if s.left_upgrade(&visit) {
+                    return;
+                }
+                s.prove_done(result)
+            }))
         });
     }
 
@@ -331,12 +414,15 @@ impl State {
             // Core's plan says whether the roots are the same; a different root re-wraps the keys.
             Ok(()) => self.plan_for(None),
             Err(Fail::WrongKey) => self.problem = Some(WRONG_PHRASE),
-            Err(f) => self.problem = Some(f.words()),
+            Err(f) => self.problem = Some(stopped_words(&f, NOT_CHECKED)),
         }
     }
 
     fn plan_for(&mut self, target: Option<Target>) {
+        self.upgrade.waiting = self.session_waiting();
         let session = self.session.clone();
+        let generation = self.live_gen;
+        let visit = self.upgrade.visit.clone();
         self.spawn(move || {
             let mut shared = Vec::new();
             let result = flow::upgrade::plan(&session, target.as_ref()).and_then(|p| {
@@ -352,6 +438,12 @@ impl State {
                 _ => false,
             };
             Done::Apply(Box::new(move |s: &mut State| {
+                if s.locked_since(generation) {
+                    return s.up_locked();
+                }
+                if s.left_upgrade(&visit) {
+                    return;
+                }
                 s.upgrade.only_empty = only_empty;
                 s.upgrade.shared = shared;
                 s.plan_done(target, result)
@@ -366,7 +458,7 @@ impl State {
         let plan = match result {
             Ok(p) => p,
             Err(f) => {
-                self.problem = Some(f.words());
+                self.problem = Some(stopped_words(&f, NOT_CHECKED));
                 return;
             }
         };
@@ -400,6 +492,7 @@ impl State {
 
     /// Where the items go is chosen: first the question when others can see that vault.
     fn chosen(&mut self, target: Target) {
+        self.problem = None;
         match self.upgrade.shared_vault(&target) {
             Some(name) => self.upgrade.ask_shared = Some((target, name)),
             None => self.go_on(target),
@@ -412,6 +505,7 @@ impl State {
         let Some((target, _)) = self.upgrade.ask_shared.take() else {
             return;
         };
+        self.problem = None;
         match (self.resumed(), yes) {
             (Some((t, rule)), true) => self.start_run(t, rule),
             (Some(_), false) => self.start_over(),
@@ -444,6 +538,7 @@ impl State {
         if self.busy {
             return;
         }
+        self.problem = None;
         let plan = self.upgrade.plan.as_ref();
         // One vault here and an empty one there that only this person can open: they become one, instead of two with
         // the same name.
@@ -500,22 +595,25 @@ impl State {
         }
     }
 
+    /// A job of "Turn on sync" or "Go offline" begins: the session's wait, which the screen shows and which stops it.
+    pub(super) fn session_waiting(&self) -> Arc<Waiting> {
+        self.waiting.start();
+        if let Some(w) = self.waker.clone() {
+            self.waiting.on_tick(move || w());
+        }
+        self.waiting.clone()
+    }
+
     fn start_run(&mut self, target: Target, rule: DuplicateRule) {
         self.problem = None;
         self.upgrade.dropped = false;
         self.upgrade.step = UpStep::Running;
         self.upgrade.bar = Arc::new(Bar::default());
         let bar = self.upgrade.bar.clone();
-        self.upgrade.waiting = self
-            .session
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .waiting
-            .clone();
-        if let Some(w) = self.waker.clone() {
-            self.upgrade.waiting.on_tick(move || w());
-        }
+        self.upgrade.waiting = self.session_waiting();
         let (session, dir, waker) = (self.session.clone(), self.dir.clone(), self.waker.clone());
+        let generation = self.live_gen;
+        let visit = self.upgrade.visit.clone();
         self.spawn(move || {
             let result = flow::upgrade::run(&session, &dir, target, rule, &mut |p: Progress| {
                 bar.done.store(p.done, Ordering::Relaxed);
@@ -524,7 +622,15 @@ impl State {
                     w();
                 }
             });
-            Done::Apply(Box::new(move |s: &mut State| s.run_done(result)))
+            Done::Apply(Box::new(move |s: &mut State| {
+                if s.locked_since(generation) {
+                    return s.up_locked();
+                }
+                if s.left_upgrade(&visit) {
+                    return;
+                }
+                s.run_done(result)
+            }))
         });
     }
 
@@ -535,23 +641,21 @@ impl State {
         self.check_pending_upgrade();
         match result {
             Ok(r) if r.mismatches.is_empty() => {
+                self.problem = None;
                 self.upgrade.report = Some(r);
                 self.upgrade.step = UpStep::Done;
             }
             Ok(r) => {
                 self.upgrade.report = Some(r);
-                self.problem = Some(
-                    "Some items didn't match after uploading. Nothing was removed from this computer.",
-                );
+                self.problem = Some(crate::platform::by_device(
+                    "Some items didn't match after uploading. Nothing was removed from this Mac.",
+                    "Some items didn't match after uploading. Nothing was removed from this PC.",
+                ));
                 self.upgrade.step = UpStep::Failed;
             }
             Err(f) => {
                 self.upgrade.dropped = f == Fail::NoNetwork;
-                self.problem = Some(match f {
-                    // Their words are about signing in and opening a vault.
-                    Fail::Failed | Fail::Auth | Fail::WrongKey | Fail::NoPassApi => NOT_FINISHED,
-                    f => f.words(),
-                });
+                self.problem = Some(stopped_words(&f, NOT_FINISHED));
                 self.upgrade.step = UpStep::Failed;
             }
         }
@@ -573,6 +677,8 @@ impl State {
             self.email.text.clone(),
             self.hello_ok,
         );
+        self.upgrade.waiting = self.session_waiting();
+        let generation = self.live_gen;
         self.spawn(move || {
             let result = flow::upgrade::finalize(&session, &dir, &api, &email, password, hello);
             Done::Apply(Box::new(move |s: &mut State| match result {
@@ -581,8 +687,14 @@ impl State {
                     if !crate::local::has_local(&s.dir) {
                         s.local.file = None;
                     }
+                    if s.locked_since(generation) {
+                        // The switch is made: the lock screen is the account's now.
+                        s.keybag = o.keybag;
+                        return s.up_locked();
+                    }
                     s.opened(o);
                 }
+                Err(_) if s.locked_since(generation) => s.up_locked(),
                 Err(f) => {
                     s.problem = Some(f.words());
                     // Something may have been saved after the copy: Try again there copies it too.
@@ -638,6 +750,7 @@ mod tests {
             name: name.into(),
             icon: String::new(),
             color: String::new(),
+            created_at: None,
         }
     }
 
@@ -650,7 +763,7 @@ mod tests {
                 passkeys: 2,
                 totp: 1,
                 attachments: 1,
-                attachment_bytes: 3 * 1_048_576,
+                attachment_bytes: 3_000_000,
                 history_dropped: 4,
             }],
             account_vaults: account,
@@ -774,15 +887,45 @@ mod tests {
 
     #[test]
     fn preview_says_what_goes_up_and_what_stays() {
-        let (up, hist) = preview_lines(&plan(vec![]));
-        assert!(
-            up.starts_with("1 vault, 12 items, 2 passkeys, 3.0 MB attachments will be uploaded")
-        );
+        let (up, hist) = preview_lines(&plan(vec![]), |b| format!("{b} B"));
+        assert!(up.starts_with(
+            "1 vault, 12 items, 2 passkeys, 3000000 B of attachments will be uploaded"
+        ));
         assert!(up.ends_with("Beebeeb can't read them."));
         assert_eq!(
             hist.as_deref(),
-            Some("4 past versions stay on this computer only.")
+            Some("4 past versions are not copied and are removed when sync is on.")
         );
+    }
+
+    #[test]
+    fn the_cards_say_when_a_vault_is_already_there() {
+        let mut p = plan(vec![vault("Work"), vault("Home")]);
+        assert_eq!(separate_name(&p), "Keep as a separate vault");
+        assert_eq!(merge_line(&p), "Your items join that vault.");
+        p.already_in_account = vec![p.account_vaults[1].id];
+        assert_eq!(separate_name(&p), "Put them back in \"Home\"");
+        assert!(merge_line(&p).starts_with("\"Home\" is already in your account."));
+        p.vaults.push(p.vaults[0].clone());
+        assert_eq!(separate_name(&p), "Keep your own vaults");
+    }
+
+    #[test]
+    fn a_stopped_merge_names_its_vault_and_a_separate_copy_does_not() {
+        let (mut s, dir) = fresh();
+        let p = plan(vec![vault("Work"), vault("Home")]);
+        let into = p.account_vaults[1].id;
+        s.upgrade.plan = Some(p);
+        for (target, want) in [
+            (Target::Merge { into }, Some("Home")),
+            (Target::Separate, None),
+        ] {
+            s.upgrade.probe = OnceCell::from(Some(Journal {
+                target: Some(target),
+                ..Journal::default()
+            }));
+            assert_eq!(s.upgrade.stopped_merge(&dir), want);
+        }
     }
 
     #[test]

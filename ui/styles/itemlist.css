@@ -27,7 +27,7 @@
 .il-row .s.mono { font-family: var(--mono, ui-monospace, monospace); }
 .il-exp { flex: none; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
 .il-exp.soon { background: var(--amber-bg); color: var(--amber-deep); }
-.il-exp.expired { background: var(--red-bg); color: var(--red); }
+.il-exp.expired { background: var(--red-bg); color: var(--red-text); }
 .il-av { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 700;
   background: var(--vault-1); color: var(--paper); }
 .il .il-chips, .il .il-trashbar { flex: none; }
@@ -38,7 +38,7 @@
 .il-rail { position: sticky; top: 8px; align-self: flex-end; display: flex; flex-direction: column; width: 16px; height: 0; overflow: visible; margin-right: -18px; z-index: 1; }
 .il-rail button { border: 0; background: none; padding: 0; font-size: 9px; line-height: 13px; font-weight: 700; color: var(--amber-deep); cursor: pointer; }
 .il-body > .empty-state { flex: 1; justify-content: center; }
-button.edit.danger { background: var(--paper-3); border-color: transparent; color: var(--red); font-weight: 500; display: inline-flex; align-items: center; gap: 6px; }
+button.edit.danger { background: var(--paper-3); border-color: transparent; color: var(--red-text); font-weight: 500; display: inline-flex; align-items: center; gap: 6px; }
 button.edit.danger:disabled { opacity: 0.5; }
 button.edit:disabled { opacity: 0.5; cursor: default; }
 .il-skel .tile { background: var(--paper-3); }
@@ -47,7 +47,6 @@ button.edit:disabled { opacity: 0.5; cursor: default; }
 .il-skel .bar.w1 { width: 62%; } .il-skel .bar.w2 { width: 38%; height: 7px; }
 @media (prefers-reduced-motion: no-preference) { .il-skel { animation: il-pulse 1.4s ease-in-out infinite; } }
 @keyframes il-pulse { 50% { opacity: 0.55; } }
-button.edit.danger { color: color-mix(in oklch, var(--red) 65%, var(--ink)); }
 
 .menu .menu-item { justify-content: flex-start; }
 .menu .menu-item.danger { background: none; border: 0; font-weight: 400; }

@@ -12,6 +12,7 @@ use beebeeb_core::product_keys::{Product, ProductKey, derive_product_key};
 use beebeeb_pass::api::*;
 use beebeeb_pass::attach::{self, CHUNK_SIZE};
 use beebeeb_pass::cache::MemoryCache;
+use beebeeb_pass::entry_seal::EntryKeySlot;
 use beebeeb_pass::local::LocalRoot;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, VaultMeta};
@@ -179,6 +180,8 @@ impl PassTransport for Fake {
                     wrapped_key: v.wrapped_key.clone(),
                     encrypted_meta: v.meta.clone(),
                     revision: v.revision,
+                    created_at: None,
+                    travel_safe: None,
                 })
                 .collect(),
         })
@@ -335,25 +338,28 @@ fn login(title: &str, url: &str, user: &str, updated: i64) -> Item {
     it.updated = updated;
     it
 }
-fn lc(shared: &Shared) -> Local {
+fn lc(shared: &Shared, slot: &EntryKeySlot) -> Local {
     SyncClient::new(
         shared.clone(),
         MemoryCache::new(),
         MergePolicy::LastWriterWins,
     )
+    .with_entry_key(slot.clone())
 }
-fn rc(fake: &Fake) -> Remote {
+fn rc(fake: &Fake, slot: &EntryKeySlot) -> Remote {
     SyncClient::new(
         fake.clone(),
         MemoryCache::new(),
         MergePolicy::LastWriterWins,
     )
+    .with_entry_key(slot.clone())
 }
 fn big() -> Vec<u8> {
     (0..2 * CHUNK_SIZE + 17).map(|i| (i % 251) as u8).collect()
 }
-fn pass_root_of(seed: u8) -> ProductKey {
-    derive_product_key(&MasterKey::from_bytes([seed; 32]), Product::Pass).unwrap()
+fn root_of(master: &MasterKey) -> (ProductKey, EntryKeySlot) {
+    let root = derive_product_key(master, Product::Pass).unwrap();
+    (root, EntryKeySlot::of(master))
 }
 
 /// What a client sees: vault id -> name, item id -> (vault, item).
@@ -377,6 +383,7 @@ async fn snap<T: PassTransport>(c: &mut SyncClient<T, MemoryCache>, root: &Produ
 /// The seeded local vault. Returns (shared store, vault id, passkey PKCS#8 base64, attachments by item).
 async fn seed_local(
     lroot: &ProductKey,
+    lkey: &EntryKeySlot,
     dups: bool,
 ) -> (Shared, Uuid, String, Vec<(Uuid, String, Vec<u8>)>) {
     let shared = Shared(Rc::new(
@@ -384,7 +391,7 @@ async fn seed_local(
             .await
             .unwrap(),
     ));
-    let mut c = lc(&shared);
+    let mut c = lc(&shared, lkey);
     let (vault, _) = c.create_new_vault(lroot, &meta("Personal")).await.unwrap();
     let req = serde_json::json!({"challenge": "Y2hhbGxlbmdl", "rp": {"id": "example.org", "name": "Ex"},
         "user": {"id": "dXNlci0x", "name": "ann@example.org"}, "pubKeyCredParams": [{"type": "public-key", "alg": -7}]})
@@ -457,17 +464,15 @@ fn no_ids(it: &Item) -> Item {
 /// Upgrade, then downgrade every account vault into a new local root; check the whole trip.
 async fn trip(same_root: bool, merge: bool) {
     let lr = LocalRoot::create(PW, 1).unwrap().0;
-    let (lroot, aroot) = if same_root {
-        (
-            derive_product_key(lr.master(), Product::Pass).unwrap(),
-            derive_product_key(lr.master(), Product::Pass).unwrap(),
-        )
+    let ((lroot, lkey), (aroot, akey)) = if same_root {
+        (root_of(lr.master()), root_of(lr.master()))
     } else {
-        (pass_root_of(1), pass_root_of(2))
+        let of = |seed: u8| root_of(&MasterKey::from_bytes([seed; 32]));
+        (of(1), of(2))
     };
-    let (shared, vault, pk_key, atts) = seed_local(&lroot, merge).await;
+    let (shared, vault, pk_key, atts) = seed_local(&lroot, &lkey, merge).await;
     let fake = Fake::default();
-    let mut local_view = snap(&mut lc(&shared), &lroot).await;
+    let mut local_view = snap(&mut lc(&shared, &lkey), &lroot).await;
     assert_eq!(
         local_view.1.len(),
         ItemType::ALL.len() + if merge { 2 } else { 0 }
@@ -476,7 +481,7 @@ async fn trip(same_root: bool, merge: bool) {
     // the account side
     let mut account_items: BTreeMap<Uuid, Item> = BTreeMap::new();
     let target = if merge {
-        let mut c = rc(&fake);
+        let mut c = rc(&fake, &akey);
         let (into, _) = c.create_new_vault(&aroot, &meta("Work")).await.unwrap();
         for (t, u, n, up) in [
             ("A1", "http://example.com/login", "alice", 100),
@@ -486,7 +491,7 @@ async fn trip(same_root: bool, merge: bool) {
             let id = Uuid::new_v4();
             c.save_item(&into, &id, login(t, u, n, up)).await.unwrap();
         }
-        let view = snap(&mut rc(&fake), &aroot).await;
+        let view = snap(&mut rc(&fake, &akey), &aroot).await;
         account_items = view.1.into_iter().map(|(k, (_, i))| (k, i)).collect();
         Target::Merge { into }
     } else {
@@ -496,8 +501,8 @@ async fn trip(same_root: bool, merge: bool) {
     // upgrade
     let mut j = Journal::default();
     {
-        let mut l = lc(&shared);
-        let mut r = rc(&fake);
+        let mut l = lc(&shared, &lkey);
+        let mut r = rc(&fake, &akey);
         upgrade::run(
             &mut l,
             &lroot,
@@ -514,9 +519,9 @@ async fn trip(same_root: bool, merge: bool) {
     }
     // the upgrade's own verify leaves the journal verified
     {
-        let mut l = lc(&shared);
+        let mut l = lc(&shared, &lkey);
         l.list_vaults(&lroot).await.unwrap();
-        let mut r = rc(&fake);
+        let mut r = rc(&fake, &akey);
         r.list_vaults(&aroot).await.unwrap();
         let rep = upgrade::verify(&mut l, &lroot, &mut r, &aroot, &mut j)
             .await
@@ -525,11 +530,11 @@ async fn trip(same_root: bool, merge: bool) {
     }
     if !same_root {
         assert!(
-            rc(&fake).list_vaults(&lroot).await.is_err(),
+            rc(&fake, &akey).list_vaults(&lroot).await.is_err(),
             "old local root opens the account"
         );
     }
-    let acct = snap(&mut rc(&fake), &aroot).await;
+    let acct = snap(&mut rc(&fake, &akey), &aroot).await;
     let acct_vault = match &target {
         Target::Merge { into } => *into,
         Target::Separate => vault,
@@ -541,7 +546,7 @@ async fn trip(same_root: bool, merge: bool) {
     let new_local = LocalTransport::open(backend.clone()).await.unwrap();
     let (new_root, _) = LocalRoot::create("Another-Password-2", 2).unwrap();
     let rep = downgrade::run(
-        &mut rc(&fake),
+        &mut rc(&fake, &akey),
         &aroot,
         &new_local,
         &new_root,
@@ -554,10 +559,10 @@ async fn trip(same_root: bool, merge: bool) {
     assert_eq!((rep.attachments_ok, rep.attachments_total), (2, 2));
     let fin = Shared(Rc::new(new_local));
     assert!(
-        lc(&fin).list_vaults(&aroot).await.is_err(),
+        lc(&fin, &akey).list_vaults(&aroot).await.is_err(),
         "account root opens the final local vault"
     );
-    let mut fc = lc(&fin);
+    let mut fc = lc(&fin, &new_root.entry_key());
     let final_view = snap(&mut fc, new_root.pass_root()).await;
 
     // vault names: the final one is the account's
@@ -570,6 +575,9 @@ async fn trip(same_root: bool, merge: bool) {
     for (id, (_, item)) in local_view.1.iter_mut() {
         let (v, got) = &final_view.1[id];
         assert_eq!(*v, acct_vault);
+        if item.is_key_entry() {
+            item.trashed = None; // the entry never stays in the trash
+        }
         assert_eq!(no_ids(got), no_ids(item), "item {id}");
     }
     for (id, item) in &account_items {

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import BeebeebAccountKit
 
 /// "Turn on sync" (po-i6). Sign-in steps follow PI-A03/A18/A19/A26/A27; the other steps are not drawn yet and
@@ -58,7 +59,26 @@ private struct UpgradeResumeHost: ViewModifier {
         // Only the editor and Add verification code show the text of a refused write: behind this paywall it would stay set and stop the
         // refresh. Kept while there is no vault: the refused write was then Pass making one, and a refresh would try that again.
         .fullScreenCover(isPresented: $app.planRefused, onDismiss: { if app.error == AppModel.planExpiredCopy, !app.vaults.isEmpty { app.error = nil } }) { Themed { AccountPaywall(app: app, close: { app.planRefused = false }) }.environmentObject(app) }
-        .fullScreenCover(isPresented: $app.upgradeResume) { Themed { TurnOnSyncSheet(resuming: app.session.upgradePending()) }.environmentObject(app) }
+        // A plan was bought (PI-09q): logins kept for an own vault go in now, not at the next flush.
+        .onChange(of: app.plans.delivered) { _, _ in app.saveWaitingAfterNewVault() }
+        // One cover per session: after a lock and an unlock it is a new flow on the new session, never the old one again.
+        .fullScreenCover(item: Binding(get: { app.upgradeResume ? ResumeCover(session: app.session) : nil }, set: { if $0 == nil { app.upgradeResume = false } })) { _ in
+            Themed { TurnOnSyncSheet(resuming: resuming) }.environmentObject(app)
+        }
+    }
+
+    private struct ResumeCover: Identifiable {
+        let session: PassSession
+        var id: ObjectIdentifier { ObjectIdentifier(session) }
+    }
+
+    /// The cover opens only for an unfinished upgrade. The session is not asked here: this is read again while the copy runs, and
+    /// the answer would wait for its end.
+    private var resuming: Bool {
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "BBDebugUpgrade") { return app.session.upgradePending() }
+        #endif
+        return true
     }
 }
 
@@ -68,6 +88,7 @@ struct AccountPaywall: View {
     @EnvironmentObject var app: AppModel
     @StateObject private var m: UpgradeModel
     @State private var confirmDiscard = false
+    @State private var confirmSignOut = false
     /// The paywall is above a sheet with something that is not saved.
     let unsaved: Bool
     let close: () -> Void
@@ -81,13 +102,21 @@ struct AccountPaywall: View {
     var body: some View {
         NavigationStack {
             PaywallStep(m: m, store: app.plans, close: close, onContinue: { app.error = nil; close() },
-                        onSignInElsewhere: { if unsaved { confirmDiscard = true } else { signOut() } })
+                        onSignInElsewhere: { if unsaved { confirmDiscard = true } else { confirmSignOut = true } })
                 .padding(.horizontal, 20).padding(.bottom, 12)
         }
         .confirmationDialog("Discard your changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {   // the editor's own question
             Button("Discard changes", role: .destructive) { signOut() }.accessibilityIdentifier("paywall-discard-changes")
             Button("Keep editing", role: .cancel) { close() }.accessibilityIdentifier("paywall-keep-editing")
-        }
+        } message: { Text(verbatim: String(localized: "You will be signed out of Pass.") + " " + signOutText) }
+        .alert("Sign out of Pass?", isPresented: $confirmSignOut) {
+            Button("Sign out", role: .destructive) { signOut() }.accessibilityIdentifier("paywall-sign-out-confirm")
+            Button("Cancel", role: .cancel) {}.accessibilityIdentifier("paywall-sign-out-cancel")
+        } message: { Text(verbatim: signOutText) }
+    }
+    private var signOutText: String {
+        [app.signOutText(String(localized: "To sign in again on this iPhone you need your password and either your 12 words or another signed-in device.")),
+         UnsavedLogins.signOutNote].compactMap { $0 }.joined(separator: "\n\n")
     }
     private func signOut() { close(); Task { await app.signOut() } }
 }
@@ -125,6 +154,9 @@ private struct UpgradeFlow: View {
         // The step id sits on a background anchor so children keep their own ids (an id on the root hid every child's).
         .background(Color.clear.accessibilityElement().accessibilityIdentifier("upgrade-\(String(describing: m.step))"))
         .interactiveDismissDisabled(!m.canCancel)
+        // Pass locked (`lock` closes the Resume cover): what was typed goes. A copy that runs ends behind it and erases nothing; the next
+        // unlock offers Resume on its own session.
+        .onChange(of: app.stage) { _, _ in if m.lockedOut { m.wipe() } }
     }
 
     private var flow: some View {
@@ -386,30 +418,66 @@ private struct SecondStep: View {
     @State private var code = ""
     @State private var backup = false
 
-    private func submit(_ c: String) { guard !m.busy else { return }; Task { await m.verifySecondFactor(c) } }
+    private func submit(_ typed: String) {
+        // A backup code pasted with a space or a dash in it: its digits.
+        let c = CodeEntry.compact(typed) ?? typed.trimmingCharacters(in: .whitespaces)
+        guard !m.busy, !c.isEmpty else { return }
+        Task { await m.verifySecondFactor(c) }
+    }
 
     var body: some View {
+        // The button stays above the keyboard; what is over it scrolls once it does not fit (large text, a small iPhone).
         VStack(alignment: .leading, spacing: 0) {
-            Title(backup ? "Use a backup code" : "Two-factor authentication",
-                  backup ? "Enter one of the backup codes you saved when you turned on two-factor."
-                         : "Your account is protected with two-factor. Enter the 6-digit code from your authenticator app.")
-            Spacer().frame(height: Space.lg)
-            if backup {
-                BBField(label: "Backup code", icon: "key", text: $code, id: "code", onSubmit: { Task { await m.verifySecondFactor(code) } }) { EmptyView() }
-            } else {
-                // pass-ios-launch 125: the shared boxes take a pasted or filled-in code; the sixth digit submits.
-                CodeBoxes(code: $code, failed: m.error != nil, onComplete: submit)
+            ScrollViewReader { scroll in
+                ScrollView {
+                    content.padding(.horizontal, Space.xs).padding(.bottom, Space.xs)   // room for the focus ring inside the scroll clip
+                }
+                .scrollBounceBehavior(.basedOnSize).padding(.horizontal, -Space.xs)
+                // The keyboard is up, or a code failed: bring the boxes or the error into sight, a turn later so the new layout is there.
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
+                    Task { @MainActor in scroll.scrollTo("entry") }
+                }
+                .onChange(of: m.error) { _, e in
+                    guard let e else { return }
+                    UIAccessibility.post(notification: .announcement, argument: e)
+                    Task { @MainActor in scroll.scrollTo("line") }
+                }
             }
-            Button(backup ? "Use the 6-digit code" : "Use a backup code") { code = ""; backup.toggle(); m.error = nil }
-                .underline().font(.subheadline).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity).padding(.top, Space.lg)
-                .accessibilityIdentifier("toggle-backup")
-            ErrorLine(text: m.error).padding(.top, Space.md)
-            Spacer()
-            PrimaryButton(title: "Verify", busy: m.busy, id: "verify") { Task { await m.verifySecondFactor(code) } }
-                .disabled(backup ? code.isEmpty : code.count < 6)
+            PrimaryButton(title: backup ? "Verify backup code" : "Verify", busy: m.busy, id: "verify") { submit(code) }
+                .disabled(backup ? code.trimmingCharacters(in: .whitespaces).isEmpty : code.count < 6)
+                .padding(.top, Space.sm)
         }
         .toolbar { BackItem(title: "Sign in") { m.error = nil; m.step = .signIn } }
         .navigationBarBackButtonHidden(true)
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Title(backup ? "Use a backup code" : "Two-factor authentication",
+                  backup ? "Enter one of the 8-digit backup codes you saved when you turned on two-factor."
+                         : "Your account is protected with two-factor. Enter the 6-digit code from your authenticator app.")
+            Spacer().frame(height: Space.lg)
+            Group {
+                if backup {
+                    BBField(label: "Backup code", icon: "key", text: $code, id: "code", onSubmit: { submit(code) }) { EmptyView() }
+                } else {
+                    // pass-ios-launch 125: the shared boxes take a pasted or filled-in code; the sixth digit submits.
+                    AccountKitThemed { CodeBoxes(code: $code, failed: m.error != nil, onComplete: submit) }
+                }
+            }.id("entry")
+            // The error takes the place of the line.
+            Group {
+                if m.error != nil {
+                    ErrorLine(text: m.error)
+                } else {
+                    Text(backup ? "Each backup code works once." : "The code is checked as soon as you type the sixth digit.")
+                        .font(.caption.weight(.medium)).foregroundStyle(t.textTertiary)
+                }
+            }.fixedSize(horizontal: false, vertical: true).padding(.top, Space.md).id("line")
+            Button(backup ? "Use the authenticator code" : "Use a backup code") { code = ""; backup.toggle(); m.error = nil }
+                .underline().font(.subheadline).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity).padding(.top, Space.lg)
+                .accessibilityIdentifier("toggle-backup")
+        }
     }
 }
 
@@ -419,6 +487,7 @@ private struct ProveStep: View {
     @ObservedObject var m: UpgradeModel
     let close: () -> Void
     @Environment(\.theme) private var t
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var typing = false
     @State private var words = Array(repeating: "", count: 12)
     @FocusState private var focus: Int?
@@ -436,7 +505,7 @@ private struct ProveStep: View {
 
     private func box(_ i: Int) -> some View {
         HStack(spacing: 6) {
-            Text("\(i + 1)").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textTertiary).frame(width: 16, alignment: .leading)
+            Text("\(i + 1)").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textTertiary).fixedSize().frame(minWidth: 16, alignment: .leading)
             TextField("", text: Binding(get: { words[i] }, set: { spread(i, $0) }))
                 .font(.system(.footnote, design: .monospaced)).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(i == 11 ? .go : .next)
                 .focused($focus, equals: i).onSubmit { focus = i < 11 ? i + 1 : nil }
@@ -463,11 +532,12 @@ private struct ProveStep: View {
             if typing {
                 // Tight on purpose: all 12 boxes stay above the iOS 26 keyboard at the default text size.
                 VStack(spacing: 6) {
-                    ForEach(0..<4, id: \.self) { r in HStack(spacing: 6) { ForEach(0..<3, id: \.self) { c in box(r * 3 + c) } } }
+                    let cols = typeSize.isAccessibilitySize ? 1 : 3   // one a row at the largest text sizes: a word fits its box
+                    ForEach(0..<12 / cols, id: \.self) { r in HStack(spacing: 6) { ForEach(0..<cols, id: \.self) { c in box(r * cols + c) } } }
                 }.padding(.top, Space.sm)
             }
             if m.wrongPhrase {
-                Label("That phrase doesn't belong to this account. Check each word and try again.", systemImage: "exclamationmark.circle")
+                Label("That master key doesn't belong to this account. Check each word and try again.", systemImage: "exclamationmark.circle")
                     .font(.subheadline).foregroundStyle(t.redText).padding(.top, Space.md).accessibilityIdentifier("upgrade-wrong-phrase")
             }
             ErrorLine(text: m.error).padding(.top, Space.md)
@@ -482,6 +552,11 @@ private struct ProveStep: View {
                     PrimaryButton(title: "Check master key", systemImage: "key", imageRotation: -135, busy: m.busy, id: "upgrade-prove-own") { Task { await m.prove(phrase: nil) } }
                 }
             }.padding(.top, Space.sm)
+            if m.waitsForEarlier {
+                Text("The earlier upload is still stopping. This can take a few minutes. Keep Pass open.")
+                    .font(.footnote).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity).padding(.top, Space.sm).accessibilityIdentifier("upgrade-prove-waits")
+            }
         }
         .toolbar { BackItem(title: "Back") { m.error = nil; m.wrongPhrase = false; m.step = .signIn } }
         .navigationBarBackButtonHidden(true)
@@ -603,7 +678,7 @@ private struct ChooseStep: View {
                     VStack(spacing: Space.md) {
                         card("lock", "Keep separate", UpgradeModel.separateDetail(m.plan),
                              selected: m.choice == .separate, id: "upgrade-choice-separate") { mergeOpen = false; m.choice = .separate }
-                        card("building.2", "Merge into a vault", "Moves every item into a vault you pick. Duplicates are checked next.",
+                        card("building.2", "Merge into a vault", UpgradeModel.mergeDetail(m.plan, m.choice),
                              selected: merging, id: "upgrade-choice-merge") { mergeOpen = true; if m.choice == .separate { m.choice = nil } } rows: {
                             if mergeOpen || merging {
                                 VStack(spacing: 0) {
@@ -769,7 +844,10 @@ private struct DoneStep: View {
         .navigationBarBackButtonHidden(true)
         // Only here: the account holds the vault now, so the backup stops. A failed or unfinished sync changes nothing.
         .task { await BackupEngine.shared.vaultGone(deleteCopies: false) }
-        .deleteCopiesAsk(isPresented: $askCopies) { delete in if delete { deleteBackup() } else { open() } }
+        .deleteCopiesAsk(isPresented: $askCopies) { delete in
+            BackupEngine.shared.oldBackupAnswered()   // Home has nothing left to ask
+            if delete { deleteBackup() } else { open() }
+        }
         .alert("Couldn't delete the backup", isPresented: $deleteFailed) {
             Button("OK", action: open)
         } message: {
@@ -787,7 +865,8 @@ private struct FailedStep: View {
             Spacer(minLength: 64)
             Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(t.redText)
             Spacer().frame(height: Space.lg)
-            Title("That didn't finish", "Nothing on this iPhone was removed. Try again: the copy carries on where it stopped.")
+            Title("That didn't finish", m.finalized ? "Your vault is in your account. Try again to finish on this iPhone."
+                  : "Nothing on this iPhone was removed. Try again: the copy carries on where it stopped.")
             ErrorLine(text: m.error).padding(.top, Space.md)
             Spacer()
             Foot {

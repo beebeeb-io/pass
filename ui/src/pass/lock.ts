@@ -6,8 +6,9 @@ import { attachSnapshot, loadOfflineSnapshot } from './snapshot.ts'
 import { ensureCopy } from './password.ts'
 import { autoLockMinutes } from './settings.ts'
 import { enrollPasskeyFlow, unlockPasskeyFlow } from './passkey-flow.ts'
+import { askSoon, loadPlan } from './plan.ts'
 import type { LockInfo, SessionLike } from './types.ts'
-import { BROWSER_CLOSE_MIN } from './types.ts'
+import { BROWSER_CLOSE_MIN, Locked } from './types.ts'
 
 /** The server deleted the PIN on the 3rd wrong try (410). `pin` + `session` are already wiped: sign in in full. */
 export class PinGone extends Error { constructor() { super('pin_gone') } }
@@ -23,13 +24,13 @@ const held = new WeakMap<PassCore, SessionLike>()
 /** A PIN try is wrong (401 with attempts_left), gone (410, or the server's own words) or something else. */
 export function classifyPinError(e: unknown): PinGone | PinWrong | undefined {
   const m = e instanceof Error ? e.message : String(e)
-  if (/pin_gone|exhausted|\b410\b/i.test(m)) return new PinGone()
+  if (/pin_gone|exhausted|\bhttp 410\b/i.test(m)) return new PinGone()
   const left = /attempts_left\D{0,4}(\d+)/i.exec(m)
   if (left) return new PinWrong(Number(left[1]))
   if (/pin_wrong/i.test(m)) return new PinWrong(0)
   return undefined
 }
-const endedError = (e: unknown): boolean => /session_ended|vault_closed|\b401\b/i.test(e instanceof Error ? e.message : String(e))
+const endedError = (e: unknown): boolean => /session_ended|vault_closed|\bhttp 401\b/i.test(e instanceof Error ? e.message : String(e))
 
 async function deviceId(core: PassCore): Promise<string> {
   const have = (await core.env.local.get(['device_id'])).device_id as string | undefined
@@ -39,7 +40,7 @@ async function deviceId(core: PassCore): Promise<string> {
   return id
 }
 const sealedSession = async (core: PassCore): Promise<Uint8Array | undefined> =>
-  (await core.env.local.get(['session'])).session as Uint8Array | undefined
+  (core.stored = (await core.env.local.get(['session'])).session as Uint8Array | undefined)
 const need = <T>(f: T | undefined, name: string): T => { if (!f) throw new Error(`${name} unavailable`); return f }
 
 /** Auto-lock: 0 (or less) = never while open, so nothing is scheduled and a pending alarm is cancelled. */
@@ -47,10 +48,24 @@ export function armAutoLock(core: PassCore, minutes: number = core.autoLock): vo
   core.env.scheduleLock(minutes) // the env reads 0 as never (web: no timer; extension: no lock alarm, keep-alive on)
 }
 
+/** Sessions a try to unlock runs on: `free` would lose them with the key inside, so `opened` empties them when the try ends. */
+const opening = new WeakSet<SessionLike>()
+/** Runs one try to unlock on the locked session. A lock or a sign-out since `at` (`core.drops`) wins: the session is emptied and
+ *  nothing is written, whatever came out of the try. */
+export async function opened(core: PassCore, at: number, s: SessionLike, open: () => Promise<unknown>): Promise<void> {
+  opening.add(s)
+  try { if (core.drops === at) await open() } catch (e) { if (core.drops === at) throw e } finally { opening.delete(s) }
+  if (core.drops === at) return
+  if (held.get(core) === s) held.delete(core)
+  try { s.signOut() } catch { /* already gone */ }
+  try { s.free?.() } catch { /* already gone */ }
+  throw new Locked()
+}
 function release(core: PassCore) {
   const s = held.get(core)
   held.delete(core)
-  s?.free?.()
+  if (s && opening.has(s)) return
+  try { s?.free?.() } catch { /* a try to unlock still runs on it: it goes when that ends, the lock goes on */ }
 }
 export async function lockedSession(core: PassCore): Promise<SessionLike> {
   let s = held.get(core)
@@ -64,12 +79,15 @@ export function setLockReason(core: PassCore, r: 'travel' | 'reload'): void { re
 export async function adopt(core: PassCore, s: SessionLike) {
   reasons.delete(core); unlockedOnce.add(core)
   held.delete(core)
+  core.cutWrite = core.cutExport = false // said on the lock screen that was just opened
   if (core.session && core.session !== s) { core.session.free?.() }
   core.session = core.watch(s)
   await core.loadAutoLock()
   armAutoLock(core)
   attachSnapshot(core)
-  await loadOfflineSnapshot(core) // no network: the stored snapshot makes the list readable (read-only)
+  await loadPlan(core, await core.email())
+  await loadOfflineSnapshot(core) // no network or offline: the stored snapshot makes the list readable (read-only)
+  askSoon(core)
 }
 /** A session a device link opened (the wasm session is already the core's, so no `adopt`): the one wasm queue (a resume export or a
  *  list racing the registration threw "recursive use of an object"), the unlock-time setting and the lock timer. */
@@ -79,10 +97,24 @@ export async function adoptLinked(core: PassCore): Promise<void> {
   armAutoLock(core)
   attachSnapshot(core)
 }
-/** The sealed session was refused or its PIN is gone: forget it so the next unlock is a full sign-in. */
-export async function endSession(core: PassCore, alsoPin = false) {
+const same = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((x, i) => x === b[i])
+type Ended = { at: number; reason: string; lost?: boolean }
+/** The sealed session was refused or its PIN is gone: forget it so the next unlock is a full sign-in. `revoked`: the server ended it, so the
+ *  screen that follows says so (KV `ended`), until the vault opens again or the person signs out here. */
+export async function endSession(core: PassCore, why: 'revoked' | 'pin' | 'unopened' = 'revoked') {
   release(core)
-  await core.env.local.remove(alsoPin ? ['pin', 'session'] : ['session'])
+  // Another tab signed in since: that session is a new one and stays.
+  const now = why === 'revoked' && core.stored ? (await core.env.local.get(['session'])).session as Uint8Array | undefined : undefined
+  if (now && !same(now, core.stored!)) { if (core.lostWrite) core.cutWrite = true; return }
+  await core.env.local.remove(why === 'pin' ? ['pin', 'session'] : ['session'])
+  if (why !== 'revoked') return
+  const was = (await core.env.local.get(['ended'])).ended as Ended | undefined
+  if (!core.leaving) await core.env.local.set({ ended: { at: Date.now(), reason: 'revoked', lost: core.lostWrite || !!was?.lost } satisfies Ended })
+}
+/** A change that failed because the session had just ended: the lock screen says that it was not saved. */
+export async function noteLost(core: PassCore): Promise<void> {
+  const was = (await core.env.local.get(['ended'])).ended as Ended | undefined
+  if (was && !was.lost && !core.session) await core.env.local.set({ ended: { ...was, lost: true } })
 }
 
 /** Registers the device if needed and writes the opaque `session` blob (token under a key from the master key) so a reload
@@ -127,13 +159,15 @@ export async function resumeRemoveShare(core: PassCore): Promise<void> {
 /** Unlocks from a resume record. 'gone': it can never work (the server dropped the share, the session ended, a changed blob),
  *  drop it. 'retry': it may work later (offline). */
 export async function resumeSession(core: PassCore, rec: { r: string; blob: string }): Promise<'ok' | 'gone' | 'retry'> {
+  const at = core.drops
   const ss = await sealedSession(core)
   // `sealed` is not required: a device signed in from a QR (65) never had a password to seal under, only the sealed session.
   if (!ss) return 'gone'
   const s = await lockedSession(core)
   try {
-    await need(s.resume?.bind(s), 'resume')(unb64(rec.blob), unb64(rec.r), ss, await deviceId(core))
+    await opened(core, at, s, async () => need(s.resume?.bind(s), 'resume')(unb64(rec.blob), unb64(rec.r), ss, await deviceId(core)))
   } catch (e) {
+    if (e instanceof Locked) return 'gone'
     const m = e instanceof Error ? e.message : String(e)
     if (endedError(e)) { await endSession(core); return 'gone' }
     release(core)
@@ -145,7 +179,7 @@ export async function resumeSession(core: PassCore, rec: { r: string; blob: stri
 
 /** Lock keeps `sealed` and the stored `session` blob and drops the wasm session object: keys, token and cache are gone. */
 export async function lock(core: PassCore): Promise<void> {
-  try { await persistSession(core) } catch { /* a dead session just means a full sign-in next */ }
+  try { await auth.within(2000, persistSession(core)) } catch { /* a dead session, or no answer in time, just means a full sign-in next */ }
   dropWithoutPersist(core)
 }
 
@@ -173,22 +207,27 @@ export async function passkeyAvailable(core: PassCore, enrolled = false): Promis
 }
 
 export async function lockInfo(core: PassCore): Promise<LockInfo> {
-  const kv = await core.env.local.get(['pin', 'passkey', 'session', 'sealed'])
+  const kv = await core.env.local.get(['pin', 'passkey', 'session', 'sealed', 'ended'])
   const s = held.get(core) ?? core.session
+  const ended = core.session?.isUnlocked() ? undefined : kv.ended as Ended | undefined
   const st = s?.attemptState?.() ?? { failures: 0, waitUntilMs: 0 }
   return {
     pin: !!kv.pin, passkey: !!kv.passkey, passkeyAvailable: await passkeyAvailable(core, !!kv.passkey), attempts: st.failures, waitUntilMs: st.waitUntilMs,
     sessionEnded: !!kv.sealed && !kv.session && !(core.session?.isUnlocked()),
     lockReason: reasons.get(core) ?? (unlockedOnce.has(core) || core.droppedUnlocked ? undefined : 'reload'),
+    lost: !!ended?.lost, ended: ended?.reason === 'revoked', cut: core.cutWrite && !core.session?.isUnlocked(),
+    cutExport: core.cutExport && !core.session?.isUnlocked(),
   }
 }
 
 /** Password unlock: the password opens `sealed`, the stored session resumes. A wrong password keeps the locked session
  *  (core's back-off). Without a stored session (ended, or first run) it is a full sign-in. */
 export async function unlock(core: PassCore, password: string): Promise<'signed_in' | 'second_factor'> {
+  const at = core.drops
   const sealed = await core.sealedBytes()
   const ss = await sealedSession(core)
   if (!sealed || !ss || !(await core.email())) {
+    if (core.drops !== at) throw new Locked()
     const out = await auth.unlock(core, password)
     reasons.delete(core); unlockedOnce.add(core)
     attachSnapshot(core)
@@ -196,8 +235,9 @@ export async function unlock(core: PassCore, password: string): Promise<'signed_
   }
   const s = await lockedSession(core)
   try {
-    await need(s.unlockPassword?.bind(s), 'unlockPassword')(sealed, password, ss, await deviceId(core))
+    await opened(core, at, s, async () => need(s.unlockPassword?.bind(s), 'unlockPassword')(sealed, password, ss, await deviceId(core)))
   } catch (e) {
+    if (e instanceof Locked) throw e
     if (endedError(e)) { await endSession(core); throw new SessionEnded() }
     if (!/rate_limited|local_check_off/i.test(e instanceof Error ? e.message : String(e))) {
       const out = await staleCheck(core, password)
@@ -217,7 +257,7 @@ export async function unlock(core: PassCore, password: string): Promise<'signed_
 async function staleCheck(core: PassCore, password: string): Promise<'signed_in' | 'second_factor' | undefined> {
   release(core)
   let out: 'signed_in' | 'second_factor'
-  try { out = await auth.unlock(core, password) } catch { return undefined }
+  try { out = await auth.unlock(core, password) } catch (e) { if (e instanceof Locked) throw e; return undefined }
   reasons.delete(core); unlockedOnce.add(core)
   if (!(await core.sealedBytes())) await core.env.local.remove(['session', 'pin'])
   return out
@@ -238,16 +278,18 @@ export async function removePin(core: PassCore): Promise<void> {
 }
 
 export async function unlockWithPin(core: PassCore, pin: string): Promise<void> {
+  const at = core.drops
   const rec = (await core.env.local.get(['pin'])).pin
   const ss = await sealedSession(core)
   if (!rec) throw new Error('pin_not_set')
   if (!ss) throw new SessionEnded()
   const s = await lockedSession(core)
   try {
-    await need(s.pinUnlock?.bind(s), 'pinUnlock')(rec, pin, await deviceId(core), ss)
+    await opened(core, at, s, async () => need(s.pinUnlock?.bind(s), 'pinUnlock')(rec, pin, await deviceId(core), ss))
   } catch (e) {
+    if (e instanceof Locked) throw e
     const c = classifyPinError(e)
-    if (c instanceof PinGone) { await endSession(core, true); throw c } // wipe pin + session; sealed stays
+    if (c instanceof PinGone) { await endSession(core, 'pin'); throw c } // wipe pin + session; sealed stays
     if (c) throw c
     if (endedError(e)) { await endSession(core); throw new SessionEnded() }
     throw e
@@ -285,13 +327,14 @@ export async function passkeyUnlockBegin(core: PassCore, credentialId?: string):
   return need(s.passkeyUnlockOptions?.bind(s), 'passkeyUnlockOptions')(id)
 }
 export async function passkeyUnlockFinish(core: PassCore, prf: Uint8Array): Promise<void> {
+  const at = core.drops
   const stored = (await core.env.local.get(['passkey'])).passkey as Stored | undefined
   const ss = await sealedSession(core)
   if (!stored) throw new Error('passkey_not_set')
   if (!ss) throw new SessionEnded()
   const s = await lockedSession(core)
   try {
-    await need(s.passkeyUnlock?.bind(s), 'passkeyUnlock')(stored.record, prf, ss, await deviceId(core))
+    await opened(core, at, s, async () => need(s.passkeyUnlock?.bind(s), 'passkeyUnlock')(stored.record, prf, ss, await deviceId(core)))
   } catch (e) {
     if (endedError(e)) { await endSession(core); throw new SessionEnded() }
     throw e
@@ -306,9 +349,6 @@ export async function unlockWithPasskey(core: PassCore): Promise<void> {
   const api = { passkeyEnrollBegin: () => passkeyEnrollBegin(core), passkeyEnrollFinish: (i: string, p: Uint8Array) => passkeyEnrollFinish(core, i, p), passkeyUnlockBegin: (i?: string) => passkeyUnlockBegin(core, i), passkeyUnlockFinish: (p: Uint8Array) => passkeyUnlockFinish(core, p) }
   await unlockPasskeyFlow(api, need(core.env.webauthn, 'webauthn'))
 }
-
-/** Passkey sign-in (task 39): needs the server's login-start answer, which no session export fetches yet. */
-export const signInWithPasskey = async (_core: PassCore, _email: string): Promise<'signed_in' | 'second_factor'> => { throw new Error('not implemented') }
 
 export async function online(core: PassCore): Promise<boolean> {
   const s = core.session ?? held.get(core)

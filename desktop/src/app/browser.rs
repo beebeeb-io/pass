@@ -92,7 +92,15 @@ impl State {
                 }
             }
             BrowserEvent::SignedOut => {
-                if self.keybag.is_some() || self.open.is_some() {
+                if self.plan_ended() {
+                    // The plan has ended: signing out here would lose the copy this device holds.
+                    if self.open.is_some() {
+                        self.note = Some(format!(
+                            "You signed out in your browser. Pass stays signed in on {}.",
+                            crate::platform::device_name()
+                        ));
+                    }
+                } else if self.keybag.is_some() || self.open.is_some() {
                     self.sign_out();
                 }
             }
@@ -157,6 +165,22 @@ impl State {
         if let (Some(b), Some(p)) = (&self.browsers, self.pair_prompt()) {
             b.confirm(p.conn, yes);
         }
+    }
+
+    pub fn browser_paired(&self) -> bool {
+        self.browsers
+            .as_ref()
+            .is_some_and(|b| !b.paired().is_empty())
+    }
+
+    /// A paired browser is connected now: a sign-out here reaches it.
+    pub fn browser_connected(&self) -> bool {
+        self.browsers.as_ref().is_some_and(|b| b.connected())
+    }
+
+    /// A paired browser is closed now: it stays signed in.
+    pub fn browser_closed(&self) -> bool {
+        self.browsers.as_ref().is_some_and(|b| b.any_closed())
     }
 
     pub fn browser_remove(&mut self, pair_id: Uuid) {

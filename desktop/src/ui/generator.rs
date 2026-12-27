@@ -161,6 +161,7 @@ pub(super) fn generator(s: &State, t: &Theme) -> El {
         }
     }
     pane_frame(t)
+        .key("generator-page")
         .child(label("gen-title", "Generator", type_::TITLE, t.text))
         .child(
             row()

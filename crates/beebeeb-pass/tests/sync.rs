@@ -55,6 +55,8 @@ impl PassTransport for Fake {
                     wrapped_key: v.wrapped_key.clone(),
                     encrypted_meta: v.meta.clone(),
                     revision: v.revision,
+                    created_at: None,
+                    travel_safe: None,
                 })
                 .collect(),
         })

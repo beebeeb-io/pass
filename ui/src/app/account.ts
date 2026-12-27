@@ -5,8 +5,11 @@ import type { Ctx, Panel } from './ctx.ts'
 import { h, icon } from './dom.ts'
 import { settingsRail } from './settings.ts'
 import { callout, confirmDialog, pill } from './ui.ts'
+import { askSignOut } from './signout.ts'
+import { openKeyEntry } from './key-entry.ts'
 import { fmtDate } from './format.ts'
 import { t } from '../i18n.ts'
+import { tooMany, tooManyUntil } from '../rate-limit.ts'
 import { copyText } from './clipboard.ts'
 import { takePasswordNotice } from './password.ts'
 
@@ -55,7 +58,6 @@ function viewAccount(ctx: Ctx, body: HTMLElement) {
   const avatar = h('span', { class: 'avatar hue-e acc-avatar', 'aria-hidden': 'true' }, '')
   void ctx.pass.email().then((e) => { email.textContent = e; emailVal.textContent = e; avatar.textContent = (e[0] || '').toUpperCase() }).catch(() => {})
   // The API carries no display name and no verified flag for web, so neither is shown (the pill only when the API says so).
-  const lockSet = (tab: 'autolock') => () => ctx.go({ k: 'settings', tab })
   const done = takePasswordNotice()
   body.replaceChildren(
     h('h1', {}, t('account.title')),
@@ -64,19 +66,17 @@ function viewAccount(ctx: Ctx, body: HTMLElement) {
     // Frame 55: one card with the account facts. The API has no display name, so the email leads; the plan opens on app.beebeeb.io.
     h('div', { class: 'group' }, out(ctx, t('account.plan'), undefined, t('account.planHint'), '/settings/billing'), h('div', { class: 'row acc-static' }, txt(t('account.email'), t('account.emailSub')), emailVal, emailCopy)),
     ...grp(t('account.signin'),
-      h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'password' }) }, icon('lock', 18), txt(t('account.changePassword'), t('account.changePasswordSub')), icon('chevron-right', 16))),
+      h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'password' }) }, icon('lock', 18), txt(t('account.changePassword'), t('account.changePasswordSub')), icon('chevron-right', 16)),
+      // Devices, account activity, sign out and delete live on that page; nothing else led there (61: the panes were unreachable).
+      h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'account', tab: 'security' }) }, icon('shield', 18), txt(t('account.security.title'), t('account.security.sub')), icon('chevron-right', 16))),
     ...grp(t('account.recovery'),
       h('div', { class: 'row acc-static' }, icon('key', 18), txt(t('account.phrase'), t('account.phraseSub')))),
     h('p', { class: 'note' }, t('account.phraseNote')),
     ...grp(t('account.pass'),
-      h('button', { class: 'row', type: 'button', onclick: lockSet('autolock') }, icon('clock', 18), txt(t('account.autolock')), icon('chevron-right', 16)),
-      h('button', { class: 'row', type: 'button', onclick: lockSet('autolock') }, icon('eye', 18), txt(t('account.ask')), icon('chevron-right', 16))),
-    // Devices, account activity, sign out and delete live on the Security tab; nothing else led there (61: the panes were unreachable).
-    ...grp(t('account.security.title'), h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'account', tab: 'security' }) }, icon('key', 18), txt(t('account.security.devicesRow')), icon('chevron-right', 16))),
-    // Frame 55 ends the pane with Sign out; it asks first, as on the Security tab.
+      h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'settings', tab: 'autolock' }) }, icon('clock', 18), txt(t('account.autolock')), icon('chevron-right', 16))),
+    // Frame 55 ends the pane with Sign out; it asks first, as on the Sign-in and security page.
     h('div', { class: 'acc-actions start' }, h('button', { class: 'acc-signout', type: 'button', onclick: () => {
-      void confirmDialog({ title: t('account.devices.confirmThis'), body: t('account.devices.confirmThisBody'), confirm: t('account.devices.this'), cancel: t('account.devices.cancel'), danger: true })
-        .then((ok) => { if (ok) void (async () => { try { await ctx.pass.signOut() } catch { /* wiped locally either way */ } await ctx.render() })() })
+      void askSignOut(ctx.pass, (vaultId, itemId) => openKeyEntry(ctx, itemId, vaultId)).then((ok) => { if (ok) void (async () => { try { await ctx.pass.signOut() } catch { /* wiped locally either way */ } await ctx.render() })() })
     } }, icon('log-out', 16), ' ', t('account.security.signoutPass'))))
 }
 
@@ -88,24 +88,20 @@ function viewSecurity(ctx: Ctx, body: HTMLElement) {
   body.replaceChildren(
     h('h1', {}, t('account.security.title')),
     ...grp(t('account.security.signin'),
-      out(ctx, t('account.security.password')), out(ctx, t('account.security.twofa'), undefined, undefined, '/settings/security'),
+      h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'password' }) }, txt(t('account.security.password')), icon('chevron-right', 16)),
+      out(ctx, t('account.security.twofa'), undefined, undefined, '/settings/security'),
       out(ctx, t('account.security.passkeys'), undefined, undefined, '/settings/security')),
     ...grp(t('account.security.devices'),
       h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'account', tab: 'devices' }) }, txt(t('account.security.devicesRow')), icon('chevron-right', 16)),
       h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'account', tab: 'activity' }) }, txt(t('account.activity.title')), icon('chevron-right', 16)),
-      out(ctx, t('account.security.approve'))),
+      h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'approve' }) }, txt(t('account.security.approve')), icon('chevron-right', 16))),
     ...grp(t('account.security.signout'),
       redRow(t('account.security.signoutPass'), () => {
-        void confirmDialog({ title: t('account.devices.confirmThis'), body: t('account.devices.confirmThisBody'), confirm: t('account.devices.this'), cancel: t('account.devices.cancel'), danger: true })
-          .then((ok) => { if (ok) void signOut() })
-      }),
-      redRow(t('account.security.signoutAll'), () => {
-        void confirmDialog({ title: t('account.devices.confirmAll'), body: t('account.devices.confirmAllBody'), confirm: t('account.devices.all'), cancel: t('account.devices.cancel'), danger: true })
-          .then((ok) => { if (ok) void signOut() })
+        void askSignOut(ctx.pass, (vaultId, itemId) => openKeyEntry(ctx, itemId, vaultId)).then((ok) => { if (ok) void signOut() })
       })),
     h('p', { class: 'note' }, t('account.security.signoutNote')),
     ...grp(t('account.security.delete'), redRow(t('account.delete.title'), () => ctx.go({ k: 'account', tab: 'delete' }))),
-    h('p', { class: 'note' }, t('account.security.deleteNote')))
+    h('p', { class: 'note' }, `${t('account.delete.promise')} ${t('account.delete.after')}`))
 }
 
 const DAY = 86400000
@@ -124,7 +120,6 @@ function viewDevices(ctx: Ctx, body: HTMLElement) {
   const fail = (e: unknown) => { err.hidden = false; err.textContent = ctx.fail(e) }
   const unnamed = () => t('account.devices.unnamed')
 
-  const endHere = async () => { try { await ctx.pass.signOut() } catch { /* wiped locally either way */ } await ctx.render() }
   const confirm = async (title: string, text: string, action: string, run: () => Promise<void>) => {
     const ok = await confirmDialog({ title, body: text, confirm: action, cancel: t('account.devices.cancel'), danger: true })
     if (!ok) return
@@ -138,7 +133,7 @@ function viewDevices(ctx: Ctx, body: HTMLElement) {
       h('span', { class: 'tile' }, icon(glyphOf(name), 16)),
       h('div', { class: 'acc-col' }, h('b', {}, name), h('span', { class: 'acc-sub' }, t('account.devices.seen', { when: fmtDate(s.lastSeen) }))),
       s.current ? pill(t('account.devices.current'), 'ok', true)
-        : h('button', { class: 'sm', type: 'button', onclick: () => { void confirm(t('account.devices.confirmOne', { name }), t('account.devices.confirmOneBody'), t('account.devices.signOut'),
+        : h('button', { class: 'sm', type: 'button', onclick: () => { void confirm(t('account.devices.confirmOne', { name }), `${t('account.devices.confirmOneBody')} ${t('account.signOut.needThat')}`, t('account.devices.signOut'),
             async () => { await ctx.pass.revokeSession(s.id); await load() }) } }, t('account.devices.signOut')))
   }
 
@@ -165,7 +160,7 @@ function viewDevices(ctx: Ctx, body: HTMLElement) {
     h('h1', {}, t('account.devices.title')), h('p', { class: 'acc-sub' }, t('account.devices.sub')),
     h('button', { class: 'sm signin-new', type: 'button', onclick: () => ctx.go({ k: 'approve' }) }, icon('smartphone', 15), ' ', t('link.newDevice')), list, err,
     h('div', { class: 'acc-actions start' },
-      h('button', { type: 'button', onclick: () => { void confirm(t('account.devices.confirmOthers'), t('account.devices.confirmOthersBody'), t('account.devices.others'),
+      h('button', { type: 'button', onclick: () => { void confirm(t('account.devices.confirmOthers'), `${t('account.devices.confirmOthersBody')} ${t('account.signOut.needThose')}`, t('account.devices.others'),
         async () => { await ctx.pass.revokeOthers(); await load() }) } }, t('account.devices.others'))))
 }
 
@@ -207,20 +202,112 @@ function viewActivity(ctx: Ctx, body: HTMLElement) {
   body.replaceChildren(h('h1', {}, t('account.activity.title')), h('p', { class: 'acc-sub' }, t('account.activity.sub')), list, empty, status, more)
 }
 
+/** Why the server (or the way to it) refused a deletion step. The codes are core's; the server's own text is never matched. */
+type DeleteWhy = 'code' | 'wrongCode' | 'renewal' | 'apple' | 'subscription' | 'recent' | 'scheduled' | 'mail' | 'wrong' | 'rate' | 'offline' | 'other'
+const DELETE_CODES: Record<string, DeleteWhy> = {
+  second_factor_required: 'code', invalid_totp_code: 'wrongCode', store_renewal_unconfirmed: 'renewal', managed_by_apple: 'apple', delete_subscription_active: 'subscription',
+  delete_request_rate_limited: 'recent', delete_already_scheduled: 'scheduled', delete_email_failed: 'mail',
+  invalid_credentials: 'wrong', wrong_password: 'wrong', rate_limited: 'rate', offline_read_only: 'offline',
+}
+export function deleteWhy(e: unknown): DeleteWhy {
+  const m = msg(e).trim()
+  const code = /^(?:auth:\s*)?([a-z_]+)(?:\s*\(.*\))?$/.exec(m)?.[1]
+  if (code && Object.hasOwn(DELETE_CODES, code)) return DELETE_CODES[code]!
+  if (/^http 429\b/i.test(m)) return 'rate'
+  if (/^network\b|failed to fetch|networkerror|load failed/i.test(m)) return 'offline'
+  if (/^http 403\b.*confirmation_required/is.test(m)) return 'wrong' // the confirm token ran out
+  return 'other'
+}
+
+/** The server only emails a link: nothing is deleted and nobody is signed out here. */
 function viewDelete(ctx: Ctx, body: HTMLElement) {
-  const goes = [['shield', 1], ['file', 2], ['users', 3], ['alert-circle', 4]] as const
-  const step1 = () => body.replaceChildren(
-    h('h1', {}, t('account.delete.title')), h('p', { class: 'acc-sub' }, t('account.delete.sub')),
-    callout({ tone: 'bad', icon: 'alert', title: t('account.delete.nothing'), body: t('account.delete.nothingBody') }),
+  const goes = [['shield', 1], ['file', 2], ['users', 3], ['laptop', 4]] as const
+  const toSecurity = () => ctx.go({ k: 'account', tab: 'security' })
+
+  // The confirm token works once, so every try needs a new one, made from the password. It is kept here only while a try or
+  // the code step needs it, and dropped on success, Back, leaving the page and lock (both take this panel off the page).
+  let secret = ''
+  // Apple bills the plan and the person may go on: that refusal uses nothing up, so "I know, go on" sends the same token and code.
+  let unused: { token: string; code?: string } | undefined
+  let renewalKnown = false // the person pressed "I know, go on"; for this one delete only
+  let timer: ReturnType<typeof setInterval> | undefined
+  const forget = () => { secret = ''; unused = undefined; clearInterval(timer); window.removeEventListener('pagehide', forget) }
+  const hold = (pw: string) => {
+    forget()
+    secret = pw
+    timer = setInterval(() => { if (!body.isConnected) forget() }, 300)
+    window.addEventListener('pagehide', forget)
+  }
+  const here = () => body.isConnected && !!secret
+
+  let limit = '' // the "too many tries" sentence of the last refusal, with its time
+  const refusal = (e: unknown): DeleteWhy => {
+    const why = deleteWhy(e)
+    if (why === 'rate') limit = tooMany(e) ?? tooManyUntil()
+    return why
+  }
+  /** A session that was ended elsewhere is refused with the same code as a wrong password. A signed-in read tells them apart:
+   *  its 401 locks this vault, and the lock screen says that the session ended. */
+  const sessionOver = async (): Promise<boolean> => {
+    try { await ctx.pass.vaults(); return false } catch { /* the state tells whether the session is gone or only the network */ }
+    if ((await ctx.pass.state().catch(() => 'unlocked')) === 'unlocked') return false
+    if (body.isConnected) await ctx.render()
+    return true
+  }
+  let backupSent = false // the last try sent a backup code to the server, which uses it up before it emails the link
+  /** One try: a fresh confirm token (or the one a renewal refusal left unused), then the request. Undefined = no answer to show: the person left, the vault locked, or the
+   *  held password was dropped meanwhile. */
+  const request = async (code?: string): Promise<DeleteWhy | 'sent' | undefined> => {
+    backupSent = false
+    if (!here()) return undefined
+    const again = unused
+    unused = undefined
+    let token = again?.token ?? ''
+    if (!token) {
+      try { token = await ctx.pass.stepUp(secret) } catch (e) {
+        const why = refusal(e)
+        if (why === 'wrong' && here() && (await sessionOver())) return undefined
+        return here() ? why : undefined
+      }
+      if (!here()) return undefined
+    }
+    backupSent = code?.replace(/\D/g, '').length === 8
+    try { await ctx.pass.deleteAccount(token, code, renewalKnown) } catch (e) {
+      const why = refusal(e)
+      if (why === 'renewal' && here()) unused = { token, ...(code ? { code } : {}) }
+      if (why === 'wrong' && again) { forget(); return undefined } // the token ran out meanwhile: `follow` asks the password again
+      return !here() ? undefined : why === 'wrong' ? 'other' : why // the password was already right
+    }
+    return body.isConnected ? 'sent' : undefined
+  }
+  /** Shows the step that belongs to the answer, or hands its sentence to `fail` for the step on screen. */
+  const follow = (why: DeleteWhy | 'sent' | undefined, fail: (text: string, field: boolean) => void) => {
+    if (!why) {
+      if (body.isConnected && !secret) step3() // the password is gone (the page left and came back, or the token ran out), so ask for it again
+      return
+    }
+    if (why === 'sent') { forget(); return emailed() }
+    if (why === 'code') return stepCode()
+    if (why === 'renewal') return stepRenewal()
+    if (why === 'apple' || why === 'subscription') return stepPlan(why)
+    if (why === 'wrong') { forget(); return step3(true) }
+    const used = backupSent && (why === 'mail' || why === 'offline' || why === 'other') ? ' ' + t('account.delete.err.backupUsed') : ''
+    fail(t(`account.delete.err.${why}`, { limit }) + used, why === 'wrongCode')
+  }
+
+  const step1 = () => { renewalKnown = false; body.replaceChildren(
+    h('h1', {}, t('account.delete.title')), h('p', { class: 'acc-sub' }, t('account.delete.promise')),
+    callout({ tone: 'bad', icon: 'alert', body: t('account.delete.after') }),
     h('div', { class: 't-label acc-gl' }, t('account.delete.whatGoes')),
     h('div', { class: 'acc-card' }, ...goes.map(([ic, n]) => h('div', { class: 'acc-row row2 acc-goes' },
       h('span', { class: 'tile' }, icon(ic, 16)), h('span', {}, t(`account.delete.goes${n}`))))),
     h('p', { class: 'note' }, t('account.delete.audit')),
     h('div', { class: 'acc-actions start' },
-      h('button', { type: 'button', onclick: () => ctx.go({ k: 'account', tab: 'security' }) }, t('account.devices.cancel')),
-      h('button', { class: 'danger', type: 'button', onclick: step2 }, t('account.delete.continue'))))
+      h('button', { type: 'button', onclick: toSecurity }, t('account.devices.cancel')),
+      h('button', { class: 'danger', type: 'button', onclick: step2 }, t('account.delete.continue')))) }
 
   const step2 = () => {
+    forget()
     const word = h('input', { type: 'text', id: 'acc-del-word', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'off' }) as HTMLInputElement
     const ok = h('input', { type: 'checkbox', id: 'acc-del-ok' }) as HTMLInputElement
     const go = h('button', { class: 'danger', type: 'button', disabled: true, onclick: () => step3() }, t('account.delete.action')) as HTMLButtonElement
@@ -234,38 +321,101 @@ function viewDelete(ctx: Ctx, body: HTMLElement) {
     word.focus()
   }
 
-  const step3 = (wrong = false) => {
-    const pw = h('input', { type: 'password', id: 'acc-del-pw', autocomplete: 'current-password' }) as HTMLInputElement
-    const err = h('div', { class: 'error', role: 'alert', hidden: !wrong }, t('account.delete.pwWrong'))
+  /** The password and the code step: one field, its error, Back and Delete account. `run` starts the try, or undefined when the field is empty. */
+  const fieldStep = (o: { title: string; sub: string[]; label: string; input: HTMLInputElement; error?: string; back: () => void; run: () => ReturnType<typeof request> | undefined }) => {
+    const err = h('div', { class: 'error', id: `${o.input.id}-err`, role: 'alert', hidden: true })
+    const setErr = (text?: string, field = false) => {
+      err.textContent = text ?? ''; err.hidden = !text
+      if (text && field) { o.input.setAttribute('aria-invalid', 'true'); o.input.setAttribute('aria-describedby', err.id) }
+      else { o.input.removeAttribute('aria-invalid'); o.input.removeAttribute('aria-describedby') }
+    }
+    const back = h('button', { type: 'button', onclick: o.back }, t('account.delete.back')) as HTMLButtonElement
     const go = h('button', { class: 'danger', type: 'submit' }, t('account.delete.action')) as HTMLButtonElement
-    const form = h('form', { class: 'acc-form' },
-      h('label', { class: 'acc-label', for: 'acc-del-pw' }, t('account.delete.pwLabel')), pw, err,
-      h('div', { class: 'acc-actions' }, h('button', { type: 'button', onclick: step2 }, t('account.delete.back')), go))
+    const form = h('form', { class: 'acc-form', novalidate: true }, h('label', { class: 'acc-label', for: o.input.id }, o.label), o.input, err,
+      h('div', { class: 'acc-actions' }, back, go))
+    let busy = false
+    const setBusy = (on: boolean) => { busy = on; go.disabled = on; back.disabled = on; go.setAttribute('aria-busy', String(on)) }
     form.addEventListener('submit', (ev) => {
       ev.preventDefault()
-      if (!pw.value) return
-      go.disabled = true; err.hidden = true
-      void (async () => {
-        let token: string
-        try { token = await ctx.pass.stepUp(pw.value) } catch (e) {
-          const m = msg(e)
-          if (/invalid_credentials|wrong|password/i.test(m)) return step3(true)
-          err.hidden = false; err.textContent = `${t('account.delete.failed')} ${ctx.fail(e)}`; go.disabled = false; return
-        } finally { pw.value = '' }
-        try { await ctx.pass.deleteAccount(token) } catch (e) {
-          err.hidden = false; err.textContent = `${t('account.delete.failed')} ${ctx.fail(e)}`; go.disabled = false; return
-        }
-        try { await ctx.pass.signOut() } catch { /* the account is gone; the wipe is local */ }
-        done()
-      })()
+      if (busy) return
+      const run = o.run()
+      if (!run) return o.input.focus()
+      setBusy(true); setErr()
+      void run.then((why) => follow(why, (text, field) => { setBusy(false); setErr(text, field); o.input.focus() }))
     })
-    body.replaceChildren(h('h1', {}, t('account.delete.pwTitle')), h('p', { class: 'acc-sub' }, t('account.delete.pwSub')), form)
-    pw.focus()
+    body.replaceChildren(h('h1', {}, o.title), ...o.sub.map((s) => h('p', { class: 'acc-sub' }, s)), form)
+    setErr(o.error, true)
+    o.input.focus()
   }
 
-  const done = () => body.replaceChildren(
-    h('h1', {}, t('account.delete.doneTitle')), h('p', { class: 'acc-sub', role: 'status' }, t('account.delete.doneBody')),
-    h('div', { class: 'acc-actions start' }, h('button', { class: 'primary', type: 'button', onclick: () => { void ctx.render() } }, t('account.delete.done'))))
+  const step3 = (wrong = false) => {
+    const pw = h('input', { type: 'password', id: 'acc-del-pw', autocomplete: 'current-password' }) as HTMLInputElement
+    fieldStep({
+      title: t('account.delete.pwTitle'), sub: [t('account.delete.pwSub'), t('account.delete.promise')], label: t('account.delete.pwLabel'), input: pw,
+      ...(wrong ? { error: t('account.delete.pwWrong') } : {}), back: step2,
+      run: () => {
+        if (!pw.value) return undefined
+        hold(pw.value); pw.value = ''
+        // After a refusal that stays on this step the password is typed again, so it is not kept.
+        return request().then((why) => { if (why !== 'code' && why !== 'renewal' && why !== 'apple' && why !== 'subscription') forget(); return why })
+      },
+    })
+  }
+
+  // One field for both codes: the authenticator's six digits, or a backup code.
+  const stepCode = () => {
+    const code = h('input', { type: 'text', id: 'acc-del-code', autocomplete: 'one-time-code', inputmode: 'numeric', maxlength: 16, spellcheck: 'false', autocapitalize: 'off' }) as HTMLInputElement
+    fieldStep({
+      title: t('account.delete.codeTitle'), sub: [t('account.delete.codeSub')], label: t('account.delete.codeLabel'), input: code, back: () => { forget(); step3() },
+      run: () => {
+        const v = code.value.replace(/\s+/g, '')
+        if (!v) return undefined
+        code.value = ''
+        return request(v)
+      },
+    })
+  }
+
+  // The server refuses while a plan would go on billing. Continue asks again with the same password.
+  const stepPlan = (why: 'apple' | 'subscription') => {
+    const err = h('div', { class: 'error', role: 'alert', hidden: true })
+    const cancel = h('button', { type: 'button', onclick: () => { forget(); toSecurity() } }, t('account.devices.cancel'))
+    const go = h('button', { class: 'primary', type: 'button', onclick: () => {
+      go.disabled = true; err.hidden = true
+      const say = (text: string) => { go.disabled = false; err.textContent = text; err.hidden = false; go.focus() }
+      void request().then((w) => (w === why ? say(t('account.delete.err.subscription')) : follow(w, say)))
+    } }, t('account.delete.continue')) as HTMLButtonElement
+    body.replaceChildren(
+      h('h1', {}, t('account.delete.planTitle')), h('p', { class: 'acc-sub', role: 'status' }, t(why === 'apple' ? 'account.delete.planApple' : 'account.delete.planWeb')),
+      ...(why === 'apple' ? [] : [h('div', { class: 'group' }, out(ctx, t('account.plan'), undefined, undefined, '/settings/billing'))]),
+      err, h('div', { class: 'acc-actions start' }, cancel, go))
+    go.focus()
+  }
+
+  // Apple bills the plan and deleting the account does not stop that: the person is told once and can go on.
+  const stepRenewal = () => {
+    const err = h('div', { class: 'error', role: 'alert', hidden: true })
+    const cancel = h('button', { type: 'button', onclick: () => { forget(); toSecurity() } }, t('account.devices.cancel'))
+    const go = h('button', { class: 'danger', type: 'button', onclick: () => {
+      go.disabled = true; err.hidden = true
+      renewalKnown = true
+      void request(unused?.code).then((w) => follow(w, (text) => { go.disabled = false; err.textContent = text; err.hidden = false; go.focus() }))
+    } }, t('account.delete.renewGo')) as HTMLButtonElement
+    body.replaceChildren(
+      h('h1', {}, t('account.delete.renewTitle')), h('p', { class: 'acc-sub', role: 'status' }, t('account.delete.renewBody')),
+      h('div', { class: 'group' }, h('a', { class: 'row acc-out', href: 'https://apps.apple.com/account/subscriptions', target: '_blank', rel: 'noopener noreferrer' },
+        txt(t('account.delete.renewLink')), icon('chevron-right', 16))),
+      err, h('div', { class: 'acc-actions start' }, cancel, go))
+    cancel.focus()
+  }
+
+  const emailed = () => {
+    const ok = h('button', { class: 'primary', type: 'button', onclick: toSecurity }, t('account.delete.done'))
+    body.replaceChildren(
+      h('h1', {}, t('account.delete.doneTitle')), h('p', { class: 'acc-sub', role: 'status' }, t('account.delete.doneBody')),
+      h('div', { class: 'acc-actions start' }, ok))
+    ok.focus()
+  }
 
   step1()
 }

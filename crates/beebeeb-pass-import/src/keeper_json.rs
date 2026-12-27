@@ -158,7 +158,7 @@ pub(crate) fn import(
             }
         }
         if passkey {
-            b.skip(
+            b.part(
                 label,
                 "passkey is not exportable from Keeper; the rest of the record was imported",
             );

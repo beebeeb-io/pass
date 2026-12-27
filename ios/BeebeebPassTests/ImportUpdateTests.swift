@@ -99,4 +99,20 @@ final class ImportUpdateTests: XCTestCase {
         await model.commit(p, session: s, vaultId: vault)
         XCTAssertEqual(try liveCount(s, vault), 9)
     }
+
+    /// An item that came in without a file is one item, and the Beebeeb Pass entry the vault has already is no failure.
+    func testAPartIsNoItemAndAnEntryThatWasThereIsUnchanged() {
+        let lines = [SkippedItem(label: "Contract", reason: "1 file was not imported. Add it to the item again.", kept: true),
+                     SkippedItem(label: "Old", reason: "empty entry")]
+        let p = ImportPending(source: .beebeeb, fileName: "backup.beebeeb", size: 1, data: Data(),
+                              preview: ImportPreview(total: 3, logins: 2, notes: 0, cards: 0, identities: 0, other: 1, skipped: lines, collections: [], vaults: []))
+        XCTAssertEqual(p.found, 4)
+        let d = ImportDone(p, imported: 2, updated: 0, unchanged: 0, duplicates: 0, identical: 0,
+                           failed: [SkippedItem(label: "Beebeeb Pass", reason: "not imported: your vault already has it")], pending: [])
+        XCTAssertEqual([d.imported, d.unchanged, d.skipped.count, d.failed.count, d.parts.count], [2, 1, 1, 0, 1])
+        XCTAssertEqual(d.accounted, d.found)
+        XCTAssertFalse(d.partial)
+        XCTAssertEqual(d.reasons, [ImportReason(reason: "empty entry", count: 1)])
+        XCTAssertEqual(d.report.map(\.kind), ["skipped", "came in without a part"])
+    }
 }

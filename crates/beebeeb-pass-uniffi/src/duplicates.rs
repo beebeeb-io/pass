@@ -218,6 +218,7 @@ impl PassSession {
                 Err(e) => failed.push(SkippedItem {
                     label: label(it),
                     reason: PassFfiError::from(e).to_string(),
+                    kept: false,
                 }),
             }
         }
@@ -252,6 +253,7 @@ impl PassSession {
                 failed.push(SkippedItem {
                     label: t.item_id.clone(),
                     reason: "item_not_found".into(),
+                    kept: false,
                 });
                 continue;
             };
@@ -260,6 +262,7 @@ impl PassSession {
                 Err(e) => failed.push(SkippedItem {
                     label: label(&cur.item),
                     reason: PassFfiError::from(e).to_string(),
+                    kept: false,
                 }),
             }
         }

@@ -72,6 +72,8 @@ extension AppModel {
         case .failure: error = Self.localSetupFailedCopy; return
         }
         store.localFaceIdDisable()   // the Keychain outlives a deleted app: the secret of an earlier vault is not this one's
+        TrashWatchFile.forget([.offline])
+        UnsavedLogins.forgetLockedInCopy()   // this vault was not made by a copy
         session = s; localUnlocked = true
         localCreate = nil; localWords = []; localChallenge = []
         biometryAvailable = KeyStore.biometryAvailable
@@ -173,6 +175,13 @@ extension AppModel {
         await Task.detached { UnsavedLogins.flush(session: s) }.value
     }
 
+    /// Said where the offline vault's words are shown: a password AutoFill kept during Go offline opens only in the account.
+    func lockedInCopyNote() async -> String? {
+        guard localUnlocked else { return nil }
+        let s = session
+        return await Task.detached { UnsavedLogins.lockedInCopyNote(session: s) }.value
+    }
+
     /// po-i6, after `upgradeFinalize`: the session is the account session. Seals the account master and the session as at
     /// sign-in, and removes the offline vault's Face ID secret (its credential went with the wiped vault file).
     /// What the account entry keeps on this device after the upgrade. A Pass-made password is never stored (nor known to
@@ -212,6 +221,7 @@ extension AppModel {
     /// (relaunch shows PI-O04). Telling the server comes last. Safe to call twice.
     func handOffToLocal() async {
         guard !localUnlocked else { return }
+        TrashSweep.shared.stop(); TrashWatchFile.forget()
         // Taken now: a sign-in while the calls at the end wait must not lose its own session to this logout.
         let f = fetch, bearer = f.takeToken()
         linkTask?.cancel(); wantsLink = false; link = nil
@@ -220,6 +230,8 @@ extension AppModel {
         store.localFaceIdDisable()   // left from an earlier offline vault; the flow turns Face ID on after this
         ItemCache.clear()   // the account's sealed item cache goes with its keys, as in signOut()
         VaultRowsCache.clear()
+        PassAccessStore.follow(false)
+        access.forget()
         LoginUsage.removeAll()
         LastFill.clear()
         password = ""; email = ""
@@ -248,6 +260,9 @@ extension AppModel {
     /// pass-apple-127, Turn on sync: called right after `upgradeFinalize` succeeded. The offline vault file is wiped, so a
     /// lock from here (done step, or after a failed seal) goes to the account lock, never to PI-O04. Safe to call twice.
     func handOffToAccount() {
+        TrashSweep.shared.stop(); TrashWatchFile.forget()
+        UnsavedLogins.forgetLockedInCopy()
+        PendingAccount.clear()   // the account has its plan and its vault: nothing waits any more
         store.localFaceIdDisable()   // its credential went with the wiped vault file; the account entry has its own secret
         localUnlocked = false
         // The account has the same vault ids at lower revisions: a list held from the offline vault would never see a change.
@@ -258,7 +273,6 @@ extension AppModel {
 
     /// po-i6 "Open Pass" on the done step: the account vaults open.
     func finishUpgrade() async {
-        PendingAccount.clear()   // the account has its plan and its vault: nothing waits any more
         localUnlocked = false; upgradeResume = false
         vaultTabRequests += 1
         faceIdEnabled = store.faceIdEnabled
@@ -272,6 +286,8 @@ extension AppModel {
     func didRemoveLocalVault() {
         PendingAccount.clear()
         PasskeyIdentities.startClear()   // po-i16: queued now, so any later write lands behind it
+        TrashSweep.shared.stop(); TrashWatchFile.forget([.offline])
+        UnsavedLogins.forgetLockedInCopy()
         ItemCache.clear()
         LoginUsage.removeAll()
         session.lock()

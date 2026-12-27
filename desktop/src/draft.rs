@@ -4,6 +4,7 @@ use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, Section, template};
 use beebeeb_pass::totp::Totp;
 use rune::TextEdit;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 pub struct DraftField {
     pub id: String,
@@ -46,13 +47,15 @@ pub const ADDABLE: [(FieldKind, &str); 8] = [
 pub fn is_secret(kind: FieldKind) -> bool {
     matches!(
         kind,
-        FieldKind::Hidden | FieldKind::Pin | FieldKind::SshPrivate
+        FieldKind::Hidden | FieldKind::Pin | FieldKind::Otp | FieldKind::SshPrivate
     )
 }
 
 pub struct Draft {
     /// The item being edited; `None` for a new one.
     pub id: Option<Uuid>,
+    /// The vault it was opened in: a save goes nowhere else.
+    pub vault: Option<Uuid>,
     pub item_type: ItemType,
     pub title: TextEdit,
     pub fields: Vec<DraftField>,
@@ -68,8 +71,9 @@ pub struct Draft {
     pub url: TextEdit,
     pub totp: TextEdit,
     pub notes: TextEdit,
-    /// Fields and times the editor does not show but must keep.
-    base: Option<Item>,
+    /// The item as it was when the editor opened: what the editor does not show is kept from it, and a save is
+    /// merged against it.
+    pub base: Option<Item>,
 }
 
 fn edit(text: &str) -> TextEdit {
@@ -93,6 +97,13 @@ fn seal(f: &DraftField) -> Field {
         value: f.value.text.clone(),
         requestable: f.requestable,
     }
+}
+
+fn same_fields(a: &[DraftField], b: &[DraftField]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a.kind == b.kind && a.name.text == b.name.text && a.value.text == b.value.text
+        })
 }
 
 fn kept(f: &&DraftField) -> bool {
@@ -128,6 +139,7 @@ impl Draft {
             .collect();
         Draft {
             id: None,
+            vault: None,
             item_type,
             title: TextEdit::default(),
             fields,
@@ -144,9 +156,30 @@ impl Draft {
         }
     }
 
+    /// Nothing was typed, added, moved or removed since the editor opened.
+    pub fn is_untouched(&self) -> bool {
+        let start = match (self.id, &self.base) {
+            (Some(id), Some(base)) => Draft::from_item(id, base),
+            _ => Draft::new_of(self.item_type),
+        };
+        let texts = |d: &Draft| {
+            [&d.title, &d.url, &d.totp, &d.notes].map(|e| Zeroizing::new(e.text.clone()))
+        };
+        self.adding == AddStep::Closed
+            && texts(self) == texts(&start)
+            && same_fields(&self.fields, &start.fields)
+            && self.sections.len() == start.sections.len()
+            && self
+                .sections
+                .iter()
+                .zip(&start.sections)
+                .all(|(a, b)| a.name.text == b.name.text && same_fields(&a.fields, &b.fields))
+    }
+
     pub fn from_item(id: Uuid, item: &Item) -> Self {
         Draft {
             id: Some(id),
+            vault: None,
             item_type: item.item_type,
             title: edit(&item.title),
             fields: item.fields.iter().map(draft_field).collect(),

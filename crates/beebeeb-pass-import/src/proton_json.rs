@@ -459,7 +459,7 @@ fn import_plain(data: &[u8], now_ms: i64) -> Result<Import, ImportError> {
                     for p in arr(content, "passkeys") {
                         let key = s(p, "content");
                         if key.is_empty() {
-                            b.skip(title, "passkey without key material");
+                            b.part(title, "passkey without key material");
                             continue;
                         }
                         let first = |a: &str, c: &str| {
@@ -492,7 +492,7 @@ fn import_plain(data: &[u8], now_ms: i64) -> Result<Import, ImportError> {
                             format!("{line}\n{}", item.notes)
                         };
                     }
-                    b.skip(
+                    b.part(
                         title,
                         "email alias itself not imported (address kept in the note)",
                     );
@@ -597,7 +597,7 @@ fn import_plain(data: &[u8], now_ms: i64) -> Result<Import, ImportError> {
                 .and_then(Value::as_array)
                 .is_some_and(|f| !f.is_empty())
             {
-                b.skip(
+                b.part(
                     title,
                     "attachments not imported (add them again after the import)",
                 );

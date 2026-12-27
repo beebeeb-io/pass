@@ -10,6 +10,8 @@ export const DEFAULT_AUTOLOCK_MIN = 43200
 
 export type ItemType = 'login' | 'note' | 'card' | 'identity' | 'password' | 'custom' | 'wifi' | 'ssh' | 'passport'
   | 'driver_licence' | 'api_credential' | 'document' | 'passkey'
+  /** The "Beebeeb Pass" entry. Its words and password are blank here; `revealKeyEntry` gives them. Stored as a login, so only the wasm session says `account`. */
+  | 'account'
 export type FieldKind = 'text' | 'hidden' | 'url' | 'email' | 'phone' | 'date' | 'month' | 'pin' | 'multiline' | 'ssh_private' | 'ssh_public' | (string & {})
 export interface Field { id: string; name: string; kind: FieldKind; value: string; requestable?: boolean }
 export interface Section { id: string; name: string; fields: Field[] }
@@ -23,8 +25,19 @@ export interface Item {
   sections?: Section[]; tags?: string[]; favorite?: boolean; pinned?: boolean
   archived?: number; trashed?: number; expires?: string
   passkeys?: PasskeyRecord[]; attachments?: Attachment[]
+  /** Marks the "Beebeeb Pass" entry (see `isKeyEntry`). */
+  bb_account?: boolean
+  /** The names of the entry's fields whose value the wasm session took out. */
+  bb_withheld?: string[]
+  /** The entry also keeps 12 words that this session can't open: they belong to another account. */
+  bb_locked?: boolean
 }
+/** `words` is empty when the entry holds none. `earlier`: the words of an earlier account or vault it also keeps, in order. */
+export interface KeyEntrySecrets { words: string; password?: string; earlier: string[] }
+/** What `sealKeyEntries` wrote, and how many own entries it could not do now. */
+export interface SealedEntries { sealed: { vault_id: string; item_id: string; revision: number }[]; left: number }
 export interface Vault { id: string; role: string; revision: number; name: string; icon: string; color?: string; travel_safe?: boolean }
+export interface ErasedItem { vaultId: string; itemId: string }
 export interface ItemRow { id: string; revision: number; item: Item }
 export interface ListFilter { type?: ItemType; vaultId?: string; tag?: string; favorites?: true; archived?: true; trash?: true; q?: string }
 
@@ -62,6 +75,8 @@ export interface SessionLike {
   /** Cached incremental pull; rows shaped like pullItems. Do not run beside an upload (borrow guard). */
   pullChanged?(vaultId: string): Promise<{ revision: number; items: Array<{ id: string; revision: number; deleted: boolean; item?: any }> }>
   saveItem(vaultId: string, itemId: string, item: unknown, baseRevision: number): Promise<number>
+  saveItemFrom?(vaultId: string, itemId: string, item: unknown, base: unknown, baseRevision: number): Promise<number>
+  rebaseItem?(draft: unknown, base: unknown, latest: unknown): unknown
   deleteItem(vaultId: string, itemId: string, baseRevision: number): Promise<number>
   importCommit?(vaultId: string, format: string, data: Uint8Array): Promise<any>
   createVault(name: string, icon: string): Promise<{ id: string; revision: number }>
@@ -122,7 +137,7 @@ export interface SessionLike {
   ensurePasswordCopy?(password: string): Promise<void>
   changePassword?(current: string, next: string, signOutOthers: boolean): Promise<Uint8Array>
   sealUnlocked?(password: string): Uint8Array
-  deleteAccount?(confirmToken: string): Promise<void>
+  deleteAccount?(confirmToken: string, code?: string, storeRenewalKnown?: boolean): Promise<void>
   // devices
   sessions?(): Promise<SessionInfo[]>
   revokeSession?(id: string): Promise<void>
@@ -133,7 +148,8 @@ export interface SessionLike {
   // vaults / items
   deleteVault?(vaultId: string, baseRevision: number): Promise<void>
   moveItem?(from: string, to: string, itemId: string): Promise<void>
-  purgeTrash?(vaultId: string, olderThanMs: number): Promise<number>
+  /** The shared 30-day rule for Trash. `watch`: the bytes of the last call, or undefined; save the new ones every time. */
+  emptyOldTrash?(watch: Uint8Array | undefined, deviceMs: number, serverMs: number | undefined, keep: string[]): Promise<{ watch: Uint8Array; erased: ErasedItem[] }>
   // history
   itemHistory?(vaultId: string, itemId: string): Promise<ItemRevision[]>
   restoreRevision?(vaultId: string, itemId: string, revision: number): Promise<number>
@@ -169,20 +185,35 @@ export interface SessionLike {
   healthReport?(vaultIds: string[]): Promise<HealthReport>
   breachCheck?(password: string): Promise<number>
   // export
-  exportEncrypted?(vaultIds: string[], filePassword: string): Promise<Uint8Array>
+  exportEncrypted?(vaultIds: string[], filePassword: string, accountPassword?: string, sealed?: Uint8Array): Promise<Uint8Array>
+  // the "Beebeeb Pass" entry
+  revealKeyEntry?(vaultId: string, itemId: string, password: string, sealed?: Uint8Array): Promise<KeyEntrySecrets>
+  /** Puts the hidden fields of the own entries this session has read in their own envelope. No request when there is nothing to do. */
+  sealKeyEntries?(): Promise<SealedEntries>
   exportCsv?(vaultIds: string[], confirmToken: string): Promise<Uint8Array>
   // emergency / travel
   emergencyList?(): Promise<EmergencyGrant[]>
   emergencyInvite?(email: string, waitDays: number): Promise<void>
-  emergencyConfirm?(id: string, compared: boolean, keyFp: string, repinEmail?: string): Promise<void>
+  /** false: confirmed, but without one-time codes. */
+  emergencyConfirm?(id: string, compared: boolean, keyFp: string, repinEmail?: string): Promise<boolean>
+  emergencyCodes?(id: string, allow: boolean): Promise<void>
   emergencyFingerprint?(id: string): Promise<string>
   emergencySafety?(id: string): Promise<Safety>
   emergencyRequest?(id: string): Promise<void>
   emergencyDecide?(id: string, approve: boolean): Promise<void>
+  /** Either side: ends the grant (remove a contact, decline, stop being one). */
+  emergencyRemove?(id: string): Promise<void>
   emergencyOpen?(id: string): Promise<Vault[]>
   travelState?(): Promise<boolean>
   travelSet?(on: boolean, confirmToken?: string): Promise<void>
   vaultTravelSafe?(vaultId: string, safe: boolean): Promise<void>
+  // plan (P25): the plan state the server reports, and what the crate does with it
+  passAccess?(): Promise<{ state: string; sync_ends_at?: string | null } | null>
+  setPassState?(state?: string): void
+  passState?(): string | undefined
+  vaultRowsLive?(): boolean
+  openExport?(confirmToken: string): Promise<string>
+  exportEncryptedReport?(vaultIds: string[], filePassword: string, accountPassword?: string, sealed?: Uint8Array): Promise<{ file: Uint8Array; missing: MissingFile[] }>
   // snapshot
   snapshotExport?(): Uint8Array
   snapshotLoad?(bytes: Uint8Array): void
@@ -209,11 +240,15 @@ export interface KV {
 export interface Env {
   /** `pass-web` | `pass-extension`, sent as X-Beebeeb-Client. */
   clientName?: string
+  /** Around every request of a session (core's hooks; a host with its own driver calls them itself, web/src/env.ts). */
+  passHooks?: PassHooks
   /** Seals the master key behind the recovery phrase under the password (core, wasm). */
   sealMasterKey?(phrase: string, password: string): Promise<Uint8Array>
   local: KV // persistent: email, the never-offer list and the password-sealed master key. Never a token or a bare key.
   fetch: (url: string, init?: RequestInit) => Promise<Response>
   makeSession: SessionFactory
+  /** Stops every running request of the session that was just dropped, so a lock leaves no opened keys in memory. */
+  abortRequests?(): boolean | void
   /** Pairing driver factory (wasm `DesktopPair`); only the extension brings it. */
   desktopPair?: {
     create(email: string): Promise<DesktopPairLike>
@@ -256,7 +291,7 @@ export interface SshInspect { algorithm: 'ed25519' | 'rsa' | 'ecdsa'; fingerprin
 export interface SshKeypair { private: string; public: string; fingerprint: string }
 export interface ImportFormatInfo { id: ImportFormat; label: string; extensions: string[] }
 export interface GenOptions { length: number; lower: boolean; upper: boolean; digits: boolean; symbols: boolean; avoidAmbiguous: boolean }
-export interface ImportPreview { total: number; counts: Partial<Record<ItemType, number>>; skipped: { label: string; reason: string }[] }
+export interface ImportPreview { total: number; counts: Partial<Record<ItemType, number>>; skipped: { label: string; reason: string; /** The item itself does come in, only a part of it stays out. */ kept?: boolean }[] }
 export interface ImportResult { imported: number; failed: { label: string; reason: string }[]; preview: ImportPreview }
 /** Ids from the import registry (task 30). The first four are what the wave-2 UI already uses; the registry may list more (importFormats()). */
 export type ImportFormat = '1pux' | '1password-csv' | 'bitwarden-json' | 'chrome-csv' | 'bitwarden-csv' | 'lastpass-csv'
@@ -281,7 +316,18 @@ export class Locked extends Error { constructor() { super('locked') } }
 
 /** 'not-enabled': signed in, but the account has no Pass (closed beta). */
 export type PassState = 'signed-out' | 'locked' | 'unlocked' | 'not-enabled'
-export interface LockInfo { pin: boolean; passkey: boolean; /** The wasm build can unlock with a passkey (probed at runtime). Offers need it. */ passkeyAvailable?: boolean; attempts: number; waitUntilMs: number; sessionEnded: boolean; /** Why the screen is locked, when known: the page started locked, or travel mode was just turned on. */ lockReason?: 'travel' | 'reload' }
+/** The plan state the server reports for Pass: full, read only (plan ended) or working offline (plan ended). */
+export type PlanState = 'full' | 'read_only' | 'offline'
+/** `syncEndsAt`: RFC 3339, or null. `null` plan: the server did not say, so full. */
+export interface PlanInfo { state: PlanState; syncEndsAt: string | null }
+/** A file the last encrypted export could not fetch. */
+export interface MissingFile { vault: string; item: string; file: string }
+/** Hooks around every request of a session: what the server would answer while offline, and what a refusal means. */
+export interface PassHooks {
+  before(method: string, path: string): { status: number; body: string } | undefined
+  after(method: string, path: string, status: number, text: string): void
+}
+export interface LockInfo { pin: boolean; passkey: boolean; /** The wasm build can unlock with a passkey (probed at runtime). Offers need it. */ passkeyAvailable?: boolean; attempts: number; waitUntilMs: number; sessionEnded: boolean; /** Why the screen is locked, when known: the page started locked, or travel mode was just turned on. */ lockReason?: 'travel' | 'reload'; /** The last change was not saved: the session ended while it was on its way. */ lost?: boolean; /** The server ended the session (signed out elsewhere). */ ended?: boolean; /** A lock stopped a change that was on its way: it may not be saved. */ cut?: boolean; /** A lock stopped an export: there is no file. */ cutExport?: boolean }
 export type Role = 'owner' | 'manager' | 'editor' | 'viewer'
 
 export interface LinkStart { linkId: string; qrSvgPath: string; size: number; code: string; /** Anonymous link: what the approver can type instead of scanning (XXXXX-XXXXX). */ pairingCode?: string }
@@ -314,10 +360,14 @@ export interface SharedItem { vaultId: string; itemId: string; role: Role; from?
 export interface OutgoingShare { shareId: string; vaultId: string; itemId: string; role: Role; status: string; recipientId: string; recipientEmail: string; recipientCompared: boolean }
 export interface SendLink { id: string; url: string; expiresAt: number }
 export interface SendInfo { id: string; itemTitle: string; expiresAt: number; maxViews: number; views: number; hasPassword: boolean }
-export interface HealthReport { weak: string[]; reused: string[][]; http: string[]; missing2fa: string[]; old: string[]; breached: string[] }
+export interface HealthReport { weak: string[]; reused: string[][]; http: string[]; missing2fa: string[]; old: string[]; breached: string[]
+  /** The breach check did not finish: `breached` can miss some. */
+  breachUnavailable?: boolean }
 export interface EmergencyGrant { id: string; email: string; waitDays: number; state: string; direction: 'grantor' | 'grantee'; requestedAt?: number
   /** From the server (ms): when the request mail went out, when access opens, and whether the mail is still being delivered. */
-  waitStartedAt?: number; releaseAt?: number; mailPending?: boolean }
+  waitStartedAt?: number; releaseAt?: number; mailPending?: boolean
+  /** An own contact: whether one-time codes are part of it. Undefined: not known, with `travel` because travel mode is on. */
+  codes?: boolean; travel?: boolean }
 
 /** Settings in KV (per device). */
 /** KV key `autofill`; fixed shape, read by the extension (pass-clients-parity-23). `never` = hosts never offered a save/fill. */
@@ -328,15 +378,11 @@ export interface Autofill { enabled: boolean; offerSave: boolean; never: string[
   suggestOtp: boolean
   /** Offer to update a saved login when its password changed (default true). */
   offerUpdate: boolean }
-/** Ask for the password before showing the master key: once per unlock, or every time. */
-export type AskMasterKey = 'once' | 'always'
-export interface Settings { autoLockMin: number; theme: 'system' | 'light' | 'dark'; lang: string; clipSecs: number; askReveal: boolean; autofill: Autofill
+export interface Settings { autoLockMin: number; theme: 'system' | 'light' | 'dark'; lang: string; clipSecs: number; autofill: Autofill
   /** Show site icons (the icon proxy); default true. */
   siteIcons: boolean
   /** Lock when the computer sleeps or its screen locks (chrome.idle "locked"); default true. */
   lockOnSleep: boolean
-  /** How often the master key asks for the password; default 'once'. */
-  askMasterKey: AskMasterKey
   /** `'done'` once the web "fill passwords in your browser" step was answered (never again on that device); not wiped on sign-out. */
   extOffer: '' | 'done'
   /** `'done'` once the extension's one-time "linked to <email>" card was shown. */
@@ -357,8 +403,21 @@ export interface PassApi {
   pickTarget?(): Promise<{ host: string; url: string } | null>
   /** Fill the login into that tab. `host` is what the user confirmed. */
   fillPick?(vaultId: string, itemId: string, host: string): Promise<void>
-  /** `recheck` re-asks the server's `products` while not-enabled (the "Check again" button); a plain call only reports the flag. */
+  /** `recheck`: asks the server for the plan state again (see `plan`); a plain call only reports the state. */
   state(recheck?: boolean): Promise<PassState>
+  /** The plan state. `null`: nobody said, so full. Without `ask` no request is made (may be polled); with it the server is
+   *  asked, and no answer keeps what was known. */
+  plan(ask?: boolean): Promise<PlanInfo | null>
+  /** KV holds an offline copy (`snapshot`). */
+  hasCopy(): Promise<boolean>
+  /** Loads the copy into the open session; false: none, or it does not open. */
+  openCopy(): Promise<boolean>
+  /** Before an export in offline: opens reads for an hour and gives every vault of the account. */
+  openExport(confirmToken: string): Promise<Vault[]>
+  /** The files the last encrypted export could not fetch; read once, then empty. */
+  exportMissing(): Promise<MissingFile[]>
+  /** The shared copies of a saved item could not be updated; read once, then false. Pass tries again by itself. */
+  missedShares?(): Promise<boolean>
   lockInfo(): Promise<LockInfo>
   email(): Promise<string>
   /** `second_factor` → call verifySecondFactor next. */
@@ -376,11 +435,17 @@ export interface PassApi {
   items(vaultId: string): Promise<ItemRow[]>
   /** Current code for a secret or otpauth:// URI (core, wasm). */
   totp(secret: string): Promise<TotpState>
-  /** Update an item at the revision the popup read; resolves to the new revision. A stale revision rejects with CONFLICT_MSG. */
-  saveItem(vaultId: string, itemId: string, item: Item, baseRevision: number): Promise<number>
+  /** Update an item at the revision the popup read; resolves to the new revision. With `base`, the item as read then, another
+   *  device's save in between is merged. A stale revision (with `base`: a field both changed) rejects with CONFLICT_MSG. */
+  saveItem(vaultId: string, itemId: string, item: Item, baseRevision: number, base?: Item): Promise<number>
+  /** `latest` with everything typed (`draft` against `base`) on top; `clash`: that covers a change made there. Writes nothing. */
+  rebaseItem(draft: Item, base: Item, latest: Item): Promise<{ item: Item; clash: boolean }>
   /** Create an item (new id) and push it. */
   createItem(vaultId: string, item: Item): Promise<string>
   deleteItem(vaultId: string, itemId: string, baseRevision: number): Promise<void>
+  /** The words and password of the "Beebeeb Pass" entry, for the account password (never a PIN), asked every time. Rejects `wrong_password` or
+   *  `rate_limited:<untilMs>`. */
+  revealKeyEntry?(vaultId: string, itemId: string, password: string): Promise<KeyEntrySecrets>
   generate(o?: GenOptions): Promise<string>
   entropy(o: GenOptions): Promise<number>
   /** Over the message bridge the bytes travel as base64. */
@@ -390,7 +455,7 @@ export interface PassApi {
   setAutoLockMinutes(m: number): Promise<number>
   neverOfferList(): Promise<string[]>
   setNeverOffer(host: string, on: boolean): Promise<string[]>
-  createVault(name: string): Promise<Vault>
+  createVault(name: string, look?: { icon: string; color?: string }): Promise<Vault>
   /** A stale revision rejects with CONFLICT_MSG. Resolves to the new revision. */
   renameVault(vaultId: string, name: string, baseRevision: number): Promise<number>
   /** Sign out remotely, then remove email, sealed key and settings from this device. */
@@ -411,7 +476,6 @@ export interface PassApi {
   enrollPasskey(): Promise<void>
   removePasskey(): Promise<void>
   unlockWithPasskey(): Promise<void>
-  signInWithPasskey(email: string): Promise<'signed_in' | 'second_factor'>
   // Pass desktop link: implemented by the extension, not by `Pass`; the web has none.
   desktopStatus?(): Promise<DesktopStatus>
   desktopPairStart?(): Promise<{ code: string }>
@@ -428,7 +492,7 @@ export interface PassApi {
   linkPending(): Promise<LinkRequest[]>
   linkApprove(linkId: string, code: string): Promise<void>
   linkDeny(linkId: string): Promise<void>
-  /** The new device abandons a link: drops its state in wasm (an approved master key included). Optional: the extension proxy has no op for it. */
+  /** The new device abandons a link: drops its state in wasm (an approved master key included). */
   linkCancel?(linkId: string): void
   /** New browser with no sign-in at all: QR + pairing code. Approval signs it in AND unlocks it (`linkFinishDevice`), no password. */
   linkStartAnon(deviceName: string): Promise<LinkStart>
@@ -449,7 +513,8 @@ export interface PassApi {
   /** Server password policy minimum (core's `minLength()`); needs a started sign-up. Optional: the extension proxy has no op for it. */
   signUpMinLength?(): number
   signUpPhrase(): Promise<string[]>
-  signUpConfirmWords(words: Record<number, string>): Promise<void>
+  /** The person ticked that the 12 words are saved: opens the password step; the words cannot be read again. */
+  signUpAcknowledgeSaved(): Promise<void>
   signUpFinish(deviceName: string): Promise<void>
   recoverStart(email: string, phrase: string): Promise<void>
   recoverFinish(newPassword: string): Promise<string | undefined>
@@ -459,7 +524,10 @@ export interface PassApi {
   changePassword?(current: string, next: string, signOutOthers: boolean): Promise<void>
   /** Why this device could not be registered again after the last `changePassword` (undefined = it was). Across the worker it is a promise. */
   deviceError?(): string | undefined | Promise<string | undefined>
-  deleteAccount(confirmToken: string): Promise<void>
+  /** Asks the server to email the deletion link (nothing is deleted or signed out yet). `code`: the authenticator or a backup code,
+   *  for an account with two-factor authentication. The token works once, also when the server refuses,
+   *  except after `store_renewal_unconfirmed` (Apple bills the plan, the person may go on): the same token again with `storeRenewalKnown`. */
+  deleteAccount(confirmToken: string, code?: string, storeRenewalKnown?: boolean): Promise<void>
   sessions(): Promise<SessionInfo[]>
   revokeSession(id: string): Promise<void>
   revokeOthers(): Promise<void>
@@ -469,7 +537,9 @@ export interface PassApi {
   updateVault(vaultId: string, meta: { name: string; icon: string; color?: string }, baseRevision: number): Promise<number>
   deleteVault(vaultId: string, baseRevision: number): Promise<void>
   moveItem(fromVaultId: string, toVaultId: string, itemId: string): Promise<void>
-  purgeTrash(vaultId: string, olderThanMs: number): Promise<number>
+  /** Erases what has been in Trash for 30 days; decides itself whether it is time (pass/trash.ts). `keep`: item ids that must stay.
+   *  Not activity for the auto-lock. Optional: a proxy without the op empties nothing. */
+  emptyOldTrash?(keep: string[]): Promise<ErasedItem[]>
   // history
   itemHistory(vaultId: string, itemId: string): Promise<ItemRevision[]>
   restoreRevision(vaultId: string, itemId: string, revision: number): Promise<number>
@@ -487,17 +557,17 @@ export interface PassApi {
   members(vaultId: string, quiet?: boolean): Promise<Member[]>
   invite(vaultId: string, email: string, role: Role): Promise<void>
   invites(quiet?: boolean): Promise<Invite[]>
-  /** The open invites of one vault (owner / manager). Optional: the extension proxy has no op for it. */
+  /** The open invites of one vault (owner / manager). */
   vaultInvites?(vaultId: string, quiet?: boolean): Promise<Invite[]>
-  /** The item shares I made (all vaults). Optional: the extension proxy has no op for it. */
+  /** The item shares I made (all vaults). */
   myItemShares?(quiet?: boolean): Promise<OutgoingShare[]>
   revokeItemShare?(shareId: string): Promise<void>
   /** The person compared the number of `keyFp` with `userId`: marks that pin compared (false when no such pin). */
   markCompared?(userId: string, keyFp: string): Promise<boolean>
   acceptInvite(id: string): Promise<void>
-  /** The invitee says no: the invite is removed. Optional: the extension proxy has no op for it. */
+  /** The invitee says no: the invite is removed. */
   declineInvite?(id: string): Promise<void>
-  /** True when this page already knows the address (a pinned contact); the server has no address lookup. Optional like `declineInvite`. */
+  /** True when this page already knows the address (a pinned contact); the server has no address lookup. */
   knowsEmail?(email: string): Promise<boolean>
   /** `email`: the address the invite was typed for. `cmp`: the person compared the number of `keyFp` (first contact); `repinUserId`: first pin the new key after `peer_key_changed`. */
   approveInvite(vaultId: string, inviteId: string, email?: string, cmp?: Compare): Promise<void>
@@ -510,7 +580,8 @@ export interface PassApi {
   leaveVault(vaultId: string): Promise<void>
   /** First contact needs `cmp` (throws `compare_required`, see `peerError`); a changed key throws `peer_key_changed`. */
   shareItem(vaultId: string, itemId: string, email: string, role: Role, cmp?: Compare): Promise<void>
-  sharedItems(): Promise<SharedItem[]>
+  /** `quiet`: asked by the app itself, not by the person, so it does not count as use. */
+  sharedItems(quiet?: boolean): Promise<SharedItem[]>
   // send
   sendCreate(vaultId: string, itemId: string, expiresSecs: number, maxViews: number, password?: string): Promise<SendLink>
   sendList(): Promise<SendInfo[]>
@@ -521,18 +592,25 @@ export interface PassApi {
   breachCheck(password: string): Promise<number>
   strength(password: string): Promise<{ score: number; bits: number }>
   // export
-  exportEncrypted(vaultIds: string[], filePassword: string): Promise<Uint8Array>
+  /** Rejects `confirm_required` when a vault holds the "Beebeeb Pass" entry and no account password came along. */
+  exportEncrypted(vaultIds: string[], filePassword: string, accountPassword?: string): Promise<Uint8Array>
   exportCsv(vaultIds: string[], confirmToken: string): Promise<Uint8Array>
   // emergency access, travel mode
-  emergencyList(): Promise<EmergencyGrant[]>
+  /** `quiet`: as in `sharedItems`. */
+  emergencyList(quiet?: boolean): Promise<EmergencyGrant[]>
   emergencyInvite(email: string, waitDays: number): Promise<void>
-  /** The invited contact says yes. Optional: the extension proxy has no op for it. */
+  /** The invited contact says yes. */
   emergencyAccept?(id: string): Promise<void>
-  emergencyConfirm(id: string, compared: boolean, keyFp: string, repinEmail?: string): Promise<void>
+  /** false: confirmed, but one-time codes could not be included; `emergencyCodes` does that later. */
+  emergencyConfirm(id: string, compared: boolean, keyFp: string, repinEmail?: string): Promise<boolean>
+  /** Includes the one-time codes for an own contact, or leaves them out. */
+  emergencyCodes(id: string, allow: boolean): Promise<void>
   emergencyFingerprint(id: string): Promise<string>
   emergencySafety(id: string): Promise<Safety>
   emergencyRequest(id: string): Promise<void>
   emergencyDecide(id: string, approve: boolean): Promise<void>
+  /** Either side: ends the grant (remove a contact, decline, stop being one). */
+  emergencyRemove?(id: string): Promise<void>
   emergencyOpen(id: string): Promise<Vault[]>
   travelState(): Promise<boolean>
   travelSet(on: boolean, confirmToken?: string): Promise<void>

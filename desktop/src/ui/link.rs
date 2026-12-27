@@ -1,4 +1,4 @@
-//! The link area of the screens: new device by link (PM-A07..A10) and approving a sign-in (PM-A12..A17).
+//! The link area of the screens: new device by link (PM-A07..A10) and "Sign in a new device" (PM-A12..A17).
 //! No logic here: the phases come from `app::link`, the QR rows from the crate through `flow::link`.
 
 #[allow(unused_imports)]
@@ -7,6 +7,11 @@ use crate::app::link::{ApprPhase, Mode, NewPhase, ScanPhase};
 use crate::flow::link::{Ended, Qr, Verdict};
 
 const CELL: f32 = 5.0;
+/// The code to copy by eye to the other device (PM-A07).
+const CODE: TextStyle = TextStyle::new(22.0, 600.0)
+    .family(rune::tok::Family::Mono)
+    .lh(27.0)
+    .tracking(3.1);
 
 pub(super) fn view(s: &State, t: &Theme) -> El {
     let (new, appr) = s.link.snapshot();
@@ -61,11 +66,19 @@ fn new_device(s: &State, phase: &NewPhase, t: &Theme) -> El {
         NewPhase::Waiting(q) => col()
             .gap(12.0)
             .child(label("title", "Sign in with another device", H1, t.text))
-            .child(label("lede", "On a device that's already signed in to Pass, scan this code or choose Approve a sign-in and type the code below.", type_::BODY, t.text_secondary).wrap())
+            .child(label("lede", "On a device that's already signed in to Pass, open Settings, Devices and sessions, and choose Sign in a new device. Choose this device in the list there, or scan this code. Then type the code below.", type_::BODY, t.text_secondary).wrap())
             .child(row().center().child(qr(q)))
-            .child(label("link-code", &q.code, type_::CAPTION_MONO_SM, t.text).key("link-code"))
+            .child(row().center().child(label("link-code", &q.code, CODE, t.text)))
             .child(label("link-waiting", "Waiting for approval…", type_::STATUS, t.text_secondary))
             .child(problem_link(s, t))
+            .child(back),
+        // Not drawn: the other device may ask to compare these digits.
+        NewPhase::Answered(digits) => col()
+            .gap(12.0)
+            .child(label("title", "Sign in with another device", H1, t.text))
+            .child(label("lede", "If the other device shows six digits, check that they are the same as these. If they differ, deny it there.", type_::BODY, t.text_secondary).wrap())
+            .child(label("link-short", digits, H1, t.text))
+            .child(label("link-waiting", "Waiting for approval…", type_::STATUS, t.text_secondary))
             .child(back),
         NewPhase::Opening => col()
             .gap(12.0)
@@ -95,7 +108,7 @@ fn problem_link(s: &State, t: &Theme) -> El {
     }
 }
 
-/// The camera way in (the QR on the new device) beside the typed short code, which stays as the fallback.
+/// The camera way in (the QR on the new device) beside the typed pairing code, which stays as the fallback.
 fn scan_block(s: &State, t: &Theme) -> El {
     let (phase, scanned) = s.link.scan_state();
     let mut c = col().gap(8.0);
@@ -108,7 +121,7 @@ fn scan_block(s: &State, t: &Theme) -> El {
                 t.text,
             ))
             .child(
-                outline("link-scan-again", "Use the short code instead", t)
+                outline("link-scan-again", "Type the pairing code instead", t)
                     .on_press(|s: &mut State| s.link_scan_clear()),
             );
         return c;
@@ -149,7 +162,7 @@ fn scan_block(s: &State, t: &Theme) -> El {
     }
     c.child(input(
         "link-pairing-input",
-        "Short code",
+        "Pairing code",
         "XXXXX-XXXXX",
         &s.link.pairing,
         t,
@@ -167,24 +180,7 @@ fn approve(s: &State, phase: &ApprPhase, t: &Theme) -> El {
             let mut c = col()
                 .gap(10.0)
                 .child(label("title", "Sign in a new device", H1, t.text))
-                .child(label("lede", "On the new device, open Beebeeb Pass and choose to sign in with another device. Type the two codes it shows. Only approve a sign-in you started.", type_::BODY, t.text_secondary).wrap())
-                .child(scan_block(s, t))
-                .child(input("link-code-input", "Code", "Code on the new device", &s.link.code, t, |s: &mut State| &mut s.link.code));
-            if !(s.hello_ok && s.keybag.as_ref().is_some_and(|k| k.has_hello())) {
-                c = c.child(input(
-                    "link-password",
-                    "Password",
-                    "Your Beebeeb password",
-                    &s.link.password,
-                    t,
-                    |s: &mut State| &mut s.link.password,
-                ));
-            }
-            c = c
-                .child(problem_link(s, t))
-                .child(
-                    primary("link-claim", "Continue", t).on_press(|s: &mut State| s.link_claim()),
-                )
+                .child(label("lede", "On the new device, open Beebeeb Pass and choose to sign in with another device. If it is in the list here, choose it and type the code it shows. If not, type both codes it shows, or scan its QR code. Only do this for a sign-in you started yourself.", type_::BODY, t.text_secondary).wrap())
                 .child(label(
                     "link-waiting-head",
                     "Waiting on this account",
@@ -210,11 +206,34 @@ fn approve(s: &State, phase: &ApprPhase, t: &Theme) -> El {
                         .on_press(move |s: &mut State| s.link_review(id.clone(), name.clone()))
                 })),
             };
-            c.child(
-                outline("link-refresh", "Check again", t)
-                    .on_press(|s: &mut State| s.link_refresh()),
-            )
-            .child(outline("link-back", "Back", t).on_press(|s: &mut State| s.close_link()))
+            c = c
+                .child(
+                    outline("link-refresh", "Check again", t)
+                        .on_press(|s: &mut State| s.link_refresh()),
+                )
+                .child(scan_block(s, t))
+                .child(input(
+                    "link-code-input",
+                    "Code",
+                    "Code on the new device",
+                    &s.link.code,
+                    t,
+                    |s: &mut State| &mut s.link.code,
+                ));
+            if !(s.hello_ok && s.keybag.as_ref().is_some_and(|k| k.has_hello())) {
+                c = c.child(input(
+                    "link-password",
+                    "Password",
+                    "Your Beebeeb password",
+                    &s.link.password,
+                    t,
+                    |s: &mut State| &mut s.link.password,
+                ));
+            }
+            c = c.child(problem_link(s, t)).child(
+                primary("link-claim", "Continue", t).on_press(|s: &mut State| s.link_claim()),
+            );
+            c.child(outline("link-back", "Back", t).on_press(|s: &mut State| s.close_link()))
         }
         ApprPhase::Review { device, .. } => {
             let mut c = col()

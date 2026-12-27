@@ -1,16 +1,20 @@
 // Lock screen (PM-02, 02b, 02c, 02d) and the post-unlock offer (PM-01d / 01e), web means: password, 6-digit PIN, passkey.
 // Every check is a PassApi call; nothing secret is held here beyond the digits being typed.
 import type { PassApi } from '../pass.ts'
-import { errMessage } from '../pass.ts'
+import { plainError } from '../pass/core.ts'
 import type { LockInfo } from '../pass.ts'
 import type { AppOptions } from './ctx.ts'
 import { authScreen } from './auth.ts'
+import { recoverScreen } from './recover.ts'
 import { h, icon } from './dom.ts'
 import { logoMark } from '../logo.ts'
 import { callout, dialog, field } from './ui.ts'
+import { askSignOut } from './signout.ts'
+import { clearSiteIcons } from './icons.ts'
 import { OFFER_SNOOZE, OFFER_SNOOZE_MS } from '../pass/settings.ts'
 import type { SettingKey } from '../pass/types.ts'
 import { t } from '../i18n.ts'
+import { tooMany, tooManyUntil } from '../rate-limit.ts'
 
 type Done = () => Promise<void>
 /** The offer shows once per page load (reload locks, so this is "after an unlock, not on every lock"). */
@@ -36,11 +40,19 @@ const pinLeft = (e: unknown): number | undefined => {
   const n = (e as Error & { attemptsLeft?: number }).attemptsLeft
   return typeof n === 'number' ? n : 0
 }
-const say = (e: unknown): string => {
+/** Tries left after the last wrong PIN on this page. The server also refuses the PIN when this browser was signed out somewhere else,
+ *  so only a refusal right after "1 attempt left" is the third wrong try. */
+let lastLeft: number | undefined
+/** The vault is open, by whichever way: the tries before it no longer count. */
+export const clearPinTries = (): void => { lastLeft = undefined }
+const say = (e: unknown, unlock = false): string => {
   const raw = (e as Error)?.message ?? String(e)
   if (/offline|network|failed to fetch/i.test(raw)) return t('lockscreen.offline')
-  return errMessage(raw) || raw
+  return plainError(raw, unlock)
 }
+
+/** Only a Mac has a sensor for certain; Windows and Linux ask in their own way. */
+const askingText = (): string => t(typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent) ? 'lockscreen.touch' : 'lockscreen.desktopWait')
 
 /** Touch ID through Beebeeb Pass desktop (frames 09/60): only when paired and the app answers; the op is missing on the web,
  *  so nothing shows there. The request goes out by itself when the screen opens (`start`); the ring asks again. */
@@ -48,13 +60,13 @@ async function desktopTouch(pass: PassApi, finish: () => Promise<void>): Promise
   if (!pass.desktopStatus || !pass.unlockWithDesktop) return undefined
   const st = await pass.desktopStatus().catch(() => undefined)
   if (!st?.host || !st.paired || (st.app !== 'open' && st.app !== 'locked')) return undefined
-  const msg = h('p', { class: 'lock-touch-msg', role: 'status' }, t('lockscreen.touch'))
-  const ring = h('button', { class: 'lock-touch', type: 'button', 'aria-label': t('lockscreen.touchRetry') },
+  const msg = h('p', { class: 'lock-touch-msg', role: 'status' }, askingText())
+  const ring = h('button', { class: 'lock-touch', type: 'button', 'aria-label': t('lockscreen.desktop') },
     h('span', { class: 'lock-touch-core' }, icon('fingerprint', 40)))
   let busy = false
   const ask = async () => {
     if (busy) return
-    busy = true; ring.classList.add('on'); msg.classList.remove('bad'); msg.textContent = t('lockscreen.touch')
+    busy = true; ring.classList.add('on'); msg.classList.remove('bad'); msg.textContent = askingText()
     try { await pass.unlockWithDesktop!(); await finish() } catch (e) {
       ring.classList.remove('on')
       const m = (e as Error)?.message
@@ -166,6 +178,13 @@ function shell(root: HTMLElement, title: string, sub: string, reason: string | u
 }
 const reasonText = (r?: 'travel' | 'reload') => r === 'travel' ? t('lockscreen.reasonTravel') : r === 'reload' && !extHost ? t('lockscreen.reasonReload') : undefined
 
+const offer = async (pass: PassApi, passkey: boolean): Promise<void> => {
+  offered = true // at once: only one is on its way
+  offered = await lockOffer(pass, passkey)
+}
+/** The list is on screen: not behind Settings, a tool or, on a small screen, an open item. */
+const listShown = (): boolean => !!document.querySelector('.listcol')?.getClientRects?.().length
+
 /** L1-02: after a sign-in, phrase restore or recovery ended unlocked, show the same once-per-page "Unlock faster" offer a
  *  password unlock shows (no PIN, no passkey, session not ended). Call after the app has rendered. */
 export async function offerAfterSignIn(pass: PassApi): Promise<void> {
@@ -174,31 +193,32 @@ export async function offerAfterSignIn(pass: PassApi): Promise<void> {
     if ((await pass.state()) !== 'unlocked') return
     const info = await pass.lockInfo()
     if (info.pin || info.passkey || info.sessionEnded) return
-    offered = true
-    void lockOffer(pass, !!info.passkeyAvailable)
+    void offer(pass, !!info.passkeyAvailable)
   } catch { /* no offer */ }
 }
 
 export function lockScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Done): void {
   dismissOffer()
   autoTouch = true
+  if (opts.host !== 'extension') void clearSiteIcons() // the page starts locked, or locked just now: no names of sites stay in this tab (the extension's worker does its own)
   extHost = opts.host === 'extension' // a reload does not lock in the extension, so the web sentence is hidden there
   void draw(root, pass, opts, done, {})
 }
 
-interface Flash { kind?: 'passkey' | 'wrong' | 'pin-gone'; pinLeft?: number; usePassword?: boolean; noTouch?: boolean }
+interface Flash { kind?: 'passkey' | 'wrong' | 'pin-gone' | 'ended'; pinLeft?: number; usePassword?: boolean; noTouch?: boolean }
 
 async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Done, flash: Flash): Promise<void> {
   const info = await pass.lockInfo().catch((): LockInfo => ({ pin: false, passkey: false, passkeyAvailable: false, attempts: 0, waitUntilMs: 0, sessionEnded: false }))
-  const ended = info.sessionEnded || flash.kind === 'pin-gone'
-  const signOut = h('button', { class: 'link', type: 'button', onclick: async () => { await pass.signOut(); await done() } }, t('lockscreen.signOut'))
+  const why = info.cut ? t('lockscreen.cut') : info.cutExport ? t('lockscreen.cutExport') : reasonText(info.lockReason)
+  const ended = info.sessionEnded || flash.kind === 'pin-gone' || flash.kind === 'ended' // a browser signed in by QR has no sealed key, so lockInfo cannot tell
+  const signOut = h('button', { class: 'link', type: 'button', onclick: async () => { if (!(await askSignOut(pass))) return; await pass.signOut(); await done() } }, t('lockscreen.signOut'))
+  const forgot = (email: string) => h('button', { class: 'link', type: 'button', onclick: () => recoverScreen(root, pass, opts, done, { email }) }, t('auth.signin.forgot'))
   const finish = async (fromPassword: boolean) => {
     await done()
     if (fromPassword && !offered && !info.pin && !info.passkey && !ended) {
-      offered = true
       // `info` was read while locked, where availability cannot be probed: ask again now the session is unlocked.
       const live = await pass.lockInfo().catch(() => info)
-      void lockOffer(pass, !!live.passkeyAvailable)
+      void offer(pass, !!live.passkeyAvailable)
     }
   }
 
@@ -214,13 +234,13 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
       ev.preventDefault()
       go.setAttribute('disabled', '')
       try {
-        if ((await pass.unlock(pw.value)) === 'second_factor') return authScreen(root, pass, opts, '2fa', '', done)
+        if ((await pass.unlock(pw.value)) === 'second_factor') return authScreen(root, pass, opts, '2fa', '', done, { password: pw.value, words: '' })
         await done()
-      } catch (e) { err.textContent = say(e); err.removeAttribute('hidden'); go.removeAttribute('disabled') }
+      } catch (e) { err.textContent = say(e, true); err.removeAttribute('hidden'); go.removeAttribute('disabled') }
     })
     shell(root, t('lockscreen.title'), t('lockscreen.sub'), reasonText(info.lockReason),
-      flash.kind === 'pin-gone' ? note('bad', t('lockscreen.pinGoneTitle'), t('lockscreen.pinGoneBody')) : note('info', t('lockscreen.endedTitle'), `${t('lockscreen.endedBody')} Your last change was not saved.`, false),
-      form, h('div', { class: 'lock-links' }, signOut))
+      flash.kind === 'pin-gone' ? note('bad', t('lockscreen.pinGoneTitle'), t('lockscreen.pinGoneBody')) : note('info', t('lockscreen.endedTitle'), t('lockscreen.endedBody') + (info.lost ? ' ' + t('lockscreen.lost') : ''), false),
+      form, h('div', { class: 'lock-links' }, forgot(email), signOut))
     pw.focus()
     return
   }
@@ -231,7 +251,8 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
   async function tryPasskey() {
     try { await pass.unlockWithPasskey(); await finish(false) } catch (e) {
       if (isPasskeyCancel(e)) return // cancelled: stay on the screen, no banner
-      if (isPinGone(e) || isEnded(e)) return draw(root, pass, opts, done, {})
+      if ((e as Error)?.message === 'locked') return done() // locked or signed out while the passkey was asked: what is true now is drawn
+      if (isPinGone(e) || isEnded(e)) return draw(root, pass, opts, done, { kind: 'ended' })
       await draw(root, pass, opts, done, { kind: 'passkey', usePassword: flash.usePassword })
     }
   }
@@ -240,7 +261,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
   if (touch && !flash.usePassword) {
     const toPin = () => void draw(root, pass, opts, done, { noTouch: true })
     const toPassword = () => void draw(root, pass, opts, done, { noTouch: true, usePassword: true })
-    shell(root, t('lockscreen.title'), email || t('lockscreen.sub'), reasonText(info.lockReason), ...touch.nodes,
+    shell(root, t('lockscreen.title'), email || t('lockscreen.sub'), why, ...touch.nodes,
       ...(info.pin ? [h('button', { class: 'alt lg', type: 'button', onclick: toPin }, t('lockscreen.usePinBtn'))] : []),
       h('div', { class: 'lock-links' }, h('span', {}, ...(info.pin ? [t('lockscreen.orPassword') + ' '] : []),
         h('button', { class: 'link', type: 'button', onclick: toPassword }, info.pin ? t('lockscreen.yourPassword') : t('lockscreen.usePassword'))), signOut))
@@ -254,9 +275,13 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
     const box = pinPad(async (pin) => {
       box.disable(true)
       try { await pass.unlockWithPin(pin); await finish(false) } catch (e) {
-        if (isPinGone(e)) return draw(root, pass, opts, done, { kind: 'pin-gone' })
-        if (isEnded(e)) return draw(root, pass, opts, done, {})
+        if (isPinGone(e)) {
+          const third = lastLeft === 1; lastLeft = undefined
+          return draw(root, pass, opts, done, { kind: third ? 'pin-gone' : 'ended' })
+        }
+        if (isEnded(e)) return draw(root, pass, opts, done, { kind: 'ended' })
         const left = pinLeft(e)
+        if (left !== undefined) lastLeft = left
         box.disable(false); box.clear(); box.bad()
         msg.replaceChildren(left != null
           ? note('bad', t('lockscreen.pinWrong'), left === 1 ? t('lockscreen.pinLeft1') : t('lockscreen.pinLeft', { n: left }))
@@ -265,7 +290,7 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
     })
     const msg = h('div', {})
     if (flash.kind === 'passkey') msg.append(note('bad', t('lockscreen.passkeyFailed'), t('lockscreen.passkeyFailedBody')))
-    shell(root, t('lockscreen.pinTitle'), t('lockscreen.pinHint'), reasonText(info.lockReason), msg, box.el,
+    shell(root, t('lockscreen.pinTitle'), t('lockscreen.pinHint'), why, msg, box.el,
       ...(info.passkey && info.passkeyAvailable && passkeysSupported() ? [passkeyBtn()] : []),
       h('div', { class: 'lock-links' },
         h('button', { class: 'link', type: 'button', onclick: () => void draw(root, pass, opts, done, { usePassword: true }) }, t('lockscreen.usePassword')), signOut))
@@ -279,15 +304,17 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
   const msg = h('div', {})
   const form = h('form', { class: 'lock-card' }, pwField(pw), go)
   let timer: ReturnType<typeof setInterval> | undefined
+  let told = 0 // the wait on screen: written once, so a screen reader hears it once
   const wait = () => {
     const s = Math.ceil((info.waitUntilMs - Date.now()) / 1000)
     if (s > 0 && form.isConnected) {
       go.setAttribute('disabled', ''); pw.setAttribute('disabled', '')
-      msg.replaceChildren(note('bad', t('lockscreen.wait'), t('lockscreen.waitBody', { s })))
+      if (told !== info.waitUntilMs) { told = info.waitUntilMs; msg.replaceChildren(note('bad', tooManyUntil(told), t('lockscreen.wrongPasswordBody'))) }
       return true
     }
     if (timer) clearInterval(timer)
     timer = undefined
+    if (told) { told = 0; msg.replaceChildren() }
     go.removeAttribute('disabled'); pw.removeAttribute('disabled')
     return false
   }
@@ -297,21 +324,23 @@ async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Do
     if (wait()) return
     go.setAttribute('disabled', ''); go.textContent = t('lockscreen.unlocking')
     try {
-      if ((await pass.unlock(pw.value)) === 'second_factor') return authScreen(root, pass, opts, '2fa', '', done)
+      if ((await pass.unlock(pw.value)) === 'second_factor') return authScreen(root, pass, opts, '2fa', '', done, { password: pw.value, words: '' })
       await finish(true)
     } catch (e) {
-      if (isEnded(e)) return draw(root, pass, opts, done, {})
+      if (isEnded(e)) return draw(root, pass, opts, done, { kind: 'ended' })
       go.removeAttribute('disabled'); go.textContent = t('lockscreen.unlock'); pw.value = ''
       const next = await pass.lockInfo().catch(() => info)
       info.waitUntilMs = next.waitUntilMs
-      msg.replaceChildren(note('bad', t('lockscreen.wrongPassword'), say(e) && !/wrong|invalid|password/i.test(say(e)) ? say(e) : t('lockscreen.wrongPasswordBody')))
+      const limited = tooMany(e)
+      told = 0
+      msg.replaceChildren(limited ? note('bad', limited, t('lockscreen.wrongPasswordBody')) : note('bad', t('lockscreen.wrongPassword'), say(e) && !/wrong|invalid|password/i.test(say(e)) ? say(e) : t('lockscreen.wrongPasswordBody')))
       if (wait()) timer ??= setInterval(wait, 1000)
       else pw.focus()
     }
   })
-  shell(root, t('lockscreen.passwordTitle'), t('lockscreen.sub'), reasonText(info.lockReason), msg, form, ...(info.passkey && info.passkeyAvailable && passkeysSupported() ? [passkeyBtn()] : []),
+  shell(root, t('lockscreen.passwordTitle'), t('lockscreen.sub'), why, msg, form, ...(info.passkey && info.passkeyAvailable && passkeysSupported() ? [passkeyBtn()] : []),
     h('div', { class: 'lock-links' },
-      ...(info.pin ? [h('button', { class: 'link', type: 'button', onclick: () => void draw(root, pass, opts, done, {}) }, t('lockscreen.usePin'))] : []), signOut))
+      ...(info.pin ? [h('button', { class: 'link', type: 'button', onclick: () => void draw(root, pass, opts, done, {}) }, t('lockscreen.usePin'))] : []), forgot(email), signOut))
   if (wait()) timer = setInterval(wait, 1000)
   else pw.focus()
 }
@@ -334,10 +363,12 @@ const snoozedUntil = async (pass: PassApi): Promise<number> => {
   try { return Number(await pass.getSetting(snoozeKey)) || 0 } catch { return 0 }
 }
 
-/** PM-01d/e: after a password unlock the vault list opens at once; this is a compact dismissible card in the list, after the chips. */
-export async function lockOffer(pass: PassApi, passkeyAvailable = false): Promise<void> {
+/** PM-01d/e: after a password unlock the vault list opens at once; this is a compact dismissible card in the list, after the chips.
+ *  False: the list is not on screen, so nothing was shown and the next unlock asks. */
+export async function lockOffer(pass: PassApi, passkeyAvailable = false): Promise<boolean> {
   dismissOffer()
-  if ((await snoozedUntil(pass)) > Date.now()) return
+  if ((await snoozedUntil(pass)) > Date.now()) return true
+  if (!listShown()) return false
   const err = h('div', { class: 'error', hidden: true, role: 'alert' })
   const fail = (e: unknown) => { err.textContent = say(e); err.removeAttribute('hidden') }
   const card = h('aside', { class: 'lock-offer-banner', role: 'region', 'aria-label': t('lockscreen.offerPinTitle') })
@@ -388,10 +419,11 @@ export async function lockOffer(pass: PassApi, passkeyAvailable = false): Promis
   // First child of the list body (it follows the chips and takes the rows' own width); itemlist redraws the body, so re-attach when it does.
   const place = () => {
     const body = document.querySelector('.listcol .il > .il-body')
-    if (body) { if (body.firstElementChild !== card) body.prepend(card) } else if (!card.isConnected) (document.querySelector('.listcol') ?? document.body).append(card)
+    if (body) { if (body.firstElementChild !== card) body.prepend(card) } else if (!card.isConnected) document.querySelector('.listcol')?.append(card)
   }
   place()
   const host = document.querySelector('.listcol')
   if (host) { bannerWatch = new MutationObserver(() => { if (!card.isConnected || card.parentElement?.classList.contains('il-body') !== true || card.parentElement.firstElementChild !== card) place() }); bannerWatch.observe(host, { childList: true, subtree: true }) }
   bannerTimer = setInterval(() => { void pass.state().then((st) => { if (st !== 'unlocked') dismissOffer() }).catch(() => {}) }, 1500)
+  return true
 }

@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::api::PassTransport;
 use crate::auth::AuthSession;
 use crate::cache::PassCache;
+use crate::entry_guard::is_protected;
 use crate::error::{PassError, TransportError};
 use crate::http::HttpDriver;
 use crate::model::{FieldKind, Item, ItemType};
@@ -55,6 +56,11 @@ fn tfa_domains() -> HashSet<&'static str> {
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect()
+}
+
+/// Not in the report: trash, and the Beebeeb Pass entry (its password is not judged or looked up).
+fn skipped(item: &Item) -> bool {
+    item.trashed.is_some() || is_protected(item)
 }
 
 /// The item's password: a hidden field called "password", or for a password item its first hidden field.
@@ -113,7 +119,7 @@ fn classify(items: &[(Uuid, Uuid, Item)], now_ms: i64) -> HealthReport {
     let mut r = HealthReport::default();
     let mut by_pw: BTreeMap<&str, Vec<Flag>> = BTreeMap::new();
     for (vault_id, item_id, item) in items {
-        if item.trashed.is_some() {
+        if skipped(item) {
             continue;
         }
         let flag = Flag {
@@ -242,7 +248,7 @@ type Plan = BTreeMap<String, Vec<(String, Vec<usize>)>>;
 fn breach_plan(items: &[(Uuid, Uuid, Item)]) -> Plan {
     let mut prefixes = Plan::new();
     for (i, (_, _, item)) in items.iter().enumerate() {
-        if item.trashed.is_some() {
+        if skipped(item) {
             continue;
         }
         let Some(pw) = password_of(item) else {

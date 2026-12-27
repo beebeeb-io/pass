@@ -158,8 +158,6 @@ test('trash, restore, purge, move, favourite go through core at the revision rea
   await items.setFavorite(core, 'v', row, true); expect(calls[2][3].favorite).toBe(true)
   await items.purgeItem(core, 'v', row); expect(calls[3]).toEqual(['del', 'v', 'a', 3])
   await items.moveItem(core, 'v', 'w', 'a'); expect(calls[4]).toEqual(['move', 'v', 'w', 'a'])
-  expect(await items.purgeTrash(core, 'v')).toBe(1)
-  expect(calls[5]).toEqual(['del', 'v', 'old', 2])
 })
 
 test('prepareItem round-trips tags, sections and flags', () => {

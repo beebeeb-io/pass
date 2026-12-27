@@ -202,6 +202,8 @@ impl PassTransport for Fake {
                     wrapped_key: v.wrapped_key.clone(),
                     encrypted_meta: v.meta.clone(),
                     revision: v.revision,
+                    created_at: None,
+                    travel_safe: None,
                 })
                 .collect(),
         })
@@ -1004,7 +1006,11 @@ fn interrupted_attachment_goes_on_in_the_same_slot() {
             .unwrap();
         assert_eq!(fake.att_count(), 2);
         let (rep, j) = check(&seed, &fake, &lroot, &aroot, &saved).await;
-        assert!(rep.mismatches.is_empty() && j.verified, "{:?}", rep.mismatches);
+        assert!(
+            rep.mismatches.is_empty() && j.verified,
+            "{:?}",
+            rep.mismatches
+        );
         assert_eq!(fake.att_count(), 2);
         assert!(fake.0.borrow().atts.values().all(|a| a.complete));
         assert_separate_complete(&seed, &fake, &lroot, &aroot).await;

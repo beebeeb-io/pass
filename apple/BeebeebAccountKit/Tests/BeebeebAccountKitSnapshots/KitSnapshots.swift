@@ -14,7 +14,7 @@ final class KitSnapshots: XCTestCase {
             AmberButton(title: "Choose a plan", sub: nil, id: "a") {}
             AmberButton(title: "Choose a plan", sub: nil, id: "b") {}.disabled(true)
             AmberButton(title: "Choose a plan", sub: nil, busy: true, id: "c") {}
-            AmberButton(title: "Continue", sub: nil, shape: .rounded, id: "d") {}.disabled(true)
+            AmberButton(title: "Continue", sub: nil, id: "d") {}.disabled(true)
         }.padding(20), name: "kit-amber-states")
     }
 

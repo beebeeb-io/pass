@@ -7,15 +7,29 @@ import { h, icon } from './dom.ts'
 import { authShell } from './authshell.ts'
 import { field, callout, strengthMeter } from './ui.ts'
 import { linkScreen } from './link.ts'
+import { authScreen, classify } from './auth.ts'
 import { offerAfterSignIn } from './lockscreen.ts'
 import { t } from '../i18n.ts'
+import { tooMany, tooManyUntil } from '../rate-limit.ts'
 
 const raw = (e: unknown): string => {
   const m = (e as Error)?.message ?? String(e)
   return `${m} ${errMessage(m)}`.toLowerCase()
 }
 
-export function recoverScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, done: () => Promise<void>): void {
+/** Fallback only: core gives its own minimum while a sign-up runs. */
+const MIN_PASSWORD = 12
+
+const errText = (e: unknown): string => String((e as Error)?.message ?? e)
+
+export interface RecoverFrom {
+  /** Known address, filled in. */
+  email?: string
+  /** The new password is set: a host whose address names this screen drops it, so a reload does not start over. */
+  changed?: () => void
+}
+
+export function recoverScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, done: () => Promise<void>, from: RecoverFrom = {}): void {
   const draw = (main: Node[], back?: { label: string; onClick: () => void }) => root.replaceChildren(authShell(main, { back }))
   const eyeFor = (inputs: HTMLInputElement[]) => {
     const eye = h('button', { class: 'ib act', type: 'button', 'aria-label': t('signup.pw.show'), onclick: () => {
@@ -38,7 +52,7 @@ export function recoverScreen(root: HTMLElement, pass: PassApi, opts: AppOptions
   const stepOptions = () => {
     draw([h('h1', {}, t('recover.title')), h('p', { class: 'sub' }, t('recover.options.sub')),
       h('div', { class: 'rc-opts' },
-        card('key', t('recover.opt.phrase'), t('recover.opt.phrase.sub'), wide('primary', t('recover.opt.phrase.go'), () => stepPhrase())),
+        card('key', t('recover.opt.phrase'), t('recover.opt.phrase.sub'), wide('primary', t('recover.opt.phrase.go'), () => stepPhrase(accountEmail))),
         card('vault', t('recover.opt.device'), t('recover.opt.device.sub'), wide('', t('recover.opt.device.go'), () => linkScreen(root, pass, opts, done, true))),
         card('lock', t('recover.opt.neither'), t('recover.opt.neither.sub'), wide('', t('recover.opt.neither.go'), stepDead)))],
     { label: t('recover.signin'), onClick: () => void done() })
@@ -53,8 +67,20 @@ export function recoverScreen(root: HTMLElement, pass: PassApi, opts: AppOptions
     { label: t('recover.back.options'), onClick: stepOptions })
   }
 
-  let accountEmail = ''
-  const stepPhrase = (email = '', words: string[] = [], wrong = false) => {
+  let accountEmail = from.email ?? ''
+  /** The proven words, only until the password is set: the host may have lost its half (a browser stops an idle worker), or the sign-in still needs them. */
+  let proven = ''
+  type Problem = { title?: string; body: string; words?: boolean }
+  const problemOf = (e: unknown): Problem => {
+    const c = classify(e, typeof navigator === 'undefined' || navigator.onLine !== false)
+    if (c.kind === 'offline') return { title: t('auth.err.offline.title'), body: t('recover.offline') }
+    if (c.kind === 'rate') return { body: tooManyUntil(c.until) }
+    if (/invalid_email/.test(errText(e))) return { body: t('auth.err.email') }
+    if (/phrase|invalid|word|mnemonic|checksum/i.test(errText(e))) return { title: t('recover.phrase.wrong'), body: t('recover.phrase.wrong.body'), words: true }
+    return { body: t('recover.error') }
+  }
+  const stepPhrase = (email = '', words: string[] = [], problem?: Problem) => {
+    const wrong = !!problem?.words
     const em = h('input', { type: 'email', autocomplete: 'username', value: email, required: true })
     const boxes = Array.from({ length: 12 }, (_, i) =>
       h('input', { type: 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', 'aria-label': `${t('recover.phrase')} ${i + 1}`, value: words[i] ?? '' }))
@@ -78,20 +104,21 @@ export function recoverScreen(root: HTMLElement, pass: PassApi, opts: AppOptions
       const ws = boxes.map((b) => b.value.trim().toLowerCase())
       const e = em.value.trim()
       go.setAttribute('disabled', '')
-      try { await pass.recoverStart(e, ws.join(' ')); accountEmail = e; stepPassword() } catch { stepPhrase(e, ws, true) }
+      try { await pass.recoverStart(e, ws.join(' ')); accountEmail = e; proven = ws.join(' '); stepPassword() } catch (x) { stepPhrase(e, ws, problemOf(x)) }
     }
     draw([h('h1', {}, t('recover.phrase.title')), h('p', { class: 'sub' }, t('recover.phrase.sub')),
       form(run,
-        ...(wrong ? [callout({ tone: 'bad', icon: 'info', title: t('recover.phrase.wrong'), body: t('recover.phrase.wrong.body') })] : []),
+        ...(problem ? [callout({ tone: 'bad', icon: 'info', title: problem.title, body: problem.body })] : []),
         emailField.el,
         h('div', { class: 'auth-words' }, ...boxes.map((b, i) => h('label', { class: 'auth-word' }, h('span', {}, String(i + 1)), b))),
         go,
         h('button', { class: 'link', type: 'button', onclick: stepDead }, t('recover.phrase.none')))],
     { label: t('recover.back.options'), onClick: stepOptions })
-    ;(wrong ? boxes[0]! : em).focus()
+    ;(wrong || email ? boxes[0]! : em).focus()
   }
 
   const stepPassword = () => {
+    const min = (() => { try { return pass.signUpMinLength?.() ?? MIN_PASSWORD } catch { return MIN_PASSWORD } })()
     const pw = h('input', { type: 'password', autocomplete: 'new-password', required: true })
     const pw2 = h('input', { type: 'password', autocomplete: 'new-password', required: true })
     const meter = h('div', { class: 'rc-meter', role: 'status' })
@@ -111,15 +138,40 @@ export function recoverScreen(root: HTMLElement, pass: PassApi, opts: AppOptions
       pwField.setError(); pw2Field.setError()
       if (pw.value !== pw2.value) return pw2Field.setError(t('recover.pw.mismatch'))
       go.setAttribute('disabled', '')
-      try { const warn = await pass.recoverFinish(pw.value); stepDone(warn) } catch (x) {
+      const password = pw.value
+      try { const warn = await finish(password); from.changed?.(); proven = ''; stepDone(warn) } catch (x) {
         const r = raw(x)
-        pwField.setError(/breach/.test(r) ? t('recover.pw.breached') : /short|min_?len/.test(r) ? t('recover.pw.short') : errMessage((x as Error).message) || t('recover.error'))
+        if (/sign_in_required|no_session_token/.test(r)) return void signInWithNew(password)
+        pwField.setError(/breach/.test(r) ? t('recover.pw.breached') : /short|min_?len/.test(r) ? t('recover.pw.short', { n: min }) : tooMany(x) ?? (errMessage((x as Error).message) || t('recover.error')))
         go.removeAttribute('disabled')
       }
     }
     draw([h('h1', {}, t('recover.pw.title')), h('p', { class: 'sub' }, t('recover.pw.sub')),
       form(run, h('input', { type: 'text', name: 'username', autocomplete: 'username', value: accountEmail, readonly: true, tabindex: '-1', 'aria-hidden': 'true', class: 'pw-username' }), pwField.el, meter, pw2Field.el, go)])
     pw.focus()
+  }
+
+  const finish = async (password: string): Promise<string | undefined> => {
+    try { return await pass.recoverFinish(password) } catch (x) {
+      if (!/wrong_state|recovery_expired|recovery not started/.test(errText(x))) throw x
+      await pass.recoverStart(accountEmail, proven)
+      return pass.recoverFinish(password)
+    }
+  }
+
+  /** The password is set but there is no session (two-factor is on): sign in with it here. The words go along, so nobody types them twice. */
+  const signInWithNew = async (password: string) => {
+    from.changed?.()
+    const words = proven; proven = ''
+    const signedIn = { password, words }
+    try {
+      if ((await pass.signIn(accountEmail, password)) === 'second_factor') return authScreen(root, pass, opts, '2fa', accountEmail, done, signedIn)
+      if ((await pass.state()) === 'locked' && (await pass.needsPhrase())) await pass.unlockWithPhrase(words, password)
+      const st = await pass.state()
+      if (st === 'unlocked') return stepDone()
+    } catch { /* the sign-in screen asks again */ }
+    draw([h('span', { class: 'locktile' }, icon('lock', 34)), h('h1', {}, t('recover.done.title')), h('p', { class: 'sub' }, t('recover.done.signin')),
+      h('button', { class: 'primary wide', type: 'button', onclick: () => authScreen(root, pass, opts, 'sign-in', accountEmail, done, signedIn) }, t('recover.signin'))])
   }
 
   const stepDone = (warn?: string) => {

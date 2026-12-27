@@ -30,11 +30,14 @@ enum VaultDeletion {
               : String(localized: "It is deleted on this iPhone and on Beebeeb, so on every device signed in to your account.")
     }
 
+    static var keyEntryCopy: String { String(localized: "This vault holds your Beebeeb Pass entry with your 12 words, so it can't be deleted.") }
+
     /// Core's refusal codes in words; anything else goes through AppModel.message.
     static func message(_ e: Error) -> String {
         if case PassFfiError.Failed(let m) = e {
             if m == "last_vault" { return explain(.lastVault) }
             if m == "not_owner" { return explain(.shared) }
+            if m.contains("key_entry_protected") { return keyEntryCopy }
             if m == "vault_not_found" { return String(localized: "This vault is no longer there. It may have been deleted on another device.") }
         }
         if case PassFfiError.Conflict = e {
@@ -66,7 +69,7 @@ extension AppModel {
         return err
     }
 
-    /// The vault was deleted or left here: Home and Search fall back to All vaults, the Vault tab to the first vault.
+    /// The vault was deleted or left here: Home and Search fall back to All vaults, the Vault tab to the first vault of their own.
     private func afterVaultGone(_ id: String) async {
         let index = VaultIndex.shared
         if index.scope == .vault(id) { index.scope = .all }
@@ -96,7 +99,14 @@ struct VaultDeleteFlow: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: target) { _, v in if let v { asking = v; target = nil } }
+            .onChange(of: target) { _, v in
+                guard let v else { return }
+                target = nil
+                // Said before the questions; the core refuses it as well.
+                if VaultDeletion.owned(v), VaultIndex.shared.all.contains(where: { $0.vaultId == v.id && $0.item.type == "account" }) {
+                    failedLeave = false; failure = VaultDeletion.keyEntryCopy
+                } else { asking = v }
+            }
             .confirmationDialog(asking.map { dialogTitle($0) } ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
                                 titleVisibility: .visible, presenting: asking) { v in
                 if VaultDeletion.owned(v) {
@@ -154,7 +164,7 @@ struct VaultDeleteFlow: ViewModifier {
                 } header: { Text("Type \u{201C}\(v.name)\u{201D} or DELETE to confirm") }
                 Section {
                     Button(role: .destructive) { typedGate = deleteGate(v) { typing = nil; await run(v) } } label: {
-                        Text("Delete Vault and \(count(v)) Items").frame(maxWidth: .infinity)
+                        Text("Delete Vault and \(count(v)) Items").frame(maxWidth: .infinity).redWords()
                     }
                     .disabled(!matches).accessibilityIdentifier("vault-delete-typed-confirm")
                 }

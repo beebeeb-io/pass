@@ -13,7 +13,10 @@ fn key(s: &str) -> rune::Shortcut {
 
 fn new_of(s: &mut State, t: ItemType) {
     if s.screen == Screen::Vault {
-        s.filter = Some(t);
+        // While an item is being typed nothing changes; `new_item` says why. An empty new item is replaced.
+        if (s.pane != Pane::Edit || s.draft.is_untouched()) && !s.only_look() {
+            s.filter = Some(t);
+        }
         s.new_item();
     }
 }
@@ -21,6 +24,12 @@ fn new_of(s: &mut State, t: ItemType) {
 fn copy(s: &mut State, tx: &mut Tx, what: quick::QuickCopy) {
     if s.screen != Screen::Vault {
         return;
+    }
+    // A shortcut for "password" on the key entry asks who you are; it copies nothing by itself.
+    if what == quick::QuickCopy::Password
+        && let Some(i) = s.selected.filter(|&i| s.is_entry(i))
+    {
+        return s.ask_for_entry(i);
     }
     if let Some((i, v)) = s
         .selected
@@ -66,7 +75,16 @@ fn menu_items() -> Vec<MenuItem<State>> {
             "cmd+alt+n",
         ),
         MenuItem::separator().menu(ITEM),
-        m("Edit", |s, _| s.edit_item(), "edit", "cmd+e"),
+        m(
+            "Edit",
+            |s, _| {
+                if s.screen == Screen::Vault {
+                    s.edit_item()
+                }
+            },
+            "edit",
+            "cmd+e",
+        ),
         m(
             "Copy Username",
             |s, tx| copy(s, tx, quick::QuickCopy::User),
@@ -94,11 +112,23 @@ fn menu_items() -> Vec<MenuItem<State>> {
         MenuItem::separator().menu(ITEM),
         m(
             "Share\u{2026}",
-            |s, _| s.open_share(),
+            |s, _| {
+                if !s.shown_in_trash() {
+                    s.open_share()
+                }
+            },
             "share",
             "cmd+shift+s",
         ),
-        m("Delete", |s, _| s.delete_item(), "delete", "cmd+backspace"),
+        // Only opens the question.
+        m(
+            "Delete\u{2026}",
+            |s, _| s.delete_item(),
+            "delete",
+            "cmd+backspace",
+        )
+        // In a text field this key clears the line; the field gets it first.
+        .keys_first(),
     ]
 }
 
@@ -117,12 +147,21 @@ fn open_window() {
     });
 }
 
+/// Lock from the menu, which is there on every screen. With no account and no offline vault here there is nothing to
+/// unlock: what was typed goes, a sign-in that was under way ends (`State::lock`), and it leads to the first screen.
+fn lock_now(s: &mut State, _: &mut Tx) {
+    s.lock();
+    if s.open.is_none() && s.keybag.is_none() && !s.is_local() {
+        s.go_welcome();
+    }
+}
+
 fn vault_items() -> Vec<MenuItem<State>> {
     let m = |t: &str, f: fn(&mut State, &mut Tx), id: &str| MenuItem::new(t, f).id(id).menu(VAULT);
     vec![
         m(OPEN, |_, _| open_window(), "vault-open"),
         m(QUICK, on_global_shortcut, "vault-quick"),
-        m(LOCK, |s, _| s.lock(), "vault-lock"),
+        m(LOCK, lock_now, "vault-lock"),
     ]
 }
 

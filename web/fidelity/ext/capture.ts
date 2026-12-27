@@ -80,9 +80,7 @@ add({ id: 'popup-signin-wrong', group: 'popup', screen: 'sign in', state: 'serve
   await p.getByLabel('Email').fill('ada@example.com'); await p.getByLabel('Account password').fill('not the password'); await p.getByRole('button', { name: 'Sign in', exact: true }).click(); await p.locator('.lk-banner').waitFor(); return p } })
 add({ id: 'popup-second-factor', group: 'popup', screen: 'two-step', state: 'code form', need: 'signed-out', stubbed: 'signIn answers second_factor', reach: async (c) => {
   const p = await c.popup({ reply: { signIn: { ok: true, value: 'second_factor' } } })
-  await p.getByLabel('Email').fill('ada@example.com'); await p.getByLabel('Account password').fill('correct horse battery'); await p.getByRole('button', { name: 'Sign in', exact: true }).click(); await p.getByRole('heading', { name: 'Two-step verification' }).waitFor(); return p } })
-add({ id: 'popup-not-enabled', group: 'popup', screen: 'not enabled', state: 'closed beta dead end', need: 'signed-out', stubbed: 'state answers not-enabled', reach: async (c) => {
-  const p = await c.popup({ reply: { state: { ok: true, value: 'not-enabled' }, email: { ok: true, value: 'pf-c@example.com' } } }); await p.getByRole('button', { name: 'Check again' }).waitFor(); return p } })
+  await p.getByLabel('Email').fill('ada@example.com'); await p.getByLabel('Account password').fill('correct horse battery'); await p.getByRole('button', { name: 'Sign in', exact: true }).click(); await p.getByRole('heading', { name: 'Two-factor authentication' }).waitFor(); return p } })
 add({ id: 'popup-phrase', group: 'popup', screen: 'unlock this device', state: 'master key once', need: 'signed-out', reach: async (c) => {
   const A = loadSeed().accounts.find((x) => x.id === 'A')!
   await c.op('signIn', A.email, A.password)
@@ -292,9 +290,9 @@ const both = (...fs: ((p: Page) => Promise<Record<string, unknown>>)[]) => async
 const DESK_ON = { desktopStatus: { ok: true, value: { host: true, paired: true, app: 'open' } } }
 const lockM = (p: Page) => m(p, { 'body w': ['body', 'w'], 'h1 fs': ['h1', 'fs'], 'touch target w': ['.tid', 'w'], 'touch target h': ['.tid', 'h'], 'pin key w': ['.lk-keys button', 'w'], 'pin key h': ['.lk-keys button', 'h'], 'pin key gap': ['.lk-keys button', 'gap', 0], 'field h': ['.lk-field', 'h'], 'button h': ['.lk-go', 'h'], 'alt button h': ['.lk-alt', 'h'], 'h1 y': ['h1', 'y'], 'sub y': ['.lk-sub', 'y'], 'touch target y': ['.tid', 'y'], 'keys y': ['.lk-keys', 'y'], 'field y': ['.lk-field', 'y'], 'button y': ['.lk-go', 'y'] })
 add({ id: 'popup-locked-touch', group: 'popup L2', screen: 'locked', state: 'Touch ID first (paired desktop app)', need: 'locked', stubbed: 'desktopStatus answers paired + app open; unlockWithDesktop answers cancelled', measure: both(lockM, styleM('.tid', 'width')), reach: async (c) => {
-  const p = await c.popup({ reply: { ...DESK_ON, unlockWithDesktop: { ok: false, error: 'cancelled' } } }); await p.locator('button.tid:not([disabled])').waitFor(); await settle(p, 600); return p } })
+  const p = await c.popup({ reply: { ...DESK_ON, unlockWithDesktop: { ok: false, error: 'cancelled' } }, platform: 'MacIntel' }); await p.locator('button.tid:not([disabled])').waitFor(); await settle(p, 600); return p } })
 add({ id: 'popup-locked-touch-prompting', group: 'popup L2', screen: 'locked', state: 'Touch ID asked by itself, sensor pulsing', need: 'locked', stubbed: 'desktopStatus answers paired + app open; unlockWithDesktop held back', measure: lockM, reach: async (c) => {
-  const p = await c.popup({ reply: DESK_ON, delay: { unlockWithDesktop: 120000 } }); await p.locator('button.tid.on').waitFor(); await settle(p, 400); return p } })
+  const p = await c.popup({ reply: DESK_ON, delay: { unlockWithDesktop: 120000 }, platform: 'MacIntel' }); await p.locator('button.tid.on').waitFor(); await settle(p, 400); return p } })
 add({ id: 'popup-locked-pw', group: 'popup L2', screen: 'locked', state: 'password (last resort)', need: 'locked', measure: both(lockM, styleM('.lk-go', 'height')), reach: async (c) => {
   const p = await c.popup(); await p.getByRole('heading', { name: 'Enter your password' }).waitFor(); await settle(p, 500); return p } })
 add({ id: 'popup-locked-pin-keys', group: 'popup L2', screen: 'locked', state: 'PIN keypad', need: 'locked', stubbed: 'lockInfo answers pin:true', measure: lockM, reach: async (c) => {
@@ -351,7 +349,7 @@ add({ id: 'vault-lock-pw', group: 'vault tab L2', screen: 'lock', state: 'passwo
 add({ id: 'vault-lock-pin', group: 'vault tab L2', screen: 'lock', state: 'PIN', surface: 'vault', need: 'locked', stubbed: 'lockInfo answers pin:true', measure: pageLockM, reach: async (c) => {
   const p = await vstub(c, { reply: { lockInfo: { ok: true, value: { pin: true, passkey: false, attempts: 0, waitUntilMs: 0, sessionEnded: false } } } }); await p.getByRole('heading', { name: 'Enter your PIN' }).waitFor(); await settle(p, 600); return p } })
 add({ id: 'vault-lock-touch', group: 'vault tab L2', screen: 'lock', state: 'Touch ID (paired desktop app)', surface: 'vault', need: 'locked', stubbed: 'desktopStatus answers paired + app open; unlockWithDesktop answers cancelled', measure: both(pageLockM, outline('.lock-screen', 3)), reach: async (c) => {
-  const p = await vstub(c, { reply: { ...DESK_ON, unlockWithDesktop: { ok: false, error: 'cancelled' } } }); await p.getByRole('heading', { name: 'Pass is locked' }).waitFor(); await settle(p, 800); return p } })
+  const p = await vstub(c, { reply: { ...DESK_ON, unlockWithDesktop: { ok: false, error: 'cancelled' } }, platform: 'MacIntel' }); await p.getByRole('heading', { name: 'Pass is locked' }).waitFor(); await settle(p, 800); return p } })
 const vaultNew = (word: string) => async (c: Ctx) => {
   await c.op('setSetting', 'extLinkedShown', 'done'); const p = await c.vault(); await p.getByRole('region', { name: t('itemlist.title') }).waitFor()
   await pageNav(p).getByRole('button', { name: /^Personal/ }).first().click(); await settle(p, 500) // the seed's last vault is the shared read-only Studio: no New there
@@ -468,7 +466,8 @@ function stubInit(s: Stubs): string {
       return send(m, ...rest).then((r) => { if (r && r.ok === false) console.error('SWFAIL ' + op + ' ' + String(r.error).slice(0, 150)); return r }) }
     try { chrome.storage.session.remove(S.noCache ? ['popup:view', 'popup:list'] : ['popup:view']) } catch (e) {} // the popup reopens where it was left; every state starts at the list
     if (S.tabUrl) chrome.tabs.query = async () => [{ id: 1, url: S.tabUrl, active: true }]
-    if (S.platform) Object.defineProperty(Navigator.prototype, 'platform', { get: () => S.platform }) })()`
+    if (S.platform) { const mac = navigator.userAgent.replace(/\\([^)]*\\)/, '(Macintosh; Intel Mac OS X 10_15_7)') // the drawings show a Mac
+      Object.defineProperty(Navigator.prototype, 'platform', { get: () => S.platform }); Object.defineProperty(Navigator.prototype, 'userAgent', { get: () => mac }) } })()`
 }
 
 for (const st of todo) {

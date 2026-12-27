@@ -18,8 +18,8 @@ Everything runs on localhost. Never point it at production. No secret goes in a 
    - `BB_DEVICE_LINK=1`: sign in on a new browser with a QR or code from a signed-in device.
    - `BB_SIGNUP_IN_APPS=1`, `BB_REQUIRE_PILOT_KEY=0`, `BB_RATE_LIMIT_DISABLED=1`: sign-up from a non-Drive client,
      no pilot key, no rate limits on a local box.
-   - `BB_PASS_FOR_ALL=1`: every local account has Pass. Without it the Pass routes answer 403 `pass_not_enabled` and the
-     e2e stops at the not-enabled screen (`e2e/entitlement.e2e.ts` stubs that 403 on purpose).
+   - `BB_PASS_FOR_ALL=1`: every local account has Pass. Without it the Pass routes answer 403 `pass_not_enabled`, which
+     the web vault answers as read only.
    - `BEEBEEB_PWNED_CORPUS_PATH=<small test corpus>`: the breached-password range endpoint answers from a local
      corpus file; use the small one from the server's test data, not a full download.
 3. **Build and serve the vault:**
@@ -50,8 +50,7 @@ never production; no secret is printed (the throwaway OPAQUE setup sits in `<sta
     trash, 1 archived, one note with two edits (history), a Document with an attachment, plus the vault "Studio" and one item
     shared by B, and B as emergency contact.
   - `pf-b@example.com` (B): owns "Solo" and "Studio"; has A as sharee and is A's emergency contact.
-  - `pf-c@example.com` (C): a plain account. The local API grants Pass to everybody, so the not-enabled screen is shown the
-    way `e2e/entitlement.e2e.ts` does it: stub `**/api/v1/pass/**` with `403 {"error":"pass_not_enabled"}`.
+  - `pf-c@example.com` (C): a plain account. The local API grants Pass to everybody, so it opens Pass like the others.
   - Needs the `zip` CLI (the seed writes a password-zipped Beebeeb Pass import file). Sign-in codes land in Mailpit.
   - Idempotent: `up` on a running stack starts nothing twice and skips a present seed. `seed.ts` is not re-runnable on a used
     database; use `down` then `up` for a fresh seed. `down` stops the web server and API, removes the three containers and

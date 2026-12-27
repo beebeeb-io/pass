@@ -94,7 +94,14 @@ fn summary(s: &State, t: &Theme) -> El {
                 .child(fix);
             if h.breach_on && !local {
                 let n = r.breached.len();
-                let (title, sub) = if n == 0 {
+                // Without this a check that stopped halfway would read as "nothing found".
+                let cut = r.breach_unavailable;
+                let (title, sub) = if n == 0 && cut {
+                    (
+                        "The breach check didn't finish".to_string(),
+                        "Not every password was checked. Check again later.".to_string(),
+                    )
+                } else if n == 0 {
                     (
                         "No passwords found in breaches".to_string(),
                         format!("Last checked {}", date_words(h.at_ms, true)),
@@ -105,7 +112,12 @@ fn summary(s: &State, t: &Theme) -> El {
                             "{n} {} found in breaches",
                             if n == 1 { "password" } else { "passwords" }
                         ),
-                        "Change them now".to_string(),
+                        if cut {
+                            "Change them now. Not every password was checked."
+                        } else {
+                            "Change them now"
+                        }
+                        .to_string(),
                     )
                 };
                 body = body
@@ -277,10 +289,10 @@ fn detail(s: &State, kind: Kind, t: &Theme) -> El {
                                 t.text_secondary,
                             )),
                     )
-                    .child(
+                    .children((!s.plan_ended()).then(|| {
                         outline(&format!("detail-{n}-change"), "Change", t)
-                            .on_press(move |s: &mut State| s.health_change(i)),
-                    ),
+                            .on_press(move |s: &mut State| s.health_change(i))
+                    })),
             );
         }
         body = body.child(c);

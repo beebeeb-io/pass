@@ -320,15 +320,28 @@ pub fn start(net: &Net, device_name: &str) -> Result<(String, Qr), Ended> {
     ))
 }
 
-/// New device, step 2: wait for the approval. Ok when the key arrived.
-pub fn wait(net: &Net, link_id: &str, cancel: &AtomicBool) -> Result<(), Ended> {
+/// New device, step 2: wait for the approval. Ok when the key arrived. `answered` gets the six digits once the other
+/// device has answered: that one may ask whether both screens show the same.
+pub fn wait(
+    net: &Net,
+    link_id: &str,
+    cancel: &AtomicBool,
+    answered: impl Fn(String),
+) -> Result<(), Ended> {
+    let mut told = false;
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(Ended::Denied);
         }
         match block_on(crate_link::link_poll(net, link_id)) {
             Ok(LinkStatus::Approved) => return Ok(()),
-            Ok(LinkStatus::Waiting) => std::thread::sleep(POLL_EVERY),
+            Ok(LinkStatus::Waiting) => {
+                if !told && let Some(digits) = crate_link::link_short_code(link_id) {
+                    told = true;
+                    answered(digits);
+                }
+                std::thread::sleep(POLL_EVERY)
+            }
             Ok(LinkStatus::Denied) => return Err(Ended::Denied),
             Ok(LinkStatus::Expired) => return Err(Ended::Expired),
             // A dropped connection is not the end of the request: keep asking.
@@ -358,9 +371,11 @@ pub fn finish(
         block_on(crate_link::link_finish(&mut auth, link_id, password)).map_err(|e| fail(&e))?;
     let master = open_master(&sealed, password).map_err(|_| Fail::Failed)?;
     let mut sess = lock(s);
+    // Kept so "Try again" and the master key step still have the sign-in: only the keys go.
+    let kept = sess.token();
     sess.unlock(&master).map_err(|_| Fail::Failed)?;
     let r = (|| {
-        let (vault, snap) = sess.load_online().map_err(|e| fail(&e))?;
+        let loaded = super::plan::load_vault(&mut sess, dir, email).map_err(|e| fail(&e))?;
         let token = sess.token().ok_or(Fail::Failed)?;
         let hello = if want_hello {
             hello::secret(true).ok()
@@ -371,15 +386,20 @@ pub fn finish(
         let bag = Keybag::create(api, email, &master, &token, password, hello.as_deref())
             .map_err(|_| Fail::Failed)?;
         bag.save(dir).map_err(|_| Fail::Disk)?;
-        snap.save(dir).map_err(|_| Fail::Disk)?;
+        if let Some(snap) = &loaded.snap {
+            snap.save(dir).map_err(|_| Fail::Disk)?;
+        }
         Ok(Opened {
-            vault,
+            vault: loaded.vault,
             keybag: Some(bag),
-            note: None,
+            note: loaded.note,
         })
     })();
     if r.is_err() {
         sess.lock();
+        if let Some(t) = kept {
+            sess.adopt_session(&t);
+        }
     } else {
         // Best effort: the key is already here.
         let _ = block_on(crate_link::link_ack(net, link_id));

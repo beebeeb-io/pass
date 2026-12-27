@@ -238,7 +238,7 @@ struct BackupSettingsView: View {
             })) {
                 Label { Text("Back up to iCloud") } icon: { Image(systemName: "cloud").foregroundStyle(Color.primary) }
             }
-            .tint(t.accent).disabled(deleting).accessibilityIdentifier("backup-switch")
+            .disabled(deleting).accessibilityIdentifier("backup-switch")
         } footer: {
             if let text { footer(text) }
         }
@@ -324,11 +324,7 @@ private struct TurnOffBackupSheet: View {
                     .font(.callout).foregroundStyle(t.textSecondary)
                 VStack(spacing: 6) {
                     PrimaryButton(title: String(localized: "Turn off, keep the copies"), id: "backup-off-keep", action: keep)
-                    Button(role: .destructive, action: delete) {
-                        Text("Turn off, delete the copies").font(.headline).frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.glassProminent).controlSize(.large).tint(t.red).foregroundStyle(.white)
-                    .accessibilityIdentifier("backup-off-delete")
+                    PrimaryButton(title: String(localized: "Turn off, delete the copies"), danger: true, id: "backup-off-delete", action: delete)
                     TextAction(title: String(localized: "Cancel"), id: "backup-off-cancel", action: cancel)
                 }
                 .padding(.top, Space.xs)

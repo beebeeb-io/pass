@@ -15,16 +15,19 @@
   --line-2: light-dark(oklch(0.85 0.01 80), oklch(0.36 0.014 74));
   --ink: light-dark(oklch(0.18 0.01 70), oklch(0.965 0.004 85));
   --ink-2: light-dark(oklch(0.38 0.01 72), oklch(0.76 0.006 80));
-  --ink-3: light-dark(oklch(0.52 0.01 78), oklch(0.58 0.006 78));
+  --ink-3: light-dark(oklch(0.52 0.01 78), oklch(0.62 0.006 78));
   --ink-4: light-dark(oklch(0.48 0.008 78), oklch(0.68 0.008 80));
-  --amber: oklch(0.82 0.17 84);
+  --amber: oklch(0.82 0.17 84); --amber-hover: oklch(0.78 0.165 84); --amber-press: oklch(0.72 0.16 82); --on-amber: oklch(0.22 0.01 70);
   --amber-deep: light-dark(oklch(0.52 0.14 72), oklch(0.76 0.15 72));
   --amber-bg: light-dark(oklch(0.96 0.04 88), oklch(0.24 0.06 82));
+  /* --red and --green are for fills, borders, dots and meters; words and icons take the -text pair (4.5:1 on every surface and tint). */
   --red: oklch(0.62 0.21 25);
+  --red-text: light-dark(oklch(0.48 0.19 25), oklch(0.70 0.19 25));
   --red-bg: light-dark(oklch(0.97 0.02 25), oklch(0.22 0.04 25));
   --red-border: light-dark(oklch(0.88 0.05 25), oklch(0.35 0.08 25));
-  --on-red: light-dark(#fff, oklch(0.16 0.01 70));
+  --red-fill: oklch(0.55 0.2 25); --red-fill-hover: oklch(0.5 0.19 25); --on-red: #fff; /* under a word: the red button, count badges */
   --green: oklch(0.72 0.16 155);
+  --green-text: light-dark(oklch(0.48 0.13 155), oklch(0.72 0.16 155));
   --green-bg: light-dark(oklch(0.94 0.06 155), oklch(0.22 0.04 155));
   --green-border: light-dark(oklch(0.85 0.09 155), oklch(0.35 0.08 155));
   --hair: light-dark(color-mix(in oklch, var(--ink) 12%, transparent), color-mix(in oklch, var(--ink) 9%, transparent));
@@ -46,11 +49,6 @@
   --edge: light-dark(oklch(0.18 0.01 70 / 0.07), oklch(1 0 0 / 0.05));
   --drop-1: light-dark(oklch(0.18 0.01 70 / 0.06), oklch(0 0 0 / 0.35)); --drop-2: light-dark(oklch(0.18 0.01 70 / 0.18), oklch(0 0 0 / 0.6));
   --elev-card: var(--inner-hl), 0 0 0 1px var(--edge), 0 1px 2px var(--drop-1), 0 14px 28px -14px var(--drop-2);
-  /* Amber is a flat fill (Guus 12-14): --jewel, hover and press; the glow only sits under large buttons. */
-  --jewel: oklch(0.84 0.165 86); --jewel-hover: oklch(0.78 0.165 84); --jewel-press: oklch(0.72 0.16 82);
-  --on-jewel: oklch(0.2 0.02 70);
-  --jewel-glow: inset 0 1px 0 oklch(1 0 0 / 0.45), 0 1px 2px oklch(0 0 0 / 0.4), 0 8px 18px -8px oklch(0.8 0.17 84 / 0.55);
-  --jewel-flat-edge: inset 0 1px 0 oklch(1 0 0 / 0.3);
   --well: light-dark(oklch(0.965 0.005 85), oklch(0.145 0.006 70)); --well-hover: light-dark(oklch(0.945 0.006 85), oklch(0.17 0.006 70));
   --well-sh: inset 0 1px 2px light-dark(oklch(0.18 0.01 70 / 0.1), oklch(0 0 0 / 0.55)), 0 0 0 1px light-dark(oklch(0.18 0.01 70 / 0.08), oklch(1 0 0 / 0.07));
   --glass: light-dark(oklch(0.995 0.003 85 / 0.9), oklch(0.235 0.008 70 / 0.82)); --glass-blur: 20px;
@@ -58,10 +56,10 @@
   --bg-popup: light-dark(oklch(0.985 0.004 85), oklch(0.165 0.006 70)); --bg-side: light-dark(oklch(0.968 0.006 85), oklch(0.145 0.006 70));
   --cp-bg: light-dark(oklch(0.18 0.01 70 / 0.05), oklch(1 0 0 / 0.05)); --cp-sh: inset 0 1px 0 light-dark(#fff, oklch(1 0 0 / 0.05));
   --pw-digit: light-dark(oklch(0.48 0.15 245), oklch(0.8 0.09 240)); --pw-symbol: light-dark(oklch(0.55 0.18 25), oklch(0.78 0.11 12));
-  --ok: light-dark(oklch(0.5 0.14 155), oklch(0.76 0.15 155)); --warn: light-dark(oklch(0.58 0.21 25), oklch(0.66 0.2 25));
   --ring-track: light-dark(oklch(0.18 0.01 70 / 0.1), oklch(1 0 0 / 0.1)); --ring-fill: light-dark(oklch(0.66 0.15 78), oklch(0.84 0.16 86));
   --fav-ring: 0 0 0 1px light-dark(oklch(0.18 0.01 70 / 0.1), oklch(1 0 0 / 0.1)), 0 2px 6px light-dark(oklch(0.18 0.01 70 / 0.15), oklch(0 0 0 / 0.4));
   --trk-body: -0.011em; --trk-title: -0.03em;
+  --r-main: 10px; /* main button, and the button it forms a pair with */
   --r-s: 8px; --r-m: 12px; --r-l: 20px; --r-pop: 22px;
   --space: 4px; /* base; rhythm is 8px */
   /* Vault colours (icon/colour picker): >= 4.5:1 on paper, card and paper-3 in each theme. */
@@ -130,20 +128,25 @@ input[type=checkbox]:not([role=switch]) { -webkit-appearance: none; appearance: 
   margin: 0; padding: 0; border-radius: 4px; border: 1px solid var(--line-2); background: var(--card); cursor: pointer; }
 input[type=checkbox]:not([role=switch]):checked { background: var(--amber); border-color: var(--amber); }
 input[type=checkbox]:not([role=switch]):checked::after { content: ''; position: absolute; left: 4.5px; top: 1.5px; width: 4px; height: 8px;
-  border: solid oklch(0.22 0.01 70); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  border: solid var(--on-amber); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 button { font: inherit; font-size: var(--fs-body); font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
   gap: 6px; white-space: nowrap; min-height: var(--btn-md); padding: 0 12px; border-radius: var(--btn-r); border: 1px solid var(--line);
   background: var(--card); color: var(--ink); }
 button.sm { min-height: var(--btn-sm); padding: 0 8px; font-size: var(--fs-sub); }
 button.lg { min-height: var(--btn-lg); padding: 0 16px; }
-button.primary { background: var(--amber); border-color: var(--amber); color: oklch(0.22 0.01 70); font-weight: 600; }
+/* One main button everywhere: flat amber, --r-main corners. :where() keeps the pair rules as weak as the plain button rule above. */
+button.primary { background: var(--amber); border-color: var(--amber); color: var(--on-amber); font-weight: 600; border-radius: var(--r-main); }
+button.primary:where(:hover:not(:disabled)) { background: var(--amber-hover); border-color: var(--amber-hover); }
+button.primary:where(:active:not(:disabled)) { background: var(--amber-press); border-color: var(--amber-press); }
+:where(button.primary, button.danger) ~ button, button:where(:has(~ button.primary, ~ button.danger)) { border-radius: var(--r-main); }
 button.ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
 button.ghost:hover { background: var(--paper-2); }
-button.danger-text { background: none; border: 0; color: var(--red); }
+button.danger-text { background: none; border: 0; color: var(--red-text); }
 button.link { display: inline-flex; border: 0; background: none; color: var(--ink-3); padding: 0; min-height: 0; }
+button.link.danger-text { color: var(--red-text); }
 button.link:hover { text-decoration: underline; }
-button[disabled] { opacity: 0.5; cursor: default; }
-.error { color: var(--red); font-size: var(--fs-cap); line-height: var(--lh-cap); background: none; padding: 0; margin: 4px 0 0; }
+button[disabled], button[aria-disabled=true] { opacity: 0.5; cursor: default; }
+.error { color: var(--red-text); font-size: var(--fs-cap); line-height: var(--lh-cap); background: none; padding: 0; margin: 4px 0 0; }
 .hint { color: var(--ink-3); font-size: var(--fs-cap); line-height: var(--lh-cap); }
 [hidden] { display: none !important; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -189,7 +192,7 @@ button.edit:hover { color: var(--ink); }
 .field .actions button.ib:hover { background: var(--paper-2); }
 .v.big { font-size: 20px; letter-spacing: 0.04em; font-weight: 500; word-break: normal; }
 .row { justify-content: flex-start; } .row .txt { flex: 1; } .row > .live { margin-left: auto; }
-.bad { color: var(--red); font-size: 12px; }
+.bad { color: var(--red-text); font-size: 12px; }
 
 .locktile { width: 72px; height: 72px; border-radius: 22px; background: var(--amber-bg); color: var(--amber-deep);
   display: grid; place-items: center; margin-top: 24px; }
@@ -208,8 +211,9 @@ button.edit:hover { color: var(--ink); }
 .ed .chip { cursor: pointer; }
 .ed .error button.link { margin-left: 8px; color: inherit; text-decoration: underline; }
 .ed-del { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
-button.danger { background: var(--red); border-color: var(--red); color: #fff; font-weight: 600; }
-button.danger-link { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; color: var(--red); align-self: center; }
+button.danger:where(:not(.menu-item, .pop-item, .edit)) { background: var(--red-fill); border-color: var(--red-fill); color: var(--on-red); font-weight: 600; border-radius: var(--r-main); }
+button.danger:where(:not(.menu-item, .pop-item, .edit):hover:not(:disabled)) { background: var(--red-fill-hover); border-color: var(--red-fill-hover); }
+button.danger-link { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; color: var(--red-text); align-self: center; }
 .pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 2px; }
 .pick:empty { display: none; }
 .pick .sub { flex: 1 1 100%; margin: 0; }
@@ -231,11 +235,14 @@ body { overflow-wrap: anywhere; }
 .dlg { background: var(--card); border-radius: 12px; width: min(420px, 100%); max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)); overflow: auto;
   box-shadow: 0 12px 40px color-mix(in oklch, black 18%, transparent), 0 0 0 .5px var(--hair); }
 .dlg-head { display: flex; align-items: center; gap: 8px; padding: 12px 12px 12px 16px; border-bottom: 1px solid var(--hair); }
-.dlg-title { font-size: var(--fs-body); font-weight: 600; flex: 1; }
+.dlg-title { font-size: var(--fs-body); font-weight: 600; flex: 1; overflow-wrap: anywhere; }
 .dlg-x { display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; background: none; color: var(--ink-3); border-radius: 8px; }
 .dlg-x:hover { background: var(--sel); color: var(--ink); }
 .dlg-body { padding: 16px; font-size: var(--fs-sub); color: var(--ink-2); display: flex; flex-direction: column; gap: 12px; }
 .dlg-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--hair); }
+/* A long name in a button wraps, so the safe button next to it stays in the dialog. */
+.dlg-foot > button { white-space: normal; min-width: 0; overflow-wrap: anywhere; }
+.dlg-foot > button.ghost { flex-shrink: 0; }
 @media (max-width: 719px) {
   .dlg-scrim { align-items: end; padding: 0; }
   .dlg { width: 100%; border-radius: 16px 16px 0 0; }
@@ -248,7 +255,7 @@ body { overflow-wrap: anywhere; }
   background: none; font-size: var(--fs-sub); color: var(--ink); text-align: left; }
 .menu-item:hover, .menu-item:focus-visible { background: var(--sel); }
 .menu-item .hint { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--ink-3); }
-.menu-item.danger { color: var(--red); }
+.menu-item.danger { color: var(--red-text); }
 .menu-sep { height: 1px; background: var(--hair); margin: 4px 0; }
 .seg { display: inline-flex; padding: 2px; border-radius: 10px; background: var(--field-bg); box-shadow: inset 0 0 0 .5px var(--hair); }
 .seg > button { flex: 1; height: 28px; padding: 0 12px; border-radius: 8px; border: 0; background: none; font-size: 12.5px; font-weight: 550;
@@ -261,18 +268,18 @@ input[role=switch].switch { appearance: none; -webkit-appearance: none; width: 3
 input[role=switch].switch::before { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
   background: #fff; transition: left .15s; }
 input[role=switch].switch:checked { background: var(--amber); }
-input[role=switch].switch:checked::before { left: 18px; }
+input[role=switch].switch:checked::before { left: 18px; background: var(--on-amber); }
 input[role=switch].switch:disabled { opacity: .5; }
 .callout { display: flex; gap: 10px; padding: 12px 14px; border-radius: 12px; font-size: var(--fs-sub); color: var(--ink-2); }
 .callout b { display: block; color: var(--ink); font-weight: 600; }
 .callout.info { background: var(--paper-3); }
 .callout.warn { background: var(--amber-bg); } .callout.warn .ic { color: var(--amber-deep); }
-.callout.bad { background: var(--red-bg); border: 1px solid var(--red-border); } .callout.bad .ic { color: var(--red); }
-.callout.ok { background: var(--green-bg); } .callout.ok .ic { color: var(--green); }
+.callout.bad { background: var(--red-bg); border: 1px solid var(--red-border); } .callout.bad .ic { color: var(--red-text); }
+.callout.ok { background: var(--green-bg); } .callout.ok .ic { color: var(--green-text); }
 .pill { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
   background: var(--paper-3); color: var(--ink-2); }
-.pill.ok { background: var(--green-bg); color: var(--green); }
-.pill.bad { background: var(--red-bg); color: var(--red); }
+.pill.ok { background: var(--green-bg); color: var(--green-text); }
+.pill.bad { background: var(--red-bg); color: var(--red-text); }
 .pill.warn { background: var(--amber-bg); color: var(--amber-deep); }
 .pill .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .kbd { display: inline-flex; align-items: center; height: 20px; padding: 0 6px; border-radius: 6px; font-family: var(--mono); font-size: 11px;
@@ -314,7 +321,7 @@ input[role=switch].switch:disabled { opacity: .5; }
 .cf button.cf-btn:hover, .ef button.cf-btn:hover { color: var(--ink); background: var(--sel); }
 .cf button.cf-btn:focus-visible, .ef button.cf-btn:focus-visible { outline: 2px solid var(--amber-deep); outline-offset: 1px; }
 .cf-chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px 0 8px; border-radius: 999px; flex: none;
-  background: var(--jewel); color: var(--on-jewel); font-size: 12px; font-weight: 700; letter-spacing: 0; }
+  background: var(--amber); color: var(--on-amber); font-size: 12px; font-weight: 700; letter-spacing: 0; }
 .cf-chip .ic { stroke-width: 2.4; }
 .cf.copied { background: light-dark(oklch(0.97 0.04 92), oklch(0.18 0.012 80));
   box-shadow: inset 0 1px 2px oklch(0 0 0 / 0.5), 0 0 0 1.5px var(--amber), 0 0 0 6px oklch(0.82 0.17 84 / 0.16), 0 0 28px oklch(0.82 0.17 84 / 0.22); }

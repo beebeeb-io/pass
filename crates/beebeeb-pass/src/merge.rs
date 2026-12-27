@@ -1,6 +1,9 @@
 //! Three-way, per-field merge of two edits of one item.
 
-use crate::model::{Item, Section};
+use serde_json::{Map, Value};
+
+use crate::entry_seal::{SEALED, blocks, keep_blocks};
+use crate::model::{Field, Item, Section};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MergePolicy {
@@ -76,6 +79,42 @@ impl Merge<'_> {
         (base.as_ref() == Some(&remote)).then_some(local)
     }
 
+    /// Fields are merged property by property: a toggle or a new name here never brings the old value back over one
+    /// that changed there.
+    fn fields(&mut self, get: &dyn Fn(&Item) -> Vec<Field>) -> Vec<Field> {
+        if let Some(whole) = self.unchanged(get) {
+            return whole;
+        }
+        let mut out = Vec::new();
+        for k in ids(&get(self.local), &get(self.remote), &|f| &f.id) {
+            let one = |i: &Item| get(i).into_iter().find(|f| f.id == k);
+            let name = format!("field:{k}");
+            let (Some(local), Some(_)) = (one(self.local), one(self.remote)) else {
+                out.extend(self.entry(&name, &one));
+                continue;
+            };
+            let found = self.conflicts.len();
+            out.push(Field {
+                name: self
+                    .pick(&name, &|i| one(i).map(|f| f.name))
+                    .unwrap_or_default(),
+                kind: self
+                    .pick(&name, &|i| one(i).map(|f| f.kind))
+                    .unwrap_or(local.kind),
+                value: self
+                    .pick(&name, &|i| one(i).map(|f| f.value))
+                    .unwrap_or_default(),
+                requestable: self
+                    .pick(&name, &|i| one(i).map(|f| f.requestable))
+                    .unwrap_or_default(),
+                id: k,
+            });
+            // One conflict per field, however many of its properties clash.
+            self.conflicts.truncate(self.conflicts.len().min(found + 1));
+        }
+        out
+    }
+
     fn sections(&mut self) -> Vec<Section> {
         if let Some(whole) = self.unchanged(&|i| i.sections.clone()) {
             return whole;
@@ -92,23 +131,28 @@ impl Merge<'_> {
                 name: self
                     .pick(&name, &|i| one(i).map(|s| s.name))
                     .unwrap_or_default(),
-                fields: self.list(
-                    "field",
-                    &|i| one(i).map(|s| s.fields).unwrap_or_default(),
-                    &|f| &f.id,
-                ),
+                fields: self.fields(&|i| one(i).map(|s| s.fields).unwrap_or_default()),
                 id: k,
             });
         }
         out
     }
 
+    /// The keys this client does not know. The sealed blocks of the entry are no part of the choice: see [`Self::run`].
+    fn extra(&mut self) -> Map<String, Value> {
+        self.pick("extra", &|i| {
+            let mut extra = i.extra.clone();
+            extra.remove(SEALED);
+            extra
+        })
+    }
+
     fn run(mut self) -> (Item, Vec<String>) {
-        let out = Item {
+        let mut out = Item {
             v: self.remote.v,
             item_type: self.pick("type", &|i| i.item_type),
             title: self.pick("title", &|i| i.title.clone()),
-            fields: self.list("field", &|i| i.fields.clone(), &|f| &f.id),
+            fields: self.fields(&|i| i.fields.clone()),
             sections: self.sections(),
             urls: self.list("url", &|i| i.urls.clone(), &|u| u),
             totp: self.pick("totp", &|i| i.totp.clone()),
@@ -124,8 +168,12 @@ impl Merge<'_> {
             attachments: self.list("attachment", &|i| i.attachments.clone(), &|a| &a.id),
             created: self.local.created.min(self.remote.created),
             updated: self.local.updated.max(self.remote.updated),
-            extra: self.pick("extra", &|i| i.extra.clone()),
+            extra: self.extra(),
         };
+        // The server's blocks first, then the local ones: a merge never drops one.
+        for side in [self.remote, self.local] {
+            keep_blocks(&mut out, &blocks(side));
+        }
         (out, self.conflicts)
     }
 }

@@ -3,6 +3,13 @@
 //! the password, an offline copy of the last synced vault, item create/edit/delete with one-time codes, generator,
 //! import and a global quick-access panel over `beebeeb-pass` envelopes.
 
+// No console window beside the app; a debug build keeps it for its output.
+#![cfg_attr(
+    all(windows, not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
+mod access;
 mod app;
 mod browser;
 mod browsers;

@@ -30,6 +30,9 @@ impl State {
     }
 
     pub fn open_generator(&mut self) {
+        if self.still_editing() {
+            return;
+        }
         self.pane = Pane::Generator;
         self.regenerate();
     }

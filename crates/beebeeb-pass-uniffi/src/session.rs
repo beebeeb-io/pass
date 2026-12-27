@@ -8,13 +8,15 @@ use beebeeb_core::product_keys::ProductKey;
 use beebeeb_pass::PassError;
 use beebeeb_pass::api::{VaultList, unb64};
 use beebeeb_pass::auth::{AuthSession, KEY_BINDING_MISSING, SignInOutcome, prove_account_key};
-use beebeeb_pass::cache::MemoryCache;
+use beebeeb_pass::cache::{MemoryCache, PassCache};
+use beebeeb_pass::entry_seal::EntryKeySlot;
 use beebeeb_pass::envelope::unwrap_vault_key;
 use beebeeb_pass::http::HttpTransport;
 use beebeeb_pass::local::LocalRoot;
 use beebeeb_pass::merge::MergePolicy;
-use beebeeb_pass::model::{Item, ItemType, VaultMeta};
+use beebeeb_pass::model::{Item, VaultMeta};
 use beebeeb_pass::patient::Waiting;
+use beebeeb_pass::peers::PeerStore;
 use beebeeb_pass::persist;
 use beebeeb_pass::store::LocalTransport;
 use beebeeb_pass::sync::SyncClient;
@@ -35,19 +37,24 @@ pub(crate) type Client = SyncClient<
 >;
 type R<T> = Result<T, PassFfiError>;
 
-pub(crate) fn new_client(driver: &NativeDriver) -> Client {
+pub(crate) fn new_client(driver: &NativeDriver, slot: EntryKeySlot) -> Client {
     SyncClient::new(
         AnyTransport::Remote(HttpTransport(driver.clone())),
         MemoryCache::new(),
         MergePolicy::LastWriterWins,
     )
+    .with_entry_key(slot)
 }
-pub(crate) fn new_local_client(store: LocalTransport<StorageBackend>) -> Client {
+pub(crate) fn new_local_client(
+    store: LocalTransport<StorageBackend>,
+    slot: EntryKeySlot,
+) -> Client {
     SyncClient::new(
         AnyTransport::Local(store),
         MemoryCache::new(),
         MergePolicy::LastWriterWins,
     )
+    .with_entry_key(slot)
 }
 pub(crate) fn needs_account() -> PassFfiError {
     PassFfiError::msg("needs_account")
@@ -65,8 +72,27 @@ fn code(e: PassError) -> PassFfiError {
         e => e.into(),
     }
 }
-fn item_from(json: &str) -> R<Item> {
+pub(crate) fn item_from(json: &str) -> R<Item> {
     serde_json::from_str(json).map_err(|_| PassFfiError::msg("bad item json"))
+}
+
+/// Before a save of an existing item: the key it has now, which the save then keeps. The reads of the host (`pull_items`)
+/// teach no keys, and a save without one makes a new key: whoever has a copy of the item could not open the next copy.
+fn learn_item_key(g: &mut Inner, vault: &Uuid, item: &Uuid) -> R<()> {
+    if g.is_local() || g.client.item_key(vault, item).is_some() {
+        return Ok(());
+    }
+    let held = g.client.cache().vault_revision(vault)?;
+    g.client.cache_mut().set_vault_revision(vault, 0)?;
+    match block_on(g.client.pull(vault)) {
+        // No answer: the save would not get one either.
+        Err(e @ PassError::Transport(_)) => {
+            g.client.cache_mut().set_vault_revision(vault, held)?;
+            Err(e.into())
+        }
+        // Another item of the vault that does not open is no reason to refuse this save.
+        _ => Ok(()),
+    }
 }
 
 #[derive(uniffi::Enum, Debug, PartialEq, Eq)]
@@ -103,16 +129,19 @@ pub(crate) struct Inner {
     /// Local mode: the unlocked root (`None` while locked) and the host's storage.
     pub(crate) local: Option<LocalRoot>,
     pub(crate) storage: Option<Arc<dyn LocalStorage>>,
+    /// The pin store of this session, see `share.rs`.
+    pub(crate) peers: Arc<Mutex<PeerStore>>,
 }
 
 impl Inner {
     pub(crate) fn new(auth: AuthSession<NativeDriver>, driver: NativeDriver) -> Self {
         Self {
+            client: new_client(&driver, auth.entry_key()),
             auth,
-            client: new_client(&driver),
             driver,
             local: None,
             storage: None,
+            peers: Arc::default(),
         }
     }
 
@@ -146,20 +175,28 @@ impl Inner {
     }
 
     pub(crate) fn lock(&mut self) {
-        crate::share::peers_reset();
+        self.peers.lock().unwrap_or_else(|e| e.into_inner()).clear();
         beebeeb_pass::lock::lock(&mut self.auth);
         self.client.lock();
         self.local = None;
         // A locked local session must never reach HTTP: rebuild over the local store.
+        let state = self.client.pass_state();
         self.client = match self.storage.clone() {
             Some(st) => {
                 match block_on(LocalTransport::open(crate::local::StorageBackend(st))) {
-                    Ok(store) => new_local_client(store),
+                    Ok(store) => new_local_client(store, EntryKeySlot::default()),
                     // Unreadable store: keep the old (already locked) local client.
-                    Err(_) => std::mem::replace(&mut self.client, new_client(&self.driver)),
+                    Err(_) => std::mem::replace(
+                        &mut self.client,
+                        new_client(&self.driver, EntryKeySlot::default()),
+                    ),
                 }
             }
-            None => new_client(&self.driver),
+            None => {
+                let mut c = new_client(&self.driver, self.auth.entry_key());
+                c.set_pass_state(state);
+                c
+            }
         };
     }
 }
@@ -174,21 +211,19 @@ pub struct PassSession {
     pacer: Mutex<Pacer>,
     /// The wait of a running "Turn on sync", outside the lock that run holds.
     pub(crate) waiting: Arc<Waiting>,
+    /// The pin store of `inner`, outside its lock: a screen asks about it while a call runs.
+    pub(crate) peers: Arc<Mutex<PeerStore>>,
 }
 
 impl PassSession {
     /// Wraps a session that sign-up or recovery just produced.
     pub(crate) fn from_auth(auth: AuthSession<NativeDriver>, driver: NativeDriver) -> Arc<Self> {
-        Arc::new(Self {
-            inner: Mutex::new(Inner::new(auth, driver)),
-            clock: Mutex::new(Arc::new(RealClock::new())),
-            pacer: Mutex::new(Pacer::new()),
-            waiting: Arc::default(),
-        })
+        Self::from_inner(Inner::new(auth, driver))
     }
 
     pub(crate) fn from_inner(inner: Inner) -> Arc<Self> {
         Arc::new(Self {
+            peers: inner.peers.clone(),
             inner: Mutex::new(inner),
             clock: Mutex::new(Arc::new(RealClock::new())),
             pacer: Mutex::new(Pacer::new()),
@@ -239,6 +274,15 @@ impl PassSession {
         Ok(g.auth.unlock(&master)?)
     }
 
+    /// The write window, or `None` while an import, an erase or a Trash action holds it.
+    pub(crate) fn pacer_now(&self) -> Option<MutexGuard<'_, Pacer>> {
+        self.pacer.try_lock().ok()
+    }
+
+    pub(crate) fn clock_now(&self) -> Arc<dyn ImportClock> {
+        self.clock.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// Runs the erase's deletes on this session's client, paced with the same window as imports.
     pub(crate) fn delete_queue(
         &self,
@@ -275,6 +319,7 @@ impl PassSession {
     pub fn sign_in(&self, email: String, password: String) -> R<SignInResult> {
         let mut g = self.ga()?;
         g.lock();
+        g.client.set_pass_state(None);
         Ok(match block_on(g.auth.sign_in(&email, &password))? {
             SignInOutcome::SignedIn => SignInResult::SignedIn,
             SignInOutcome::SecondFactor => SignInResult::SecondFactor,
@@ -335,6 +380,7 @@ impl PassSession {
     pub fn sign_out(&self) {
         let mut g = self.g();
         g.lock();
+        g.client.set_pass_state(None);
         g.auth.sign_out();
     }
 
@@ -470,12 +516,15 @@ impl PassSession {
         ))?)
     }
 
-    /// Deletes a vault (owner only).
+    /// Deletes a vault (owner only). The one with the Beebeeb Pass entry is refused (`key_entry_protected`).
     pub fn delete_vault(&self, vault_id: String, base_revision: u64) -> R<()> {
+        let vid = uuid(&vault_id)?;
         let mut g = self.g();
-        Ok(block_on(
-            g.client.delete_vault(&uuid(&vault_id)?, base_revision),
-        )?)
+        block_on(beebeeb_pass::vault_delete::refuse_key_entry(
+            &g.client, &vid,
+        ))
+        .map_err(crate::key_entry::ffi_err)?;
+        Ok(block_on(g.client.delete_vault(&vid, base_revision))?)
     }
 
     pub fn update_vault_meta(
@@ -528,21 +577,21 @@ impl PassSession {
     ) -> R<u64> {
         let item = item_from(&item_json)?;
         let g = self.g();
-        Ok(block_on(g.client.put_at(
-            &uuid(&vault_id)?,
-            &uuid(&item_id)?,
-            &item,
-            base_revision,
-        ))?)
+        block_on(
+            g.client
+                .put_at(&uuid(&vault_id)?, &uuid(&item_id)?, &item, base_revision),
+        )
+        .map_err(crate::key_entry::ffi_err)
     }
 
+    /// Deletes an item for good. The Beebeeb Pass entry is refused (`key_entry_protected`).
     pub fn delete_item(&self, vault_id: String, item_id: String, base_revision: u64) -> R<u64> {
-        let g = self.g();
-        Ok(block_on(g.client.delete_at(
-            &uuid(&vault_id)?,
-            &uuid(&item_id)?,
-            base_revision,
-        ))?)
+        let mut g = self.g();
+        block_on(
+            g.client
+                .delete_at_guarded(&uuid(&vault_id)?, &uuid(&item_id)?, base_revision),
+        )
+        .map_err(crate::key_entry::ffi_err)
     }
 
     /// Moves an item to the trash (recoverable): sets its `trashed` mark, the one web and desktop use,
@@ -551,29 +600,26 @@ impl PassSession {
     /// the Beebeeb Pass entry is refused (`key_entry_protected`). `delete_item` deletes for good.
     pub fn trash_item(&self, vault_id: String, item_id: String, base_revision: u64) -> R<u64> {
         let mut g = self.g();
-        Ok(block_on(g.client.trash_item(
-            &uuid(&vault_id)?,
-            &uuid(&item_id)?,
-            base_revision,
-            now_ms(),
-        ))?)
+        block_on(
+            g.client
+                .trash_item(&uuid(&vault_id)?, &uuid(&item_id)?, base_revision, now_ms()),
+        )
+        .map_err(crate::key_entry::ffi_err)
     }
 
     /// Takes an item out of the trash: clears its `trashed` mark and writes it at `base_revision`, so the
     /// item is back as it was. Returns the new revision; conflicts as `trash_item`.
     pub fn restore_item(&self, vault_id: String, item_id: String, base_revision: u64) -> R<u64> {
         let mut g = self.g();
-        Ok(block_on(g.client.restore_item(
-            &uuid(&vault_id)?,
-            &uuid(&item_id)?,
-            base_revision,
-        ))?)
+        let (vault, item) = (uuid(&vault_id)?, uuid(&item_id)?);
+        let settled = crate::key_entry::settle(&mut g, &vault, &item)?;
+        let base = settled.unwrap_or(base_revision);
+        block_on(g.client.restore_item(&vault, &item, base)).map_err(crate::key_entry::ffi_err)
     }
 
     /// Moves an item to another vault: the item is written into the target first (re-sealed under the target
-    /// vault key), then deleted from the source, so a failure in between keeps the item in both. Attachment
-    /// files stay under the source path (the caller must not move items that hold attachments). Returns the
-    /// item's revision in the target vault.
+    /// vault key), then deleted from the source, so a failure in between keeps the item in both. An
+    /// item with attachments is refused (`item_has_attachments`). Returns the item's revision in the target vault.
     pub fn move_item(&self, from_vault_id: String, to_vault_id: String, item_id: String) -> R<u64> {
         let mut g = self.g();
         Ok(block_on(g.client.move_item(
@@ -606,7 +652,8 @@ impl PassSession {
         let saved = block_on(
             g.client
                 .save_item(&uuid(&vault_id)?, &uuid(&item_id)?, item),
-        )?;
+        )
+        .map_err(crate::key_entry::ffi_err)?;
         Ok(SavedItem {
             item_json: json(&saved.item)?,
             revision: saved.revision,
@@ -631,14 +678,19 @@ impl PassSession {
         let item = item_from(&item_json)?;
         let base = item_from(&base_json)?;
         let mut g = self.g();
+        let (vault, id) = (uuid(&vault_id)?, uuid(&item_id)?);
+        learn_item_key(&mut g, &vault, &id)?;
+        // What it writes is merged with the edit below, as a change from another device.
+        crate::key_entry::settle(&mut g, &vault, &id)?;
         let saved = block_on(g.client.save_item_from(
-            &uuid(&vault_id)?,
-            &uuid(&item_id)?,
+            &vault,
+            &id,
             item,
             Some(base),
             base_revision,
             MergePolicy::Surface,
-        ))?;
+        ))
+        .map_err(crate::key_entry::ffi_err)?;
         Ok(SavedItem {
             item_json: json(&saved.item)?,
             revision: saved.revision,
@@ -718,12 +770,16 @@ impl PassSession {
     ) -> R<ImportOutcome> {
         let vid = uuid(&vault_id)?;
         let stamp = now_ms();
-        let import = parse_import(&format, &data, stamp, password)?;
+        let mut import = parse_import(&format, &data, stamp, password)?;
+        let left = crate::import_vaults::leave_key_entry(&mut self.g(), &vid, &mut import)?;
         let mut m = single_vault_matcher(&mut self.g(), &vid, update_matching)?;
         let mut plan = m.plan(&vid, &import.items, update_matching, stamp);
         plan.duplicates_found = m.duplicates_found();
         let jobs = crate::import_vaults::jobs_of(&m, &vid, &mut plan, stamp);
-        let mut pushed = Pushed::default();
+        let mut pushed = Pushed {
+            failed: left,
+            ..Default::default()
+        };
         let total = jobs.len() as u64;
         if total == 0 {
             progress.on_progress(0, 0, 0);
@@ -877,7 +933,8 @@ impl PassSession {
         let root = Inner::root_in(&g.auth, &g.local)?;
         let wrapped = beebeeb_pass::api::unb64(&wrapped_key)?;
         let key = beebeeb_pass::envelope::unwrap_vault_key(root, &vid, &wrapped)?;
-        let item = beebeeb_pass::envelope::decrypt_item_keyed(&key, &vid, &iid, &envelope)?.0;
+        let mut item = beebeeb_pass::envelope::decrypt_item_keyed(&key, &vid, &iid, &envelope)?.0;
+        g.client.opened_entry(&mut item);
         if g.client.vault_key(&vid).is_none() {
             g.client.add_vault_key(vid, key);
         }
@@ -975,10 +1032,16 @@ fn single_vault_matcher(
     Ok(beebeeb_pass_import::Matcher::new(pool))
 }
 
-/// The vault's cached items after a pull, oldest first (a stable order for "the first match"). The
-/// Beebeeb Pass entry (`ItemType::Account`) is never among them: what works on many items at once (erase,
-/// import clean-up, import matching) leaves it alone.
+/// [`all_items`] without the Beebeeb Pass entry: what works on many items at once (erase, import clean-up, import
+/// matching) leaves it alone.
 pub(crate) fn live_items(c: &mut Client, vid: &Uuid) -> R<Vec<(Uuid, Item)>> {
+    let mut v = all_items(c, vid)?;
+    v.retain(|(_, i)| !i.is_key_entry());
+    Ok(v)
+}
+
+/// The vault's cached items after a pull, oldest first (a stable order for "the first match").
+pub(crate) fn all_items(c: &mut Client, vid: &Uuid) -> R<Vec<(Uuid, Item)>> {
     use beebeeb_pass::cache::PassCache;
     block_on(c.pull(vid))?;
     let mut v: Vec<(Uuid, Item)> = c
@@ -986,7 +1049,6 @@ pub(crate) fn live_items(c: &mut Client, vid: &Uuid) -> R<Vec<(Uuid, Item)>> {
         .list_items(vid)
         .map_err(PassFfiError::msg)?
         .into_iter()
-        .filter(|(_, ci)| ci.item.item_type != ItemType::Account)
         .map(|(id, ci)| (id, ci.item))
         .collect();
     v.sort_by_key(|(id, i)| (i.created, *id));

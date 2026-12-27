@@ -3,7 +3,7 @@
 .pick .sub { flex: 1 1 100%; margin: 0; }
 .item .sec { font-size: 15px; font-weight: 600; margin: 8px 0 0; display: flex; align-items: center; justify-content: space-between; }
 .item .meta { font-family: var(--mono); font-size: 11px; color: var(--ink-3); margin: 0; display: flex; flex-direction: column; gap: 2px; }
-.item .meta .warn { color: var(--red); }
+.item .meta .warn { color: var(--red-text); }
 .item .enc { display: flex; gap: 6px; align-items: center; color: var(--ink-3); font-size: 12px; margin: 0; }
 .item .banner { display: flex; gap: 10px; background: var(--amber-bg); border-radius: 14px; padding: 12px; font-size: 13px; }
 .item .banner b { display: block; font-size: 13px; }
@@ -45,6 +45,7 @@
 .item .subline { display: flex; align-items: center; gap: 6px; color: var(--ink-3); font-size: 13px; }
 .item .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .item .pair > .cf { min-width: 0; }
+@media (max-width: 719px) { .item .pair.pair-code { grid-template-columns: minmax(0, 1fr); } }
 .item .cf[data-multi] .vl { white-space: pre-wrap; overflow: visible; word-break: break-word; }
 .item .cf[data-multi] { align-items: flex-start; }
 .item .cf[data-multi] > .ic { margin-top: 12px; }
@@ -54,3 +55,46 @@
 .item .cf .ringwrap { display: inline-grid; place-items: center; flex: none; }
 svg.cd-ring.low .pr { stroke: var(--red); }
 .item .ask-slot:empty { display: none; }
+
+/* The "Beebeeb Pass" entry (WB-G01 to WB-G04b), also inside emergency access. */
+.kg-fields { display: flex; flex-direction: column; gap: 12px; container-type: inline-size; }
+.kg .cf.noic { padding-left: 14px; }
+.kg .cf.noic > .ic { display: none; }
+.kg .cf.kg-static { cursor: default; }
+.kg .cf.kg-static:hover { background: var(--well); }
+.kg .cf[data-multi] .vl { white-space: pre-wrap; overflow: visible; word-break: break-word; }
+.kg .enc { display: flex; gap: 6px; align-items: center; color: var(--ink-3); font-size: 12px; margin: 0; }
+.kg .enc .ic { color: var(--amber-deep); }
+.kg .chips .pill { gap: 5px; }
+.kg-label { font-size: 11.5px; line-height: 14px; font-weight: 500; color: var(--ink-3); margin-bottom: -6px; }
+.kg-none { margin: 0; font-size: var(--fs-sub); color: var(--ink-3); }
+.kg-words { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+@container (max-width: 339px) { .kg-words { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.kg-words li { display: flex; align-items: baseline; gap: 6px; min-width: 0; padding: 8px 10px; border-radius: var(--r-m); background: var(--well); box-shadow: var(--well-sh); }
+.kg-words span { flex: none; min-width: 14px; font: 500 11px/18px var(--mono); color: var(--ink-3); }
+.kg-words em { font: 500 13px/18px var(--mono); font-style: normal; overflow-wrap: anywhere; }
+.kg-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.kg-leave { margin-left: auto; font-size: var(--fs-cap); color: var(--ink-3); }
+.kg-fields .callout.bad { border: 0; }
+
+/* "Confirm it's you" (PM-O04 / PM-A61): a sheet from the top, no close button, two equal buttons. */
+.kg-scrim .t-label { text-transform: none; letter-spacing: normal; font-size: var(--fs-cap); line-height: var(--lh-cap); font-weight: 500; color: var(--ink-2); }
+.kg-scrim .dlg-head { border: 0; padding: 20px 18px 0; }
+.kg-scrim .dlg-title { font-size: var(--fs-h1); line-height: var(--lh-h1); font-weight: 650; }
+.kg-scrim .dlg-body { padding: 8px 18px 12px; }
+.kg-scrim .kg-sub { margin: 0; }
+.kg-scrim .dlg-foot { border: 0; padding: 0 18px 20px; }
+.kg-scrim .dlg-foot > button { flex: 1; }
+@media (min-width: 720px) {
+  .dlg-scrim.kg-scrim { place-items: start center; padding-top: 0; }
+  .kg-scrim .dlg { width: min(400px, 100%); border-radius: 0 0 14px 14px; }
+}
+
+/* The form of an item: Save stays under the top bar (never over "New item"), and why a save was refused stands right under Save, above the fields. */
+.editor .ed-head { order: -2; z-index: 3; }
+.editor .ed > .error:not([hidden]) { order: -1; position: sticky; top: 60px; z-index: 2; margin: 0; padding: 10px 14px; border-radius: 12px; font-size: var(--fs-sub); line-height: 1.4;
+  background: linear-gradient(var(--red-bg), var(--red-bg)), var(--ground); }
+@media (min-width: 720px) {
+  .editor .ed-head { top: calc(68px + var(--banner-h, 0px)); }
+  .editor .ed > .error:not([hidden]) { top: calc(128px + var(--banner-h, 0px)); }
+}

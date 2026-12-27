@@ -139,8 +139,8 @@ impl HttpFetch for Host {
     }
 }
 
-/// The pin store (`PEERS`) is process-global, as in production (one session per process), so tests that
-/// share a process must not interleave: every test holds this guard for its whole body.
+/// What the crates keep per process (as in production, one session per process) must not be shared by tests that
+/// interleave: every test holds this guard for its whole body.
 static PROCESS_STATE: Mutex<()> = Mutex::new(());
 
 type Guard = std::sync::MutexGuard<'static, ()>;
@@ -200,17 +200,20 @@ fn json(s: &str) -> serde_json::Value {
 
 #[test]
 fn vault_color_and_delete() {
-    let (s, host, vault, _g) = setup();
+    let (s, host, _, _g) = setup();
+    host.route("/items?since", 200, r#"{"revision":1,"items":[]}"#);
     host.route("POST /v1/pass/vaults", 201, r#"{"id":"x","revision":1}"#);
     s.create_vault_with_color("Work".into(), "key".into(), "#fff".into())
         .unwrap();
-    assert!(
-        !assert_req(&host, "POST", "/v1/pass/vaults")
-            .body
-            .unwrap()
-            .contains("Work"),
-        "meta is sealed"
-    );
+    let made = assert_req(&host, "POST", "/v1/pass/vaults").body.unwrap();
+    assert!(!made.contains("Work"), "meta is sealed");
+    // The data as the server has it is read before it is written again.
+    let mut row = json(&made);
+    let vault = row["id"].as_str().unwrap().to_string();
+    row["role"] = "owner".into();
+    row["revision"] = 2.into();
+    let rows = serde_json::json!({ "vaults": [row] }).to_string();
+    host.route("GET /v1/pass/vaults", 200, &rows);
     host.route("PUT /v1/pass/vaults/", 200, r#"{"revision":3}"#);
     assert_eq!(
         s.update_vault_meta_with_color(vault.clone(), "n".into(), "i".into(), "#000".into(), 2)

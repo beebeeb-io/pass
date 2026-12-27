@@ -41,6 +41,11 @@ impl Waiting {
         self.stopped.store(true, Ordering::Relaxed);
     }
 
+    /// A new job begins: an earlier [`Self::stop`] no longer counts.
+    pub fn start(&self) {
+        self.stopped.store(false, Ordering::Relaxed);
+    }
+
     /// Called whenever [`Self::left`] changes. The first one set stays.
     pub fn on_tick(&self, f: impl Fn() + Send + Sync + 'static) {
         let _ = self.tick.set(Box::new(f));
@@ -79,7 +84,12 @@ pub struct Patient<D> {
 impl<D: HttpDriver> Patient<D> {
     /// For one job: an earlier [`Waiting::stop`] no longer counts.
     pub fn new(driver: D, waiting: Arc<Waiting>) -> Self {
-        waiting.stopped.store(false, Ordering::Relaxed);
+        waiting.start();
+        Self { driver, waiting }
+    }
+
+    /// For a job the caller began with [`Waiting::start`]: a stop since then counts, also one before its first call.
+    pub fn started(driver: D, waiting: Arc<Waiting>) -> Self {
         Self { driver, waiting }
     }
 

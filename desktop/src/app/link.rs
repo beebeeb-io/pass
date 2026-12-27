@@ -1,4 +1,4 @@
-//! The link area of the window state: new device by link (QR and code shown), and approving a sign-in.
+//! The link area of the window state: new device by link (QR and code shown), and "Sign in a new device".
 //!
 //! A link job runs on its own worker thread (the crate keeps the handshake thread-local) and reports through
 //! `shared`; every change also drops a `Done::Link` in the inbox so the window redraws.
@@ -12,9 +12,9 @@ use crate::flow::link::{Asking, Ended, Fail2, Proof, Qr, Verdict};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    /// This PC asks to be signed in (QR and code shown).
+    /// This device asks to be signed in (QR and code shown).
     New,
-    /// This PC approves a sign-in on another device.
+    /// This device signs in a new one (it approves).
     Approve,
 }
 
@@ -23,6 +23,8 @@ pub enum Mode {
 pub enum NewPhase {
     Starting,
     Waiting(Qr),
+    /// The other device has the code: the six digits it may ask to compare.
+    Answered(String),
     /// The key arrived: opening the vault.
     Opening,
     Ended(Ended),
@@ -73,6 +75,17 @@ pub struct Shared2 {
     pub scanned: Option<String>,
 }
 
+impl Shared2 {
+    fn fresh() -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Shared2 {
+            new: NewPhase::Starting,
+            appr: ApprPhase::List(None),
+            scan: ScanPhase::Idle,
+            scanned: None,
+        }))
+    }
+}
+
 pub struct LinkState {
     pub mode: Mode,
     pub shared: Arc<Mutex<Shared2>>,
@@ -95,12 +108,7 @@ impl LinkState {
     pub fn new() -> Self {
         LinkState {
             mode: Mode::New,
-            shared: Arc::new(Mutex::new(Shared2 {
-                new: NewPhase::Starting,
-                appr: ApprPhase::List(None),
-                scan: ScanPhase::Idle,
-                scanned: None,
-            })),
+            shared: Shared2::fresh(),
             cancel: Arc::new(AtomicBool::new(false)),
             scan_cancel: Arc::new(AtomicBool::new(false)),
             code: TextEdit::default(),
@@ -182,20 +190,9 @@ impl State {
         self.link.pairing.clear();
         self.link.password.clear();
         self.link.problem = None;
-        *self
-            .link
-            .verdict
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        let mut g = self
-            .link
-            .shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        g.new = NewPhase::Starting;
-        g.appr = ApprPhase::List(None);
-        g.scan = ScanPhase::Idle;
-        g.scanned = None;
+        // New ones, not emptied ones: a stopped job that wakes up later still writes into its own.
+        self.link.verdict = Arc::new(Mutex::new(None));
+        self.link.shared = Shared2::fresh();
     }
 
     /// "Scan with camera": the camera runs on a worker until it reads a Beebeeb sign-in QR, the person stops it, or the
@@ -238,7 +235,10 @@ impl State {
                 }
                 Scan::Unsupported => {
                     g.scan = ScanPhase::Failed(
-                        "Scanning isn't available on this computer yet. Type the codes instead.",
+                        crate::platform::by_device(
+                            "Scanning isn't available on this Mac yet. Type the codes instead.",
+                            "Scanning isn't available on this PC yet. Type the codes instead.",
+                        ),
                     )
                 }
             });
@@ -281,6 +281,7 @@ impl State {
             self.hello_ok,
         );
         let (rep, cancel) = (self.link_report(), self.link.cancel.clone());
+        let generation = self.live_gen;
         let started = rune::task::spawn("pass-link-new", move || {
             let end = |e: Ended| rep.set(|g| g.new = NewPhase::Ended(e));
             let Some(net) = flow::link::job_net(&session, &api) else {
@@ -291,7 +292,9 @@ impl State {
                 Err(e) => return end(e),
             };
             rep.set(|g| g.new = NewPhase::Waiting(qr));
-            if let Err(e) = flow::link::wait(&net, &id, &cancel) {
+            if let Err(e) = flow::link::wait(&net, &id, &cancel, |digits| {
+                rep.set(|g| g.new = NewPhase::Answered(digits))
+            }) {
                 // Drops the handshake (and an approved key) this worker thread holds.
                 beebeeb_pass::link::link_cancel(&id);
                 return end(e);
@@ -304,7 +307,14 @@ impl State {
                     rep.inbox
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push(Done::Opened(Ok(o)));
+                        .push(Done::Apply(Box::new(move |s: &mut State| {
+                            let copy = o.note.is_none() && !s.locked_since(generation);
+                            s.unlocked(generation, Ok(o));
+                            // The server gets a password copy now, not only at the next unlock.
+                            if copy {
+                                flow::ensure_copy_later(&s.session, password);
+                            }
+                        })));
                     rep.ping();
                 }
                 Err(f) => end(Ended::Failed(match f {
@@ -319,7 +329,7 @@ impl State {
         }
     }
 
-    /// Approving device: Account > Approve a sign-in. Needs the open vault (the unlocked account).
+    /// Approving device: Settings, Devices and sessions, "Sign in a new device". Needs the open vault (the unlocked account).
     pub fn open_link_approve(&mut self) {
         if self.open.is_none() {
             return;
@@ -434,8 +444,12 @@ impl State {
             .clone();
         let pairing = scanned.unwrap_or_else(|| self.link.pairing.text.trim().to_string());
         let code = self.link.code.text.trim().to_string();
-        if pairing.is_empty() || code.is_empty() {
-            self.link.problem = Some("Scan the code or type both codes shown on the new device.");
+        if pairing.is_empty() {
+            self.link.problem = Some("Choose the device in the list, or type both codes it shows.");
+            return;
+        }
+        if code.is_empty() {
+            self.link.problem = Some("Type the code shown on the new device.");
             return;
         }
         let Some(bag) = self.keybag.clone() else {

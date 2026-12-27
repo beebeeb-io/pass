@@ -5,6 +5,8 @@
 // error changes nothing.
 import { serialise } from '../../ui/src/pass/items.ts'
 import type { PassCore } from '../../ui/src/pass/core.ts'
+import { mayWrite } from '../../ui/src/pass/plan-state.ts'
+import { askPlan } from '../../ui/src/pass/plan.ts'
 
 export const CHECK_MS = 30_000
 
@@ -12,6 +14,8 @@ export const CHECK_MS = 30_000
 export async function checkSession(core: PassCore): Promise<boolean> {
   const s = core.session
   if (!s || !s.isUnlocked()) return false
+  // A plan that has ended: ask the server for the plan again instead of reading the vault (a read is refused there).
+  if (!mayWrite(core.plan)) { await askPlan(core); return !core.session }
   try { await serialise(core, () => s.listVaults()); return false } catch {
     return !core.session // serialise dropped it on a 401; any other error leaves the session as it was
   }

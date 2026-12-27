@@ -16,10 +16,11 @@ use zeroize::Zeroize;
 use crate::api::{PassTransport, unb64};
 use crate::auth::AuthSession;
 use crate::cache::PassCache;
-use crate::envelope::{AAD_VAULT_KEY_V1, VERSION_V1, VaultKey, decrypt_item, decrypt_vault_meta};
+use crate::emergency_codes::{has_mark, hold_account_login, hold_codes};
+use crate::envelope::{AAD_VAULT_KEY_V1, VERSION_V1, VaultKey, decrypt_item, open_vault_meta_raw};
 use crate::error::{PassError, TransportError};
 use crate::http::HttpDriver;
-use crate::model::Item;
+use crate::model::{Item, VaultMeta};
 use crate::peers::{PeerStore, hex};
 use crate::share::{SafetyInfo, fetch_peer, gate, seal_for};
 use crate::sync::SyncClient;
@@ -43,6 +44,17 @@ pub struct Grant {
     /// True while the request mail to the grantor is not delivered yet: the wait does not run.
     #[serde(default)]
     pub mail_pending: bool,
+    /// Whether the owner includes one-time codes. Set by [`crate::emergency_codes::list_with_codes`] for an own contact
+    /// that is confirmed; `None`: not asked, or not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codes: Option<bool>,
+    /// `codes` is not known because travel mode is on.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub travel: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// A read-only vault opened through a released grant.
@@ -50,12 +62,19 @@ pub struct Grant {
 pub struct EmergencyVault {
     pub vault_id: Uuid,
     pub name: String,
+    /// Without the Beebeeb Pass entry.
     pub items: Vec<(Uuid, Item)>,
+    /// Items with a one-time code that is taken out: the owner has not included codes.
+    #[serde(default)]
+    pub held: Vec<Uuid>,
+    /// Logins for Beebeeb itself: their password, codes, passkeys, notes and other fields are taken out. Not in `held` as well.
+    #[serde(default)]
+    pub account: Vec<Uuid>,
 }
 
 const BASE: &str = "/v1/pass/emergency";
 
-fn bad(what: &str) -> PassError {
+pub(crate) fn bad(what: &str) -> PassError {
     PassError::Transport(TransportError::Network(format!("bad response: {what}")))
 }
 
@@ -82,7 +101,7 @@ async fn call<D: HttpDriver>(
 }
 
 /// A grant id goes into paths and is the AAD of the seal: it must be a canonical lower-case UUID.
-fn grant_id(id: &str) -> Result<&str, PassError> {
+pub(crate) fn grant_id(id: &str) -> Result<&str, PassError> {
     match Uuid::parse_str(id) {
         Ok(u) if u.hyphenated().to_string() == id => Ok(id),
         _ => Err(PassError::Format("bad grant id".into())),
@@ -134,6 +153,8 @@ fn row_of(r: &Value, mine: bool) -> Result<Row, PassError> {
                 .get("mail_pending")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            codes: None,
+            travel: false,
         },
         grantor_id: text(r, "grantor_id"),
         grantee_id: text(r, "grantee_id"),
@@ -305,6 +326,19 @@ pub async fn emergency_decide<D: HttpDriver>(
     .map(|_| ())
 }
 
+/// Ends the grant (`DELETE /{id}`), for both sides: the grantor removes a contact, the grantee declines or stops being
+/// one. A grant that is already gone counts as done.
+pub async fn emergency_remove<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    id: &str,
+) -> Result<(), PassError> {
+    let id = grant_id(id)?;
+    match call(auth, "DELETE", &format!("{BASE}/{id}"), None).await {
+        Ok(_) | Err(PassError::Transport(TransportError::Http { status: 404, .. })) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// The grantor's vault key, sealed under their `pass_root` (the personal-vault wrap in `envelope`).
 fn unwrap_with_root(
     root: &[u8; 32],
@@ -328,6 +362,9 @@ fn unwrap_with_root(
 ///
 /// `GET /key` is the gate: until the server releases it (wait over or approved) it answers an error and
 /// nothing else is requested. The grantor's keys live only in this call; `client` is not touched.
+///
+/// The Beebeeb Pass entry is left out, a login for Beebeeb itself comes without its secrets, and one-time codes come only
+/// with the owner's mark (`emergency_codes`): the data of all vaults is read before the first item.
 pub async fn emergency_open<D: HttpDriver, T: PassTransport, C: PassCache>(
     auth: &AuthSession<D>,
     _client: &mut SyncClient<T, C>,
@@ -363,7 +400,8 @@ pub async fn emergency_open<D: HttpDriver, T: PassTransport, C: PassCache>(
     let root = open_member_file_key(master, &grantor_pub.key, id, &wrapped).map_err(share_err)?;
 
     let list = call(auth, "GET", &format!("{BASE}/{id}/vaults"), None).await?;
-    let mut out = Vec::new();
+    let mut opened = Vec::new();
+    let mut codes = false;
     for v in list
         .get("vaults")
         .and_then(Value::as_array)
@@ -376,11 +414,19 @@ pub async fn emergency_open<D: HttpDriver, T: PassTransport, C: PassCache>(
             &vid,
             &unb64(&text(v, "wrapped_key").ok_or_else(|| bad("wrapped_key"))?)?,
         )?;
-        let meta = decrypt_vault_meta(
+        let meta = open_vault_meta_raw(
             &vk,
             &vid,
             &unb64(&text(v, "encrypted_meta").ok_or_else(|| bad("encrypted_meta"))?)?,
         )?;
+        codes |= has_mark(&meta, id);
+        let meta: VaultMeta =
+            serde_json::from_value(Value::Object(meta)).map_err(|e| crate::error::json_err(&e))?;
+        opened.push((vid, vk, meta.name));
+    }
+
+    let mut out = Vec::with_capacity(opened.len());
+    for (vid, vk, name) in opened {
         let resp = call(
             auth,
             "GET",
@@ -388,7 +434,7 @@ pub async fn emergency_open<D: HttpDriver, T: PassTransport, C: PassCache>(
             None,
         )
         .await?;
-        let mut items = Vec::new();
+        let (mut items, mut held, mut account) = (Vec::new(), Vec::new(), Vec::new());
         for r in resp
             .get("items")
             .and_then(Value::as_array)
@@ -400,12 +446,23 @@ pub async fn emergency_open<D: HttpDriver, T: PassTransport, C: PassCache>(
             let iid = Uuid::parse_str(&text(r, "id").ok_or_else(|| bad("item id"))?)
                 .map_err(|_| bad("item id"))?;
             let ct = unb64(&text(r, "ciphertext").ok_or_else(|| bad("ciphertext"))?)?;
-            items.push((iid, decrypt_item(&vk, &vid, &iid, &ct)?));
+            let mut item = decrypt_item(&vk, &vid, &iid, &ct)?;
+            if item.is_key_entry() {
+                continue;
+            }
+            if hold_account_login(&mut item) {
+                account.push(iid);
+            } else if !codes && hold_codes(&mut item) {
+                held.push(iid);
+            }
+            items.push((iid, item));
         }
         out.push(EmergencyVault {
             vault_id: vid,
-            name: meta.name,
+            name,
             items,
+            held,
+            account,
         });
     }
     Ok(out)

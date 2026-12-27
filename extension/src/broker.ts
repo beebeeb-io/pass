@@ -2,18 +2,21 @@
 // (everything comes in through `Host`) so the sender rules can be tested with plain objects.
 import { IMMEDIATE_LOCK_MIN } from '../../ui/src/pass/types.ts'
 import { DEFAULT_GEN, Locked, decideSave, loginCreds } from '../../ui/src/pass.ts'
-import type { Item, KV, LoginMatch, Pass } from '../../ui/src/pass.ts'
-import { createQueue, setBackgroundRunner } from '../../ui/src/pass/items.ts'
+import type { ErasedItem, Item, KV, LoginMatch, Pass } from '../../ui/src/pass.ts'
+import { createQueue, isKeyEntry, ownFirst, ownVault, setBackgroundRunner } from '../../ui/src/pass/items.ts'
 import { onVaultChanged } from '../../ui/src/pass/live.ts'
 import { normAutofill as normSettingsAutofill } from '../../ui/src/pass/settings.ts'
 import { rankBy } from '../../ui/src/pass/search.ts'
 import { fillableUrl, hostOf, isNeverOffer, urlMatches } from '../../ui/src/detect.ts'
 import { usageKey } from '../../ui/src/list.ts'
-import { DESKTOP_OPS, PICK_OPS, POPUP_OPS } from './messages.ts'
+import { DESKTOP_OPS, PARTS_GONE, PART_ARG, PART_OPS, PICK_OPS, POPUP_OPS } from './messages.ts'
+import { createParts, pageOf } from './parts.ts'
+import type { Parts } from './parts.ts'
 import { INLINE_KINDS, KIND_MSGS, cardValues, digitsOf, hasTotp, live, luhn } from './detect.ts'
 import type { Autofill, CardOffer, FillKind, KindItem, KindMsg, KindReply } from './detect.ts'
 import type { DesktopOps } from './desktop-pair.ts'
-import type { FrameEvent, FrameOpen, Msg, Offer, PickTarget, PopupMsg, PopupReply, Reply } from './messages.ts'
+import type { FrameEvent, FrameOpen, Msg, Offer, PartRef, PickTarget, PopupMsg, PopupReply, Reply } from './messages.ts'
+import { PLAN_ENDED, canSave, planOf } from './plan.ts'
 
 /** The parts of chrome.runtime.MessageSender the rules look at. */
 export interface Sender { id?: string; url?: string; frameId?: number; documentId?: string; tab?: { id?: number; url?: string } }
@@ -29,18 +32,21 @@ export interface Host {
   /** Message one tab's content script. Resolves to its reply. */
   sendToTab(tab: number, msg: unknown): Promise<{ ok: boolean; error?: string } | undefined>
   /** Put text on the clipboard from where the browser allows it (Firefox: the background page, with clipboardWrite) and clear it
-   *  later. Absent or false where only the content script can (Chrome's service worker has no clipboard). */
-  copyText?(text: string): Promise<boolean>
+   *  later. `keep`: do not clear it after 30 s (the text stands nowhere else). Absent or false where only the content script can
+   *  (Chrome's service worker has no clipboard). */
+  copyText?(text: string, keep?: boolean): Promise<boolean>
+  /** Open the plans page of the account in a new tab. */
+  openPlans?(): void
 }
 export const PENDING_TTL_MS = 120_000
 /** The health report (a sync, a hash and a breach lookup of every password: minutes on a big vault, in one wasm call nothing can get in front of)
  *  starts only after the broker has had no user request for this long; a card or a fill during the wait goes first. */
 export const HEALTH_QUIET_MS = 10_000
 /** Read-only polls the vault tab's watchers make on a timer (shell watch/status, lock screen banner): never count as user activity. */
-const PASSIVE_OPS = new Set<string>(['state', 'online', 'lastSynced', 'emergencyList', 'touch', 'lockInfo'])
+const PASSIVE_OPS = new Set<string>(['state', 'online', 'lastSynced', 'emergencyList', 'touch', 'lockInfo', 'emptyOldTrash', 'plan', 'hasCopy'])
 
 /** `addTo`: the login was filled from another site via "Search all items"; saving means adding this site to it. */
-interface Pending { at: number; url: string; username: string; password: string; addTo?: { vaultId: string; id: string } }
+interface Pending { at: number; url: string; username: string; password: string; addTo?: { vaultId: string; id: string }; refused?: true }
 interface FilledFrom { at: number; url: string; vaultId: string; id: string }
 const fkey = (tab: number) => `filled:${tab}`
 const pkey = (tab: number) => `pending:${tab}`
@@ -87,7 +93,7 @@ function senderUrl(host: Host, s: Sender): string | undefined {
   return u && fillableUrl(u) ? u : undefined
 }
 /** Asks only the frame may make: the PIN typed there, the search over every login, a login saved for another site. */
-const FRAME_ASKS = ['framePin', 'searchAll', 'fillOther']
+const FRAME_ASKS = ['framePin', 'searchAll', 'fillOther', 'frameCopy', 'openPlans']
 const okey = (tab: number) => `frame:${tab}`
 
 
@@ -98,9 +104,17 @@ export async function readAutofill(settings: KV): Promise<Autofill> {
   const a = normSettingsAutofill((await settings.get([AUTOFILL_KEY]))[AUTOFILL_KEY])
   return { logins: a.enabled, cards: false, identities: false, totp: a.enabled && a.suggestOtp !== false, savePrompt: a.offerSave, fillOnClick: a.fillOnClick !== false, offerUpdate: a.offerUpdate !== false }
 }
-/** Logins for this page that may be offered: trashed and archived items never are. */
+/** What may be offered for filling or saving: never a trashed or archived item, and never the "Beebeeb Pass" entry. The pass
+ *  layer leaves the entry out too; this is the worker's own check, whatever a page asks for. */
+const offerable = (item: Item): boolean => live(item) && !isKeyEntry(item)
+/** Logins for this page that may be offered. */
 async function liveMatches(pass: Pass, url: string, otp = false): Promise<LoginMatch[]> {
-  return (await pass.matches(url, otp)).filter((x) => live(x.row.item))
+  return (await pass.matches(url, otp)).filter((x) => offerable(x.row.item))
+}
+/** A login by id (a pick, or a save waiting on it). The entry has no login here, even when its id is sent. */
+async function findOffered(pass: Pass, vaultId: string, itemId: string): Promise<LoginMatch | undefined> {
+  const hit = await pass.findLogin(vaultId, itemId)
+  return hit && !isKeyEntry(hit.row.item) ? hit : undefined
 }
 /** A card in the item model. The v2 lists start empty; `createItem` keeps type, title, fields and urls. */
 export function newCard(number: string, name: string, exp: string, csc: string): Item {
@@ -109,9 +123,9 @@ export function newCard(number: string, name: string, exp: string, csc: string):
     fields: [{ id: 'holder', name: 'Cardholder', kind: 'text', value: name }, { id: 'brand', name: 'Brand', kind: 'text', value: '' },
       { id: 'number', name: 'Number', kind: 'hidden', value: d }, { id: 'expiry', name: 'Expiry', kind: 'text', value: exp }, { id: 'cvc', name: 'CVC', kind: 'hidden', value: csc }] }
 }
+/** What is saved without a vault picked goes into the first vault of this person. */
 async function firstVault(pass: Pass): Promise<string> {
-  const all = await pass.vaults()
-  const v = all.find((x) => x.role === 'owner' || x.role === 'editor') ?? all[0]
+  const v = ownVault(await pass.vaults())
   if (!v) throw new Error('no vault to save into')
   return v.id
 }
@@ -119,7 +133,7 @@ async function firstVault(pass: Pass): Promise<string> {
 /** A new login into the vault the user picked in the card (the first vault when none). */
 async function saveNewLogin(pass: Pass, url: string, username: string, password: string, vaultId?: string): Promise<void> {
   if (!vaultId) return pass.saveLogin(url, username, password)
-  if (!(await pass.vaults()).some((v) => v.id === vaultId && (v.role === 'owner' || v.role === 'editor'))) throw new Error('that vault cannot take a login')
+  if (!(await pass.vaults()).some((v) => v.id === vaultId && v.role !== 'viewer')) throw new Error('that vault cannot take a login')
   const now = Date.now()
   await pass.createItem(vaultId, {
     type: 'login', title: hostOf(url).replace(/^www\./, ''), urls: [new URL(url).origin], notes: '', created: now, updated: now,
@@ -144,8 +158,9 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
   if (isNeverOffer(never, url)) return { ok: true, never: true }
   if (m.t === 'generate') {
     const password = await pass.generate(DEFAULT_GEN)
-    if (tab >= 0 && (await pass.state()) === 'unlocked') await setPending(store, tab, gkey(tab), { at: Date.now(), origin: new URL(url).origin, password } satisfies Generated)
-    return { ok: true, password }
+    const keep = tab >= 0 && af.savePrompt && (await canSave(pass))
+    if (keep) await setPending(store, tab, gkey(tab), { at: Date.now(), origin: new URL(url).origin, password } satisfies Generated)
+    return { ok: true, password, ...(keep ? {} : { unsaved: true }) }
   }
   // Frame-only asks (the broker refuses them from anywhere else): the PIN typed in the frame, the search over the whole vault, a pick of a login saved for another site.
   const fm = m as unknown as { t: string; pin?: string; q?: string; vaultId?: string; id?: string; at?: number; remember?: boolean; asNew?: boolean; full?: boolean }
@@ -161,7 +176,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     const q = String(fm.q ?? '').trim().toLowerCase().slice(0, 100)
     const here = new Set((await liveMatches(pass, url)).map((x) => `${x.vaultId}/${x.row.id}`))
     const hostsOf = (it: Item) => it.urls.map((u) => { try { return hostOf(u) } catch { return '' } }).filter(Boolean)
-    const items = rankBy((await pass.allLogins()).filter((x) => live(x.row.item)), (x) => x.row.item, q)
+    const items = rankBy((await pass.allLogins()).filter((x) => offerable(x.row.item)), (x) => x.row.item, q)
       .slice(0, 30)
       .map((x) => ({ vaultId: x.vaultId, id: x.row.id, title: x.row.item.title, sub: loginCreds(x.row.item).username, hosts: hostsOf(x.row.item)[0] ?? '', other: !here.has(`${x.vaultId}/${x.row.id}`) }))
     return { ok: true, state: 'unlocked', items }
@@ -169,8 +184,8 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
   if (fm.t === 'fillOther') {
     // A login saved for another site, picked after the frame asked the user. With `remember` this site is added to it; without, the next save offers to.
     if (!af.logins || !af.fillOnClick) return { ok: false, error: 'off' }
-    const hit = typeof fm.vaultId === 'string' && typeof fm.id === 'string' ? await pass.findLogin(fm.vaultId, fm.id) : undefined
-    if (!hit || !live(hit.row.item)) throw new Error('that login no longer exists')
+    const hit = typeof fm.vaultId === 'string' && typeof fm.id === 'string' ? await findOffered(pass, fm.vaultId, fm.id) : undefined
+    if (!hit || !offerable(hit.row.item)) throw new Error('that login no longer exists')
     let remembered = false
     if (!(await liveMatches(pass, url)).some((x) => x.vaultId === hit.vaultId && x.row.id === hit.row.id)) {
       if (fm.remember) { try { await pass.addSiteTo(url, hit.vaultId, hit.row.id); remembered = true } catch { /* the fill still happens */ } }
@@ -187,7 +202,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
       vaultId: x.vaultId, id: x.row.id, title: x.row.item.title,
       sub: x.row.item.fields.find((f) => f.kind !== 'hidden' && /user|e-?mail/i.test(f.name))?.value ?? '',
     }))
-    return { ok: true, state: 'unlocked', items, host: hostOf(url) } as Reply
+    return { ok: true, state: 'unlocked', items, host: hostOf(url), ...(await canSave(pass) ? {} : { readOnly: true }) } as Reply
   }
   if (m.t === 'fill') {
     if (!af.logins || !af.fillOnClick) return { ok: false, error: 'off' }
@@ -200,7 +215,18 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
   }
   if ((m.t === 'submitted' || m.t === 'pending') && !af.savePrompt) return { ok: true }
   if (m.t === 'submitted') {
-    if ((await pass.state()) !== 'unlocked') return { ok: true }
+    if (!(await canSave(pass))) {
+      // Pass made this password and said it would offer to save it: say that it can't, with the password to copy.
+      if (!m.password || tab < 0 || (await pass.state()) !== 'unlocked') return { ok: true }
+      const here = new URL(url).origin
+      const g = await store.get([gkey(tab), ukey(tab)])
+      const made = g[gkey(tab)] as Generated | undefined
+      if (!made || made.origin !== here || made.password !== m.password) return { ok: true }
+      const hint = g[ukey(tab)] as UserHint | undefined
+      const username = m.username || (hint?.origin === here ? hint.username : '')
+      await setPending(store, tab, pkey(tab), { at: Date.now(), url: here, username, password: m.password, refused: true } satisfies Pending)
+      return { ok: true, offer: { kind: 'refused', username, host: hostOf(url) } as Offer }
+    }
     const origin = new URL(url).origin
     // A step-1 page (user name, no password yet): keep the name for the password step.
     if (!m.password) {
@@ -221,7 +247,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
       if (hint && hint.origin === origin && Date.now() - hint.at < PENDING_TTL_MS) m.username = hint.username
     }
     if (from && Date.now() - from.at < PENDING_TTL_MS && from.url === new URL(url).origin) {
-      const hit = await pass.findLogin(from.vaultId, from.id)
+      const hit = await findOffered(pass, from.vaultId, from.id)
       // Only when the form was sent with that item's own password (the user did not type something else).
       if (hit && loginCreds(hit.row.item).password === m.password) {
         const p: Pending = { at: Date.now(), url: from.url, username: m.username, password: m.password, addTo: { vaultId: from.vaultId, id: from.id } }
@@ -239,8 +265,14 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
   if (m.t === 'pending') {
     const p = (await store.get([pkey(tab)]))[pkey(tab)] as Pending | undefined
     if (!p || Date.now() - p.at > PENDING_TTL_MS || new URL(url).origin !== p.url || (await pass.state()) !== 'unlocked') return { ok: true }
+    const can = await canSave(pass)
+    if (!can) {
+      const made = (await store.get([gkey(tab)]))[gkey(tab)] as Generated | undefined
+      if (!p.refused && !(made && made.origin === p.url && made.password === p.password)) return { ok: true }
+      return { ok: true, offer: { kind: 'refused', username: p.username, host: hostOf(url), ...(fm.full ? { password: p.password } : {}) } as Offer }
+    }
     if (p.addTo) {
-      const hit = await pass.findLogin(p.addTo.vaultId, p.addTo.id)
+      const hit = await findOffered(pass, p.addTo.vaultId, p.addTo.id)
       return hit && !hit.row.item.urls.some((u) => urlMatches(u, url)) ? { ok: true, offer: addOffer(p, hit.row.item.title) } : { ok: true }
     }
     const all = await liveMatches(pass, url)
@@ -251,7 +283,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     // The frame (an extension page) draws the password readable, before and after, and the vault picker; the content script never asks for it.
     if (fm.full) {
       const before = d.kind === 'update' ? all.find((x) => x.vaultId === d.vaultId && x.row.id === d.itemId) : undefined
-      const vaults = (await pass.vaults()).filter((v) => v.role === 'owner' || v.role === 'editor').map((v) => ({ id: v.id, name: v.name }))
+      const vaults = ownFirst((await pass.vaults()).filter((v) => v.role !== 'viewer')).map((v) => ({ id: v.id, name: v.name, ...(v.role === 'owner' ? {} : { shared: true }) }))
       Object.assign(offer, { password: p.password, vaults, ...(before ? { before: loginCreds(before.row.item).password } : {}) })
     }
     return { ok: true, offer }
@@ -263,18 +295,27 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
   if (m.t === 'save') {
     const p = (await store.get([pkey(tab)]))[pkey(tab)] as Pending | undefined
     if (!p || new URL(url).origin !== p.url) throw new Error('nothing to save')
-    if (p.addTo) {
-      await pass.addSiteTo(url, p.addTo.vaultId, p.addTo.id)
-      await store.remove([pkey(tab), fkey(tab)])
+    try {
+      if (p.addTo) {
+        if (!(await findOffered(pass, p.addTo.vaultId, p.addTo.id))) throw new Error('that login no longer exists')
+        await pass.addSiteTo(url, p.addTo.vaultId, p.addTo.id)
+        await store.remove([pkey(tab), fkey(tab)])
+        return { ok: true }
+      }
+      const d = decideSave(await liveMatches(pass, url), p.username, p.password)
+      // saveLogin writes a plain login (a v1 shape reads as v2 with defaults); updatePassword spreads the stored item, so
+      // tags, sections, passkeys and attachments stay. Neither goes through the popup's prepareItem, which drops them.
+      if (d.kind === 'new' || fm.asNew) await saveNewLogin(pass, url, p.username, p.password, fm.vaultId)
+      else if (d.kind === 'update') await pass.updatePassword(url, d.vaultId, d.itemId, p.password)
+      await store.remove([pkey(tab), gkey(tab), ukey(tab)])
       return { ok: true }
+    } catch (e) {
+      if ((await pass.state()) !== 'unlocked' || (await planOf(pass)) === 'full') throw e
+      // The plan ended: the login stays as the card that says it is not saved, and the password can be copied from there.
+      if (p.addTo) await store.remove([pkey(tab), fkey(tab)])
+      else await setPending(store, tab, pkey(tab), { ...p, at: Date.now(), refused: true })
+      return { ok: false, error: PLAN_ENDED }
     }
-    const d = decideSave(await liveMatches(pass, url), p.username, p.password)
-    // saveLogin writes a plain login (a v1 shape reads as v2 with defaults); updatePassword spreads the stored item, so
-    // tags, sections, passkeys and attachments stay. Neither goes through the popup's prepareItem, which drops them.
-    if (d.kind === 'new' || fm.asNew) await saveNewLogin(pass, url, p.username, p.password, fm.vaultId)
-    else if (d.kind === 'update') await pass.updatePassword(url, d.vaultId, d.itemId, p.password)
-    await store.remove([pkey(tab), gkey(tab), ukey(tab)])
-    return { ok: true }
   }
   return { ok: false, error: 'unknown message' }
 }
@@ -312,10 +353,13 @@ async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: 
     const copied = (m as { copy?: boolean }).copy && copyText ? await copyText(code).catch(() => false) : false
     return { ok: true, values: { otp: code }, ...(copied ? { copied } : {}) } as KindReply
   }
-  if (state !== 'unlocked' || !af.savePrompt) return { ok: true }
+  if (state !== 'unlocked' || !af.savePrompt) return m.t === 'saveCard' ? { ok: false, error: 'locked' } : { ok: true }
+  if (m.t !== 'saveCard' && !(await canSave(pass))) return { ok: true }
   const cardOffer = async (p: PendingCard): Promise<CardOffer | undefined> => {
     // Same number already saved (in any vault, trashed or not): nothing to offer.
-    for (const v of await pass.vaults()) for (const r of await pass.items(v.id)) if (r.item.type === 'card' && cardValues(r.item)['cc-number'] === digitsOf(p.number)) return undefined
+    const all = await pass.vaults()
+    if (!ownVault(all)) return undefined // no own vault to keep it in
+    for (const v of all) for (const r of await pass.items(v.id)) if (r.item.type === 'card' && cardValues(r.item)['cc-number'] === digitsOf(p.number)) return undefined
     return { kind: 'newcard', title: `Card ending ${digitsOf(p.number).slice(-4)}` }
   }
   if (m.t === 'submittedCard') {
@@ -332,9 +376,15 @@ async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: 
   }
   if (m.t === 'saveCard') {
     if (!p || Date.now() - p.at > PENDING_TTL_MS || new URL(url).origin !== p.origin) throw new Error('nothing to save')
-    await pass.createItem(await firstVault(pass), newCard(p.number, p.name, p.exp, p.csc))
-    await store.remove([ckey(tab)])
-    return { ok: true }
+    try {
+      await pass.createItem(await firstVault(pass), newCard(p.number, p.name, p.exp, p.csc))
+      await store.remove([ckey(tab)])
+      return { ok: true }
+    } catch (e) {
+      if ((await pass.state()) !== 'unlocked' || (await planOf(pass)) === 'full') throw e
+      await store.remove([ckey(tab)])
+      return { ok: false, error: PLAN_ENDED }
+    }
   }
   return { ok: false, error: 'unknown message' }
 }
@@ -370,7 +420,7 @@ async function handlePick(pass: Pass, host: Host, m: PopupMsg, defer: Defer): Pr
   const [vaultId, itemId, confirmed] = m.args
   if (typeof vaultId !== 'string' || typeof itemId !== 'string' || typeof confirmed !== 'string') return { ok: false, error: 'bad request' }
   if (!t || hostOf(t.url) !== confirmed) return { ok: false, error: 'The tab changed. Pick again.' }
-  const hit = await pass.findLogin(vaultId, itemId)
+  const hit = await findOffered(pass, vaultId, itemId)
   if (!hit) return { ok: false, error: 'that login no longer exists' }
   const c = loginCreds(hit.row.item)
   const r = await host.sendToTab(t.tab, { t: 'fillpick', origin: new URL(t.url).origin, username: c.username, password: c.password })
@@ -383,7 +433,7 @@ async function handlePick(pass: Pass, host: Host, m: PopupMsg, defer: Defer): Pr
 /** The health report is a sync plus a hash of every password: one per unlock is enough. It is kept for HEALTH_TTL_MS and dropped
  *  on lock, sign-out and any popup op that can change items, so the popup, the vault tab and a reopened popup never hammer the API. */
 export const HEALTH_TTL_MS = 5 * 60_000
-const CHANGES_ITEMS = /^(save|create|delete|move|import|restore|purge|attach|update|accept|forget|leave|remove|transfer)/
+const CHANGES_ITEMS = /^(save|create|delete|move|import|restore|purge|emptyOld|attach|update|accept|forget|leave|remove|transfer)/
 interface HealthCache { key: string; at: number; value: Promise<unknown> }
 /** The one queue per Pass for every call into the worker's wasm session (broker messages and passkey store calls). */
 const queues = new WeakMap<object, ReturnType<typeof createQueue>>()
@@ -393,7 +443,7 @@ export function workerQueue(pass: object): ReturnType<typeof createQueue> {
   return q
 }
 
-async function handlePopup(pass: Pass, host: Host, m: PopupMsg, desktop?: DesktopOps, hc?: { c?: HealthCache }, defer: Defer = (f) => void f().catch(() => {})): Promise<PopupReply> {
+async function handlePopup(pass: Pass, host: Host, m: PopupMsg, parts: Parts, page: string, desktop?: DesktopOps, hc?: { c?: HealthCache }, defer: Defer = (f) => void f().catch(() => {})): Promise<PopupReply> {
   if (hc) {
     if (m.op === 'healthReport') {
       const key = JSON.stringify(m.args ?? [])
@@ -423,16 +473,32 @@ async function handlePopup(pass: Pass, host: Host, m: PopupMsg, desktop?: Deskto
     if (typeof v !== 'string') return { ok: false, error: 'expected base64 bytes' }
     args[bytesAt] = Uint8Array.from(atob(v), (c) => c.charCodeAt(0))
   }
-  return { ok: true, value: await (pass as any)[m.op](...args) }
+  const locks = parts.locks()
+  const value = await (pass as any)[m.op](...args)
+  // Asked on a timer, so only the vaults that lost something are pulled again, and not with vaults(): that counts as activity.
+  if (m.op === 'emptyOldTrash') for (const id of new Set((value as ErasedItem[]).map((e) => e.vaultId))) defer(() => pass.items(id))
+  // Bytes back cross as base64 too (an attached file, an export): without structured-clone messaging Chrome turns a
+  // Uint8Array into a plain object, which remote.ts cannot read. Big ones cross in parts.
+  if (!(value instanceof Uint8Array)) return { ok: true, value }
+  if (parts.locks() !== locks) { value.fill(0); throw new Locked() }
+  return parts.give(value, page)
+}
+
+/** An error for the page: its text (which carries the codes), and the fields a message would otherwise lose. */
+function errorReply(e: unknown): PopupReply {
+  const x = (e && typeof e === 'object' ? e : {}) as { message?: unknown; attemptsLeft?: unknown; code?: unknown }
+  return { ok: false, error: typeof x.message === 'string' ? x.message : String(e),
+    ...(typeof x.attemptsLeft === 'number' ? { attemptsLeft: x.attemptsLeft } : {}), ...(typeof x.code === 'string' ? { code: x.code } : {}) }
 }
 
 /** The one onMessage handler. Returns true when it will answer asynchronously (chrome's contract). */
 export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts: { healthQuietMs?: number } = {}) {
+  const parts = createParts()
   // Lock and sign-out (popup, vault tab, auto-lock alarm: all go through pass.lock / pass.signOut) drop the pending
   // plaintext. A new worker starts locked, so what an earlier one left in session storage goes too.
   for (const op of ['lock', 'signOut'] as const) {
     const raw = pass[op].bind(pass)
-    pass[op] = async () => { try { await raw() } finally { await clearPending(host.store) } }
+    pass[op] = async () => { parts.clear(); try { await raw() } finally { parts.clear(); await clearPending(host.store) } }
   }
   const hc: { c?: HealthCache } = {}
   // Runs deferred work after a reply, one at a time in the wasm queue; a stalled call is abandoned after RECORD_TIMEOUT_MS.
@@ -463,7 +529,7 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts:
     changed.add(id)
     void idle(quietMs && RECORD_QUIET_MS).then(() => serial(async () => { changed.delete(id); await pass.items(id) })).catch(() => {})
   })
-  pass.onLock?.(() => { hc.c = undefined; void clearPending(host.store).catch(() => {}) }) // any lock: user, auto-lock alarm, desktop app, sign-out
+  pass.onLock?.(() => { hc.c = undefined; parts.clear(); void clearPending(host.store).catch(() => {}) }) // any lock: user, auto-lock alarm, desktop app, sign-out
   void pass.state().then((s) => (s === 'unlocked' ? undefined : clearPending(host.store))).catch(() => {})
   return {
     onMessage(m: Msg | PopupMsg, sender: Sender, send: (r: unknown) => void): boolean {
@@ -472,17 +538,30 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts:
         // Desktop-app ops wait on the native host (up to 60 s, or no timeout) and only read email/state: they stay out of the queue.
         // Lock, sign-out and leave must not wait behind a slow call (a sync, an import); lock drops the session under it.
         const op = (m as PopupMsg).op
+        const page = pageOf(sender)
+        const args = Array.isArray((m as PopupMsg).args) ? (m as PopupMsg).args : []
+        if ((PART_OPS as readonly string[]).includes(op)) { send(parts.answer(op, args, page)); return true }
+        // File bytes sent before in parts are taken here, before the call waits its turn: a long queue must not outlast them.
+        const n = PART_ARG[op]
+        const ref = n === undefined ? undefined : args[n]
+        let file: Uint8Array | undefined
+        if (ref && typeof ref === 'object' && typeof (ref as { part?: unknown }).part === 'string') {
+          file = parts.claim(ref as PartRef, page)
+          if (!file) { send({ ok: false, error: PARTS_GONE } satisfies PopupReply); return true }
+          m = { ...(m as PopupMsg), args: args.map((a, i) => (i === n ? file : a)) }
+        }
         const direct = (DESKTOP_OPS as readonly string[]).includes(op) || op === 'lock' || op === 'signOut' || op === 'leave'
         const todo: Array<() => Promise<unknown>> = []
         // The shell's and lock screen's watchers poll read-only ops every 1-1.5 s: those are not user requests and must not keep postponing the health report.
-        const go = () => serial(() => handlePopup(pass, host, m as PopupMsg, desktop, hc, deferTo(todo)))
+        const go = () => serial(() => handlePopup(pass, host, m as PopupMsg, parts, page, desktop, hc, deferTo(todo)))
         // After a write, the worker's held lists are pulled again right behind the reply (the next message queues after it).
-        if (CHANGES_ITEMS.test(op) && !direct) todo.push(async () => { for (const v of await pass.vaults()) await pass.items(v.id) })
-        const run = direct ? handlePopup(pass, host, m as PopupMsg, desktop, hc, deferTo(todo)) : op === 'healthReport' ? quiet().then(go) : PASSIVE_OPS.has(op) ? go() : user(go())
-        run.then((r) => { send(r); flush(todo) }, (e) => {
-          const left = (e as { attemptsLeft?: unknown }).attemptsLeft
-          send({ ok: false, error: (e as Error).message, ...(typeof left === 'number' ? { attemptsLeft: left } : {}) } satisfies PopupReply)
-        })
+        if (CHANGES_ITEMS.test(op) && !direct && op !== 'emptyOldTrash') todo.push(async () => { for (const v of await pass.vaults()) await pass.items(v.id) })
+        const run = direct ? handlePopup(pass, host, m as PopupMsg, parts, page, desktop, hc, deferTo(todo)) : op === 'healthReport' ? quiet().then(go) : PASSIVE_OPS.has(op) ? go() : user(go())
+        run.then((r) => {
+          // A reply the browser refuses (too long) must not leave the page waiting.
+          try { send(r) } catch { send({ ok: false, error: 'That is too big to show in the extension.' } satisfies PopupReply) }
+          flush(todo)
+        }, (e) => send(errorReply(e))).finally(() => file?.fill(0))
         return true
       }
       if (!m || typeof m.t !== 'string') return false
@@ -502,6 +581,7 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts:
       }
       const frameOnly = m.t === 'frameInit' || m.t === 'frameEvent' || m.t === 'frameUnlock' || FRAME_ASKS.includes(m.t as string)
       if (frameOnly !== fromFrame && (frameOnly || fromFrame && ((m.t as string) === 'submitted' || (m.t as string) === 'submittedCard'))) return false // the page's typing reaches the worker from the content script only
+      if (!fromFrame) delete (m as { full?: unknown }).full // the password of a pending offer goes to the frame only
       type Rec = { open: FrameOpen; url: string; token?: string; bound?: { frameId?: number; documentId?: string } }
       const go = (url: string, rec?: Rec): boolean => {
       if (m.t === 'frameEvent') {
@@ -518,6 +598,13 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts:
         })
         return true
       }
+      if (m.t === 'frameCopy') {
+        const text = (m as { text?: unknown }).text
+        if (typeof text !== 'string' || text.length < 1 || text.length > 4096 || !host.copyText) { send({ ok: false }); return true }
+        void host.copyText(text, true).then((ok) => send({ ok: !!ok }), () => send({ ok: false }))
+        return true
+      }
+      if (m.t === 'openPlans') { host.openPlans?.(); send({ ok: true }); return true }
       void host.store.set({ [skey(tab)]: url, [LAST]: tab })
       if (m.t === 'save' || m.t === 'submitted' || (m.t as string).toLowerCase().includes('card')) hc.c = undefined
       const todo: Array<() => Promise<unknown>> = []

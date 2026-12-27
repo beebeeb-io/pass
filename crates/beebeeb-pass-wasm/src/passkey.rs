@@ -70,7 +70,7 @@ impl PassSession {
         )
         .await;
         if lock::lock_state(&self.auth) == LockState::VaultClosed {
-            self.client = crate::session::new_client_for(&self.driver);
+            self.reset_client();
         }
         r.map_err(pe)
     }

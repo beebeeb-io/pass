@@ -40,6 +40,24 @@ pub async fn travel_state<D: HttpDriver>(auth: &AuthSession<D>) -> Result<bool, 
         })
 }
 
+/// Error code: travel mode is on, so the Beebeeb Pass entry is left alone.
+pub const TRAVEL_MODE: &str = "travel_mode";
+
+/// Refuses with `code` while travel mode is on, and with the failure itself when that is not known. A server without the
+/// settings route (404) has no travel mode. Asked before the Beebeeb Pass entry is made or written in an account: the entry
+/// there may be in a vault that travel mode hides, and a second one, words and all, would be in a vault that stays visible.
+/// Never for a vault without an account.
+pub async fn refuse_travelling<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    code: &str,
+) -> Result<(), PassError> {
+    match travel_state(auth).await {
+        Ok(true) => Err(PassError::Auth(code.into())),
+        Ok(false) | Err(PassError::Transport(TransportError::Http { status: 404, .. })) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// `PUT /v1/pass/settings/travel`; turning it off needs a step-up token.
 pub async fn travel_set<D: HttpDriver>(
     auth: &AuthSession<D>,

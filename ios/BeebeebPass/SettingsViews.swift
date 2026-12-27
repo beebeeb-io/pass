@@ -35,7 +35,7 @@ struct AutoLockWatcher: ViewModifier {
     @State private var left: Date?
     func body(content: Content) -> some View {
         content.onChange(of: phase) { _, p in
-            if p == .background { left = Date() }
+            if p == .background { if left == nil { left = Date() } }   // leaving again before the app was active: the time runs on
             else if p == .active, let l = left {
                 left = nil
                 if Date().timeIntervalSince(l) >= Double(Prefs.autoLockMin) * 60 { app.lock() }
@@ -54,12 +54,13 @@ struct SettingsView: View {
     @State private var travel: Bool?
     @State private var weak: Int?
     @State private var vaultsSheet = false
-    @State private var confirmSignOut = false
+    @State private var signOutAsk: SignOutAsk?
     @State private var autofillHowTo = false
     @EnvironmentObject var autofill: AutoFillStatus
     @State private var masterGate: IdentityRequest?
-    @State private var masterWords: [String]?
-    @State private var masterSheet = false
+    /// The words travel with the sheet: set beside a flag, its first opening could still show the value of before.
+    private struct MasterWords: Identifiable { let id = UUID(); let words: [String]?; let locked: Bool }
+    @State private var masterWords: MasterWords?
     @State private var phraseGate = false
     @State private var faceSheet = false
     @State private var faceOn = false
@@ -75,7 +76,12 @@ struct SettingsView: View {
     @ObservedObject private var backup = BackupEngine.shared
     @StateObject private var backupCopies = BackupCopies()
     @State private var goOffline = false
-    @State private var keepCopy = false
+    @State private var reads: ReadsRequest?
+    @State private var keepAfter = false
+    /// PI-O19 / PI-A57-words: the entry that holds the 12 words, when there is one; read off the main thread.
+    @State private var wordsEntry: VaultItem?
+    @State private var openEntry: VaultItem?
+    @StateObject private var shares = ShareModel()
     #if DEBUG
     @State private var debugRemoveOpen = false
     #endif
@@ -88,6 +94,7 @@ struct SettingsView: View {
             .navigationTitle("Settings").navigationBarTitleDisplayMode(.large)
             .toolbarVisibility(.visible, for: .navigationBar)
             .fullScreenCover(isPresented: $goOffline) { DowngradeFlow(session: app.session) }
+            .readsGate($reads)
             // Turn on sync and Finish setup hang on MainTabs (`openSync`): the upload's end swaps localBody for accountBody, and
             // Open Pass closes Settings, each under the open sheet.
     }
@@ -114,7 +121,7 @@ struct SettingsView: View {
                                                        button: String(localized: "Turn on Face ID")) { _ in await app.enableFaceID() } }
                     else { syncedOffConfirm = true }
                 })) { iconLabel("faceid", "Unlock with Face ID") }
-                    .tint(t.accent).disabled(!app.biometryAvailable && !app.faceIdEnabled).accessibilityIdentifier("faceid-switch")
+                    .disabled(!app.biometryAvailable && !app.faceIdEnabled).accessibilityIdentifier("faceid-switch")
                     .confirmationDialog("Turn off Face ID?", isPresented: $syncedOffConfirm, titleVisibility: .visible) {
                         Button("Turn off", role: .destructive) { app.disableFaceID() }.accessibilityIdentifier("faceoff-confirm")
                         Button("Cancel", role: .cancel) {}
@@ -125,17 +132,17 @@ struct SettingsView: View {
                 Button { app.lock() } label: { row("lock", "Lock now", nil) }.buttonStyle(.plain).accessibilityIdentifier("lock")
                 Button {
                     masterGate = .destructive("reauth-master-key", title: String(localized: "Master key"),
-                                              reason: String(localized: "Show your master key", comment: "Face ID prompt reason")) { _ in
-                        let f = app.items.first { $0.item.type == "account" }?.item.fields.first { $0.name == "Master key" }?.value
-                        let w = (f ?? "").split(whereSeparator: { $0.isWhitespace }).map(String.init)
-                        masterWords = w.isEmpty ? nil : w
-                        masterSheet = true
+                                              reason: String(localized: "Show your master key", comment: "Face ID prompt reason"), here: true) { _ in
+                        let found = app.entryWords
+                        masterWords = MasterWords(words: found.words, locked: found.locked)
                     }
                 } label: { row("key", "Master key", String(localized: "Show", comment: "Settings, Master key row: opens the 12 words"), chevron: true) }
                     .buttonStyle(.plain).accessibilityIdentifier("settings-master-key")
                 healthLink
-                NavigationLink { TravelView() } label: { row("airplane", "Travel mode", travel.map { $0 ? String(localized: "On") : String(localized: "Off") }) }
-                    .accessibilityIdentifier("settings-travel")
+                if app.mayWrite || travel != false {
+                    NavigationLink { TravelView() } label: { row("airplane", "Travel mode", travel.map { $0 ? String(localized: "On") : String(localized: "Off") }) }
+                        .accessibilityIdentifier("settings-travel")
+                }
             } header: { head("Security") } footer: { Text("Face ID also lets AutoFill and passkeys unlock this vault.").sectionText() }
             autofillSection
             // PI-15f Data: Import and Export, each its own screen (pass-ios-launch 02).
@@ -164,7 +171,7 @@ struct SettingsView: View {
                         }
                     }
                 }.accessibilityIdentifier("settings-account")
-                Button { goOffline = true } label: {
+                Button { goLocal() } label: {
                     LabeledContent {
                         Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                             .accessibilityHidden(true)
@@ -177,7 +184,7 @@ struct SettingsView: View {
                         } icon: { Image(systemName: "icloud.slash").foregroundStyle(Color.primary) }
                     }.foregroundStyle(.primary).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("settings-go-offline")
-                Button { confirmSignOut = true } label: {
+                Button { signOutAsk = SignOutAsk(keepCopy: app.syncStopped && !app.access.noCopy, entry: wordsEntry ?? SignOutWords.held(app)) } label: {
                     Label { Text("Sign out of Pass").foregroundStyle(t.redText) } icon: {
                         Image(systemName: "rectangle.portrait.and.arrow.right").foregroundStyle(Color.primary)
                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -190,13 +197,24 @@ struct SettingsView: View {
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
         .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
         .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().bbList(t).presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.fraction(0.62), .large]).bbSheet(t) }
-        .sheet(isPresented: $masterSheet) { AccountMasterKeySheet(words: masterWords) }
-        .sheet(isPresented: $confirmSignOut) { signOutSheet }
+        .sheet(item: $masterWords) { AccountMasterKeySheet(words: $0.words, locked: $0.locked) }
+        .sheet(item: $signOutAsk, onDismiss: { if keepAfter { keepAfter = false; goLocal() } }) { ask in
+            SignOutSheet(ask: ask) { keep in
+                keepAfter = keep; signOutAsk = nil
+                if !keep { Task { await app.signOut() } }
+            } seeWords: { seeWords($0) } cancel: { keepAfter = false; signOutAsk = nil }
+        }
+        .navigationDestination(item: $openEntry) { e in
+            FocusedItemView(row: e).environmentObject(shares)
+        }
         .task {
             let s = app.session, ids = app.vaults.map(\.id)
             travel = try? await Task.detached { try s.travelState() }.value
+            if let travel, app.session === s, app.stage == .unlocked { UnsavedLogins.noteTravel(travel) }
             await autofill.refresh()
             if let j = try? await Task.detached(operation: { try s.healthReport(vaultIds: ids) }).value { weak = HealthSummary(json: j).count("weak") }
+            let entry = await SignOutWords.entry(app: app)
+            wordsEntry = entry
         }
     }
 
@@ -214,25 +232,29 @@ struct SettingsView: View {
 
     /// Data rows of both modes: Import and Export.
     @ViewBuilder private var dataRows: some View {
-        NavigationLink { ImportView(entry: .settings) } label: { row("square.and.arrow.down", "Import", nil) }
-            .accessibilityIdentifier("settings-import")
-        NavigationLink { ImportCleanupView() } label: { row("trash", "Delete imported items…", nil) }
-            .accessibilityIdentifier("settings-import-cleanup")
-        NavigationLink { DuplicatesView() } label: { row("square.on.square", "Find duplicates", nil) }
-            .accessibilityIdentifier("settings-duplicates")
+        if app.mayWrite {
+            NavigationLink { ImportView(entry: .settings) } label: { row("square.and.arrow.down", "Import", nil) }
+                .accessibilityIdentifier("settings-import")
+            NavigationLink { ImportCleanupView() } label: { row("trash", "Delete imported items…", nil) }
+                .accessibilityIdentifier("settings-import-cleanup")
+            NavigationLink { DuplicatesView() } label: { row("square.on.square", "Find duplicates", nil) }
+                .accessibilityIdentifier("settings-duplicates")
+        }
         NavigationLink { ExportView() } label: { row("square.and.arrow.up", "Export", nil) }
             .accessibilityIdentifier("settings-export")
     }
 
     /// Danger zone: Erase all items (both modes), its own screen with a two-step confirm.
-    private var eraseSection: some View {
-        Section {
-            NavigationLink { EraseItemsView() } label: {
-                Label { Text("Erase all items…").foregroundStyle(t.redText) } icon: {
-                    Image(systemName: "trash.slash").foregroundStyle(Color.primary)
-                }
-            }.accessibilityIdentifier("settings-erase")
-        } header: { head("Danger zone") } footer: { Text("Deletes every item in all or one of your vaults, for good. The vaults stay.").sectionText() }
+    @ViewBuilder private var eraseSection: some View {
+        if app.mayWrite {
+            Section {
+                NavigationLink { EraseItemsView() } label: {
+                    Label { Text("Erase all items…").foregroundStyle(t.redText) } icon: {
+                        Image(systemName: "trash.slash").foregroundStyle(Color.primary)
+                    }
+                }.accessibilityIdentifier("settings-erase")
+            } header: { head("Danger zone") } footer: { Text("Deletes every item in all or one of your vaults, for good. The vaults stay.").sectionText() }
+        }
     }
 
     private var healthLink: some View {
@@ -307,7 +329,7 @@ struct SettingsView: View {
                 Toggle(isOn: Binding(get: { faceOn }, set: { on in
                     if on { faceSheet = true } else { faceOffConfirm = true }
                 })) { iconLabel("faceid", "Unlock with Face ID") }
-                    .tint(t.accent).disabled(!app.biometryAvailable && !faceOn).accessibilityIdentifier("faceid-switch")
+                    .disabled(!app.biometryAvailable && !faceOn).accessibilityIdentifier("faceid-switch")
                     .onAppear { faceOn = app.localFaceIdOn() }
                     .confirmationDialog("Turn off Face ID?", isPresented: $faceOffConfirm, titleVisibility: .visible) {
                         Button("Turn off", role: .destructive) { Task { _ = await app.localSetFaceID(on: false, password: ""); faceOn = app.localFaceIdOn() } }
@@ -402,31 +424,17 @@ struct SettingsView: View {
         }
     }
 
-    /// PI-O19: the sign-out confirm, a half sheet because it holds the keep-a-copy choice.
-    private var signOutSheet: some View {
-        NavigationStack {
-            List {
-                Section {
-                    Text("Your vault and keys are removed from this iPhone. Your data stays encrypted on Beebeeb. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device. Your other devices stay signed in.")
-                        .foregroundStyle(t.textSecondary)
-                    if !keepCopy, let note = UnsavedLogins.signOutNote { Text(verbatim: note).accessibilityIdentifier("sign-out-unsaved") }
-                }
-                Section {
-                    Toggle("Keep a copy on this iPhone as an offline vault", isOn: $keepCopy).tint(t.accent).accessibilityIdentifier("keep-copy")
-                } footer: { Text("Vaults shared with you are not copied").sectionText() }
-                Section {
-                    Button(role: .destructive) {
-                        confirmSignOut = false
-                        if keepCopy { keepCopy = false; goOffline = true } else { Task { await app.signOut() } }
-                    } label: { (keepCopy ? Text("Continue") : Text("Sign out")).foregroundStyle(t.redText).frame(maxWidth: .infinity) }
-                        .accessibilityIdentifier("confirm-sign-out")
-                    Button { confirmSignOut = false; keepCopy = false } label: { Text("Cancel").frame(maxWidth: .infinity) }
-                        .accessibilityIdentifier("cancel-sign-out")
-                }
-            }
-            .bbList(t)
-            .navigationTitle("Sign out of Pass?").navigationBarTitleDisplayMode(.inline)
-        }.presentationDetents([.fraction(0.62), .large]).bbSheet(t)
+    /// Go offline needs a fresh sign-in while the plan has ended: the reads open for an hour then.
+    private func goLocal() { reads = ReadsRequest(title: String(localized: "Go offline")) { goOffline = true } }
+
+    /// PI-A57-words: close the sheet first, then open the entry, which asks who you are before it shows the words.
+    private func seeWords(_ entry: VaultItem) {
+        SignOutWordsRequest.arm(entry.id)
+        keepAfter = false; signOutAsk = nil
+        Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            openEntry = entry
+        }
     }
 
     /// PI-15 / PI-O08: the value in grey with a chevron, the choices in a menu.
@@ -495,6 +503,7 @@ struct VaultsSheet: View {
                 Section {
                     ForEach(app.vaults) { v in
                         Button {
+                            app.pickedVaultId = v.id
                             app.selected = v
                             Task { await app.loadItems() }
                             dismiss()
@@ -513,12 +522,14 @@ struct VaultsSheet: View {
                         }.foregroundStyle(.primary).listRowInsets(Self.rowInsets).accessibilityIdentifier("vault-\(v.name)")
                             .accessibilityAddTraits(v.id == app.selected?.id ? .isSelected : [])
                     }
-                    Button { creating.toggle() } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "plus").frame(width: 28).accessibilityHidden(true)
-                            Text("Create a vault"); Spacer()
-                        }.frame(minHeight: plainRow).contentShape(Rectangle())
-                    }.foregroundStyle(.primary).listRowInsets(Self.rowInsets).accessibilityIdentifier("create-a-vault")
+                    if app.mayWrite {
+                        Button { creating.toggle() } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "plus").frame(width: 28).accessibilityHidden(true)
+                                Text("Create a vault"); Spacer()
+                            }.frame(minHeight: plainRow).contentShape(Rectangle())
+                        }.foregroundStyle(.primary).listRowInsets(Self.rowInsets).accessibilityIdentifier("create-a-vault")
+                    }
                 } header: { Text("Vaults").font(.footnote).textCase(.uppercase).sectionText() }
                 Section {
                     ForEach(Self.types, id: \.key) { ty in
@@ -540,7 +551,9 @@ struct VaultsSheet: View {
                             let s = app.session, n = name.trimmingCharacters(in: .whitespaces)
                             guard !n.isEmpty else { return }
                             Task {
-                                do { _ = try await Task.detached { try s.createVault(name: n, icon: "") }.value; name = ""; creating = false; await app.loadVaults() }
+                                if let no = await Task.detached(operation: { s.newVaultRefusal() }).value { err = no; return }
+                                err = nil
+                                do { _ = try await Task.detached { try s.createVault(name: n, icon: "") }.value; name = ""; creating = false; await app.loadVaults(); app.saveWaitingAfterNewVault() }
                                 catch { err = AppModel.message(error) }
                             }
                         }.accessibilityIdentifier("create-vault")
@@ -564,36 +577,97 @@ struct VaultsSheet: View {
     }
 }
 
+/// What the sign-out sheet starts with: a sheet opened by `item` gets these values as they are at the press.
+private struct SignOutAsk: Identifiable {
+    let id = UUID()
+    let keepCopy: Bool
+    /// The entry that holds the 12 words, when there is one.
+    let entry: VaultItem?
+}
+
+/// PI-O19: the sign-out confirm, a half sheet because it holds the keep-a-copy choice.
+private struct SignOutSheet: View {
+    @EnvironmentObject var app: AppModel
+    @Environment(\.theme) private var t
+    @State private var keepCopy: Bool
+    private let entry: VaultItem?
+    /// The answer: true to keep a copy first, false to sign out.
+    private let confirm: (Bool) -> Void
+    private let seeWords: (VaultItem) -> Void
+    private let cancel: () -> Void
+    init(ask: SignOutAsk, confirm: @escaping (Bool) -> Void, seeWords: @escaping (VaultItem) -> Void, cancel: @escaping () -> Void) {
+        _keepCopy = State(initialValue: ask.keepCopy)
+        entry = ask.entry; self.confirm = confirm; self.seeWords = seeWords; self.cancel = cancel
+    }
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text(verbatim: keepCopy
+                         ? String(localized: "This iPhone keeps an offline vault with its own password. Your vaults stay in your account.")
+                         : app.signOutText(String(localized: "Your vault and keys are removed from this iPhone. Your data stays encrypted on Beebeeb. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device. Your other devices stay signed in.")))
+                        .foregroundStyle(t.textSecondary)
+                    if !keepCopy, let note = UnsavedLogins.signOutNote { Text(verbatim: note).accessibilityIdentifier("sign-out-unsaved") }
+                    // PI-A57-words: the same line as the question, under the sentence. Nobody is signed out by it.
+                    if let entry { SignOutWordsLink { seeWords(entry) } }
+                }
+                Section {
+                    Toggle("Keep a copy on this iPhone as an offline vault", isOn: $keepCopy).accessibilityIdentifier("keep-copy")
+                } footer: { Text("Vaults shared with you are not copied").sectionText() }
+                Section {
+                    Button(role: .destructive) { confirm(keepCopy) } label: {
+                        (keepCopy ? Text("Continue") : Text("Sign out")).foregroundStyle(t.redText).frame(maxWidth: .infinity)
+                    }.accessibilityIdentifier("confirm-sign-out")
+                    Button { cancel() } label: { Text("Cancel").frame(maxWidth: .infinity) }
+                        .accessibilityIdentifier("cancel-sign-out")
+                }
+            }
+            .bbList(t)
+            .navigationTitle("Sign out of Pass?").navigationBarTitleDisplayMode(.inline)
+        }.presentationDetents([.fraction(0.72), .large]).bbSheet(t)
+    }
+}
+
 /// PI-26: travel mode.
 struct TravelView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @State private var on = false
     @State private var loaded = false
+    @State private var fetching = false
     @State private var err: String?
     @State private var askPassword = false
     @State private var password = ""
     @State private var safe: Set<String> = []
     @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 30
-    @Environment(\.dynamicTypeSize) private var typeSize
-    private var hidden: Int { app.vaults.filter { !safe.contains($0.id) }.count }
+    @Environment(\.dismiss) private var dismiss
+    /// How many vaults went at the switch on this page. Nil: turned on earlier or elsewhere, so the number is not known.
+    @State private var gone: Int?
+    /// Turned off, but the list with the hidden vaults did not come from the server yet.
+    @State private var backLater = false
+    private var hidden: Int { gone ?? 0 }
     var body: some View {
         List {
-            Section {
-                Toggle(isOn: Binding(get: { on }, set: { v in
-                    if v { Task { await set(true, token: nil) } } else { askPassword = true }
-                })) {
-                    Label {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Travel mode")
-                            Text("Hide vaults you don't need while travelling").font(.subheadline).foregroundStyle(t.textSecondary)
-                                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+            if on || app.mayWrite || backLater {
+                Section {
+                    Toggle(isOn: Binding(get: { on }, set: { v in
+                        if v { Task { await set(true, token: nil) } } else { askPassword = true }
+                    })) {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Travel mode")
+                                Text("Hide vaults you don't need while travelling").font(.subheadline).foregroundStyle(t.textSecondary)
+                            }
+                        } icon: {
+                            Image(systemName: "airplane").font(.subheadline).foregroundStyle(Color.primary).frame(width: tile, height: tile)
+                                .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg)).accessibilityIdentifier("row-icon-Travel mode")
                         }
-                    } icon: {
-                        Image(systemName: "airplane").font(.subheadline).foregroundStyle(Color.primary).frame(width: tile, height: tile)
-                            .background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg)).accessibilityIdentifier("row-icon-Travel mode")
+                    }.disabled(!loaded || fetching || !on && !app.mayWrite).accessibilityIdentifier("travel-toggle")
+                } footer: {
+                    if backLater {
+                        Text("Your vaults come back as soon as you're online.").sectionText().accessibilityIdentifier("travel-back-later")
                     }
-                }.tint(t.accent).disabled(!loaded).accessibilityIdentifier("travel-toggle")
+                }
             }
             if on {
                 Section {
@@ -602,7 +676,9 @@ struct TravelView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Travel mode is on").font(.subheadline.weight(.semibold))
                             // Two keys: the verb and "They" change with the count; the second key takes the catalog's plural forms.
-                            (hidden == 1 ? Text("1 vault is removed from this device until you turn it off. It isn't deleted.")
+                            // Turned on earlier or on another device: the count is not known, the hidden ones are not in the list.
+                            (hidden == 0 ? Text("It hides your vaults until you turn it off. They aren't deleted.")
+                                : hidden == 1 ? Text("1 vault is removed from this device until you turn it off. It isn't deleted.")
                                 : Text("\(hidden) vaults are removed from this device until you turn it off. They aren't deleted."))
                                 .font(.footnote).foregroundStyle(t.text)
                         }
@@ -610,11 +686,14 @@ struct TravelView: View {
                         .accessibilityIdentifier("travel-banner")
                 }
             }
-            Section {
-                ForEach(app.vaults) { v in SafeRow(vault: v, safe: $safe) }
-            } header: { Text("Safe for travel").font(.footnote).textCase(.uppercase).sectionText() } footer: {
-                Text("Turning it off brings the hidden vaults back after you unlock with your password.").sectionText()
+            if app.mayWrite {
+                Section {
+                    ForEach(app.vaults) { v in SafeRow(vault: v, safe: $safe) }
+                } header: { Text("Safe for travel").font(.footnote).textCase(.uppercase).sectionText() } footer: {
+                    Text("Turning it off brings the hidden vaults back after you unlock with your password.").sectionText()
+                }
             }
+            if fetching { Section { ProgressView().frame(maxWidth: .infinity) } }
             if err != nil { Section { ErrorLine(text: err) } }
         }
         .bbList(t)
@@ -623,11 +702,23 @@ struct TravelView: View {
             SecureField("Password", text: $password)
             Button("Turn off") {
                 let pw = password; password = ""
+                guard !fetching else { return }
+                fetching = true
                 Task {
+                    defer { fetching = false }
                     let s = app.session
                     do {
                         let token = try await Task.detached { try s.stepUp(password: pw) }.value
                         await set(false, token: token)
+                        guard !on, err == nil else { return }
+                        if app.syncStopped {
+                            PassAccessStore.openReads(); fetching = true
+                            let e = await app.copyEverything()
+                            fetching = false
+                            if let e { err = e } else { dismiss() }
+                        } else if !app.mayWrite, !backLater {
+                            dismiss()
+                        }
                     } catch { err = AppModel.message(error) }
                 }
             }
@@ -636,12 +727,60 @@ struct TravelView: View {
         .onAppear { safe = Set(app.vaults.map(\.id).filter { UserDefaults.standard.bool(forKey: "travelSafe-\($0)") }) }
         .task {
             let s = app.session
-            if let v = try? await Task.detached(operation: { try s.travelState() }).value { on = v; loaded = true }
+            do {
+                let v = try await Task.detached(operation: { try s.travelState() }).value
+                on = v; loaded = true; err = nil
+                if app.session === s, app.stage == .unlocked { UnsavedLogins.noteTravel(v) }
+                // A task of its own: leaving the page does not stop the list half way.
+                if v, app.mayWrite { Task { await readSafe(s) } }
+            } catch { err = AppModel.message(error) }   // the switch waits for the answer: say why it can't be pressed
+        }
+        .onReceive(app.$vaults.dropFirst()) { _ in   // every read of the list, also one that brings the same vaults
+            guard backLater else { return }
+            let s = app.session
+            Task { if await listIsLive(s) { backLater = false } }
+        }
+    }
+    /// The vault list in this session came from the server.
+    private func listIsLive(_ s: PassSession) async -> Bool {
+        ((try? await Task.detached { try s.vaultRowsExport() }.value) ?? nil) != nil
+    }
+    /// Travel mode was on already: the server lists only safe vaults then, also the ones marked on the web.
+    private func readSafe(_ s: PassSession) async {
+        guard app.session === s, app.stage == .unlocked else { return }
+        await app.loadVaults()
+        guard await listIsLive(s), app.session === s, on else { return }
+        markListedSafe()
+    }
+    private func markListedSafe() {
+        for v in app.vaults where !safe.contains(v.id) {
+            safe.insert(v.id)
+            UserDefaults.standard.set(true, forKey: "travelSafe-\(v.id)")
         }
     }
     private func set(_ v: Bool, token: String?) async {
-        let s = app.session
-        do { try await Task.detached { try s.travelSet(on: v, confirmToken: token) }.value; on = v; err = nil }
+        let s = app.session, before = Set(app.vaults.map(\.id))
+        fetching = true   // from the press on: the switch can't be pressed twice
+        defer { fetching = false }
+        do {
+            try await Task.detached { try s.travelSet(on: v, confirmToken: token) }.value
+            if app.session === s, app.stage == .unlocked {
+                UnsavedLogins.noteTravel(v)
+                // Now, not at the next look at the server: what it hides is gone from every list before the switch says "on", and
+                // what it hid is back before it says "off". With sync stopped the caller brings the copy back itself.
+                if v || !app.syncStopped { await app.loadVaults() }
+                let live = await listIsLive(s)
+                if app.session === s {
+                    // The list after it did not come from the server: nothing is hidden here yet, so the switch does not say so.
+                    if v, !live { err = AppModel.offlineCopy; return }
+                    if v { gone = before.subtracting(app.vaults.map(\.id)).count; markListedSafe() }
+                    // Off is off, but what it hid is not in the list yet.
+                    backLater = !v && !live && !app.syncStopped
+                }
+            }
+            if !v { gone = nil }
+            on = v; err = nil
+        }
         catch { err = AppModel.message(error) }
     }
 }
@@ -651,24 +790,29 @@ private struct SafeRow: View {
     @Environment(\.theme) private var t
     let vault: VaultInfo
     @Binding var safe: Set<String>
+    /// Said in the row itself: the end of a long list is off the screen.
+    @State private var failed: String?
     var body: some View {
         let isSafe = safe.contains(vault.id)
         Toggle(isOn: Binding(get: { isSafe }, set: { v in
             let s = app.session, id = vault.id
             Task {
-                if (try? await Task.detached { try s.vaultTravelSafe(vaultId: id, safe: v) }.value) != nil {
+                do {
+                    _ = try await Task.detached { try s.vaultTravelSafe(vaultId: id, safe: v) }.value
                     if v { safe.insert(id) } else { safe.remove(id) }
                     UserDefaults.standard.set(v, forKey: "travelSafe-\(id)")
-                }
+                    failed = nil
+                } catch { failed = AppModel.message(error) }
             }
         })) {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: vault.name)
                     (isSafe ? Text("Stays on this device") : Text("Removed while travelling")).font(.subheadline).foregroundStyle(t.textSecondary)
+                    if let failed { Text(verbatim: failed).font(.footnote).foregroundStyle(t.redText) }
                 }
             } icon: { Image(systemName: "lock").foregroundStyle(Color.primary) }
-        }.tint(t.accent).accessibilityIdentifier("safe-\(vault.name)")
+        }.accessibilityIdentifier("safe-\(vault.name)")
     }
 }
 
@@ -796,31 +940,22 @@ struct LocalPhraseSheet: View {
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
     @State private var words: [String]?
+    /// A password AutoFill kept during Go offline that this vault cannot open.
+    @State private var locked: String?
     @State private var password = ""
     @State private var err: String?
     @State private var working = false
-    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if let shown = words {
                         Text("Your master key: 12 words. Anyone with these words can open your vault.").font(.subheadline).foregroundStyle(t.textSecondary)
-                        // One column at the accessibility sizes: three would cut the words.
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 1 : 3), spacing: 8) {
-                            ForEach(Array(shown.enumerated()), id: \.offset) { i, w in
-                                HStack(spacing: 8) {
-                                    Text(verbatim: "\(i + 1)").font(.caption2.monospaced()).foregroundStyle(t.textTertiary)
-                                        .frame(minWidth: 18, alignment: .trailing)
-                                    Text(verbatim: w).font(.callout.monospaced()).lineLimit(1).minimumScaleFactor(0.7)
-                                    Spacer(minLength: 0)
-                                }.padding(.horizontal, 10).padding(.vertical, 8)
-                                .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
-                                .accessibilityElement(children: .ignore)
-                                .accessibilityLabel(Text("Word \(i + 1): \(w)", comment: "One of the 12 master key words, read by VoiceOver"))
-                            }
-                        }.accessibilityIdentifier("phrase-words")
+                        WordsGrid(words: shown).accessibilityIdentifier("phrase-words")
                         Text("Write them on paper. Don't screenshot them or send them.").font(.subheadline).foregroundStyle(t.textTertiary)
+                        if let locked {
+                            Text(verbatim: locked).font(.subheadline).foregroundStyle(t.textSecondary).accessibilityIdentifier("phrase-locked")
+                        }
                         PrimaryButton(title: String(localized: "Done"), id: "phrase-done") { words = nil; dismiss() }.padding(.top, 8)
                     } else {
                         Text("Confirm it is you before the words are shown.").font(.subheadline).foregroundStyle(t.textSecondary)
@@ -838,10 +973,11 @@ struct LocalPhraseSheet: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { words = nil; dismiss() }.accessibilityIdentifier("phrase-cancel") } }
         }.presentationDetents([.large]).bbSheet(t)
         .remaskOnBackground { words = nil }
+        .task { locked = await app.lockedInCopyNote() }
     }
     private func reveal() {
         do { words = try app.session.localPhraseWords(); err = nil }
-        catch { err = String(localized: "The phrase could not be read. Try again.") }
+        catch { err = String(localized: "The master key could not be read. Try again.") }
     }
     private func faceId() async {
         working = true; defer { working = false }
@@ -860,35 +996,43 @@ struct LocalPhraseSheet: View {
 }
 
 /// Settings > Security, account mode: the 12 words from the "Beebeeb Pass" entry, shown after Face ID or the password.
-/// `words` is nil when the entry has none.
+/// `words` is nil when no entry has them; then the words can be added (P19). `locked`: an entry holds only words that
+/// this account does not open.
 struct AccountMasterKeySheet: View {
+    @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.dynamicTypeSize) private var typeSize
     let words: [String]?
+    var locked = false
+    @ObservedObject private var index = VaultIndex.shared
     @State private var shown: [String]?
+    @State private var addWords = false
+    /// Words were just added to an entry outside the selected vault: they show as soon as the index has read them.
+    @State private var added = false
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if let w = shown {
                         Text("Your master key: 12 words. Anyone with these words can open your vault.").font(.subheadline).foregroundStyle(t.textSecondary)
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 1 : 3), spacing: 8) {
-                            ForEach(Array(w.enumerated()), id: \.offset) { i, word in
-                                HStack(spacing: 8) {
-                                    Text(verbatim: "\(i + 1)").font(.caption2.monospaced()).foregroundStyle(t.textTertiary).frame(minWidth: 18, alignment: .trailing)
-                                    Text(verbatim: word).font(.callout.monospaced()).lineLimit(1).minimumScaleFactor(0.7)
-                                    Spacer(minLength: 0)
-                                }.padding(.horizontal, 10).padding(.vertical, 8)
-                                .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
-                                .accessibilityElement(children: .ignore)
-                                .accessibilityLabel(Text("Word \(i + 1): \(word)", comment: "One of the 12 master key words, read by VoiceOver"))
-                            }
-                        }.accessibilityIdentifier("phrase-words")
+                        WordsGrid(words: w).accessibilityIdentifier("phrase-words")
                         Text("Write them on paper. Don't screenshot them or send them.").font(.subheadline).foregroundStyle(t.textTertiary)
+                    } else if added && index.loading {
+                        ProgressView().frame(maxWidth: .infinity).padding(.vertical, 20).accessibilityIdentifier("master-key-reading")
                     } else {
-                        Text("Your 12 words are not on this iPhone").font(.headline).accessibilityIdentifier("master-key-absent")
-                        Text("The Beebeeb Pass entry in your vault has no master key.").font(.subheadline).foregroundStyle(t.textSecondary)
+                        if locked {
+                            Text("The 12 words in this entry are locked. They open only in the account they belong to.")
+                                .font(.subheadline).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("master-key-locked")
+                        } else {
+                            Text("Your 12 words are not on this iPhone").font(.headline).accessibilityIdentifier("master-key-absent")
+                            Text("The Beebeeb Pass entry in your vault has no master key.").font(.subheadline).foregroundStyle(t.textSecondary)
+                        }
+                        if app.mayWrite, !app.readOnly {
+                            Button { addWords = true } label: { Text("Add your 12 words").font(.headline).frame(maxWidth: .infinity) }
+                                .buttonStyle(OutlineButtonStyle()).tint(t.text).padding(.top, 4)
+                                .accessibilityIdentifier("add-words-open")
+                        }
                     }
                     PrimaryButton(title: String(localized: "Done"), id: "phrase-done") { shown = nil; dismiss() }.padding(.top, 8)
                 }.padding(24)
@@ -897,7 +1041,17 @@ struct AccountMasterKeySheet: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { shown = nil; dismiss() }.accessibilityIdentifier("phrase-cancel") } }
         }.presentationDetents([.large]).bbSheet(t)
         .onAppear { shown = words }
-        .remaskOnBackground { shown = nil }
+        // Words that showed, or were about to: the sheet closes, and Settings asks who it is before it opens again.
+        .remaskOnBackground { if shown != nil || added { shown = nil; added = false; dismiss() } }
+        .onChange(of: index.all) { _, _ in if added { readAdded() } }
+        .sheet(isPresented: $addWords) {
+            AddWordsSheet(onAdded: { readAdded() }).environmentObject(app)
+        }
+    }
+    /// The words that were just added. An entry in another vault than the selected one is there after the index's next pass.
+    private func readAdded() {
+        shown = app.entryWords.words
+        added = shown == nil
     }
 }
 

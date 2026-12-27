@@ -6,7 +6,7 @@ enum SearchToken: String, Identifiable, CaseIterable, Hashable {
     case favorite, login, note, card, passkey, twoFactor
     var id: String { rawValue }
     var title: LocalizedStringKey {
-        switch self { case .favorite: "Favorites"; case .login: "Logins"; case .note: "Notes"; case .card: "Cards"; case .passkey: "Passkeys"; case .twoFactor: "Has 2FA" }
+        switch self { case .favorite: "Favorites"; case .login: "Logins"; case .note: "Notes"; case .card: "Cards"; case .passkey: "Passkeys"; case .twoFactor: "Has two-factor" }
     }
     var symbol: String {
         switch self { case .favorite: "star.fill"; case .login: "key"; case .note: "note.text"; case .card: "creditcard"; case .passkey: "person.badge.key"; case .twoFactor: "lock.badge.clock" }
@@ -21,6 +21,7 @@ struct SearchView: View {
     private var app: AppModel { handle.model! }
     @ObservedObject private var index = VaultIndex.shared
     @StateObject private var shares = ShareModel()
+    @ObservedObject private var access = PassAccessStore.shared
     @FocusState private var focused: Bool
     @State private var query = ""
     @State private var tokens: [SearchToken] = []
@@ -52,6 +53,12 @@ struct SearchView: View {
 
     var body: some View {
         let _ = Perf.body("Search", results.count)
+        Group {
+            if access.noCopy { NoCopyView().environmentObject(app) } else { list }
+        }
+    }
+
+    private var list: some View {
         List { content }
             .listStyle(.insetGrouped)
             .navigationTitle("Search")
@@ -179,12 +186,12 @@ struct SearchView: View {
             else if let username { Button("Copy username", systemImage: "person") { copy(username) }.tint(.blue) }
         }
         .swipeActions(edge: .leading) {
-            favoriteButton(row).tint(.yellow)
+            if app.mayWrite, !row.isOthersEntry(app.vaults) { favoriteButton(row).tint(.yellow) }
         }
         .contextMenu {
             if let username { Button("Copy username", systemImage: "person") { copy(username) } }
             if let password { Button("Copy password", systemImage: "key") { copy(password) } }
-            favoriteButton(row)
+            if app.mayWrite, !row.isOthersEntry(app.vaults) { favoriteButton(row) }
         }
     }
 

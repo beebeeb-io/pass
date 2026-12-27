@@ -31,7 +31,11 @@ pub struct DataState {
     pub export_path: TextEdit,
     pub file_password: TextEdit,
     pub account_password: TextEdit,
+    /// Under the account password: why the key entry was not exported.
+    pub account_problem: Option<String>,
     pub export_note: Option<String>,
+    /// Attachments the last export could not fetch (the sheet names them).
+    pub missing: Vec<String>,
 }
 
 impl Default for DataState {
@@ -44,9 +48,11 @@ impl Default for DataState {
             import_password: TextEdit::default(),
             export_kind: ExportKind::Encrypted,
             export_path: TextEdit::default(),
-            file_password: TextEdit::default(),
-            account_password: TextEdit::default(),
+            file_password: TextEdit::default().secure(),
+            account_password: TextEdit::default().secure(),
+            account_problem: None,
             export_note: None,
+            missing: Vec::new(),
         }
     }
 }
@@ -58,7 +64,9 @@ impl DataState {
         self.import_password.clear();
         self.file_password.clear();
         self.account_password.clear();
+        self.account_problem = None;
         self.export_note = None;
+        self.missing.clear();
     }
 }
 
@@ -81,13 +89,30 @@ impl State {
 
     pub fn open_export(&mut self) {
         self.touch();
+        // The page shows the note as the result of an export.
+        self.drop_note();
+        self.lock_ui.show_file_password = false;
         self.data.export_note = None;
+        self.data.account_problem = None;
+        self.data.account_password.clear();
+        self.data.missing.clear();
         self.screen = Screen::Export;
+    }
+
+    /// Switch between the two files. What was typed to confirm one does not carry over to the other.
+    pub fn set_export_kind(&mut self, kind: ExportKind) {
+        self.touch();
+        self.drop_note();
+        self.data.export_kind = kind;
+        self.data.export_note = None;
+        self.data.account_problem = None;
+        self.data.account_password.clear();
     }
 
     pub fn close_export(&mut self) {
         self.touch();
         self.data.wipe();
+        self.lock_ui.show_file_password = false;
         self.screen = Screen::Vault;
     }
 
@@ -103,12 +128,31 @@ impl State {
         }
     }
 
+    /// The encrypted export asks the account (or vault) password when the vault holds the key entry, and in the
+    /// offline state always: the server opens reads with it first.
+    pub fn export_asks_password(&self) -> bool {
+        self.data.export_kind == ExportKind::Encrypted
+            && (self.plan_offline()
+                || self.open.as_ref().is_some_and(|o| {
+                    o.items
+                        .iter()
+                        .any(|(_, i)| beebeeb_pass::entry_guard::is_protected(i))
+                }))
+    }
+
+    /// The sheet that names the files an export could not fetch is closed.
+    pub fn export_missing_ok(&mut self) {
+        self.data.missing.clear();
+    }
+
     /// Write the export for the open vault to the chosen file, on a worker.
     pub fn run_export(&mut self) {
         self.touch();
         if self.busy {
             return;
         }
+        // The result of the export before this one.
+        self.drop_note();
         let path = self
             .data
             .export_path
@@ -135,10 +179,45 @@ impl State {
             );
             return;
         }
+        // Before the account password is taken: a refusal must not ask for that one again.
+        if kind == ExportKind::Encrypted
+            && beebeeb_pass::export::check_file_password(&secret).is_err()
+        {
+            self.data.export_note = Some(
+                "That file password is too easy to guess. Use a longer one, such as four unrelated words."
+                    .into(),
+            );
+            return;
+        }
+        // Read above: a password given for the CSV file must not stay to confirm the encrypted one.
+        if kind == ExportKind::Csv {
+            self.data.account_password.clear();
+        }
+        let account = if self.export_asks_password() {
+            if self.data.account_password.text.is_empty() {
+                self.data.account_problem = Some(
+                    if self.is_local() {
+                        "Enter your vault password."
+                    } else {
+                        "Enter your account password."
+                    }
+                    .into(),
+                );
+                return;
+            }
+            let password = Zeroizing::new(self.data.account_password.text.clone());
+            self.data.account_password.clear();
+            Some(password)
+        } else {
+            None
+        };
+        self.data.account_problem = None;
+        self.data.missing.clear();
         let Some(vault) = self.open.as_ref().map(|o| o.vault_id) else {
             return;
         };
         let (session, dir) = (self.session.clone(), self.dir.clone());
+        let bag = self.keybag.clone();
         self.data.export_note = Some("Exporting…".into());
         self.spawn(move || {
             let done = flow::export(
@@ -148,13 +227,19 @@ impl State {
                 kind,
                 &secret,
                 std::path::Path::new(&path),
+                bag.as_ref(),
+                account,
             );
-            Done::Changed {
-                result: done.vault,
-                note: Some(done.note),
-                select: None,
-                saved: false,
-            }
+            Done::Apply(Box::new(move |s: &mut State| {
+                if let Some(words) = done.refused {
+                    s.data.export_note = None;
+                    s.data.account_problem = Some(words);
+                    return;
+                }
+                s.data.export_note = None;
+                s.data.missing = done.missing;
+                s.changed(done.vault, Some(done.note), None, false);
+            }))
         });
     }
 }

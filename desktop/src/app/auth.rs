@@ -12,7 +12,21 @@ thread_local! {
     static CODE_BACKUP: Cell<bool> = const { Cell::new(false) };
     /// Goes up each time the person leaves the second step; an answer that carries an older number is dropped.
     static CODE_ATTEMPT: Cell<u64> = const { Cell::new(0) };
+    /// Goes up each time the person leaves the 12-words step after a changed-elsewhere unlock; a late answer
+    /// carrying an older number counts for nothing.
+    static WORDS_ATTEMPT: Cell<u64> = const { Cell::new(0) };
+    /// "Forgot password?" was pressed: the sign-in form names the web page and says to come back with the new
+    /// password. Whether a browser really opened is not known here.
+    static RECOVERY_OPENED: Cell<bool> = const { Cell::new(false) };
+    /// The sign-in page says once that this computer stays in the device list after a sign-out from the lock screen.
+    static STAYS_NOTE: Cell<bool> = const { Cell::new(false) };
 }
+
+/// Where a forgotten account password is replaced: a page of the web app that asks for the email, the master key and
+/// a new password. Nothing of what was typed here goes into the address.
+const RECOVERY_URL: &str = "https://app.beebeeb.io/recover-with-phrase";
+/// The same address as the note under the link spells it, to type or copy when no browser opened.
+const RECOVERY_ADDRESS: &str = "app.beebeeb.io/recover-with-phrase";
 
 /// What `submit_code` sends for the field's text. The six boxes send digits only, at most six: the field is
 /// tidied before an edit lands, not after, so its text can still hold a raw paste ("482 091") or a 7th digit.
@@ -44,6 +58,61 @@ impl State {
         CODE_BACKUP.with(|b| b.set(on));
     }
 
+    pub(crate) fn recovery_opened() -> bool {
+        RECOVERY_OPENED.with(Cell::get)
+    }
+
+    pub(crate) fn recovery_address() -> &'static str {
+        RECOVERY_ADDRESS
+    }
+
+    pub(crate) fn sign_out_note() -> bool {
+        STAYS_NOTE.with(Cell::get)
+    }
+
+    fn words_attempt() -> u64 {
+        WORDS_ATTEMPT.with(Cell::get)
+    }
+
+    /// A changed-elsewhere password on the lock screen without a usable copy: the 12 words step opens with the
+    /// old keybag still in place and the typed password kept for the new keybag. Nothing on disk changes yet.
+    pub(crate) fn start_words(&mut self, pw: Zeroizing<String>) {
+        if let Some(bag) = &self.keybag {
+            self.email.text = bag.email.clone();
+        }
+        self.signin_password = Some(pw);
+        self.phrase.clear();
+        self.problem = None;
+        self.password.clear();
+        self.lock_ui.code_pw = None;
+        self.lock_ui.code_again = false;
+        self.lock_ui.code.clear();
+        self.screen = Screen::Recovery;
+    }
+
+    /// Back or Escape on that step: end the sign-in and show the lock screen with the old keybag. While a check
+    /// runs, its answer is dropped and ends the session when it arrives.
+    pub fn leave_words(&mut self) {
+        WORDS_ATTEMPT.with(|a| a.set(a.get().wrapping_add(1)));
+        self.signin_password = None;
+        self.phrase.clear();
+        self.problem = None;
+        crate::ui::hide_phrase();
+        self.password.clear();
+        self.screen = Screen::Locked;
+        if !self.busy {
+            self.end_half_session();
+        }
+    }
+
+    /// "Forgot password?": open the recovery page in the browser. The person comes back here with a new password.
+    pub fn open_recovery_page(&mut self, tx: &mut Tx) {
+        self.problem = None;
+        if tx.open_url(RECOVERY_URL).is_ok() {
+            RECOVERY_OPENED.with(|o| o.set(true));
+        }
+    }
+
     fn code_attempt() -> u64 {
         CODE_ATTEMPT.with(Cell::get)
     }
@@ -61,18 +130,42 @@ impl State {
         }
         let pw = Zeroizing::new(self.password.text.clone());
         self.password.clear();
+        RECOVERY_OPENED.with(|o| o.set(false));
+        STAYS_NOTE.with(|n| n.set(false));
         self.problem = None;
         // A new sign-in starts the second step on the six boxes, whatever the last one ended on (so a failed
         // sign-in, `Done::Auth(Err)`, never leaves backup mode behind).
         Self::set_code_backup(false);
         self.signin_password = Some(pw.clone());
         let session = self.session.clone();
-        self.spawn(move || Done::Auth(flow::sign_in(&session, &email, &pw)));
+        let generation = self.live_gen;
+        self.spawn(move || Done::Auth(generation, flow::sign_in(&session, &email, &pw)));
+    }
+
+    /// The answer of a sign-in step came after a lock or a sign-out: that sign-in is over and the screen stays. Only
+    /// "Turn on sync" has something to put away: next to an offline vault nobody else signs in, and the lock has reset
+    /// `upgrade.active` by now.
+    pub(super) fn sign_in_over(&mut self) {
+        if self.is_local() {
+            self.up_locked();
+        }
+    }
+
+    /// "Turn on sync" was left while its sign-in ran: nothing here waits for the answer.
+    pub(super) fn sign_in_left(&self) -> bool {
+        self.is_local() && !self.upgrade.active
+    }
+
+    /// The answer of such a sign-in: it ends, and nothing changes on screen.
+    pub(super) fn drop_sign_in(&mut self) {
+        self.signin_password = None;
+        self.end_half_session();
     }
 
     /// Welcome > "Sign in with another device". The link needs the account password first (it seals the keybag), so
     /// this goes to the password step; once signed in, the master key step offers "Ask another device instead".
     pub fn go_link_sign_in(&mut self) {
+        STAYS_NOTE.with(|n| n.set(false));
         self.problem = Some(
             "Sign in with your password, then choose another device instead of your master key.",
         );
@@ -96,11 +189,21 @@ impl State {
         self.code.clear();
         self.problem = None;
         let session = self.session.clone();
-        let attempt = Self::code_attempt();
+        let (attempt, generation) = (Self::code_attempt(), self.live_gen);
         self.spawn(move || {
             let result = flow::second_factor(&session, &code);
-            Done::Apply(Box::new(move |s: &mut State| s.code_done(attempt, result)))
+            Done::Apply(Box::new(move |s: &mut State| {
+                if s.code_step_over(attempt, generation) {
+                    return s.sign_in_over();
+                }
+                s.code_done(attempt, result)
+            }))
         });
+    }
+
+    /// Locked while the second step waited. An attempt the person had left before that still ends its session.
+    fn code_step_over(&self, attempt: u64, generation: u64) -> bool {
+        self.locked_since(generation) && attempt == Self::code_attempt()
     }
 
     /// The second step's answer. One for an attempt the person walked away from (the back link during
@@ -109,15 +212,21 @@ impl State {
         if attempt != Self::code_attempt() {
             return self.end_half_session();
         }
+        if self.sign_in_left() {
+            return self.drop_sign_in();
+        }
         match result {
             Ok(()) => {
                 Self::set_code_backup(false);
                 self.problem = None;
                 // "Does this account have Pass?" still shows "Checking…" on this screen: same guard.
-                let session = self.session.clone();
+                let (session, generation) = (self.session.clone(), self.live_gen);
                 self.spawn(move || {
                     let pass = flow::check_pass(&session);
                     Done::Apply(Box::new(move |s: &mut State| {
+                        if s.code_step_over(attempt, generation) {
+                            return s.sign_in_over();
+                        }
                         s.code_pass_done(attempt, pass)
                     }))
                 });
@@ -129,6 +238,9 @@ impl State {
     fn code_pass_done(&mut self, attempt: u64, pass: Result<bool, Fail>) {
         if attempt != Self::code_attempt() {
             return self.end_half_session();
+        }
+        if self.sign_in_left() {
+            return self.drop_sign_in();
         }
         match pass {
             Ok(true) => self.pass_on(),
@@ -156,10 +268,10 @@ impl State {
     /// just been accepted). A job like any other, so nothing else uses the session until it is gone.
     fn end_half_session(&mut self) {
         let session = self.session.clone();
-        // Mid-upgrade the local vault is open: only the account sign-in ends.
-        let upgrading = self.upgrade.active;
+        // Next to an offline vault only the account sign-in ends: that vault may be open.
+        let local = self.is_local();
         self.spawn(move || {
-            if upgrading {
+            if local {
                 flow::upgrade::end_account(&session);
             } else {
                 flow::sign_out_session(&session);
@@ -174,17 +286,20 @@ impl State {
             return;
         }
         let session = self.session.clone();
-        self.spawn(move || Done::Pass(flow::check_pass(&session)));
+        let generation = self.live_gen;
+        self.spawn(move || Done::Pass(generation, flow::check_pass(&session)));
     }
 
-    /// Pass is off for this account: lock whatever is open and show the not-enabled screen. The keybag and the
-    /// local snapshot stay, so enabling Pass later needs no new sign-in.
+    /// Pass is off for this account: show the "Read only" page, or keep an open vault and say the plan has ended. The
+    /// keybag and the local snapshot stay, so enabling Pass later needs no new sign-in.
     pub(crate) fn not_enabled(&mut self) {
         if self.upgrade.active && self.is_local() {
             return self.upgrade_not_enabled();
         }
         if self.open.is_some() {
-            self.lock();
+            // The vault stays open; the plan is why this change was refused.
+            self.note = Some(Fail::PlanEnded.words().to_string());
+            return;
         }
         self.problem = None;
         self.screen = Screen::NotEnabled;
@@ -206,17 +321,21 @@ impl State {
                 self.email.text.clone(),
                 self.hello_ok,
             );
+            let (generation, attempt) = (self.live_gen, Self::code_attempt());
             self.spawn(move || {
-                match flow::open_with_copy(&session, &dir, &api, &email, &password, hello) {
-                    Ok(Some(opened)) => {
-                        Done::Apply(Box::new(move |s: &mut State| s.opened(opened)))
-                    }
-                    Ok(None) => Done::Apply(Box::new(|s: &mut State| s.screen = Screen::Recovery)),
-                    Err(f) => Done::Apply(Box::new(move |s: &mut State| {
+                let result = flow::open_with_copy(&session, &dir, &api, &email, &password, hello);
+                Done::Apply(Box::new(move |s: &mut State| match result {
+                    // The back link on the second step, which still shows meanwhile.
+                    _ if attempt != State::code_attempt() => s.drop_check(),
+                    Ok(Some(opened)) => s.unlocked(generation, Ok(opened)),
+                    // Locked or signed out meanwhile: this sign-in is over.
+                    _ if s.live_gen != generation => {}
+                    Ok(None) => s.screen = Screen::Recovery,
+                    Err(f) => {
                         s.screen = Screen::Recovery;
                         s.problem = Some(f.words());
-                    })),
-                }
+                    }
+                }))
             });
             return;
         }
@@ -238,8 +357,13 @@ impl State {
             return;
         };
         let phrase = Zeroizing::new(self.phrase.text.clone());
+        let needs_words = self.keybag.is_some();
         if phrase.trim().is_empty() {
-            self.problem = Some("Enter your master key.");
+            self.problem = Some(if needs_words {
+                "Enter your 12 words."
+            } else {
+                "Enter your master key."
+            });
             return;
         }
         // The field empties while the attempt runs; a failed attempt puts the words back (see below).
@@ -252,6 +376,7 @@ impl State {
             self.email.text.clone(),
             self.hello_ok,
         );
+        let (generation, attempt) = (self.live_gen, Self::words_attempt());
         self.spawn(move || {
             // The attempt goes through PhraseStep: on failure it keeps the words with the error, on success it wipes them.
             let mut step = flow::PhraseStep::new();
@@ -259,12 +384,38 @@ impl State {
                 .submit(&phrase, |w| {
                     flow::recover(&session, &dir, &api, &email, &password, w, hello)
                 })
-                .map_err(|f| (*f == Fail::NotEnabled, f.words()));
+                .map_err(|f| {
+                    let words = if needs_words && matches!(f, Fail::BadPhrase | Fail::WrongKey) {
+                        "These 12 words don't match your account. Check the words and their order."
+                    } else {
+                        f.words()
+                    };
+                    (*f == Fail::NotEnabled, words)
+                });
             match result {
-                Ok(opened) => Done::Apply(Box::new(move |s: &mut State| s.opened(opened))),
+                Ok(opened) => Done::Apply(Box::new(move |s: &mut State| {
+                    if attempt != State::words_attempt() {
+                        return s.drop_check();
+                    }
+                    let copy = opened.note.is_none() && !s.locked_since(generation);
+                    s.unlocked(generation, Ok(opened));
+                    // The server gets a password copy now, not only at the next unlock.
+                    if copy {
+                        flow::ensure_copy_later(&s.session, password);
+                    }
+                })),
                 Err((not_enabled, fail)) => {
                     let words = Zeroizing::new(step.words().to_owned());
                     Done::Apply(Box::new(move |s: &mut State| {
+                        if attempt != State::words_attempt() {
+                            s.phrase.clear();
+                            s.signin_password = None;
+                            s.end_half_session();
+                            return;
+                        }
+                        if s.locked_since(generation) {
+                            return s.sign_in_over();
+                        }
                         s.recovery_failed(fail, not_enabled, &words)
                     }))
                 }
@@ -273,9 +424,27 @@ impl State {
         });
     }
 
+    /// Left while the check ran: the answer counts for nothing. The job may have written the new keybag; put the old one
+    /// back and end the sign-in.
+    fn drop_check(&mut self) {
+        match &self.keybag {
+            Some(old) => {
+                let _ = old.save(&self.dir);
+            }
+            None if !self.is_local() => {
+                Keybag::erase(&self.dir);
+                Snapshot::erase(&self.dir);
+            }
+            None => {}
+        }
+        self.phrase.clear();
+        self.signin_password = None;
+        self.end_half_session();
+    }
+
     /// A failed recovery attempt: the error shows next to the field and the words are back in it, so the person
     /// can fix one word or retry (disk, network) without retyping. Gone when the person leaves the screen.
-    /// Pass being off for the account is not the master key's fault: that goes to the not-enabled screen.
+    /// Pass being off for the account is not the master key's fault: that goes to the "Read only" page.
     fn recovery_failed(&mut self, problem: &'static str, not_enabled: bool, words: &str) {
         if not_enabled {
             return self.not_enabled();
@@ -288,13 +457,48 @@ impl State {
 
     /// Forget this account on this device: the keybag and the offline copy go, the session ends.
     pub fn sign_out(&mut self) {
+        self.sign_out_with(None);
+        // The form is empty for whoever signs in next. "Go offline" keeps the address: it calls `sign_out_with` itself.
+        self.email.clear();
+    }
+
+    /// `sign_out`, with the session's token for when a lock has taken it out: the server still has to hear it.
+    pub(super) fn sign_out_with(&mut self, token: Option<String>) {
+        let from_lock = self.screen == Screen::Locked && !self.is_local();
+        // Nothing here can end the session on the server: there is no token, and it had not ended already.
+        let stays = from_lock && token.is_none() && !self.lock_ui.ended;
         self.live_stop();
+        self.outlived = self.busy && !self.is_local();
+        // A copy into or out of the account holds the session, which has to end now.
+        self.drop_copies();
         self.acct.reset();
         Self::set_code_backup(false);
         let pin_device = forget_pin_file(&self.dir);
         self.lock_ui.has_pin = false;
         self.lock_ui.pin_mode = false;
+        self.lock_ui.code_pw = None;
+        self.lock_ui.code_again = false;
+        self.lock_ui.code.clear();
         Keybag::erase(&self.dir);
+        self.wire.set_access(None);
+        self.plan = plan::PlanUi::default();
+        self.travel = travel::TravelState::new();
+        // Nothing this account had on a page stays for whoever signs in next.
+        self.wipe_sensitive();
+        self.send = send::SendState::new();
+        self.health = health::HealthState::new();
+        self.list = list::ListState::default();
+        self.files.clear();
+        self.pane = Pane::Detail;
+        self.draft = Draft::blank();
+        self.confirm_delete = None;
+        self.gen_out.clear();
+        self.import_preview = None;
+        self.import_note = None;
+        self.data.wipe();
+        self.quick_query.clear();
+        self.revealed.clear();
+        self.lock_ui.missed = None;
         crate::pins::erase_in(&self.dir);
         Snapshot::erase(&self.dir);
         self.keybag = None;
@@ -310,17 +514,30 @@ impl State {
         self.note = None;
         self.clear_clip = true;
         self.screen = Screen::Welcome;
+        // From the lock screen there is mostly no token to revoke, so the computer stays listed until it is signed
+        // out from another device. The sign-in page says so once. From Settings the session does end.
+        STAYS_NOTE.with(|n| n.set(stays));
+        if from_lock {
+            self.screen = Screen::SignIn;
+        }
         self.browsers_signed_out();
-        let session = self.session.clone();
+        let (session, dir) = (self.session.clone(), self.dir.clone());
         let _ = rune::task::spawn("pass-sign-out", move || {
+            let mut g = session
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(token) = token.filter(|_| g.token().is_none()) {
+                g.auth.adopt_token_only(&token);
+            }
             // The server's PIN share goes first: removing it needs the session that sign-out ends.
             if let Some(id) = pin_device {
-                let g = session
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let _ = crate::net::block_on(beebeeb_pass::pin::pin_remove(g.auth.driver(), &id));
             }
-            flow::sign_out_session(&session)
+            let ended = g.sign_out();
+            drop(g);
+            ended.tell();
+            // A look at the trash that was still running wrote its file again at the end.
+            crate::session::forget_trash_watch(&dir);
         });
     }
 }

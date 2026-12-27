@@ -2,11 +2,16 @@
 
 #[allow(unused_imports)]
 use super::*;
+use beebeeb_pass::api::Role;
 
 impl State {
     /// Retry the server from an offline copy.
     pub fn resync(&mut self) {
         if self.busy {
+            return;
+        }
+        if self.plan_offline() {
+            self.ask_plan(super::plan::AskPlan::Again);
             return;
         }
         self.touch();
@@ -30,12 +35,22 @@ impl State {
         self.live_pull(Vec::new(), true);
     }
 
+    /// Read the list of vaults again, beside everything else: their data was written here. A vault no session knows makes
+    /// `live_job` do that.
+    pub(super) fn reload_vaults(&mut self) {
+        self.live_pull(vec![(Uuid::nil(), 0)], false);
+    }
+
     /// One live pull on a worker, without `busy`: presses keep working and no label changes. Only the open
     /// vault's items are swapped and the selection re-found; notes, revealed fields, a delete confirmation,
     /// an open draft and the chosen vault stay. A vault gone from the server (403/404) or one this session
     /// does not know reloads the whole list, so a removed vault leaves the screen. Waits for a running job.
     pub(super) fn live_pull(&mut self, batch: crate::live::Batch, all: bool) {
-        if self.open.is_none() || self.is_local() || (batch.is_empty() && !all) {
+        if self.open.is_none()
+            || self.is_local()
+            || self.plan_offline()
+            || (batch.is_empty() && !all)
+        {
             return;
         }
         if self.busy || self.live_running {
@@ -46,15 +61,23 @@ impl State {
         let Some(open_id) = self.open.as_ref().map(|o| o.vault_id) else {
             return;
         };
+        let fresh = all && std::mem::take(&mut self.plan.fresh);
+        // Somebody else's vault that nobody chose was shown for want of one of your own: that one comes as soon as it can.
+        let unchosen = !self.plan_ended()
+            && self.list.vault != Some(open_id)
+            && self.open.as_ref().is_some_and(|o| o.received);
         let (session, generation) = (self.session.clone(), self.live_gen);
         self.live_running = true;
         let started = self.start_worker(move || {
-            let pulled = live_job(&session, open_id, &batch, all);
+            let pulled = live_job(&session, open_id, &batch, all, fresh, unchosen);
             Done::Quiet(Box::new(move |s: &mut State| {
                 if s.live_gen != generation {
                     return;
                 }
                 s.live_running = false;
+                if fresh && matches!(pulled, LivePulled::Nothing) {
+                    s.plan.fresh = true;
+                }
                 s.live_landed(open_id, pulled);
             }))
         });
@@ -63,8 +86,52 @@ impl State {
         }
     }
 
+    /// Empty the trash of what has been in it for 30 days: shortly after the vault opened and then every few hours. Runs
+    /// beside everything else, like a live pull. Not on an offline copy, and not while "Turn on sync" is half done:
+    /// that compares both sides item by item. Nor while "Go offline" is open: a change in the account after the copy was
+    /// checked refuses the last step.
+    pub(super) fn trash_sweep(&mut self) {
+        if self.trash_next == TRASH_JUST_OPENED {
+            // Counted from here: the clock stood still while the vault was opening.
+            self.trash_next = self.now + TRASH_FIRST_SECS;
+            return;
+        }
+        if self.now < self.trash_next
+            || self.busy
+            || self.live_running
+            || self.screen == Screen::Downgrade
+        {
+            return;
+        }
+        let Some(open) = self.open.as_ref().filter(|o| o.online) else {
+            return;
+        };
+        self.trash_next = self.now + TRASH_EVERY_SECS;
+        let open_id = open.vault_id;
+        // An item open in the editor holds a change that is not saved yet.
+        let keep: Vec<Uuid> = self.draft.id.into_iter().collect();
+        let (session, dir, generation) = (self.session.clone(), self.dir.clone(), self.live_gen);
+        self.live_running = true;
+        let started = self.start_worker(move || {
+            let (swept, more) = sweep_job(&session, &dir, open_id, &keep);
+            Done::Quiet(Box::new(move |s: &mut State| {
+                if s.live_gen != generation {
+                    return;
+                }
+                s.live_running = false;
+                if more {
+                    s.trash_next = s.now + TRASH_MORE_SECS;
+                }
+                s.live_landed(open_id, swept);
+            }))
+        });
+        if !started {
+            self.live_running = false;
+        }
+    }
+
     /// A live pull came back: swap what it changed into the window.
-    fn live_landed(&mut self, open_id: Uuid, pulled: LivePulled) {
+    pub(super) fn live_landed(&mut self, open_id: Uuid, pulled: LivePulled) {
         let (vault, snap, gone) = match pulled {
             LivePulled::Nothing => return,
             LivePulled::Items(v, snap) => (v, snap, false),
@@ -75,7 +142,9 @@ impl State {
             // A live pull reached the server: the "offline copy" note no longer holds.
             self.note = None;
         }
-        let _ = snap.save(&self.dir);
+        if !snap.is_empty() {
+            let _ = snap.save(&self.dir);
+        }
         self.list.vaults.borrow_mut().0 = None;
         if gone {
             // The open vault is no longer ours: show the first one left and drop what pointed into it.
@@ -84,22 +153,55 @@ impl State {
             self.list.view = View::All;
             self.list.menu = None;
             self.selected = None;
-            self.pane = Pane::Detail;
-            self.draft = Draft::blank();
+            // What is typed and not saved stays, to copy: `save_item` never writes it into the vault shown now.
+            let typed = self.pane == Pane::Edit && !self.draft.is_untouched();
+            if !typed {
+                self.pane = Pane::Detail;
+                self.draft = Draft::blank();
+            }
             self.revealed.clear();
-            self.confirm_delete = false;
+            self.confirm_delete = None;
+            // The pages about who has access, Export and a Send link name the vault that went: nothing on them may be
+            // about the one shown now.
+            let sharing = self.screen == Screen::Share && self.share.mode != share::Mode::Incoming;
+            if sharing {
+                self.close_share();
+            }
+            let export = self.screen == Screen::Export;
+            if export {
+                self.close_export();
+            }
+            let send = self.screen == Screen::Send && self.send.mode == send::Mode::Form;
+            if send {
+                self.close_send();
+            }
+            // The vault went, or Travel mode hides it: the item itself may still be there.
+            if self.left_without_item() || sharing || export || send || typed {
+                self.note = Some(crate::flow::Fail::VaultGone.words().into());
+            }
             return;
         }
         // The person switched vault meanwhile: that switch shows the fresh cache itself.
         if open.vault_id != open_id || vault.vault_id != open_id {
             return;
         }
-        let keep = self.selected_id();
-        self.selected = keep.and_then(|id| vault.items.iter().position(|(i, _)| *i == id));
+        let place = |id: Uuid| vault.items.iter().position(|(i, _)| *i == id);
+        // The open row menu stays with its item too.
+        let menu = self.list.menu.filter(|id| place(*id).is_some());
+        let selected = self.selected_id().and_then(place);
+        self.list.menu = menu;
+        self.selected = selected;
         if self.selected.is_none() {
-            self.confirm_delete = false;
+            self.confirm_delete = None;
         }
         self.open = Some(vault);
+        self.left_without_item();
+    }
+
+    /// Forget the line above the list: the person went on to something else. The banner of an offline copy goes back to
+    /// `offline_why`.
+    pub(super) fn drop_note(&mut self) {
+        self.note = None;
     }
 
     pub(super) fn selected_id(&self) -> Option<Uuid> {
@@ -110,38 +212,101 @@ impl State {
             .map(|(id, _)| *id)
     }
 
-    /// Writes need the server: an offline copy is read-only.
+    /// Where the open vault's list has this item now.
+    pub fn place_of(&self, id: Uuid) -> Option<usize> {
+        let items = &self.open.as_ref()?.items;
+        items.iter().position(|(i, _)| *i == id)
+    }
+
+    /// Everything was loaded again and `vault` is what is open now: the sidebar reads its rows again and marks this one,
+    /// so the next write does not go back to a vault that was chosen before.
+    pub(super) fn open_reloaded(&mut self, vault: OpenVault) {
+        self.list.vaults.replace(Default::default());
+        self.list.vault = Some(vault.vault_id).filter(|id| !id.is_nil());
+        self.open = Some(vault);
+    }
+
+    /// Travel mode turned off: the selection and an open editor stay.
+    pub(super) fn show_reloaded(&mut self, vault: OpenVault) {
+        if self.open.is_none() || self.screen == Screen::Locked {
+            return;
+        }
+        let selected = self.selected_id();
+        self.open_reloaded(vault);
+        self.selected = selected.and_then(|id| self.place_of(id));
+    }
+
+    /// The open vault is somebody else's, and this account may only look at it.
+    pub fn only_look(&self) -> bool {
+        self.open.as_ref().is_some_and(OpenVault::only_look)
+    }
+
+    /// Before a page or an editor that ends in a write: in a vault that may only be looked at it says so and does not open.
+    pub(super) fn not_in_a_viewed_vault(&mut self) -> bool {
+        self.only_look() && self.writable().is_none()
+    }
+
+    /// Writes need the server: an offline copy is read-only. So is a vault that this account may only look at.
     pub(super) fn writable(&mut self) -> Option<Uuid> {
-        let open = self.open.as_ref()?;
-        if !open.online {
+        let (vault_id, online) = {
+            let open = self.open.as_ref()?;
+            (open.vault_id, open.online)
+        };
+        if self.only_look() {
+            // Said on the page that asked.
+            match self.screen {
+                Screen::History => self.hist.failed = Some(ONLY_LOOK.into()),
+                Screen::Attachments => {
+                    self.files.failed = true;
+                    self.files.status = Some(ONLY_LOOK.into());
+                }
+                _ if self.pane == Pane::Edit => self.problem = Some(ONLY_LOOK),
+                _ => self.note = Some(ONLY_LOOK.into()),
+            }
+            return None;
+        }
+        if !online {
+            if self.plan_offline() {
+                if self.pane == Pane::Edit {
+                    self.problem = Some(super::plan::SAVE_REFUSED);
+                } else {
+                    self.note = Some(Fail::PlanEnded.words().to_string());
+                }
+                self.ask_plan(super::plan::AskPlan::Quiet);
+                return None;
+            }
             self.problem = Some(Fail::NotSaved.words());
             self.note = Some(Fail::NotSaved.words().to_string());
             return None;
         }
-        Some(open.vault_id)
+        Some(vault_id)
     }
-    /// The owned vaults for the sidebar: id, name, item count. Read from the session when the open vault or its
+    /// The vaults for the sidebar, your own first: id, name, item count, role. Read from the session when the open vault or its
     /// item count changed; while a worker holds the session the last read stays.
-    pub fn vault_list(&self) -> Vec<(Uuid, String, usize)> {
+    pub fn vault_list(&self) -> Vec<(Uuid, String, usize, Role)> {
         let Some(open) = &self.open else {
             return vec![];
         };
-        let key = Some((open.vault_id, open.items.len()));
+        let live = open.items.iter().filter(|(_, i)| i.trashed.is_none());
+        let key = Some((open.vault_id, live.count()));
         let mut cache = self.list.vaults.borrow_mut();
         if cache.0 != key
             && let Ok(sess) = self.session.try_lock()
         {
-            let mut vaults = sess.vaults();
+            let mut vaults = sess.vaults_shown();
             sort_vaults(&mut vaults);
             *cache = (key, vaults);
         }
         cache.1.clone()
     }
 
-    /// Open another owned vault from the sidebar. The choice stays in `list.vault`.
+    /// Open another vault from the sidebar. The choice stays in `list.vault`.
     pub fn switch_vault(&mut self, id: Uuid) {
         self.touch();
         if self.busy || self.open.as_ref().is_none_or(|o| o.vault_id == id) {
+            return;
+        }
+        if self.still_editing() {
             return;
         }
         self.list.vault = Some(id);
@@ -151,7 +316,7 @@ impl State {
         self.selected = None;
         self.pane = Pane::Detail;
         self.revealed.clear();
-        self.confirm_delete = false;
+        self.confirm_delete = None;
         let session = self.session.clone();
         self.spawn(move || Done::Changed {
             result: session
@@ -205,6 +370,11 @@ impl State {
 
     pub fn set_view(&mut self, view: View) {
         self.touch();
+        if self.still_editing() {
+            return;
+        }
+        self.drop_note();
+        self.confirm_delete = None;
         self.list.view = view;
         self.list.menu = None;
         self.selected = None;
@@ -214,36 +384,45 @@ impl State {
 
     /// Right-click (or the Menu key) on a row.
     #[cfg_attr(target_os = "macos", allow(dead_code))] // macOS opens the native menu instead
-    pub fn open_menu(&mut self, index: usize) {
+    pub fn open_menu(&mut self, id: Uuid) {
+        // Every entry of the menu changes the item.
+        if self.plan_ended() || self.only_look() {
+            return;
+        }
         self.touch();
-        self.list.menu = Some(index);
+        self.list.menu = Some(id);
     }
 
     pub fn close_menu(&mut self) {
         self.list.menu = None;
     }
 
-    /// Run one row action on the item at `index`: the change is saved like an edit.
-    pub fn row_action(&mut self, index: usize, action: RowAction) {
+    /// Run one row action on this item: the change is saved like an edit. By id, so a list that was refreshed under the
+    /// press never makes it land on another item.
+    pub fn row_action(&mut self, id: Uuid, action: RowAction) {
         self.touch();
         self.list.menu = None;
         if self.busy {
             return;
         }
-        let Some((id, item)) = self.open.as_ref().and_then(|o| o.items.get(index)).cloned() else {
+        let Some(index) = self.place_of(id) else {
             return;
         };
+        let Some((_, item)) = self.open.as_ref().and_then(|o| o.items.get(index)).cloned() else {
+            return;
+        };
+        if action == RowAction::DeleteForever {
+            // Shows the item and asks; the button in the question deletes.
+            self.pick(index);
+            self.delete_item();
+            return;
+        }
         let Some(vault) = self.writable() else { return };
-        let changed = apply(&item, action, now_ms());
-        let (session, dir) = (self.session.clone(), self.dir.clone());
-        let note = Some(action.done().to_string());
-        let keep = matches!(action, RowAction::Favorite | RowAction::Unfavorite).then_some(id);
-        self.spawn(move || Done::Changed {
-            result: flow::update_item(&session, &dir, vault, id, changed),
-            note,
-            select: keep,
-            saved: false,
-        });
+        if action == RowAction::Trash && beebeeb_pass::entry_guard::is_protected(&item) {
+            self.note = Some(item::ENTRY_STAYS.into());
+            return;
+        }
+        self.move_item(vault, id, item, action);
     }
 
     /// Ctrl+K opens quick search. True when the key was taken.
@@ -256,23 +435,47 @@ impl State {
             self.open_quick(tx);
             return true;
         }
+        if ev.key == rune::Key::Escape && self.confirm_delete.is_some() {
+            self.delete_keep();
+            return true;
+        }
         if ev.key == rune::Key::Escape && self.list.menu.is_some() {
             self.list.menu = None;
+            return true;
+        }
+        if ev.key == rune::Key::Escape && self.plan.menu {
+            self.plan.menu = false;
             return true;
         }
         false
     }
 
+    /// `pick` for a row or a letter of the list, which may have been refreshed under the press.
+    pub fn pick_id(&mut self, id: Uuid) {
+        if let Some(index) = self.place_of(id) {
+            self.pick(index);
+        }
+    }
+
     pub fn pick(&mut self, index: usize) {
         self.touch();
+        if self.still_editing() {
+            return;
+        }
+        self.drop_note();
         self.revealed.clear();
-        self.confirm_delete = false;
+        self.confirm_delete = None;
         self.selected = Some(index);
         self.pane = Pane::Detail;
     }
 
     pub fn set_filter(&mut self, kind: Option<ItemType>) {
         self.touch();
+        if self.still_editing() {
+            return;
+        }
+        self.drop_note();
+        self.confirm_delete = None;
         self.filter = kind;
         self.selected = None;
         self.pane = Pane::Detail;
@@ -280,7 +483,25 @@ impl State {
     }
 }
 
-/// The sidebar's vault order: by name, then id, so it does not follow the order the store happens to return
+/// Why nothing can be changed in a vault that this account may only look at.
+const ONLY_LOOK: &str = "You can only view this vault. Nothing was changed.";
+
+/// What the window shows once the session's vaults changed: the vault that was open, or the first one left (`first`, when the
+/// caller has it). The copy on this computer was saved already.
+pub(super) fn shown_now(session: &Shared, open_id: Uuid, first: Option<OpenVault>) -> LivePulled {
+    let sess = session
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Ok(v) = sess.view_vault(&open_id) {
+        return LivePulled::Items(v, Snapshot::default());
+    }
+    let first = first
+        .or_else(|| sess.current(sess.is_online()).ok().map(|(v, _)| v))
+        .unwrap_or_else(OpenVault::nothing);
+    LivePulled::Gone(first, Snapshot::default())
+}
+
+/// The sidebar's vault order: your own first, then by name and id, so it does not follow the order the store happens to return
 /// (before and after Go offline, or across restarts).
 /// What a live pull hands back: nothing to show, the open vault's fresh items, or (the open vault gone) the
 /// vault to show instead. Each with the offline copy to save.
@@ -290,17 +511,67 @@ pub(super) enum LivePulled {
     Gone(OpenVault, Snapshot),
 }
 
+/// How often the trash is looked at while the vault stays open: every six hours.
+const TRASH_EVERY_SECS: f64 = 6.0 * 3600.0;
+/// `State::trash_next` when the vault has just opened: the first look follows `TRASH_FIRST_SECS` later, so it does not hold
+/// the session while the window is first drawn.
+pub(super) const TRASH_JUST_OPENED: f64 = f64::NEG_INFINITY;
+const TRASH_FIRST_SECS: f64 = 10.0;
+/// After a look that erased as much as one look may: five minutes, so saves keep room under the server's write limit.
+const TRASH_MORE_SECS: f64 = 300.0;
+
+/// The worker half of `trash_sweep`: what to show, and whether there may be more to erase.
+fn sweep_job(
+    session: &Shared,
+    dir: &std::path::Path,
+    open_id: Uuid,
+    keep: &[Uuid],
+) -> (LivePulled, bool) {
+    let mut sess = session
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if flow::upgrade::underway(dir) {
+        return (LivePulled::Nothing, false);
+    }
+    let swept = sess.empty_old_trash(dir, keep);
+    if !swept.changed {
+        return (LivePulled::Nothing, false);
+    }
+    let shown = match (sess.current(true), sess.view_vault(&open_id)) {
+        (Ok((_, snap)), Ok(v)) => LivePulled::Items(v, snap),
+        _ => LivePulled::Nothing,
+    };
+    (shown, swept.more)
+}
+
 /// The worker half of a live pull. A failed pull (offline) changes nothing: the offline banner stays driven by
-/// the app's own pulls.
-fn live_job(session: &Shared, open_id: Uuid, batch: &[(Uuid, u64)], all: bool) -> LivePulled {
+/// the app's own pulls. `unchosen`: the open vault is somebody else's and gives way to one of your own.
+fn live_job(
+    session: &Shared,
+    open_id: Uuid,
+    batch: &[(Uuid, u64)],
+    all: bool,
+    fresh: bool,
+    unchosen: bool,
+) -> LivePulled {
     use beebeeb_pass::cache::PassCache;
     use beebeeb_pass::error::{PassError, TransportError};
     use beebeeb_pass::live::{LiveEvent, LiveKind, needs_pull};
     let mut sess = session
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if fresh {
+        // The plan is back (or no longer offline): start over from nothing, as the first load does.
+        let Ok((first, snap)) = sess.load_from_start() else {
+            return LivePulled::Nothing;
+        };
+        return match sess.view_vault(&open_id) {
+            Ok(v) if !unchosen || first.received => LivePulled::Items(v, snap),
+            _ => LivePulled::Gone(first, snap),
+        };
+    }
     let known: Vec<Uuid> = sess.with_parts(|_, c| c.vault_rows().iter().map(|r| r.id).collect());
-    let mut reload = batch.iter().any(|(id, _)| !known.contains(id));
+    let mut reload = unchosen || batch.iter().any(|(id, _)| !known.contains(id));
     let mut wanted: Vec<Uuid> = if all { known.clone() } else { Vec::new() };
     for &(vault_id, revision) in batch {
         let cached = sess.with_parts(|_, c| c.cache().vault_revision(&vault_id).unwrap_or(0));
@@ -316,11 +587,17 @@ fn live_job(session: &Shared, open_id: Uuid, batch: &[(Uuid, u64)], all: bool) -
     for vault_id in wanted {
         match sess.with_parts(|_, c| crate::net::block_on(c.pull(&vault_id))) {
             Ok(_) => pulled = true,
-            Err(PassError::Transport(TransportError::Http {
-                status: 403 | 404, ..
-            }))
-            | Err(PassError::UnknownVault(_)) => {
-                sess.purge_vault(&vault_id);
+            Err(e)
+                if e.plan_refusal().is_none()
+                    && matches!(
+                        &e,
+                        PassError::Transport(TransportError::Http {
+                            status: 403 | 404,
+                            ..
+                        }) | PassError::UnknownVault(_)
+                    ) =>
+            {
+                // The vault is gone for this session (removed, or no longer listed): only the list decides.
                 reload = true;
             }
             Err(_) => {}
@@ -331,8 +608,8 @@ fn live_job(session: &Shared, open_id: Uuid, batch: &[(Uuid, u64)], all: bool) -
             return LivePulled::Nothing;
         };
         return match sess.view_vault(&open_id) {
-            Ok(v) => LivePulled::Items(v, snap),
-            Err(_) => LivePulled::Gone(first, snap),
+            Ok(v) if !unchosen || first.received => LivePulled::Items(v, snap),
+            _ => LivePulled::Gone(first, snap),
         };
     }
     if !pulled {
@@ -344,8 +621,14 @@ fn live_job(session: &Shared, open_id: Uuid, batch: &[(Uuid, u64)], all: bool) -
     }
 }
 
-pub(super) fn sort_vaults(v: &mut [(Uuid, String, usize)]) {
-    v.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+pub(super) fn sort_vaults(v: &mut [(Uuid, String, usize, Role)]) {
+    let shared = |r: Role| r != Role::Owner;
+    v.sort_by(|a, b| {
+        shared(a.3)
+            .cmp(&shared(b.3))
+            .then_with(|| a.1.cmp(&b.1))
+            .then(a.0.cmp(&b.0))
+    });
 }
 
 /// What the sidebar shows in the list: the vault's items by state.
@@ -359,8 +642,8 @@ pub enum View {
     Tag(String),
 }
 
-/// (open vault, its item count) the rows were read for, then the rows: id, name, item count.
-type VaultCache = (Option<(Uuid, usize)>, Vec<(Uuid, String, usize)>);
+/// (open vault, its items not in Trash) the rows were read for, then the rows: id, name, item count, role.
+type VaultCache = (Option<(Uuid, usize)>, Vec<(Uuid, String, usize, Role)>);
 
 /// The list area's own window state.
 #[derive(Debug, Default)]
@@ -368,10 +651,10 @@ pub struct ListState {
     pub view: View,
     /// The vault the person chose in the sidebar (None: the session's first). Kept over sync and lock.
     pub vault: Option<Uuid>,
-    /// The sidebar's vault rows, with the (open vault, its item count) they were read for.
+    /// The sidebar's vault rows, with the (open vault, its items not in Trash) they were read for.
     vaults: RefCell<VaultCache>,
-    /// The row whose context menu is open.
-    pub menu: Option<usize>,
+    /// The item whose context menu is open.
+    pub menu: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -382,6 +665,8 @@ pub enum RowAction {
     Unarchive,
     Trash,
     Restore,
+    /// For an item in Trash: selects it and opens the question.
+    DeleteForever,
 }
 
 impl RowAction {
@@ -391,8 +676,9 @@ impl RowAction {
             Self::Unfavorite => "Remove from favourites",
             Self::Archive => "Archive",
             Self::Unarchive => "Unarchive",
-            Self::Trash => "Move to trash",
+            Self::Trash => "Move to Trash",
             Self::Restore => "Restore",
+            Self::DeleteForever => "Delete forever",
         }
     }
 
@@ -402,18 +688,25 @@ impl RowAction {
             Self::Unfavorite => "Removed from favourites",
             Self::Archive => "Archived",
             Self::Unarchive => "Unarchived",
-            Self::Trash => "Moved to trash",
+            Self::Trash => "Moved to Trash",
             Self::Restore => "Restored",
+            Self::DeleteForever => "Deleted forever",
         }
     }
 }
 
 /// The actions the right-click menu offers for an item, by where it is now.
 pub fn actions_for(item: &Item) -> Vec<RowAction> {
+    let entry = beebeeb_pass::entry_guard::is_protected(item);
     if item.trashed.is_some() {
-        return vec![RowAction::Restore];
+        // An older app could put the Beebeeb Pass entry in Trash: it only comes back.
+        return if entry {
+            vec![RowAction::Restore]
+        } else {
+            vec![RowAction::Restore, RowAction::DeleteForever]
+        };
     }
-    vec![
+    let mut out = vec![
         if item.favorite {
             RowAction::Unfavorite
         } else {
@@ -424,8 +717,11 @@ pub fn actions_for(item: &Item) -> Vec<RowAction> {
         } else {
             RowAction::Archive
         },
-        RowAction::Trash,
-    ]
+    ];
+    if !entry {
+        out.push(RowAction::Trash);
+    }
+    out
 }
 
 /// The item after `action`: a copy, so the caller saves it as a new revision.
@@ -441,6 +737,8 @@ pub fn apply(item: &Item, action: RowAction, now_ms: i64) -> Item {
             i.trashed = None;
             i.archived = None;
         }
+        // Not an edit: `State::delete_confirmed`.
+        RowAction::DeleteForever => return i,
     }
     i.updated = now_ms;
     i
@@ -467,7 +765,7 @@ pub fn matches_query(item: &Item, q: &str) -> bool {
         || item
             .fields
             .iter()
-            .any(|f| f.kind != FieldKind::Hidden && f.value.to_lowercase().contains(q))
+            .any(|f| !crate::draft::is_secret(f.kind) && f.value.to_lowercase().contains(q))
 }
 
 /// The group letter of a title: its first letter upper-cased, `#` for anything else.
@@ -666,7 +964,11 @@ mod tests {
     fn two_vaults_are_listed_and_each_opens_its_items() {
         let (mut s, personal, work) = account(true);
         assert_eq!(titles(&s), ["GitHub"]);
-        let mut names: Vec<_> = s.vault_list().into_iter().map(|(_, n, c)| (n, c)).collect();
+        let mut names: Vec<_> = s
+            .vault_list()
+            .into_iter()
+            .map(|(_, n, c, _)| (n, c))
+            .collect();
         names.sort();
         assert_eq!(
             names,
@@ -685,7 +987,8 @@ mod tests {
         settle(&mut rt.state);
         assert_eq!(titles(&rt.state), ["Wiki"]);
         // A write in the chosen vault shows that vault again, not the first.
-        rt.state.row_action(0, RowAction::Favorite);
+        let wiki = rt.state.open.as_ref().unwrap().items[0].0;
+        rt.state.row_action(wiki, RowAction::Favorite);
         settle(&mut rt.state);
         assert_eq!(titles(&rt.state), ["Wiki"]);
         // Lock and unlock keep the choice.
@@ -706,9 +1009,9 @@ mod tests {
     fn vault_order_is_by_name_then_id_whatever_the_storage_order() {
         let (a, b, c) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
         let first = vec![
-            (c, "Personal".to_string(), 303),
-            (a, "Personal".to_string(), 300),
-            (b, "Archive".to_string(), 1),
+            (c, "Personal".to_string(), 303, Role::Owner),
+            (a, "Personal".to_string(), 300, Role::Owner),
+            (b, "Archive".to_string(), 1, Role::Owner),
         ];
         let mut second = vec![first[1].clone(), first[2].clone(), first[0].clone()];
         let mut first = first;
@@ -717,6 +1020,49 @@ mod tests {
         assert_eq!(first, second);
         let ids: Vec<_> = first.iter().map(|v| v.0).collect();
         assert_eq!(ids, [b, a, c]);
+        // A vault of somebody else stands under your own, whatever its name.
+        first[0].3 = Role::Editor;
+        sort_vaults(&mut first);
+        let ids: Vec<_> = first.iter().map(|v| v.0).collect();
+        assert_eq!(ids, [a, c, b]);
+    }
+
+    #[test]
+    fn a_vault_you_may_only_look_at_takes_no_write() {
+        let (mut s, personal, _) = account(true);
+        assert_eq!(s.writable(), Some(personal));
+        s.open.as_mut().unwrap().role = Role::Viewer;
+        assert_eq!(s.writable(), None);
+        assert_eq!(s.note.as_deref(), Some(ONLY_LOOK));
+        let id = s.open.as_ref().unwrap().items[0].0;
+        s.open_menu(id);
+        assert!(s.list.menu.is_none());
+        s.row_action(id, RowAction::Favorite);
+        assert!(!s.busy, "a write was started");
+        // The shortcuts for New and Edit, and the import, open nothing either.
+        s.selected = Some(0);
+        s.new_item();
+        s.edit_item();
+        s.open_import();
+        assert_eq!(s.pane, Pane::Detail);
+        for role in [Role::Editor, Role::Manager, Role::Owner] {
+            s.open.as_mut().unwrap().role = role;
+            assert_eq!(s.writable(), Some(personal), "{role:?}");
+        }
+    }
+
+    #[test]
+    fn a_vault_that_goes_takes_its_share_page_along() {
+        let (mut s, personal, work) = account(true);
+        let first = || s.session.lock().unwrap().view_vault(&personal).unwrap();
+        let (one, two) = (first(), first());
+        s.screen = Screen::Share;
+        s.share.mode = share::Mode::Incoming;
+        s.live_landed(work, LivePulled::Gone(one, Snapshot::default()));
+        assert_eq!(s.screen, Screen::Share, "that page is about no one vault");
+        s.share.mode = share::Mode::Compose;
+        s.live_landed(work, LivePulled::Gone(two, Snapshot::default()));
+        assert_eq!(s.screen, Screen::Vault);
     }
 
     #[test]
@@ -760,6 +1106,45 @@ mod tests {
 
     fn it(title: &str) -> Item {
         Item::new(ItemType::Login, title, 1)
+    }
+
+    /// More items than fit: the letters stay in the window, and the wheel moves the list to its last item.
+    #[test]
+    fn a_long_list_moves_under_the_wheel() {
+        let dir = std::env::temp_dir().join(format!("bbpass-scroll-{}", Uuid::new_v4()));
+        let mut s = State::with(
+            dir,
+            Net::new(Server::default()),
+            "http://127.0.0.1:9".into(),
+            false,
+        );
+        s.test_make_local("a long local test password 42");
+        s.local_finish();
+        let open = s.open.as_mut().unwrap();
+        for i in 0..104u8 {
+            let title = format!("{}item {i}", (b'A' + i % 26) as char);
+            open.items.push((Uuid::new_v4(), it(&title)));
+        }
+        open.items.sort_by(|a, b| a.1.title.cmp(&b.1.title));
+        let (mut rt, keys) = layout(s);
+        assert!(at(&keys, "rail-Z").unwrap().2 <= 672.0);
+        let turn = |rt: &mut Runtime<State>| {
+            rt.wheel_event(rune::WheelEvent::new(0.0, -300.0).at(400.0, 400.0));
+            rt.frame(1.0);
+        };
+        let top = |rt: &Runtime<State>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .map(|e| e.rect[1])
+        };
+        rt.pointer_move(400.0, 400.0);
+        turn(&mut rt);
+        assert_eq!(top(&rt, "group-B"), Some(at(&keys, "group-B").unwrap().1 - 300.0));
+        for _ in 0..40 {
+            turn(&mut rt);
+        }
+        assert!(top(&rt, "group-Z").unwrap() < 672.0);
     }
 
     #[test]
@@ -807,7 +1192,10 @@ mod tests {
             vec![RowAction::Favorite, RowAction::Archive, RowAction::Trash]
         );
         i.trashed = Some(1);
-        assert_eq!(actions_for(&i), vec![RowAction::Restore]);
+        assert_eq!(
+            actions_for(&i),
+            vec![RowAction::Restore, RowAction::DeleteForever]
+        );
     }
 
     #[test]
@@ -885,7 +1273,12 @@ mod tests {
         s.note = Some("Imported 3 items".into());
         s.import_note = Some("Imported 3 items".into());
         s.revealed.insert("field-1".into());
-        s.confirm_delete = true;
+        let ask = item::DeleteAsk {
+            vault: work,
+            item: wiki,
+            forever: false,
+        };
+        s.confirm_delete = Some(ask);
         s.problem = Some("kept");
         other_device_writes(&server, &phrase, work, "Another wiki");
         s.refresh_vaults(vec![(work, u64::MAX)]);
@@ -900,7 +1293,7 @@ mod tests {
         assert_eq!(s.selected_id(), Some(wiki), "the selection moved");
         assert_eq!(s.note.as_deref(), Some("Imported 3 items"));
         assert_eq!(s.import_note.as_deref(), Some("Imported 3 items"));
-        assert!(s.revealed.contains("field-1") && s.confirm_delete);
+        assert!(s.revealed.contains("field-1") && s.confirm_delete == Some(ask));
         assert_eq!((s.problem, s.pane), (Some("kept"), Pane::Import));
     }
 

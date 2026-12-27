@@ -6,9 +6,29 @@
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
+use beebeeb_pass::access::{PassAccess, PassState, plan_refusal};
 use beebeeb_pass::error::TransportError;
 use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::http::native::UreqDriver;
+
+/// This app knows the offline state (contracts/pass-plan.md of the server). The crate sends it under /v1/pass/ only.
+const PASS_SIGN: (&str, &str) = ("X-Beebeeb-Capabilities", "pass-offline");
+
+/// This app's name for the server, in the header `X-Beebeeb-Client`.
+const CLIENT: &str = if cfg!(target_os = "macos") {
+    "pass-desktop-mac"
+} else if cfg!(windows) {
+    "pass-desktop-windows"
+} else {
+    "pass-desktop-linux"
+};
+
+/// The plan state and the last refusal, shared by every clone of a `Net`.
+#[derive(Default)]
+struct Plan {
+    access: Option<PassAccess>,
+    refused: Option<PassState>,
+}
 
 /// The production API root (core's request paths are `/api/v1/...`; the driver strips the `/api`).
 pub const DEFAULT_API: &str = "https://api.beebeeb.io";
@@ -48,6 +68,22 @@ pub trait Backend: Send + Sync {
         path: &str,
         body: Option<String>,
     ) -> Result<(u16, String), TransportError>;
+    /// A JSON request with extra headers (`X-Confirm-Token`). Backends without them refuse, so a gated call never
+    /// goes out without its header.
+    fn call_with_headers(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+        headers: &[(&str, &str)],
+    ) -> Result<(u16, String), TransportError> {
+        if headers.is_empty() {
+            return self.call(method, path, body);
+        }
+        Err(TransportError::Network(
+            "extra request headers are not supported by this backend".into(),
+        ))
+    }
     /// A binary request (attachment chunks). Backends that only speak JSON refuse.
     fn call_bytes(
         &self,
@@ -61,6 +97,14 @@ pub trait Backend: Send + Sync {
         ))
     }
     fn set_token(&self, token: Option<&str>);
+    /// Another client of the same server, with a token of its own; a fake has none.
+    fn apart(&self) -> Option<Net> {
+        None
+    }
+    /// What time it is by the server (unix ms), once it answered; a fake has no clock.
+    fn server_now_ms(&self) -> Option<i64> {
+        None
+    }
 }
 
 /// Cloneable handle: `AuthSession` and the sync transport each hold one.
@@ -69,6 +113,7 @@ pub struct Net {
     backend: Arc<dyn Backend>,
     /// The session token last set, so it can be sealed into the keybag (the driver keeps its own copy).
     token: Arc<Mutex<Option<String>>>,
+    plan: Arc<Mutex<Plan>>,
 }
 
 impl Net {
@@ -76,12 +121,25 @@ impl Net {
         Net {
             backend: Arc::new(backend),
             token: Arc::new(Mutex::new(None)),
+            plan: Arc::new(Mutex::new(Plan::default())),
         }
     }
 
     /// The real server at `base` (ending at the API root, see [`api_base`]).
     pub fn live(base: &str) -> Self {
-        Net::new(Live(UreqDriver::new(base, "")))
+        Net::new(Live(
+            UreqDriver::new(base, "")
+                .signed(PASS_SIGN.0, PASS_SIGN.1)
+                .named(CLIENT),
+            base.to_string(),
+        ))
+    }
+
+    /// A client of its own for one last call with `token`, while the session goes on with something else.
+    pub fn apart(&self, token: &str) -> Option<Self> {
+        let net = self.backend.apart()?;
+        net.set_token(Some(token));
+        Some(net)
     }
 
     pub fn set_token(&self, token: Option<&str>) {
@@ -92,11 +150,57 @@ impl Net {
         self.backend.set_token(token);
     }
 
+    /// What time it is by the server (unix ms), once it answered.
+    pub fn server_now_ms(&self) -> Option<i64> {
+        self.backend.server_now_ms()
+    }
+
     pub fn token(&self) -> Option<String> {
         self.token
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    pub fn access(&self) -> Option<PassAccess> {
+        self.plan
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .access
+            .clone()
+    }
+
+    pub fn pass_state(&self) -> Option<PassState> {
+        self.access().map(|a| a.state)
+    }
+
+    /// The state known now; any refusal heard before it is forgotten.
+    pub fn set_access(&self, access: Option<PassAccess>) {
+        let mut plan = self
+            .plan
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        plan.access = access;
+        plan.refused = None;
+    }
+
+    /// The refusal heard since the last look (`plan_refusal`), once.
+    pub fn take_refusal(&self) -> Option<PassState> {
+        self.plan
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .refused
+            .take()
+    }
+
+    /// Every answer from the server passes here: a refusal of the plan is kept for the window.
+    fn heard(&self, status: u16, body: &str) {
+        if let Some(said) = plan_refusal(status, body) {
+            self.plan
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .refused = Some(said);
+        }
     }
 }
 
@@ -107,7 +211,23 @@ impl HttpDriver for Net {
         path: &str,
         body: Option<String>,
     ) -> Result<(u16, String), TransportError> {
-        self.backend.call(method, path, body)
+        let answer = self.backend.call(method, path, body)?;
+        self.heard(answer.0, &answer.1);
+        Ok(answer)
+    }
+
+    async fn request_with_headers(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+        headers: &[(&str, &str)],
+    ) -> Result<(u16, String), TransportError> {
+        let answer = self
+            .backend
+            .call_with_headers(method, path, body, headers)?;
+        self.heard(answer.0, &answer.1);
+        Ok(answer)
     }
 
     async fn request_bytes(
@@ -117,7 +237,13 @@ impl HttpDriver for Net {
         body: Option<Vec<u8>>,
         content_type: Option<&str>,
     ) -> Result<(u16, Vec<u8>), TransportError> {
-        self.backend.call_bytes(method, path, body, content_type)
+        let answer = self.backend.call_bytes(method, path, body, content_type)?;
+        if answer.0 == 403
+            && let Ok(text) = String::from_utf8(answer.1.clone())
+        {
+            self.heard(403, &text);
+        }
+        Ok(answer)
     }
 
     fn set_session_token(&self, token: Option<&str>) {
@@ -125,7 +251,8 @@ impl HttpDriver for Net {
     }
 }
 
-struct Live(UreqDriver);
+/// The driver and the API root it was made for.
+struct Live(UreqDriver, String);
 
 impl Backend for Live {
     fn call(
@@ -135,6 +262,16 @@ impl Backend for Live {
         body: Option<String>,
     ) -> Result<(u16, String), TransportError> {
         block_on(self.0.request(method, path, body))
+    }
+
+    fn call_with_headers(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+        headers: &[(&str, &str)],
+    ) -> Result<(u16, String), TransportError> {
+        block_on(self.0.request_with_headers(method, path, body, headers))
     }
 
     fn call_bytes(
@@ -149,6 +286,14 @@ impl Backend for Live {
 
     fn set_token(&self, token: Option<&str>) {
         self.0.set_session_token(token);
+    }
+
+    fn apart(&self) -> Option<Net> {
+        Some(Net::live(&self.1))
+    }
+
+    fn server_now_ms(&self) -> Option<i64> {
+        self.0.server_now_ms()
     }
 }
 
@@ -447,6 +592,8 @@ pub mod fake {
                         wrapped_key: c.wrapped_key,
                         encrypted_meta: c.encrypted_meta,
                         revision: 1,
+                        created_at: None,
+                        travel_safe: None,
                     };
                     g.vaults.push(Vault {
                         row: Some(row),

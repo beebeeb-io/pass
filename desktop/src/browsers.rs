@@ -389,7 +389,7 @@ fn user_data(b: Browser) -> Option<PathBuf> {
     }
 }
 
-/// Is the extension in this browser on this PC.
+/// Is the extension in this browser on this device.
 pub fn installed(b: Browser) -> bool {
     user_data(b).is_some_and(|root| installed_in(&root, b.id()))
 }

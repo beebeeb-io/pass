@@ -9,6 +9,8 @@ public struct PaywallView: View {
     let onClose: () -> Void
     let onSignInElsewhere: () -> Void
     private let lead: LocalizedStringKey
+    /// The icons of the apps the plan is for, in order. The package has no pictures; none hides the row.
+    private let icons: [Image]
     /// "Continue" under a plan that was bought elsewhere (`StoreClient.held`).
     let onContinue: () -> Void
 
@@ -24,9 +26,10 @@ public struct PaywallView: View {
 
     /// `onContinue` nil: `onClose`.
     public init(store: StoreClient, onClose: @escaping () -> Void, onSignInElsewhere: @escaping () -> Void, onContinue: (() -> Void)? = nil,
-                lead: LocalizedStringKey = "Pass and Drive today, and what we build next. Your storage is shared between them.") {
+                lead: LocalizedStringKey = "Pass and Drive today, and what we build next. Your storage is shared between them.",
+                icons: [Image] = []) {
         self.store = store; self.onClose = onClose; self.onSignInElsewhere = onSignInElsewhere; self.onContinue = onContinue ?? onClose
-        self.lead = lead
+        self.lead = lead; self.icons = icons
     }
 
     private static let benefits: [(icon: String, title: LocalizedStringKey)] = [
@@ -123,23 +126,21 @@ public struct PaywallView: View {
         .padding(.horizontal, 4)
     }
 
-    /// Pass, Drive and a dashed tile for what comes next. The package carries no app icons: amber tiles with the bee's b.
-    private var appsRow: some View {
-        HStack(spacing: 8) {
-            ForEach(["key.fill", "folder.fill"], id: \.self) { badge in
-                Text("b").font(.system(size: 28, weight: .heavy).width(.expanded)).foregroundStyle(t.accentTextOn)
-                    .frame(width: 46, height: 46).background(t.accent, in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(alignment: .bottomTrailing) {
-                        Image(systemName: badge).font(.system(size: 9, weight: .bold)).foregroundStyle(t.accent)
-                            .frame(width: 16, height: 16).background(t.accentTextOn, in: Circle()).offset(x: 3, y: 3)
-                    }
+    /// The apps' own icons (Pass, Drive) and a dashed tile for what comes next.
+    @ViewBuilder private var appsRow: some View {
+        if !icons.isEmpty {
+            HStack(spacing: 8) {
+                ForEach(icons.indices, id: \.self) { i in
+                    icons[i].resizable().interpolation(.high).frame(width: 46, height: 46)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+                Image(systemName: "plus").font(.system(size: 18, weight: .light)).foregroundStyle(t.textTertiary)
+                    .frame(width: 46, height: 46)
+                    .background(t.dark ? Color(hex: 0x0C0C0D) : t.tile, in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(t.textTertiary, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3])))
             }
-            Image(systemName: "plus").font(.system(size: 18, weight: .light)).foregroundStyle(t.textTertiary)
-                .frame(width: 46, height: 46)
-                .background(t.dark ? Color(hex: 0x0C0C0D) : t.tile, in: RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(t.textTertiary, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3])))
+            .accessibilityHidden(true)
         }
-        .accessibilityHidden(true)
     }
 
     /// The yellow ticket: the plan's name, its storage huge, and (while buying) the switch that picks the plan.

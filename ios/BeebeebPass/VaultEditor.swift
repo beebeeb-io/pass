@@ -59,9 +59,9 @@ struct VaultEditor: View {
                 if allowed {
                     ToolbarItem(placement: .confirmationAction) {
                         Button { Task { await save() } } label: {
-                            if saving { ProgressView() } else { Text("Save").foregroundStyle(t.accentTextOn) }
+                            if saving { ProgressView() } else { Text("Save") }
                         }
-                        .buttonStyle(.glassProminent).tint(t.accent)
+                        .buttonStyle(.main(danger: false, wide: false))
                         .disabled(!valid || saving).accessibilityLabel("Save").accessibilityIdentifier("vault-save")
                     }
                 }
@@ -125,9 +125,9 @@ struct VaultEditor: View {
         Section {
             Button(role: .destructive) { deleting = v } label: {
                 Label(block == .shared ? "Leave Vault" : "Delete Vault",
-                      systemImage: block == .shared ? "rectangle.portrait.and.arrow.right" : "trash")
+                      systemImage: block == .shared ? "rectangle.portrait.and.arrow.right" : "trash").redWords()
             }
-            .tint(.red).disabled(block == .lastVault || saving)
+            .disabled(block == .lastVault || saving)
             .accessibilityIdentifier(block == .shared ? "vault-leave" : "vault-delete")
         } footer: {
             if let block, block == .lastVault { Text(VaultDeletion.explain(block)).accessibilityIdentifier("vault-delete-footer") }
@@ -183,6 +183,7 @@ struct VaultEditor: View {
         saving = true; failure = nil; notice = nil
         let s = app.session, n = trimmed, ic = icon.rawValue, co = color.rawValue
         let id = current?.id, rev = base
+        if id == nil, let no = await Task.detached(operation: { s.newVaultRefusal() }).value { failure = no; saving = false; return }
         do {
             try await Task.detached { () -> Void in
                 if let id { _ = try s.updateVaultMetaWithColor(vaultId: id, name: n, icon: ic, color: co, baseRevision: rev) }
@@ -192,6 +193,7 @@ struct VaultEditor: View {
             await VaultIndex.shared.refresh(app: app)
             saving = false
             dismiss()
+            if id == nil { app.saveWaitingAfterNewVault() }
         } catch PassFfiError.Conflict {
             // Someone changed the vault meanwhile: take their revision, keep this choice on screen, save nothing.
             await app.loadVaults()

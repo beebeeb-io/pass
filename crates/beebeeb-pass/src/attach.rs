@@ -54,21 +54,35 @@ async fn send_json<D: HttpDriver>(
     Ok(text)
 }
 
-/// Loads the item from the cache, pulling the vault once if it is not there.
+/// Loads the item as the server has it now: the cache can be behind on files another device added or removed.
 async fn load_item<T: PassTransport, C: PassCache>(
     client: &mut SyncClient<T, C>,
     vault_id: &Uuid,
     item_id: &Uuid,
 ) -> Result<crate::model::Item, PassError> {
-    if let Some(c) = client.cache().get_item(vault_id, item_id)? {
-        return Ok(c.item);
-    }
     client.pull(vault_id).await?;
     client
         .cache()
         .get_item(vault_id, item_id)?
         .map(|c| c.item)
         .ok_or_else(|| PassError::Format("unknown item".into()))
+}
+
+/// The entry of one attachment: from the cached item, else (added on another device since) from a fresh pull.
+async fn load_entry<T: PassTransport, C: PassCache>(
+    client: &mut SyncClient<T, C>,
+    vault_id: &Uuid,
+    item_id: &Uuid,
+    attachment_id: &str,
+) -> Result<Attachment, PassError> {
+    let find =
+        |item: crate::model::Item| item.attachments.into_iter().find(|a| a.id == attachment_id);
+    let cached = client.cache().get_item(vault_id, item_id)?;
+    if let Some(a) = cached.and_then(|c| find(c.item)) {
+        return Ok(a);
+    }
+    find(load_item(client, vault_id, item_id).await?)
+        .ok_or_else(|| PassError::Format("unknown attachment".into()))
 }
 
 /// Encrypts `bytes` into frames for attachment `id`. Returns `(key, frames)`.
@@ -132,6 +146,33 @@ pub(crate) fn open_all(att: &Attachment, frames: &[Vec<u8>]) -> Result<Vec<u8>, 
     Ok(out)
 }
 
+/// The item's save gave `e`. True when the server has the entry all the same: only the answer got lost. Otherwise
+/// the blob may go, except when nobody can tell now: then this is the error, and the file stays in place.
+async fn saved_anyway<T: PassTransport, C: PassCache>(
+    client: &mut SyncClient<T, C>,
+    vault_id: &Uuid,
+    item_id: &Uuid,
+    attachment_id: &str,
+    e: &PassError,
+) -> Result<bool, PassError> {
+    let unclear = matches!(
+        e,
+        PassError::Transport(
+            TransportError::Network(_)
+                | TransportError::Http {
+                    status: 408 | 500..,
+                    ..
+                }
+        )
+    );
+    if !unclear {
+        return Ok(false);
+    }
+    client.pull(vault_id).await?;
+    let now = client.cache().get_item(vault_id, item_id)?;
+    Ok(now.is_some_and(|c| c.item.attachments.iter().any(|a| a.id == attachment_id)))
+}
+
 /// Encrypts and uploads `bytes`, then saves the item with the new attachment entry.
 /// `on_progress(done_chunks, total_chunks)` is called after each chunk.
 #[allow(clippy::too_many_arguments)] // public API, flat args are the call-site contract
@@ -147,7 +188,7 @@ pub async fn attach_upload<D: HttpDriver, T: PassTransport, C: PassCache>(
 ) -> Result<Attachment, PassError> {
     if bytes.len() > MAX_FILE_SIZE {
         return Err(PassError::Limit(format!(
-            "attachments can be at most {} MiB in this version",
+            "attachments can be at most {} MB in this version",
             MAX_FILE_SIZE / (1024 * 1024)
         )));
     }
@@ -183,12 +224,25 @@ pub async fn attach_upload<D: HttpDriver, T: PassTransport, C: PassCache>(
             on_progress(i as u32 + 1, total);
         }
         send_json(auth, "POST", &format!("{root}/{id}/complete"), None).await?;
-        item.attachments.push(entry.clone());
-        client.save_item(vault_id, item_id, item.clone()).await?;
         Ok(())
     }
     .await;
-    if let Err(e) = uploaded {
+    let saved = match uploaded {
+        Ok(()) => {
+            item.attachments.push(entry.clone());
+            client.save_item(vault_id, item_id, item).await.map(|_| ())
+        }
+        Err(e) => {
+            let _ = send_json(auth, "DELETE", &format!("{root}/{id}"), None).await;
+            return Err(e);
+        }
+    };
+    if let Err(e) = saved {
+        match saved_anyway(client, vault_id, item_id, &id, &e).await {
+            Ok(true) => return Ok(entry),
+            Ok(false) => {}
+            Err(_) => return Err(e),
+        }
         // Do not leave an orphan blob (and its quota) behind.
         let _ = send_json(auth, "DELETE", &format!("{root}/{id}"), None).await;
         return Err(e);
@@ -203,12 +257,7 @@ pub async fn attach_download<D: HttpDriver, T: PassTransport, C: PassCache>(
     item_id: &Uuid,
     attachment_id: &str,
 ) -> Result<Vec<u8>, PassError> {
-    let item = load_item(client, vault_id, item_id).await?;
-    let att = item
-        .attachments
-        .iter()
-        .find(|a| a.id == attachment_id)
-        .ok_or_else(|| PassError::Format("unknown attachment".into()))?;
+    let att = load_entry(client, vault_id, item_id, attachment_id).await?;
     if att.size as usize > MAX_FILE_SIZE || att.chunks as usize > MAX_FILE_SIZE / CHUNK_SIZE + 1 {
         return Err(PassError::Decrypt);
     }
@@ -230,7 +279,7 @@ pub async fn attach_download<D: HttpDriver, T: PassTransport, C: PassCache>(
         }
         frames.push(body);
     }
-    open_all(att, &frames)
+    open_all(&att, &frames)
 }
 
 /// Removes the entry from the item (saved first, so no item points at a missing blob), then the blob.
@@ -257,7 +306,7 @@ pub async fn attach_delete<D: HttpDriver, T: PassTransport, C: PassCache>(
 
 fn too_big() -> PassError {
     PassError::Limit(format!(
-        "attachments can be at most {} MiB in this version",
+        "attachments can be at most {} MB in this version",
         MAX_FILE_SIZE / (1024 * 1024)
     ))
 }
@@ -304,12 +353,28 @@ pub async fn upload<T: PassTransport, C: PassCache>(
             .transport()
             .attachment_complete(vault_id, item_id, &id)
             .await?;
-        item.attachments.push(entry.clone());
-        client.save_item(vault_id, item_id, item.clone()).await?;
         Ok(())
     }
     .await;
-    if let Err(e) = uploaded {
+    let saved = match uploaded {
+        Ok(()) => {
+            item.attachments.push(entry.clone());
+            client.save_item(vault_id, item_id, item).await.map(|_| ())
+        }
+        Err(e) => {
+            let _ = client
+                .transport()
+                .attachment_delete(vault_id, item_id, &id)
+                .await;
+            return Err(e);
+        }
+    };
+    if let Err(e) = saved {
+        match saved_anyway(client, vault_id, item_id, &id, &e).await {
+            Ok(true) => return Ok(entry),
+            Ok(false) => {}
+            Err(_) => return Err(e),
+        }
         let _ = client
             .transport()
             .attachment_delete(vault_id, item_id, &id)
@@ -326,12 +391,7 @@ pub async fn download<T: PassTransport, C: PassCache>(
     item_id: &Uuid,
     attachment_id: &str,
 ) -> Result<Vec<u8>, PassError> {
-    let item = load_item(client, vault_id, item_id).await?;
-    let att = item
-        .attachments
-        .iter()
-        .find(|a| a.id == attachment_id)
-        .ok_or_else(|| PassError::Format("unknown attachment".into()))?;
+    let att = load_entry(client, vault_id, item_id, attachment_id).await?;
     if att.size as usize > MAX_FILE_SIZE || att.chunks as usize > MAX_FILE_SIZE / CHUNK_SIZE + 1 {
         return Err(PassError::Decrypt);
     }
@@ -346,7 +406,7 @@ pub async fn download<T: PassTransport, C: PassCache>(
         }
         frames.push(body);
     }
-    open_all(att, &frames)
+    open_all(&att, &frames)
 }
 
 /// Removes the entry from the item (saved first, so no item points at a missing blob), then the blob.
@@ -391,15 +451,13 @@ pub(crate) async fn read_frames<S: PassTransport>(
     Ok(frames)
 }
 
-/// Copies the stored frames of `att` from one transport to another, byte for byte (no key needed).
-pub async fn copy_frames<S: PassTransport, D: PassTransport>(
-    from: &S,
-    from_at: (&Uuid, &Uuid),
+/// Writes stored frames to a transport as the blob of `att`, byte for byte (no key needed).
+pub(crate) async fn write_frames<D: PassTransport>(
     to: &D,
     to_at: (&Uuid, &Uuid),
     att: &Attachment,
+    frames: &[Vec<u8>],
 ) -> Result<(), PassError> {
-    let frames = read_frames(from, from_at, att).await?;
     let stored: u64 = frames.iter().map(|f| f.len() as u64).sum();
     to.attachment_create(to_at.0, to_at.1, &att.id, stored, att.chunks)
         .await?;
@@ -417,6 +475,18 @@ pub async fn copy_frames<S: PassTransport, D: PassTransport>(
         return Err(e);
     }
     Ok(())
+}
+
+/// Copies the stored frames of `att` from one transport to another, byte for byte (no key needed).
+pub async fn copy_frames<S: PassTransport, D: PassTransport>(
+    from: &S,
+    from_at: (&Uuid, &Uuid),
+    to: &D,
+    to_at: (&Uuid, &Uuid),
+    att: &Attachment,
+) -> Result<(), PassError> {
+    let frames = read_frames(from, from_at, att).await?;
+    write_frames(to, to_at, att, &frames).await
 }
 
 /// `GET /v1/pass/usage`: `(used_bytes, quota_bytes)`.

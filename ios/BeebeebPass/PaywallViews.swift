@@ -28,7 +28,8 @@ struct PaywallStep: View {
 
     var body: some View {
         AccountKitThemed {
-            PaywallView(store: store, onClose: finish, onSignInElsewhere: signInElsewhere, onContinue: proceed)
+            PaywallView(store: store, onClose: finish, onSignInElsewhere: signInElsewhere, onContinue: proceed,
+                        icons: [Image("ProductPass"), Image("ProductDrive")])
         }
         .onChange(of: store.outcome) { _, o in if case .active = o { activated = true } }
         .task { store.held = nil; await store.load(); await store.deliverUnfinished() }   // an approval that came while no paywall was open
@@ -103,7 +104,7 @@ struct FinishSetupSheet: View {
             switch FinishSetupStart.start(signedIn: signedIn, planActive: planActive) {
             case .plans: phase = .paywall
             case .sync: phase = .sync
-            case .signIn: phase = PendingAccount.isSignIn() ? .signIn(PendingAccount.email(entryEmail: nil) ?? "") : .sync
+            case .signIn: phase = PendingAccount.email(in: app).map(Phase.signIn) ?? .sync
             }
         }
     }

@@ -25,6 +25,6 @@ export function step(w: WizardCtx): HTMLElement {
   return h('div', { class: 'wz-split' }, h('div', { class: 'wz-cl' }, h('div', {},
     h('h1', {}, 'You are set.'), h('p', { class: 'wz-lead' }, 'Open Pass on any login page. It already knows which logins fit.'),
     ...lines,
-    h('p', { class: 'wz-why' }, 'Press Ctrl+Shift+L to open Pass from the keyboard. Everything here can be changed in Settings.'),
+    h('p', { class: 'wz-why' }, 'Everything here can be changed in Settings.'),
     h('div', { class: 'wz-acts' }, h('button', { class: 'wz-pbtn', type: 'button', onclick: open }, 'Open Pass')))), h('div', { class: 'wz-vis' }, popPicture()))
 }

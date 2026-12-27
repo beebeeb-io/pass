@@ -656,6 +656,7 @@ fn item(
     let mut used: HashSet<&str> = HashSet::new();
     let mut totps = 0;
     let mut section_names: HashMap<String, usize> = HashMap::new();
+    let lines = b.lines();
     for c in creds {
         let kind = text(c, "type");
         match kind {
@@ -700,7 +701,7 @@ fn item(
                     };
                     out.fields.push(Field::new(name, FieldKind::Otp, u));
                 }
-                None => b.skip(label(&title), "totp without secret"),
+                None => b.part(label(&title), "totp without secret"),
             },
             "passkey" => match passkey(c, created) {
                 Ok(p) => {
@@ -708,14 +709,14 @@ fn item(
                     if let Some(ext) = c.get("fido2Extensions").and_then(Value::as_object) {
                         let names: Vec<&str> = ext.keys().map(String::as_str).collect();
                         if !names.is_empty() {
-                            b.skip(
+                            b.part(
                                 label(&title),
                                 format!("passkey extensions not imported: {}", names.join(", ")),
                             );
                         }
                     }
                 }
-                Err(why) => b.skip(label(&title), why),
+                Err(why) => b.part(label(&title), why),
             },
             "note" => {
                 let n = fv(c.get("content"));
@@ -750,7 +751,7 @@ fn item(
                 out.fields
                     .push(Field::new("Attached file", FieldKind::Text, v));
                 // A CXF file's bytes travel next to the json, not in it.
-                b.skip(
+                b.part(
                     label(&title),
                     "attached file contents are not part of this export",
                 );
@@ -801,7 +802,9 @@ fn item(
             .unwrap_or_else(|| "Untitled".to_string());
     }
     if item_type == ItemType::Passkey && out.passkeys.is_empty() {
-        return; // its passkey was refused and listed above
+        // Its passkey was refused and listed above: the item stays out.
+        b.left_out(lines);
+        return;
     }
     out.title = title;
     // Template fields nobody filled stay (the editor shows them); an item of only passkeys has none.

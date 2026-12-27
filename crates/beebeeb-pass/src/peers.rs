@@ -5,7 +5,8 @@
 //! `PeerKeyExpectation::Compared(pinned fp)`, so a different key or a different user id for the same address stops
 //! with `peer_key_changed` before any byte is sealed. `compared` is true only after the user ticked "the numbers match"
 //! for exactly this key. The store also holds the invites this client accepted (invite id, inviter id, key
-//! fingerprint): `finish_invite` runs only for those.
+//! fingerprint): `finish_invite` runs only for those. It also keeps the address each invite was typed for, because the
+//! server is blind to addresses.
 //!
 //! The store lives in the host's KV blob `peers`. It is sealed under the core subkey
 //! `derive_file_key(master, "beebeeb-pass/peers/v1")` with `seal_raw_with_aad` (AAD the same label); no HKDF is written
@@ -55,12 +56,22 @@ pub struct Accepted {
     pub accepted_at: i64,
 }
 
+/// An invite this account sent, with the address it was typed for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Invited {
+    pub invite_id: String,
+    /// Trimmed and lower-cased ([`norm_email`]).
+    pub email: String,
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct PeerStore {
     #[serde(default)]
     peers: Vec<Peer>,
     #[serde(default)]
     accepted: Vec<Accepted>,
+    #[serde(default)]
+    invited: Vec<Invited>,
     #[serde(skip)]
     now_ms: i64,
     #[serde(skip)]
@@ -72,6 +83,7 @@ impl std::fmt::Debug for PeerStore {
         f.debug_struct("PeerStore")
             .field("peers", &self.peers.len())
             .field("accepted", &self.accepted.len())
+            .field("invited", &self.invited.len())
             .finish()
     }
 }
@@ -282,11 +294,39 @@ impl PeerStore {
         }
     }
 
+    /// Keeps the address an invite was typed for. The newest one for the same invite wins.
+    pub fn note_invited(&mut self, invite_id: &str, email: &str) {
+        self.invited.retain(|i| i.invite_id != invite_id);
+        self.invited.push(Invited {
+            invite_id: invite_id.to_string(),
+            email: norm_email(email),
+        });
+        self.dirty = true;
+    }
+
+    /// The address invite `invite_id` was typed for, if it was sent from an app that kept it.
+    pub fn invited_email(&self, invite_id: &str) -> Option<&str> {
+        self.invited
+            .iter()
+            .find(|i| i.invite_id == invite_id)
+            .map(|i| i.email.as_str())
+    }
+
+    /// Drops the addresses of invites that no longer exist. `ids`: every open invite of this account, over all its vaults.
+    pub fn keep_invited<S: AsRef<str>>(&mut self, ids: &[S]) {
+        let n = self.invited.len();
+        self.invited
+            .retain(|i| ids.iter().any(|id| id.as_ref() == i.invite_id));
+        if n != self.invited.len() {
+            self.dirty = true;
+        }
+    }
+
     /// The store sealed under the master key: base64 of `nonce || ciphertext`, ready for the KV `peers` blob.
     /// Clears the dirty mark.
     pub fn seal(&mut self, master: &MasterKey) -> Result<String, PassError> {
         let body = serde_json::to_vec(
-            &json!({"v": VERSION, "peers": self.peers, "accepted": self.accepted}),
+            &json!({"v": VERSION, "peers": self.peers, "accepted": self.accepted, "invited": self.invited}),
         )
         .map_err(|e| PassError::Format(e.to_string()))?;
         let sealed = seal_raw_with_aad(&key(master), &body, PEERS_LABEL)
@@ -308,6 +348,8 @@ impl PeerStore {
             peers: Vec<Peer>,
             #[serde(default)]
             accepted: Vec<Accepted>,
+            #[serde(default)]
+            invited: Vec<Invited>,
         }
         let b: Blob =
             serde_json::from_slice(&body).map_err(|_| PassError::Format("peers blob".into()))?;
@@ -317,6 +359,7 @@ impl PeerStore {
         Ok(Self {
             peers: b.peers,
             accepted: b.accepted,
+            invited: b.invited,
             now_ms: 0,
             dirty: false,
         })
@@ -356,6 +399,30 @@ mod tests {
             PeerStore::open(&m, &b64(&raw)),
             Err(PassError::Decrypt)
         ));
+    }
+
+    #[test]
+    fn an_invite_keeps_its_address_and_an_older_file_still_opens() {
+        let m = MasterKey::from_bytes([7; 32]);
+        // The blob as earlier versions wrote it: no `invited`.
+        let old = json!({"v": VERSION, "peers": [], "accepted": []}).to_string();
+        let sealed = seal_raw_with_aad(&key(&m), old.as_bytes(), PEERS_LABEL).unwrap();
+        let mut s = PeerStore::open(&m, &b64(&sealed)).unwrap();
+        assert_eq!(s.invited_email("i1"), None);
+
+        s.note_invited("i1", "old@x.eu");
+        s.note_invited("i1", " Bob@X.eu ");
+        s.note_invited("i2", "eva@x.eu");
+        assert!(s.is_dirty());
+        let blob = s.seal(&m).unwrap();
+        let mut back = PeerStore::open(&m, &blob).unwrap();
+        assert_eq!(back.invited_email("i1"), Some("bob@x.eu"));
+        back.keep_invited(&["i1", "i2"]);
+        assert!(!back.is_dirty());
+        back.keep_invited(&["i2"]);
+        assert!(back.is_dirty());
+        assert_eq!(back.invited_email("i1"), None);
+        assert_eq!(back.invited_email("i2"), Some("eva@x.eu"));
     }
 
     #[test]

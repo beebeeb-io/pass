@@ -31,16 +31,20 @@ fn own_export_round_trip() {
     let r = import(Format::Beebeeb, &file, NOW, Some("fixture-pass")).unwrap();
     let p = &r.preview;
     // login, document (trashed), card and the unknown type are imported (core keeps a type this build does
-    // not know, with its wire name in `extra`, so nothing is lost); one attachment is listed as skipped.
+    // not know, with its wire name in `extra`, so nothing is lost); one attachment is listed as a part.
     assert_eq!((p.login, p.card), (1, 1));
     assert_eq!(p.type_counts["document"], 1);
     assert_eq!(r.items.len(), 4);
     assert_eq!(p.skipped.len(), 1);
-    assert!(
-        p.skipped
-            .iter()
-            .any(|s| s.label == "Contract" && s.reason.contains("attachment"))
-    );
+    assert!(p.skipped.iter().any(|s| s.label == "Contract"
+        && s.kept
+        && s.reason == "1 file was not imported. Add it to the item again."));
+    // Its bytes come along, one entry per item.
+    assert_eq!(r.item_files.len(), r.items.len());
+    assert_eq!(r.item_files[1].len(), 1);
+    assert_eq!(r.item_files[1][0].name, "c.pdf");
+    assert_eq!(r.item_files[1][0].mime, "application/pdf");
+    assert_eq!(r.item_files[1][0].bytes.as_slice(), b"pdf");
     let u = &r.items[3];
     assert_eq!(u.title, "From the future");
     assert_eq!(u.item_type, ItemType::Unknown);
@@ -65,6 +69,70 @@ fn own_export_round_trip() {
     assert!(d.attachments.is_empty());
     assert_eq!(r.items[2].tags, ["Work"]);
     assert_eq!(r.items[2].expires.as_deref(), Some("2030-05"));
+}
+
+/// The files of an item come along with their bytes; one that is not in the file stays out, and the line counts it.
+#[test]
+fn files_come_along() {
+    use beebeeb_pass::export::{ArchiveWriter, document};
+    use beebeeb_pass::model::{Attachment, Item};
+    use uuid::Uuid;
+
+    let file = |name: &str, mime: &str| Attachment {
+        id: Uuid::new_v4().to_string(),
+        name: name.into(),
+        mime: mime.into(),
+        size: 3,
+        chunks: 1,
+        key: "b2Jz".into(),
+    };
+    let ids = [Uuid::new_v4(), Uuid::new_v4()];
+    let mut with = Item::new(ItemType::Login, "With files", NOW);
+    with.attachments = vec![
+        file("a.pdf", "application/pdf"),
+        file("b.txt", "text/plain"),
+    ];
+    let items = [
+        (ids[0], Item::new(ItemType::Note, "Without", NOW)),
+        (ids[1], with),
+    ];
+    let json = document(&[(Uuid::new_v4(), "Personal", "key", &items)]).unwrap();
+    let open = |files: &[(usize, &[u8])]| {
+        let mut w = ArchiveWriter::new("pw", &json).unwrap();
+        for (n, bytes) in files {
+            w.attachment(&ids[1], *n, bytes).unwrap();
+        }
+        import(Format::Beebeeb, &w.finish().unwrap(), NOW, Some("pw")).unwrap()
+    };
+
+    let r = open(&[(0, b"one"), (1, b"two")]);
+    assert_eq!(r.items.len(), 2);
+    assert!(r.items[1].attachments.is_empty());
+    assert!(r.item_files[0].is_empty());
+    let got: Vec<_> = r.item_files[1]
+        .iter()
+        .map(|f| (f.name.as_str(), f.mime.as_str(), f.bytes.as_slice()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("a.pdf", "application/pdf", b"one".as_slice()),
+            ("b.txt", "text/plain", b"two".as_slice()),
+        ]
+    );
+    assert_eq!(r.preview.skipped.len(), 1);
+    let line = &r.preview.skipped[0];
+    assert!(line.kept);
+    assert_eq!(line.label, "With files");
+    let why = "2 files were not imported. Add them to the item again.";
+    assert_eq!(line.reason, why);
+
+    // The first file was not in the export: the second keeps its own name and bytes.
+    let r = open(&[(1, b"two")]);
+    assert_eq!(r.item_files[1].len(), 1);
+    assert_eq!(r.item_files[1][0].name, "b.txt");
+    assert_eq!(r.item_files[1][0].bytes.as_slice(), b"two");
+    assert_eq!(r.preview.skipped[0].reason, why);
 }
 
 /// An old (v1 zip) export is still recognised by its content and imports with its password.

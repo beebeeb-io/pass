@@ -11,7 +11,7 @@ function setup(resume: (args: unknown[]) => Promise<void>) {
   const calls: unknown[][] = []
   let unlocked = false
   const fake = {
-    isUnlocked: () => unlocked, lock: () => void (unlocked = false), signOut: () => {}, free: () => {},
+    isUnlocked: () => unlocked, isSignedIn: () => unlocked, lock: () => void (unlocked = false), signOut: () => {}, free: () => {},
     resumeFromDesktop: async (...a: unknown[]) => { calls.push(a); await resume(a); unlocked = true },
     sealSession: () => NEW_SEALED, registerDevice: async () => NEW_SEALED, listVaults: async () => [],
   } as unknown as SessionLike

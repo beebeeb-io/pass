@@ -8,6 +8,9 @@ use std::path::Path;
 /// Wrong or cancelled Hello checks before it pauses and the lock screen asks for the password (or PIN).
 pub const HELLO_TRIES: u8 = 5;
 
+/// A save that did not come through because Pass locked meanwhile. The lock screen adds what to do.
+pub const CUT_SAVE: &str = "Your last change may not be saved.";
+
 /// The platform-unlock step shown from the lock screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -30,16 +33,20 @@ pub struct LockUi {
     /// The PIN field is showing instead of the password.
     pub pin_mode: bool,
     pub pin: TextEdit,
-    /// Offline vault: "Forgot your password?" is showing (recovery phrase and a new password).
+    /// Offline vault: "Forgot your password?" is showing (master key and a new password).
     pub forgot: bool,
     pub phrase: TextEdit,
     pub new_password: TextEdit,
-    /// The import pane shows the file password in clear (reset on open and on lock).
-    pub show_import_password: bool,
-    /// The password was changed elsewhere on a two-step account: the typed password waits here (memory only)
+    /// The import and export pages show the file password in clear (reset on open, on close and on lock).
+    pub show_file_password: bool,
+    /// The password was changed elsewhere on a two-factor account: the typed password waits here (memory only)
     /// while the code field shows; the flag says the Hello opt-in was what asked.
     pub code_pw: Option<(Zeroizing<String>, bool)>,
     pub code: TextEdit,
+    /// The code step is there because the session ended on the server: Back opens the last synced copy.
+    pub code_again: bool,
+    /// What a job could not finish because Pass locked meanwhile: said here, and once more after the unlock.
+    pub missed: Option<String>,
 }
 
 impl Default for LockUi {
@@ -55,9 +62,11 @@ impl Default for LockUi {
             forgot: false,
             phrase: TextEdit::default(),
             new_password: TextEdit::default().secure(),
-            show_import_password: false,
+            show_file_password: false,
             code_pw: None,
             code: TextEdit::default(),
+            code_again: false,
+            missed: None,
         }
     }
 }
@@ -103,17 +112,38 @@ impl LockUi {
 }
 
 /// An offline vault opened (or not): `root.json` may have changed on disk (platform unlock added, password
-/// replaced), so the window's copy is read again with the result.
-fn local_opened(dir: &Path, r: Result<Opened, Fail>) -> Done {
+/// replaced), so the window's copy is read again with the result. Its 12 words are shown first while nobody has noted
+/// them as saved: a lock during the last step of "Go offline" would skip them otherwise. Words that can't be read
+/// don't stop the vault: Settings has "Show my master key".
+fn local_opened(session: &Shared, generation: u64, dir: &Path, r: Result<Opened, Fail>) -> Done {
     let file = r.is_ok().then(|| flow::local::load_file(dir)).flatten();
-    Done::Apply(Box::new(move |s: &mut State| match r {
-        Ok(o) => {
-            if file.is_some() {
-                s.local.file = file;
-            }
-            s.opened(o);
+    let words = file
+        .as_ref()
+        .filter(|f| !f.phrase_saved)
+        .and_then(|_| flow::local::phrase_words(session, dir).ok());
+    Done::Apply(Box::new(move |s: &mut State| {
+        if file.is_some() && s.is_local() {
+            s.local.file = file;
         }
-        Err(f) => s.unlock_failed(&f),
+        s.unlocked(generation, r);
+        if let Some(words) = words
+            && !s.locked_since(generation)
+        {
+            s.local.reset(LocalStep::Phrase);
+            s.local.words = words;
+            s.screen = Screen::Local;
+        }
+    }))
+}
+
+/// An unlock job's answer, with the lock it started under (`State::live_gen`, raised on every lock and sign-out).
+fn since(generation: u64, done: Done) -> Done {
+    Done::Apply(Box::new(move |s: &mut State| match done {
+        Done::Opened(r) => s.unlocked(generation, r),
+        Done::Apply(f) if s.live_gen == generation => f(s),
+        // The code step for an unlock that is over: the half sign-in ends, and the password with it.
+        Done::Apply(_) => s.cancel_lock_code(),
+        _ => {}
     }))
 }
 
@@ -132,14 +162,21 @@ pub fn auto_lock_words(i: usize) -> String {
     }
 }
 
-/// A changed-elsewhere unlock on a two-step account is not a failure: the screen asks for the code and keeps the
-/// typed password (in memory) for it.
+/// A changed-elsewhere unlock on a two-factor account is not a failure: the screen asks for the code and keeps the
+/// typed password (in memory) for it. Without a usable password copy it asks for the 12 words once, keeping the
+/// typed password and the old keybag.
 fn needs_code(r: Result<Opened, Fail>, pw: Zeroizing<String>, hello: bool) -> Done {
     match r {
-        Err(Fail::NeedsCode) => Done::Apply(Box::new(move |s: &mut State| {
-            s.lock_ui.code_pw = Some((pw, hello));
-            s.lock_ui.code.clear();
-            s.problem = None;
+        Err(f @ (Fail::NeedsCode | Fail::CodeAgain)) => {
+            Done::Apply(Box::new(move |s: &mut State| {
+                s.lock_ui.code_again = matches!(f, Fail::CodeAgain);
+                s.lock_ui.code_pw = Some((pw, hello));
+                s.lock_ui.code.clear();
+                s.problem = None;
+            }))
+        }
+        Err(Fail::NeedsWords) => Done::Apply(Box::new(move |s: &mut State| {
+            s.start_words(pw);
         })),
         r => Done::Opened(r),
     }
@@ -153,20 +190,64 @@ fn ensure_copy_after(session: &Shared, r: &Result<Opened, Fail>, password: Zeroi
 }
 
 impl State {
+    /// Run an unlock job. Its answer only opens the vault when nobody locked or signed out while it ran.
+    fn spawn_unlock(&mut self, work: impl FnOnce() -> Done + Send + 'static) {
+        let generation = self.live_gen;
+        self.spawn(move || since(generation, work()));
+    }
+
+    /// A job that opens the vault came back. After a lock the vault stays closed: the keys the job put in the
+    /// session go again, and only what it wrote to disk is remembered.
+    pub(super) fn unlocked(&mut self, generation: u64, r: Result<Opened, Fail>) {
+        if generation == self.live_gen {
+            return match r {
+                Ok(o) => self.opened(o),
+                Err(f) => self.unlock_failed(&f),
+            };
+        }
+        let session = self.session.clone();
+        // An account that is gone and no lock screen: the person signed out, and the browsers heard that.
+        if self.keybag.is_none() && !self.is_local() && self.screen != Screen::Locked {
+            self.lock_ui.from_browser = false;
+            // The job may have written these after the sign-out had erased them, also when it failed after that.
+            Keybag::erase(&self.dir);
+            Snapshot::erase(&self.dir);
+            let _ = rune::task::spawn("pass-sign-out", move || flow::sign_out_session(&session));
+            return;
+        }
+        let o = match r {
+            Ok(o) => o,
+            Err(f) => return self.unlock_failed(&f),
+        };
+        if std::mem::take(&mut self.lock_ui.from_browser) {
+            self.browser_unlock_failed(&Fail::Hello(HelloError::Cancelled));
+        }
+        if o.keybag.is_some() {
+            self.keybag = o.keybag;
+        }
+        if rune::task::spawn("pass-lock", move || flow::lock_session(&session)).is_err() {
+            flow::try_lock_session(&self.session);
+        }
+    }
+
     /// An unlock (or the Hello step) failed: say why, and count it.
     pub fn unlock_failed(&mut self, f: &Fail) {
         let asked = std::mem::take(&mut self.lock_ui.from_browser);
         self.lock_ui.code_pw = None;
         self.lock_ui.code.clear();
+        self.lock_ui.code_again = false;
+        if asked {
+            self.browser_unlock_failed(f);
+        }
         if *f == Fail::NotEnabled {
             return self.not_enabled();
         }
-        self.problem = Some(f.words());
+        // Expired on the lock screen: its own notice ("You were signed out") says it.
+        if !(self.screen == Screen::Locked && *f == Fail::Expired) {
+            self.problem = Some(f.words());
+        }
         if self.screen == Screen::Locked {
             self.lock_ui.failed(f);
-        }
-        if asked {
-            self.browser_unlock_failed(f);
         }
     }
 
@@ -182,7 +263,7 @@ impl State {
         self.lock_ui.pin.clear();
         self.problem = None;
         let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.spawn(move || Done::Opened(flow::unlock(&session, &dir, &bag, How::Pin(pin))));
+        self.spawn_unlock(move || Done::Opened(flow::unlock(&session, &dir, &bag, How::Pin(pin))));
     }
 
     pub fn toggle_pin_mode(&mut self) {
@@ -218,7 +299,7 @@ impl State {
         self.password.clear();
         self.problem = None;
         let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.spawn(move || {
+        self.spawn_unlock(move || {
             let again = pw.clone();
             let r = flow::unlock(&session, &dir, &bag, How::PasswordTurnOnHello(pw));
             ensure_copy_after(&session, &r, again.clone());
@@ -229,7 +310,16 @@ impl State {
     pub fn set_auto_lock(&mut self, i: usize) {
         if i < AUTO_LOCK.len() {
             self.auto_lock = i;
+            self.acct.prefs.auto_lock = i;
+            self.acct.prefs.save(&self.dir);
             self.touch();
+        }
+    }
+
+    /// The answer of a job that Pass locked under. Not after a sign-out: that is over for whoever comes next.
+    pub(super) fn cut_off(&mut self, words: &str) {
+        if self.screen == Screen::Locked {
+            self.lock_ui.missed = Some(words.to_string());
         }
     }
 
@@ -248,7 +338,7 @@ impl State {
         self.password.clear();
         self.problem = None;
         let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.spawn(move || {
+        self.spawn_unlock(move || {
             let again = pw.clone();
             let r = flow::unlock(&session, &dir, &bag, How::Password(pw));
             ensure_copy_after(&session, &r, again.clone());
@@ -275,23 +365,57 @@ impl State {
         self.lock_ui.code.clear();
         self.problem = None;
         let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.spawn(
-            move || match flow::unlock_with_code(&session, &dir, &bag, &pw, &code, hello) {
+        self.spawn_unlock(move || {
+            let r = flow::unlock_with_code(&session, &dir, &bag, &pw, &code, hello);
+            ensure_copy_after(&session, &r, pw.clone());
+            match r {
                 Err(f @ (Fail::WrongCode | Fail::RateLimited | Fail::NoNetwork)) => {
                     Done::Apply(Box::new(move |s: &mut State| s.problem = Some(f.words())))
                 }
+                Err(f @ (Fail::NeedsWords | Fail::NeedsCode | Fail::CodeAgain)) => {
+                    needs_code(Err(f), pw.clone(), hello)
+                }
                 r => Done::Opened(r),
-            },
-        );
+            }
+        });
     }
 
     /// Leave the code step: the half sign-in ends and the password field shows again.
     pub fn cancel_lock_code(&mut self) {
         self.lock_ui.code_pw = None;
+        self.lock_ui.code_again = false;
         self.lock_ui.code.clear();
         self.problem = None;
         let session = self.session.clone();
         let _ = rune::task::spawn("pass-code-cancel", move || flow::sign_out_session(&session));
+    }
+
+    /// Back on the code step. On the step of an ended session the password opens the last synced copy; on the
+    /// changed-elsewhere step the half sign-in ends, as before.
+    pub fn leave_lock_code(&mut self) {
+        if self.busy {
+            // The late answer ends the half sign-in itself (see `since` and `unlocked`).
+            self.live_stop();
+            self.lock_ui.code_pw = None;
+            self.lock_ui.code_again = false;
+            self.lock_ui.code.clear();
+            self.problem = None;
+            return;
+        }
+        let Some((pw, _hello)) = self.lock_ui.code_pw.take() else {
+            return self.cancel_lock_code();
+        };
+        self.lock_ui.code.clear();
+        self.problem = None;
+        let Some(bag) = self
+            .keybag
+            .clone()
+            .filter(|_| self.lock_ui.code_again && !self.busy)
+        else {
+            return self.cancel_lock_code();
+        };
+        let (session, dir) = (self.session.clone(), self.dir.clone());
+        self.spawn_unlock(move || Done::Opened(flow::open_copy(&session, &dir, &bag, &pw)));
     }
 
     /// Unlock with the platform unlock: the prompt runs on the worker, the key is bound to the credential.
@@ -301,8 +425,12 @@ impl State {
                 return;
             }
             self.problem = None;
-            let (session, dir) = (self.session.clone(), self.dir.clone());
-            self.spawn(move || local_opened(&dir, flow::unlock_local(&session, &dir, How::Hello)));
+            let (session, dir, generation) =
+                (self.session.clone(), self.dir.clone(), self.live_gen);
+            self.spawn(move || {
+                let r = flow::unlock_local(&session, &dir, How::Hello);
+                local_opened(&session, generation, &dir, r)
+            });
             return;
         }
         let Some(bag) = self.keybag.clone() else {
@@ -315,11 +443,11 @@ impl State {
         #[cfg(debug_assertions)]
         if self.demo_hello {
             let dir = self.dir.clone();
-            self.spawn(move || Done::Opened(crate::demo::unlock_hello(&dir, &bag)));
+            self.spawn_unlock(move || Done::Opened(crate::demo::unlock_hello(&dir, &bag)));
             return;
         }
         let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.spawn(move || Done::Opened(flow::unlock(&session, &dir, &bag, How::Hello)));
+        self.spawn_unlock(move || Done::Opened(flow::unlock(&session, &dir, &bag, How::Hello)));
     }
 
     /// The offline vault has a platform unlock sealed in `root.json`, and this device can use it.
@@ -340,8 +468,11 @@ impl State {
         let pw = Zeroizing::new(self.password.text.clone());
         self.password.clear();
         self.problem = None;
-        let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.spawn(move || local_opened(&dir, flow::unlock_local(&session, &dir, how(pw))));
+        let (session, dir, generation) = (self.session.clone(), self.dir.clone(), self.live_gen);
+        self.spawn(move || {
+            let r = flow::unlock_local(&session, &dir, how(pw));
+            local_opened(&session, generation, &dir, r)
+        });
     }
 
     pub fn toggle_forgot(&mut self) {
@@ -352,7 +483,7 @@ impl State {
         self.problem = None;
     }
 
-    /// Forgot the password: the recovery phrase and a new password open and re-seal the offline vault.
+    /// Forgot the password: the master key and a new password open and re-seal the offline vault.
     pub fn submit_recover(&mut self) {
         if self.busy || !self.is_local() {
             return;
@@ -368,8 +499,11 @@ impl State {
         self.lock_ui.phrase.clear();
         self.lock_ui.new_password.clear();
         self.problem = None;
-        let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.spawn(move || local_opened(&dir, flow::local::recover(&session, &dir, &phrase, pw)));
+        let (session, dir, generation) = (self.session.clone(), self.dir.clone(), self.live_gen);
+        self.spawn(move || {
+            let r = flow::local::recover(&session, &dir, &phrase, pw);
+            local_opened(&session, generation, &dir, r)
+        });
     }
 
     /// Lock now: the plaintext goes from the window and, on a worker, from the session; the keybag stays.
@@ -378,11 +512,27 @@ impl State {
         self.live_stop();
         self.backup_if_due();
         self.acct.reset();
+        // The delete steps type their code here too.
+        self.code.clear();
+        Self::set_code_backup(false);
+        // A copy into or out of the account holds the session: it stops at its next request, so the keys can go.
+        self.waiting.stop();
         // The window only shows "locked" once the session has really let go of its keys. A worker does it
         // (the session may be busy with the network); when none can start, try it here; when neither works the
         // vault stays open with the reason.
         let session = self.session.clone();
-        let started = rune::task::spawn("pass-lock", move || flow::lock_session(&session)).is_ok();
+        // A sign-in that is under way on a computer without an account: nothing here keeps its session, so it ends on
+        // the server too. The keys go first there as well.
+        let end: fn(&Shared) = if self.is_local() {
+            flow::lock_session
+        } else if self.keybag.is_none() {
+            flow::sign_out_session
+        } else if self.screen == Screen::Recovery {
+            flow::lock_words_step
+        } else {
+            flow::lock_session
+        };
+        let started = rune::task::spawn("pass-lock", move || end(&session)).is_ok();
         if !started && !flow::try_lock_session(&self.session) {
             self.problem = Some(
                 "Beebeeb couldn't lock the vault. It is still open; close the app to be safe.",
@@ -393,7 +543,7 @@ impl State {
         self.selected = None;
         self.pane = Pane::Detail;
         self.draft = Draft::blank();
-        self.confirm_delete = false;
+        self.confirm_delete = None;
         self.gen_out.clear();
         self.import_preview = None;
         self.import_note = None;
@@ -403,11 +553,19 @@ impl State {
         self.search.clear();
         self.revealed.clear();
         self.password.clear();
+        self.signin_password = None;
         self.problem = None;
         self.note = None;
         self.clear_clip = true;
         self.lock_ui.pin.clear();
         self.lock_ui.pin_mode = false;
+        if self.lock_ui.code_pw.is_some() && !self.busy {
+            self.cancel_lock_code();
+        }
+        // While the code is checked its answer ends the half sign-in (see `since`).
+        self.lock_ui.code_pw = None;
+        self.lock_ui.code_again = false;
+        self.lock_ui.code.clear();
         self.lock_ui.forgot = false;
         self.lock_ui.phrase.clear();
         self.lock_ui.new_password.clear();
@@ -421,16 +579,20 @@ impl State {
 
     /// Everything decrypted or secret that the other screens hold, gone on lock. An open link is cancelled:
     /// its worker sees `cancel`, drops the handshake (`link_cancel`) and with it any key that arrived.
-    fn wipe_sensitive(&mut self) {
+    pub(super) fn wipe_sensitive(&mut self) {
         self.hist.clear();
+        self.key_ui.reset();
         self.send.created = None;
         self.send.created_words.clear();
         self.send.password.clear();
         self.quick_gen.clear();
         self.health.report = None;
         self.share = share::ShareState::new();
-        self.emergency.released = None;
+        self.emergency = emergency::EmergencyState::new();
         self.travel.password.clear();
+        self.plan.menu = false;
+        self.plan.asking_copy = false;
+        self.plan.password.clear();
         self.link
             .cancel
             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -443,18 +605,12 @@ impl State {
         self.link.problem = None;
         // The offline-mode secrets: the words and the create in progress, the password waiting for the platform step.
         self.local.reset(LocalStep::Password);
-        if self.downgrade.copied.is_some() {
-            flow::downgrade::discard(&self.dir);
-        }
-        let keep_copy = self.downgrade.keep_copy;
-        self.downgrade = downgrade::DowngradeUi::default();
-        self.downgrade.keep_copy = keep_copy;
-        self.upgrade.account_phrase.clear();
+        self.drop_copies();
         self.backup.password.clear();
         self.backup.phrase.clear();
         self.phrase.clear();
         self.remove_back();
-        self.lock_ui.show_import_password = false;
+        self.lock_ui.show_file_password = false;
     }
 
     // -- auto-lock and the frame clock --------------------------------------------------------------------
@@ -464,8 +620,7 @@ impl State {
     }
 
     pub fn cycle_auto_lock(&mut self) {
-        self.auto_lock = (self.auto_lock + 1) % AUTO_LOCK.len();
-        self.touch();
+        self.set_auto_lock((self.auto_lock + 1) % AUTO_LOCK.len());
     }
 
     /// Everything the person can edit, folded to a number: a change means they are still here.
@@ -500,6 +655,15 @@ impl State {
     /// True when something the screen shows changed.
     pub fn tick(&mut self, now: f64, unix: u64) -> bool {
         self.now = now;
+        // `now` stands still while the computer sleeps. Looked at before anything counts as activity, so the first key
+        // after the sleep does not keep the vault open.
+        let away = unix.saturating_sub(self.last_seen) as f64;
+        let rolled = unix != self.unix;
+        self.unix = unix;
+        if self.open.is_some() && self.auto_lock_secs().is_some_and(|limit| away > limit) {
+            self.lock();
+            return true;
+        }
         let print = self.fingerprint();
         if print != self.print {
             self.print = print;
@@ -518,8 +682,8 @@ impl State {
             self.lock();
             return true;
         }
-        let rolled = unix != self.unix;
-        self.unix = unix;
+        self.trash_sweep();
+        self.travel_look();
         rolled && self.totp_shown()
     }
 
@@ -528,9 +692,20 @@ impl State {
         self.open.as_ref()?;
         let lock = self
             .auto_lock_secs()
-            .map(|l| (l - (self.now - self.last_activity)).max(0.1));
+            // Never far away: the wait itself stands still while the computer sleeps.
+            .map(|l| (l - (self.now - self.last_activity)).clamp(0.1, 30.0));
         let code = (self.totp_shown() || (self.busy && lock.is_some())).then_some(1.0);
-        [lock, code].into_iter().flatten().reduce(f64::min)
+        // The trash is looked at every few hours, also in a window nobody touches.
+        let trash = self
+            .open
+            .as_ref()
+            .filter(|o| o.online)
+            .map(|_| (self.trash_next - self.now).max(1.0));
+        let travel = self.travel_due().map(|secs| secs.max(1.0));
+        [lock, code, trash, travel]
+            .into_iter()
+            .flatten()
+            .reduce(f64::min)
     }
 
     pub(super) fn totp_shown(&self) -> bool {
@@ -740,7 +915,7 @@ mod tests {
         assert_eq!(s.screen, Screen::Locked);
     }
 
-    /// A password changed elsewhere on a two-step account is the code step, not a failure; the password waits in
+    /// A password changed elsewhere on a two-factor account is the code step, not a failure; the password waits in
     /// memory for it and goes with any other failure or when the step is left.
     #[test]
     fn a_needed_code_keeps_the_password_for_the_code_step_and_any_failure_drops_it() {
@@ -819,6 +994,44 @@ mod tests {
             settle(&mut s);
             assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
             assert_eq!(s.visible().len(), 1);
+            assert_eq!(server.calls(), 0);
+        }
+
+        #[test]
+        fn words_not_yet_noted_come_first_until_they_are() {
+            use crate::local::FsBackend;
+            use crate::net::block_on;
+            let server = Server::default();
+            let mut s = locked(&server);
+            // As a lock during the last step of "Go offline" leaves it.
+            let mut file = flow::local::load_file(&s.dir).unwrap();
+            file.phrase_saved = false;
+            block_on(file.save(&FsBackend::new(&s.dir))).unwrap();
+            s.password.replace_text(PW.to_string());
+            s.submit_unlock();
+            settle(&mut s);
+            assert_eq!(
+                (s.screen, s.local.step),
+                (Screen::Local, LocalStep::Phrase),
+                "{:?}",
+                s.problem
+            );
+            assert_eq!(s.local.words.len(), 12);
+            assert!(s.open.is_some() && !s.local.saved_ack);
+            // Ticked and noted: the next unlock goes to the list.
+            s.local_toggle_saved();
+            s.local_phrase_written();
+            settle(&mut s);
+            assert!(flow::local::load_file(&s.dir).unwrap().phrase_saved);
+            s.lock();
+            for _ in 0..100 {
+                s.drain();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            s.password.replace_text(PW.to_string());
+            s.submit_unlock();
+            settle(&mut s);
+            assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
             assert_eq!(server.calls(), 0);
         }
 

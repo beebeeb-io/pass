@@ -21,8 +21,8 @@ const row = (r: RawSession) => ({
 export async function stepUp(core: PassCore, password: string): ReturnType<PassApi['stepUp']> {
   return need(core, 'stepUp')(password)
 }
-export async function deleteAccount(core: PassCore, confirmToken: string): ReturnType<PassApi['deleteAccount']> {
-  await need(core, 'deleteAccount')(confirmToken)
+export async function deleteAccount(core: PassCore, confirmToken: string, code?: string, storeRenewalKnown?: boolean): ReturnType<PassApi['deleteAccount']> {
+  await need(core, 'deleteAccount')(confirmToken, code, storeRenewalKnown)
 }
 export async function sessions(core: PassCore): ReturnType<PassApi['sessions']> {
   const rows = (await need(core, 'sessions')()) as unknown as RawSession[]

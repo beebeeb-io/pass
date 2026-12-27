@@ -5,11 +5,11 @@ use super::*;
 use crate::app::account::ago;
 
 #[cfg(target_os = "macos")]
-const FOLDER_HINT: &str = "~/Documents/Beebeeb Pass backups";
+const FOLDER_HINT: &str = "/Users/you/Documents/Beebeeb Pass backups";
 #[cfg(not(target_os = "macos"))]
 const FOLDER_HINT: &str = "C:\\Users\\you\\Documents\\Beebeeb Pass backups";
 #[cfg(target_os = "macos")]
-const FILE_HINT: &str = "~/Documents/Beebeeb Pass backup.bbpass-backup";
+const FILE_HINT: &str = "/Users/you/Documents/Beebeeb Pass backup.bbpass-backup";
 #[cfg(not(target_os = "macos"))]
 const FILE_HINT: &str = "C:\\Users\\you\\Documents\\Beebeeb Pass backup.bbpass-backup";
 
@@ -54,37 +54,37 @@ fn manage(s: &State, t: &Theme) -> El {
     } else {
         hint
     };
+    let mut folder = row().gap(8.0).items_end().child(
+        input_submit(
+            "backup-folder",
+            "Folder",
+            &hint,
+            &s.backup.folder,
+            t,
+            |s: &mut State| &mut s.backup.folder,
+            |s: &mut State, _| s.backup_now(),
+        )
+        .grow(1.0),
+    );
+    // The folder panel is the Mac's; elsewhere the field has the whole row.
+    if cfg!(target_os = "macos") {
+        folder = folder.child(
+            outline("backup-browse", "Choose…", t)
+                .on_press(|s: &mut State| s.browse_backup_folder()),
+        );
+    }
     let mut c = col()
         .gap(12.0)
         .child(label("backup-title", "Backups", H1, t.text))
         .child(lede(
             "backup-lede",
-            "Your offline vault exists only on this computer. A backup is one encrypted file; it opens with your vault password or recovery phrase. Pass keeps the newest 7 in this folder and backs up when you lock, at most once a day.",
+            &format!(
+                "Your offline vault exists only on {}. A backup is one encrypted file; it opens with your vault password or master key. Pass keeps the newest 7 in this folder and backs up when you lock, at most once a day.",
+                crate::platform::device_name()
+            ),
             t,
         ))
-        .child(
-            row()
-                .gap(8.0)
-                .items_end()
-                .child(
-                    input_submit(
-                        "backup-folder",
-                        "Folder",
-                        &hint,
-                        &s.backup.folder,
-                        t,
-                        |s: &mut State| &mut s.backup.folder,
-                        |s: &mut State, _| s.backup_now(),
-                    )
-                    .grow(1.0),
-                )
-                .child(if cfg!(target_os = "macos") {
-                    outline("backup-browse", "Choose…", t)
-                        .on_press(|s: &mut State| s.browse_backup_folder())
-                } else {
-                    el()
-                }),
-        )
+        .child(folder)
         .child(
             primary(
                 "backup-now",
@@ -113,7 +113,10 @@ fn restore(s: &State, t: &Theme) -> El {
         .child(label("backup-title", "Open a backup", H1, t.text))
         .child(lede(
             "backup-lede",
-            "Choose a Beebeeb Pass backup file. It is read on this computer and nothing is sent anywhere.",
+            &format!(
+                "Choose a Beebeeb Pass backup file. It is read on {} and nothing is sent anywhere.",
+                crate::platform::device_name()
+            ),
             t,
         ))
         .child(
@@ -159,8 +162,8 @@ fn restore(s: &State, t: &Theme) -> El {
             .child(if b.use_phrase {
                 input_submit(
                     "backup-phrase",
-                    "Recovery phrase",
-                    "The 12 words",
+                    "Master key",
+                    "12 words, separated by spaces",
                     &b.phrase,
                     t,
                     |s: &mut State| &mut s.backup.phrase,
@@ -191,7 +194,7 @@ fn restore(s: &State, t: &Theme) -> El {
                     if b.use_phrase {
                         "Use my vault password"
                     } else {
-                        "Use my recovery phrase instead"
+                        "Use my master key instead"
                     },
                     t,
                 )

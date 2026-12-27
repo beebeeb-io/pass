@@ -20,7 +20,7 @@ struct ScanView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.lg) {
                     viewfinder
-                    Text("Point the camera at the QR code a site shows when you turn on two-step login. The code is read on this iPhone.")
+                    Text("Point the camera at the QR code a site shows when you turn on two-factor. The code is read on this iPhone.")
                         .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity).padding(.horizontal, 8)
                     if cameraPresent && access != .authorized && !message.isEmpty {

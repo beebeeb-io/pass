@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use beebeeb_pass::entry_guard::is_protected;
 
 #[cfg(target_os = "macos")]
 #[path = "../macos/typing.rs"]
@@ -58,6 +59,13 @@ pub enum QuickCopy {
     Field(usize),
 }
 
+/// What "Copy user" copies: the first field that is filled in and not a secret.
+fn user_field(item: &Item) -> Option<&beebeeb_pass::model::Field> {
+    item.fields
+        .iter()
+        .find(|f| !crate::draft::is_secret(f.kind) && !f.value.is_empty())
+}
+
 /// The copy buttons an item gets: user, password and code for logins; the filled fields for cards and identities.
 pub fn quick_actions(item: &Item) -> Vec<(QuickCopy, String)> {
     let mut out = Vec::new();
@@ -75,7 +83,7 @@ pub fn quick_actions(item: &Item) -> Vec<(QuickCopy, String)> {
             ));
         }
     } else {
-        if item.fields.iter().any(|f| f.kind != FieldKind::Hidden) {
+        if user_field(item).is_some() {
             out.push((QuickCopy::User, "Copy user".to_string()));
         }
         if item.fields.iter().any(|f| f.kind == FieldKind::Hidden) {
@@ -99,6 +107,7 @@ impl State {
         open.items
             .iter()
             .enumerate()
+            .filter(|(_, (_, it))| it.trashed.is_none())
             .filter(|(_, (_, it))| {
                 q.is_empty()
                     || it.title.to_lowercase().contains(&q)
@@ -136,13 +145,19 @@ impl State {
         self.quick_pending = false;
     }
 
-    /// Copy a field of an item for the clipboard timer; `hidden` picks the first hidden field, else the first plain one.
+    /// Copy a field of an item for the clipboard timer; `hidden` picks the first hidden field, else `user_field`.
     pub fn copy_value(&self, index: usize, hidden: bool) -> Option<String> {
         let item = &self.open.as_ref()?.items.get(index)?.1;
-        item.fields
-            .iter()
-            .find(|f| (f.kind == FieldKind::Hidden) == hidden)
-            .map(|f| f.value.clone())
+        // The key entry's hidden values are not here: nothing to copy (not an empty string either).
+        if hidden && is_protected(item) {
+            return None;
+        }
+        let field = if hidden {
+            item.fields.iter().find(|f| f.kind == FieldKind::Hidden)
+        } else {
+            user_field(item)
+        };
+        field.map(|f| f.value.clone())
     }
 
     /// The value a quick button copies, as of the clock in `self.unix`.
@@ -161,7 +176,21 @@ impl State {
     #[cfg(target_os = "macos")]
     pub fn quick_fill(&mut self, index: usize, tx: &mut Tx) -> bool {
         self.touch();
-        let user = self.copy_value(index, false);
+        if self.is_entry(index) {
+            self.close_quick(tx);
+            self.ask_for_entry(index);
+            return true;
+        }
+        // An empty user name stays one: the password still goes after the Tab, never into the user field.
+        let user = self
+            .open
+            .as_ref()
+            .and_then(|o| o.items.get(index))
+            .and_then(|(_, it)| {
+                let mut fields = it.fields.iter();
+                fields.find(|f| !crate::draft::is_secret(f.kind))
+            })
+            .map(|f| f.value.clone());
         let pw = self.copy_value(index, true);
         if typing::fill(user, pw.clone(), false).is_ok() {
             crate::usage::record(self, index);

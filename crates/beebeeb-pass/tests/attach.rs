@@ -51,8 +51,12 @@ impl PassTransport for Server {
     async fn update_vault(&self, _: &Uuid, _: &UpdateVault) -> Result<u64, TransportError> {
         unimplemented!()
     }
-    async fn list_items(&self, _: &Uuid, _: u64) -> Result<ItemsResponse, TransportError> {
-        unimplemented!()
+    // Nothing changed elsewhere: uploads and deletes pull before they read the item.
+    async fn list_items(&self, _: &Uuid, since: u64) -> Result<ItemsResponse, TransportError> {
+        Ok(ItemsResponse {
+            revision: since,
+            items: vec![],
+        })
     }
     async fn put_item(&self, _: &Uuid, item: &Uuid, b: &PutItem) -> Result<u64, TransportError> {
         let mut s = self.0.borrow_mut();
@@ -375,7 +379,7 @@ fn over_100_mib_is_refused_and_usage_reads() {
     let mut e = env();
     let big = vec![0u8; attach::MAX_FILE_SIZE + 1];
     match upload(&mut e, &big, &mut vec![]) {
-        Err(PassError::Limit(m)) => assert!(m.contains("100 MiB")),
+        Err(PassError::Limit(m)) => assert!(m.contains("100 MB")),
         other => panic!("{other:?}"),
     }
     assert!(e.server.0.borrow().blobs.is_empty());

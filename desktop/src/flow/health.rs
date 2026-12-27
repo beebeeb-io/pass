@@ -1,6 +1,7 @@
 //! The health jobs and what the summary says about a report. The checks are `beebeeb_pass::health`; only a
-//! five-character hash prefix of each distinct password leaves the PC, and only while "Check for breaches" is on.
+//! five-character hash prefix of each distinct password leaves the device, and only while "Check for breaches" is on.
 
+use beebeeb_pass::entry_guard::is_protected;
 use beebeeb_pass::health::{Flag, HealthReport, health_report, strength};
 use beebeeb_pass::model::{FieldKind, Item, ItemType};
 
@@ -20,7 +21,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// What local mode checks: no network, so no breach, http or two-step findings.
+    /// What local mode checks: no network, so no breach, http or two-factor findings.
     pub const LOCAL: [Kind; 3] = [Kind::Weak, Kind::Reused, Kind::Old];
 
     pub const TO_FIX: [Kind; 5] = [
@@ -36,7 +37,7 @@ impl Kind {
             Kind::Weak => "Weak passwords",
             Kind::Reused => "Reused passwords",
             Kind::Old => "Not changed in a year",
-            Kind::Missing2fa => "Two-step sites, no code saved",
+            Kind::Missing2fa => "Two-factor sites, no code saved",
             Kind::Http => "Sites without https",
             Kind::Breached => "Found in breaches",
         }
@@ -57,7 +58,8 @@ impl Kind {
             ),
             Kind::Old => "These passwords haven't changed in over a year.".to_string(),
             Kind::Missing2fa => {
-                "These sites offer a second step, but no one-time code is saved here.".to_string()
+                "These sites offer two-factor authentication, but no one-time code is saved here."
+                    .to_string()
             }
             Kind::Http => {
                 "These sites load without https. Anyone on the network can read what you send."
@@ -114,11 +116,13 @@ pub fn verdict(score: u8) -> &'static str {
 const YEAR_MS: i64 = 365 * 24 * 3600 * 1000;
 
 /// Strength, reuse and age over the items in memory: the checks that need no network. The breach lookup, the
-/// http and the two-step checks are account-side and are left out.
+/// http and the two-factor checks are account-side and are left out.
 pub fn local_report(vault_id: Uuid, items: &[(Uuid, Item)], now_ms: i64) -> HealthReport {
     let mut r = HealthReport::default();
     let mut by_pw: std::collections::BTreeMap<&str, Vec<Flag>> = Default::default();
-    for (id, item) in items.iter().filter(|(_, i)| i.trashed.is_none()) {
+    // The key entry is not checked, as in the online report.
+    let checked = |i: &Item| i.trashed.is_none() && !is_protected(i);
+    for (id, item) in items.iter().filter(|(_, i)| checked(i)) {
         let flag = Flag {
             vault_id,
             item_id: *id,

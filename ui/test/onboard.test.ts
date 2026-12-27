@@ -2,7 +2,6 @@ import { expect, test } from 'bun:test'
 import { mountApp } from '../src/app/app.ts'
 import type { AppOptions, ExtensionHook } from '../src/app/ctx.ts'
 import { canInstall, offerStep, storeFor } from '../src/app/onboard.ts'
-import { en } from '../src/i18n/onboard.ts'
 import { PassCore } from '../src/pass/core.ts'
 import * as settings from '../src/pass/settings.ts'
 import type { Env, PassApi } from '../src/pass/types.ts'
@@ -76,16 +75,6 @@ function screen(state: string, o: { asked?: boolean; host?: 'web' | 'extension' 
   const opts: AppOptions = { host: o.host ?? 'web', accountUrl: 'x', ...(o.host === 'extension' ? {} : { extension: hook('chrome', false) }) }
   return { pass, root, opts, reads }
 }
-
-test('mountApp: not-enabled never reaches the step', async () => {
-  // EXTENSION_STORE is empty in a test build, so the step stays hidden: state routing alone is under test here.
-  const u = screen('not-enabled')
-  mountApp(u.root as unknown as HTMLElement, u.pass, u.opts)
-  await new Promise((r) => setTimeout(r, 20))
-  expect(u.root.text()).toContain("Pass isn't enabled")
-  expect(u.root.text()).not.toContain(en['onboard.title']!)
-  expect(u.reads).toEqual([]) // the step's settings were never even read
-})
 
 test('mountApp: the extension host shows the linked card once, then not', async () => {
   const first = screen('unlocked', { host: 'extension' })

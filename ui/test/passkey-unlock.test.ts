@@ -10,7 +10,7 @@ function setup(wa: any, kv: Record<string, any> = {}) {
   const fake = (): SessionLike => {
     let unlocked = true
     return {
-      isUnlocked: () => unlocked, lock: () => void (unlocked = false), signOut: () => void (unlocked = false), free: () => {},
+      isUnlocked: () => unlocked, isSignedIn: () => true, lock: () => void (unlocked = false), signOut: () => void (unlocked = false), free: () => {},
       passkeyEnrollOptions: async () => '{"publicKey":{"enroll":1}}',
       passkeyUnlockOptions: (id: string) => { calls.push(['opts', id]); return JSON.stringify({ publicKey: { allowCredentials: [id], extensions: { prf: { eval: { first: 'x' } } } } }) },
       passkeySeal: (prf: Uint8Array, id: string) => { calls.push(['seal', prf, id]); return { sealed: id } },

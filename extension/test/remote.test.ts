@@ -1,5 +1,8 @@
 import { expect, test, beforeEach } from 'bun:test'
+import { readFileSync, readdirSync } from 'node:fs'
 import { remotePass } from '../src/remote.ts'
+import { DESKTOP_OPS, PICK_OPS, POPUP_OPS } from '../src/messages.ts'
+import { createReadCache } from '../src/worker-cache.ts'
 import type { Webauthn } from '../../ui/src/pass/types.ts'
 
 type Call = { op: string; args: unknown[] }
@@ -60,4 +63,53 @@ test('item-share ops cross the proxy; attemptsLeft survives a failed reply', asy
   ;(globalThis as any).chrome.runtime.sendMessage = async () => ({ ok: false, error: 'pin_wrong', attemptsLeft: 2 })
   const e = await api.unlockWithPin('1').catch((x) => x)
   expect(e.message).toBe('pin_wrong'); expect(e.attemptsLeft).toBe(2)
+})
+
+// A page checks an optional method with `?.`, so one that is missing here is a button or a list that silently is not there.
+const LEFT_OUT: Record<string, string> = {
+  signUpMinLength: 'answers at once, without a promise, and a message can not; the page shows its own minimum then',
+}
+test('every optional method a page calls crosses the proxy, and the worker takes it', () => {
+  const ui = new URL('../../ui/src/', import.meta.url)
+  const types = readFileSync(new URL('pass/types.ts', ui), 'utf8')
+  const from = types.indexOf('export interface PassApi {')
+  const optional = [...types.slice(from, types.indexOf('\n}\n', from)).matchAll(/^  (\w+)\?\(/gm)].map((m) => m[1]!)
+  expect(optional).toContain('vaultInvites')
+  const app = new URL('app/', ui)
+  const pages = readdirSync(app).filter((f) => f.endsWith('.ts')).map((f) => readFileSync(new URL(f, app), 'utf8')).join('\n')
+  const called = optional.filter((n) => new RegExp(`pass(\\?|!)?\\.${n}\\b`).test(pages))
+  const api = remotePass(wa([])) as unknown as Record<string, unknown>
+  const ops: readonly string[] = [...POPUP_OPS, ...DESKTOP_OPS, ...PICK_OPS]
+  expect(called.filter((n) => !(n in LEFT_OUT) && !(typeof api[n] === 'function' && ops.includes(n)))).toEqual([])
+  expect(Object.keys(LEFT_OUT).filter((n) => typeof api[n] === 'function')).toEqual([])
+})
+
+test('an owner sees and approves an invite, and a contact is accepted and removed, through the worker', async () => {
+  const api = remotePass(wa([]))
+  await api.vaultInvites!('v1', true); await api.approveInvite('v1', 'i1', 'a@x.nl'); await api.emergencyAccept!('g1'); await api.emergencyRemove!('g1')
+  expect(calls.map((c) => [c.op, c.args[0]])).toEqual([['vaultInvites', 'v1'], ['approveInvite', 'v1'], ['emergencyAccept', 'g1'], ['emergencyRemove', 'g1']])
+})
+
+test('a quiet read never comes from the cache, and the next plain read gets its answer; a removed contact empties it', () => {
+  let n = 0
+  const cache = createReadCache((_m, _s, send) => { send({ ok: true, value: ++n }); return true }, () => true)
+  const ask = (op: string, ...args: unknown[]): unknown => { let v: unknown; cache.onMessage({ t: 'popup', op, args }, {} as never, (r) => { v = (r as { value: unknown }).value }); return v }
+  expect(ask('emergencyList')).toBe(1)
+  expect(ask('emergencyList')).toBe(1)
+  expect(ask('emergencyList', true)).toBe(2)
+  expect(ask('emergencyList')).toBe(2)
+  ask('emergencyRemove', 'g1')
+  expect(ask('emergencyList')).toBe(4)
+  cache.clear()
+})
+
+test('while the worker is waking a call is sent again; one that was cut off halfway is not', async () => {
+  let tries = 0
+  const say = (error: string, until: number) => { tries = 0; (globalThis as any).chrome.runtime.sendMessage = async () => { if (++tries < until) throw new Error(error); return { ok: true, value: 'unlocked' } } }
+  say('Could not establish connection. Receiving end does not exist.', 3)
+  expect(await remotePass(wa([])).state()).toBe('unlocked')
+  expect(tries).toBe(3)
+  say('The message channel closed before a response was received', 3)
+  await expect(remotePass(wa([])).state()).rejects.toThrow('not responding')
+  expect(tries).toBe(1)
 })

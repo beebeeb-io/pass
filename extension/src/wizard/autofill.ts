@@ -11,7 +11,7 @@ type SwitchKey = 'enabled' | 'offerSave' | 'suggestOtp'
 export const ROWS: [SwitchKey, string, string, string][] = [
   ['enabled', 'key', 'Suggestions in login fields', 'A card opens when you focus a field'],
   ['offerSave', 'shield', 'Offer to save and update', 'After you submit a form'],
-  ['suggestOtp', 'lock', 'Suggest 2FA codes', 'Top right, when a code field appears'],
+  ['suggestOtp', 'lock', 'Suggest two-factor authentication codes', 'Top right, when a code field appears'],
 ]
 
 /** Applies one switch to the settings object; the save and the update offer travel together. */
@@ -20,7 +20,7 @@ export function withSwitch(cur: Autofill, k: SwitchKey, on: boolean): Autofill {
 }
 /** What the Done step says about this step. */
 export function summaryLine(a: Autofill): string {
-  const on = [a.enabled && 'suggestions', a.offerSave && 'save offers', a.suggestOtp && '2FA codes'].filter(Boolean) as string[]
+  const on = [a.enabled && 'suggestions', a.offerSave && 'save offers', a.suggestOtp && 'two-factor codes'].filter(Boolean) as string[]
   const skip = a.never.length ? ', ' + a.never.length + (a.never.length === 1 ? ' site' : ' sites') + ' skipped' : ''
   return (on.length ? 'On: ' + on.join(', ') : 'All off') + skip
 }

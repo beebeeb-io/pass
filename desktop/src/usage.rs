@@ -49,7 +49,7 @@ pub fn record(s: &State, index: usize) {
         if sess.is_local() {
             return;
         }
-        let _ = block_on(sess.sync.record_use(&vault, &id, &key, at_ms));
+        let _ = sess.with_parts(|_, c| block_on(c.record_use(&vault, &id, &key, at_ms)));
     });
 }
 

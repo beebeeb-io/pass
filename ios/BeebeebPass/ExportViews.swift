@@ -18,8 +18,14 @@ struct ExportView: View {
     @State private var err: String?
     @State private var shared: SharedFile?
     @State private var gate: IdentityRequest?
+    @State private var reads: ReadsRequest?
+    @State private var missing: [MissingFile] = []
+    @State private var showMissing = false
+    /// Logins AutoFill could not save yet: they are not in an exported file.
+    @State private var waiting = 0
 
-    private var vault: VaultInfo? { app.vaults.first { $0.id == vaultId } ?? app.selected ?? app.vaults.first }
+    /// The vault of the file. Nil when it went away (travel mode, left): then the person picks another one.
+    private var vault: VaultInfo? { vaultId == nil ? app.selected ?? app.vaults.first : app.vaults.first { $0.id == vaultId } }
     /// The core refuses a file password below "strong" (score 4): the zip key is cheap to brute-force, so the password carries it.
     private var strong: Bool {
         guard let j = try? strength(password: filePassword), let o = try? JSONSerialization.jsonObject(with: Data(j.utf8)) as? [String: Any] else { return false }
@@ -31,7 +37,7 @@ struct ExportView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
-                if app.vaults.count > 1 { vaultPicker }
+                if app.vaults.count > 1 || vaultId != nil && vault == nil { vaultPicker }
                 Picker("Format", selection: $kind) {
                     Text("Encrypted Pass file").tag(Kind.backup)
                     Text("CSV, unencrypted").tag(Kind.csv)
@@ -42,13 +48,21 @@ struct ExportView: View {
             }.padding(.horizontal, 20).padding(.vertical, Space.md)
         }
         .navigationTitle("Export").navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $shared, onDismiss: { ExportFiles.sweep() }) { f in ShareFileSheet(url: f.url) { ExportFiles.remove(f.url); shared = nil } }
+        .sheet(item: $shared, onDismiss: {
+            ExportFiles.sweep()
+            if !missing.isEmpty { showMissing = true }
+        }) { f in ShareFileSheet(url: f.url) { ExportFiles.remove(f.url); shared = nil } }
+        .alert(MissingFiles.title(missing.count), isPresented: $showMissing) {
+            Button("OK", role: .cancel) { missing = [] }
+        } message: { Text(verbatim: MissingFiles.text(missing.map(\.file))) }
         .alert("Export as plain text?", isPresented: $confirmCsv) {
             Button("Export CSV", role: .destructive) { Task { await runCsv() } }
             Button("Cancel", role: .cancel) {}
         } message: { Text("The file holds your passwords unencrypted. Anyone who gets it can read them. It is not a full copy: \(ExportCopy.csvLeavesOut) Delete it once you are done.") }
-        .onAppear { ExportFiles.sweep() }
+        .onAppear { ExportFiles.sweep(); if vaultId == nil { vaultId = vault?.id } }
         .identityGate($gate)
+        .readsGate($reads)
+        .task { await countWaiting() }
         .accessibilityIdentifier("export-screen")
     }
 
@@ -59,7 +73,7 @@ struct ExportView: View {
                 ForEach(app.vaults) { v in Button(v.name) { vaultId = v.id } }
             } label: {
                 HStack {
-                    Text(vault?.name ?? "").font(.body)
+                    Text(vault?.name ?? String(localized: "Choose a vault", comment: "No vault is picked yet")).font(.body)
                     Spacer()
                     Image(systemName: "chevron.up.chevron.down").font(.footnote).foregroundStyle(t.textQuaternary).accessibilityHidden(true)
                 }.padding(.horizontal, 16).padding(.vertical, 14).card(t).foregroundStyle(t.text)
@@ -86,13 +100,47 @@ struct ExportView: View {
             BBField(label: String(localized: "File password"), icon: "lock", text: $filePassword, secure: true, id: "export-file-password") { EmptyView() }
             BBField(label: String(localized: "Repeat the file password"), icon: "lock", text: $again, secure: true, id: "export-file-password-again") { EmptyView() }
             if !again.isEmpty && filePassword != again {
-                Text("The two passwords differ.").font(.subheadline).foregroundStyle(t.red).accessibilityIdentifier("export-mismatch")
+                Text("The two passwords differ.").font(.subheadline).foregroundStyle(t.redText).accessibilityIdentifier("export-mismatch")
             } else {
-                Text("Use a long, unusual password. Short or common ones are refused.").font(.subheadline).foregroundStyle(filePassword.isEmpty || strong ? t.textTertiary : t.red).accessibilityIdentifier("export-strength")
+                Text("Use a long, unusual password. Short or common ones are refused.").font(.subheadline).foregroundStyle(filePassword.isEmpty || strong ? t.textTertiary : t.redText).accessibilityIdentifier("export-strength")
             }
-            PrimaryButton(title: String(localized: "Export backup"), busy: busy, id: "export-backup") { Task { await runBackup() } }
-                .disabled(!backupReady || busy)
+            PrimaryButton(title: String(localized: "Export backup"), busy: busy, id: "export-backup") {
+                // The file holds the 12 words too, so it asks first: here, or with the question that opens the reads.
+                if app.syncStopped, !PassAccessStore.readsOpen {
+                    reads = ReadsRequest(title: String(localized: "Export")) { await runBackup() }
+                } else {
+                    gate = .destructive("reauth-export", title: String(localized: "Export"),
+                                        reason: String(localized: "We ask again because the file holds your passwords.")) { _ in await runBackup() }
+                }
+            }
+                .disabled(!backupReady || busy || vault == nil)
+            waitingNote
         }
+    }
+
+    @ViewBuilder private var waitingNote: some View {
+        if let w = waitingText {
+            Text(verbatim: w).font(.subheadline).foregroundStyle(t.textTertiary)
+                .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("export-waiting")
+        }
+    }
+
+    private var waitingText: String? {
+        let paid = app.mayWrite   // then something else than the plan holds them back
+        switch waiting {
+        case 0: return nil
+        case 1: return paid ? String(localized: "1 password is not in your vault yet, so it is not in this file.")
+            : String(localized: "1 password is not in your vault yet, so it is not in this file. Pass saves it when you have a plan again.")
+        default: return paid ? String(localized: "\(waiting) passwords are not in your vault yet, so they are not in this file.")
+            : String(localized: "\(waiting) passwords are not in your vault yet, so they are not in this file. Pass saves them when you have a plan again.")
+        }
+    }
+
+    private func countWaiting() async {
+        let s = app.session, local = app.localUnlocked
+        let n = await Task.detached(priority: .utility) { local ? 0 : UnsavedLogins.list(session: s).count }.value
+        guard app.session === s else { return }
+        waiting = n
     }
 
     private var csvForm: some View {
@@ -106,7 +154,8 @@ struct ExportView: View {
                     text: $accountPassword, secure: true, id: "export-account-password") { EmptyView() }
             Text("We ask again because the file holds your passwords.").font(.subheadline).foregroundStyle(t.textTertiary)
             PrimaryButton(title: String(localized: "Export CSV"), busy: busy, id: "export-csv") { confirmCsv = true }
-                .disabled(!csvReady || busy)
+                .disabled(!csvReady || busy || vault == nil)
+            waitingNote
         }
     }
 
@@ -123,13 +172,18 @@ struct ExportView: View {
                 Spacer()
                 Image(systemName: "chevron.right").font(.footnote).foregroundStyle(t.textQuaternary).accessibilityHidden(true)
             }.padding(.horizontal, 16).padding(.vertical, 12).card(t).contentShape(Rectangle())
-        }.buttonStyle(.plain).foregroundStyle(t.text).disabled(busy).accessibilityIdentifier("export-to-app")
+        }.buttonStyle(.plain).foregroundStyle(t.text).disabled(busy || vault == nil).accessibilityIdentifier("export-to-app")
     }
 
     private func askExchange() {
         gate = IdentityRequest(sheetId: "reauth-cxf", title: String(localized: "Export to another app"),
                                message: String(localized: "We ask again because this hands over your passwords and passkeys."),
-                               button: String(localized: "Continue")) { _ in await runExchange() }
+                               button: String(localized: "Continue")) { token in
+            if app.syncStopped && !PassAccessStore.readsOpen {
+                if let e = await app.openReads(token) { err = e; return }
+            }
+            await runExchange()
+        }
     }
 
     private func runExchange() async {
@@ -152,8 +206,12 @@ struct ExportView: View {
         busy = true; defer { busy = false }
         let s = app.session, id = v.id, pw = filePassword
         do {
-            let out = try await Task.detached(priority: .userInitiated) { try s.exportEncrypted(vaultIds: [id], filePassword: pw) }.value
-            hand([UInt8](out), name: "beebeeb-pass-backup.bbpass")
+            let out = try await Task.detached(priority: .userInitiated) { () -> (bytes: [UInt8], missing: [MissingFile]) in
+                let r = try s.exportEncryptedReport(vaultIds: [id], filePassword: pw)
+                return ([UInt8](r.file), r.missing)
+            }.value
+            missing = out.missing
+            hand(out.bytes, name: "beebeeb-pass-backup.bbpass")
             filePassword = ""; again = ""
         } catch {
             if case PassFfiError.Failed(let m) = error, m.contains("too weak") {
@@ -166,11 +224,13 @@ struct ExportView: View {
         guard let v = vault else { return }
         busy = true; defer { busy = false }
         let s = app.session, id = v.id, pw = accountPassword, local = app.localUnlocked
+        let stopped = app.syncStopped && !PassAccessStore.readsOpen
         do {
             let out = try await Task.detached(priority: .userInitiated) { () -> Data in
                 // The offline vault has no account to step up against: its own password is asked, and the core
                 // takes any non-empty token there.
                 let token = try PasswordCheck.token(session: s, local: local, password: pw)
+                if stopped { _ = try s.openExport(confirmToken: token); PassAccessStore.openReads() }
                 return Data(try s.exportCsv(vaultIds: [id], confirmToken: token))
             }.value
             hand([UInt8](out), name: "beebeeb-pass-export.csv")

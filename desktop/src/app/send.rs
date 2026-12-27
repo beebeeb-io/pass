@@ -50,20 +50,39 @@ impl SendState {
     }
 }
 
+type Apply = Box<dyn FnOnce(&mut State) + Send>;
+
+/// A link was made, but the page that shows it is gone.
+const CUT_SEND: &str = "A Send link was made when Pass locked. You can remove it under Send links.";
+
 impl State {
-    fn send_job(
+    fn send_job(&mut self, work: impl FnOnce(&Shared) -> Apply + Send + 'static) {
+        self.send_job_cut(move |s| (work(s), None));
+    }
+
+    /// `send_job` with what to say when Pass locked meanwhile: nothing else of the answer stays then.
+    fn send_job_cut(
         &mut self,
-        work: impl FnOnce(&Shared) -> Box<dyn FnOnce(&mut State) + Send> + Send + 'static,
+        work: impl FnOnce(&Shared) -> (Apply, Option<&'static str>) + Send + 'static,
     ) {
         if self.busy || self.is_local() {
             return;
         }
         self.send.problem = None;
-        let session = self.session.clone();
-        self.spawn(move || Done::Share(work(&session)));
+        let (session, generation) = (self.session.clone(), self.live_gen);
+        self.spawn(move || {
+            let (apply, cut) = work(&session);
+            Done::Share(Box::new(move |s: &mut State| {
+                if !s.locked_since(generation) {
+                    apply(s);
+                } else if let Some(words) = cut {
+                    s.cut_off(words);
+                }
+            }))
+        });
     }
 
-    fn send_error(f: Fail) -> Box<dyn FnOnce(&mut State) + Send> {
+    fn send_error(f: Fail) -> Apply {
         let words = f.words().to_string();
         Box::new(move |s| s.send.problem = Some(words))
     }
@@ -93,7 +112,18 @@ impl State {
 
     /// New Send link for the shown item; with nothing shown, say so.
     pub fn new_send(&mut self) {
+        if self.not_while_ended() {
+            return;
+        }
         self.touch();
+        if self.entry_shown() {
+            self.send.problem =
+                Some("The Beebeeb Pass entry can't be sent. Pick another item.".into());
+            return;
+        }
+        if self.shown_in_trash() {
+            return;
+        }
         let Some(open) = &self.open else { return };
         let Some((id, item)) = self.selected.and_then(|i| open.items.get(i)) else {
             self.send.problem = Some("Pick an item in your vault first, then choose Send.".into());
@@ -144,7 +174,7 @@ impl State {
         }
         let ask = self.send.ask_password;
         let (expires, views) = (self.send.expires, self.send.views);
-        self.send_job(move |s| {
+        self.send_job_cut(move |s| {
             match fsend::create(
                 s,
                 vault,
@@ -153,15 +183,18 @@ impl State {
                 views,
                 ask.then_some(password.as_str()),
             ) {
-                Ok(made) => Box::new(move |st| {
-                    st.send.created_words = fsend::created_words(expires, views);
-                    st.send.created = Some(made);
-                    st.send.password.clear();
-                    st.send.mode = Mode::Ready;
-                    // The list behind it is stale now.
-                    st.send.list = None;
-                }),
-                Err(f) => Self::send_error(f),
+                Ok(made) => {
+                    let show: Apply = Box::new(move |st| {
+                        st.send.created_words = fsend::created_words(expires, views);
+                        st.send.created = Some(made);
+                        st.send.password.clear();
+                        st.send.mode = Mode::Ready;
+                        // The list behind it is stale now.
+                        st.send.list = None;
+                    });
+                    (show, Some(CUT_SEND))
+                }
+                Err(f) => (Self::send_error(f), None),
             }
         });
     }

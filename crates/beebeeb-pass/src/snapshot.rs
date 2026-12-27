@@ -10,7 +10,7 @@ use crate::api::{PassTransport, VaultRow, b64, unb64};
 use crate::cache::{CachedItem, PassCache};
 use crate::envelope::unwrap_vault_key;
 use crate::error::PassError;
-use crate::sync::SyncClient;
+use crate::sync::{Seen, SyncClient};
 
 const VERSION: u32 = 1;
 
@@ -19,6 +19,14 @@ struct SnapItem {
     id: Uuid,
     revision: u64,
     ciphertext: String,
+    /// The Beebeeb Pass entry, and the server has it with its secrets in their own envelope too. This copy is sealed again
+    /// from memory, so without the word it would look so after a restart.
+    #[serde(default, skip_serializing_if = "is_false")]
+    entry_sealed: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Serialize, Deserialize)]
@@ -35,25 +43,39 @@ struct Snapshot {
     vaults: Vec<SnapVault>,
 }
 
-/// Serialises the client's ciphertext (no plaintext, no keys).
+/// Serialises the client's ciphertext (no plaintext, no keys). A Beebeeb Pass entry that cannot be sealed is left out, and its
+/// vault gets revision 0: the next pull reads all of it.
 pub fn snapshot_export<T: PassTransport, C: PassCache>(
     client: &SyncClient<T, C>,
 ) -> Result<Vec<u8>, PassError> {
     let mut vaults = Vec::new();
     for row in client.vault_rows() {
         let mut items = Vec::new();
+        let mut whole = true;
         for (id, c) in client.cache().list_items(&row.id)? {
-            let sealed = client.seal_item(&row.id, &id, &c.item)?;
+            let entry = c.item.is_key_entry();
+            let sealed = match client.seal_item(&row.id, &id, &c.item) {
+                Ok(sealed) => sealed,
+                Err(_) if entry => {
+                    whole = false;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             items.push(SnapItem {
                 id,
                 revision: c.revision,
                 ciphertext: b64(&sealed),
+                entry_sealed: entry && client.seen(&row.id, &id).is_none(),
             });
         }
         items.sort_by_key(|i| i.id);
         vaults.push(SnapVault {
             row: row.clone(),
-            revision: client.cache().vault_revision(&row.id)?,
+            revision: match whole {
+                true => client.cache().vault_revision(&row.id)?,
+                false => 0,
+            },
             items,
         });
     }
@@ -78,6 +100,7 @@ pub fn snapshot_load<T: PassTransport, C: PassCache>(
         return Err(PassError::Format("unsupported snapshot version".into()));
     }
     let mut opened = Vec::new();
+    let mut unknown = Vec::new();
     for v in &snap.vaults {
         let id = v.row.id;
         let key = unwrap_vault_key(pass_root, &id, &unb64(&v.row.wrapped_key)?)?;
@@ -85,6 +108,9 @@ pub fn snapshot_load<T: PassTransport, C: PassCache>(
         let mut items = Vec::new();
         for it in &v.items {
             let (item, ik) = client.open_item_keyed(&id, &it.id, &unb64(&it.ciphertext)?)?;
+            if item.is_key_entry() && !it.entry_sealed {
+                unknown.push((id, it.id, it.revision));
+            }
             items.push((
                 it.id,
                 ik,
@@ -104,6 +130,9 @@ pub fn snapshot_load<T: PassTransport, C: PassCache>(
             client.cache_mut().put_item(&id, &item_id, c)?;
         }
         client.cache_mut().set_vault_revision(&id, revision)?;
+    }
+    for (vault, id, revision) in unknown {
+        client.mark(&vault, &id, Some((Seen::Unknown, revision)));
     }
     client.set_vault_rows(snap.vaults.into_iter().map(|v| v.row).collect());
     client.set_last_synced(snap.last_synced);

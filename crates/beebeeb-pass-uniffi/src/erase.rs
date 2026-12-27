@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use beebeeb_pass::api::{BULK_DELETE_MAX_IDS, Role};
+use beebeeb_pass::cache::PassCache;
 use beebeeb_pass::error::{PassError, TransportError};
 use beebeeb_pass::model::Item;
 use beebeeb_pass::transport::AnyTransport;
@@ -27,7 +28,8 @@ use uuid::Uuid;
 use crate::import_push::{
     IMPORT_BATCH, ImportClock, ImportProgress, MAX_REFUSALS, Pacer, WithClient, rate_limited,
 };
-use crate::session::{Client, Inner, PassSession, live_items, uuid};
+use crate::key_entry::settle;
+use crate::session::{Client, Inner, PassSession, all_items, live_items, uuid};
 use crate::tools::SkippedItem;
 use crate::{PassFfiError, block_on};
 
@@ -60,7 +62,7 @@ pub struct EraseOutcome {
 /// The vaults in scope: `vault_id` (which this account must own), or every vault it owns.
 fn scope(g: &mut Inner, vault_id: Option<String>) -> R<Vec<Uuid>> {
     let root = Inner::root_in(&g.auth, &g.local)?;
-    let listed = block_on(g.client.list_vaults(root))?;
+    let listed = block_on(g.client.list_vaults_live(root))?;
     let owned = listed
         .iter()
         .filter(|v| v.role == Role::Owner)
@@ -108,22 +110,60 @@ pub struct TrashRestoreOutcome {
     pub pending: Vec<SkippedItem>,
 }
 
-/// The items of `vault` that are in the trash now and in `item_ids`, after a pull.
-fn in_trash(g: &mut Inner, vault: &Uuid, item_ids: &[String]) -> R<Vec<(Uuid, Item)>> {
+/// Those of `items` that are in the trash and in `item_ids`.
+fn in_trash(items: Vec<(Uuid, Item)>, item_ids: &[String]) -> R<Vec<(Uuid, Item)>> {
     let want = item_ids
         .iter()
         .map(|i| uuid(i))
         .collect::<R<HashSet<Uuid>>>()?;
-    Ok(live_items(&mut g.client, vault)?
+    Ok(items
         .into_iter()
         .filter(|(id, i)| i.trashed.is_some() && want.contains(id))
         .collect())
 }
 
+/// Each Beebeeb Pass entry of `wanted` that was not looked at yet is written in its own envelope first, else its restore would
+/// be refused. That takes an own one out of the trash. Answers what still is to be restored, and how many are out already; one
+/// that could not be written goes in `failed`.
+fn settle_wanted(
+    g: &mut Inner,
+    vid: &Uuid,
+    wanted: Vec<(Uuid, Item)>,
+    failed: &mut Vec<SkippedItem>,
+) -> R<(Vec<(Uuid, Item)>, u64)> {
+    let (mut rest, mut out) = (Vec::with_capacity(wanted.len()), 0);
+    for (id, item) in wanted {
+        if !item.is_key_entry() {
+            rest.push((id, item));
+            continue;
+        }
+        if let Err(e) = settle(g, vid, &id) {
+            failed.push(SkippedItem {
+                label: item.title,
+                reason: e.to_string(),
+                kept: false,
+            });
+            continue;
+        }
+        let now = g
+            .client
+            .cache()
+            .get_item(vid, &id)?
+            .map_or(item, |c| c.item);
+        if now.trashed.is_none() {
+            out += 1;
+        } else {
+            rest.push((id, now));
+        }
+    }
+    Ok((rest, out))
+}
+
 #[uniffi::export]
 impl PassSession {
     /// Takes `item_ids` of one vault out of the trash, each as it was. Items that are not in the trash (any more)
-    /// are left alone. Paced as an import; works offline too.
+    /// are left alone. A Beebeeb Pass entry that was not looked at yet is written in its own envelope first, which takes it out
+    /// of the trash. Paced as an import; works offline too.
     pub fn trash_restore(
         &self,
         vault_id: String,
@@ -131,7 +171,17 @@ impl PassSession {
         progress: Arc<dyn ImportProgress>,
     ) -> R<TrashRestoreOutcome> {
         let vid = uuid(&vault_id)?;
-        let jobs = in_trash(&mut self.g(), &vid, &item_ids)?
+        // With the Beebeeb Pass entry: another device may have put it in the trash.
+        let (mut failed, mut out) = (Vec::new(), 0);
+        let mut wanted;
+        {
+            let mut g = self.g();
+            wanted = in_trash(all_items(&mut g.client, &vid)?, &item_ids)?;
+            if wanted.iter().any(|(_, i)| i.is_key_entry()) {
+                (wanted, out) = settle_wanted(&mut g, &vid, wanted, &mut failed)?;
+            }
+        }
+        let jobs = wanted
             .into_iter()
             .map(|(id, mut item)| {
                 item.trashed = None;
@@ -139,14 +189,16 @@ impl PassSession {
             })
             .collect();
         let pushed = self.push(&vid, jobs, &progress);
+        failed.extend(pushed.failed);
         Ok(TrashRestoreOutcome {
-            restored: pushed.done.len() as u64,
-            failed: pushed.failed,
+            restored: out + pushed.done.len() as u64,
+            failed,
             pending: pushed.pending,
         })
     }
 
     /// Deletes `item_ids` of one vault for good. Only items in the trash: one restored meanwhile stays.
+    /// The Beebeeb Pass entry stays too.
     pub fn trash_delete(
         &self,
         vault_id: String,
@@ -154,7 +206,8 @@ impl PassSession {
         progress: Arc<dyn ImportProgress>,
     ) -> R<EraseOutcome> {
         let vid = uuid(&vault_id)?;
-        let jobs = in_trash(&mut self.g(), &vid, &item_ids)?
+        let items = live_items(&mut self.g().client, &vid)?;
+        let jobs = in_trash(items, &item_ids)?
             .into_iter()
             .map(|(id, i)| (vid, id, i.title))
             .collect();
@@ -238,6 +291,7 @@ fn bulk_delete(c: &mut Client, chunk: Vec<Del>, out: &mut EraseOutcome) -> Bulk 
                 .extend(chunk.into_iter().map(|(_, _, label)| SkippedItem {
                     label,
                     reason: reason.clone(),
+                    kept: false,
                 }));
             return Bulk::Done;
         }
@@ -250,6 +304,7 @@ fn bulk_delete(c: &mut Client, chunk: Vec<Del>, out: &mut EraseOutcome) -> Bulk 
             Some(r) => out.failed.push(SkippedItem {
                 label: job.2,
                 reason: format!("rejected: {}", r.status),
+                kept: false,
             }),
             // A reply that does not line up with the request: send the rest again (a resend is safe).
             None => {
@@ -352,6 +407,7 @@ pub(crate) fn delete_all(
                             None => out.failed.push(SkippedItem {
                                 label,
                                 reason: e.to_string(),
+                                kept: false,
                             }),
                         },
                     }
@@ -368,6 +424,7 @@ pub(crate) fn delete_all(
                     Err(why) => out.failed.extend(done.into_iter().map(|label| SkippedItem {
                         label,
                         reason: why.clone(),
+                        kept: false,
                     })),
                 }
             });
@@ -388,6 +445,7 @@ pub(crate) fn delete_all(
                 .map(|(_, _, label)| SkippedItem {
                     label,
                     reason: "not deleted yet: the server asked to wait, erase again".into(),
+                    kept: false,
                 })
                 .collect();
             progress.on_progress(saved, total, 0);
@@ -570,7 +628,10 @@ mod tests {
             singles: Mutex::new(0),
             st: Mutex::new(Default::default()),
         });
-        let client: Mutex<Client> = Mutex::new(new_client(&NativeDriver::new(server.clone())));
+        let client: Mutex<Client> = Mutex::new(new_client(
+            &NativeDriver::new(server.clone()),
+            Default::default(),
+        ));
         let with = |f: &mut dyn FnMut(&mut Client)| f(&mut client.lock().unwrap());
         let ids: Vec<Uuid> = (0..vaults).map(|_| Uuid::new_v4()).collect();
         let jobs: Vec<Del> = (0..n)

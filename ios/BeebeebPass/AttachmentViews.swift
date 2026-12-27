@@ -199,7 +199,7 @@ struct AttachmentRows: View {
             guard let url = AttachmentFiles.keep(written, whileOpen: app.isOpen(s)) else { return }
             if share { sharing = SharedAttachment(url: url) } else { preview = url }
         } catch {
-            failure = app.editorSignedOutCopy ?? EditorAttachments.openMessage(error)
+            if app.editorRefused(error) { failure = app.error } else { failure = app.editorSignedOutCopy ?? EditorAttachments.openMessage(error) }
         }
     }
 
@@ -212,7 +212,7 @@ struct AttachmentRows: View {
             await app.loadItems()
             UIAccessibility.post(notification: .announcement, argument: String(localized: "File removed", comment: "VoiceOver: an attached file was removed"))
         } catch {
-            failure = app.editorSignedOutCopy ?? EditorAttachments.message(error)
+            if app.editorRefused(error) { failure = app.error } else { failure = app.editorSignedOutCopy ?? EditorAttachments.message(error) }
         }
     }
 }

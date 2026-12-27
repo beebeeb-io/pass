@@ -1,6 +1,6 @@
 // Password health (PM-25/25b): score, a list per category, an on-demand breach check. Classification and hashing run in
 // core via PassApi; this file only draws and opens the editor.
-import type { HealthReport, ItemRow, Vault } from '../pass.ts'
+import { mayWrite, type HealthReport, type ItemRow, type Vault } from '../pass.ts'
 import { t } from '../i18n.ts'
 import type { Ctx, Panel } from './ctx.ts'
 import { h, icon, tile } from './dom.ts'
@@ -94,12 +94,13 @@ function summary(ctx: Ctx, res: Result | undefined, busy: boolean | undefined, e
   }
   if (res && done) out.push(...problems(ctx, res))
   const nb = res ? res.report.breached.length : 0
+  const part = !!res?.report.breachUnavailable // some passwords were not checked, so never "none found"
   const sw = toggleSwitch({ label: t('health.breachRow'), checked: !!res && !busy, disabled: !!busy, onChange: () => go() })
   out.push(h('div', { class: 'hl-sec' }, t('health.breachSection')),
     h('div', { class: 'group' },
       h('div', { class: 'row hl-cat' }, h('span', { class: 'hl-ic' + (nb ? ' bad' : '') }, icon('hl-shield', 16)),
-        h('span', { class: 'hl-name' }, h('b', {}, res ? (nb ? t('health.breachFound', { n: nb }) : t('health.breachNone')) : t('health.breachNotRun')),
-          h('span', { class: 'sub hl-line' }, res ? t('health.lastChecked', { date: fmtDate(res.at) }) : t('health.breachNeverRun')))),
+        h('span', { class: 'hl-name' }, h('b', {}, res ? (nb ? t('health.breachFound', { n: nb }) : t(part ? 'health.breachUnfinished' : 'health.breachNone')) : t('health.breachNotRun')),
+          h('span', { class: 'sub hl-line' }, part ? t('health.breachUnfinishedSub') : res ? t('health.lastChecked', { date: fmtDate(res.at) }) : t('health.breachNeverRun')))),
       h('label', { class: 'row hl-cat' }, h('span', { class: 'hl-name' }, t('health.breachRow')), sw)),
     h('p', { class: 'sub hl-privacy' }, t('health.privacy')))
   return out
@@ -121,8 +122,8 @@ function list(ctx: Ctx, res: Result, view: View): HTMLElement[] {
       tile(e.row.item),
       h('span', { class: 'hl-txt' }, h('span', { class: 'hl-title' }, e.row.item.title),
         h('span', { class: 'hl-meta' }, e.row.item.fields.find((f) => f.kind !== 'hidden' && /user|email/i.test(f.name) && f.value)?.value ?? e.vault.name)),
-      h('button', { class: 'pill warn hl-change', type: 'button', 'aria-label': t('health.changeLabel', { title: e.row.item.title }),
-        onclick: async () => { if (e.vault.id !== ctx.vault.id) await ctx.setVault(e.vault); ctx.go({ k: 'edit', row: e.row, type: e.row.item.type }) } }, t('health.change'))))))
+      ...(mayWrite(ctx.plan) ? [h('button', { class: 'pill warn hl-change', type: 'button', 'aria-label': t('health.changeLabel', { title: e.row.item.title }),
+        onclick: async () => { if (e.vault.id !== ctx.vault.id) await ctx.setVault(e.vault, true); ctx.go({ k: 'edit', row: e.row, type: e.row.item.type }) } }, t('health.change'))] : [])))))
   })
   return out
 }
@@ -152,11 +153,11 @@ function problems(ctx: Ctx, res: Result): HTMLElement[] {
         h('span', { class: 'hl-txt' }, h('span', { class: 'hl-title' }, e.row.item.title),
           h('span', { class: 'hl-meta' }, e.row.item.fields.find((f) => f.kind !== 'hidden' && /user|email/i.test(f.name) && f.value)?.value ?? e.vault.name)),
         h('span', { class: 'pill hl-badge ' + (view === 'old' || view === 'reused' ? 'warn' : 'bad') }, badge),
-        h('button', { class: 'sm hl-fix', type: 'button', 'aria-label': t('health.changeLabel', { title: e.row.item.title }),
-          onclick: async () => { if (e.vault.id !== ctx.vault.id) await ctx.setVault(e.vault); ctx.go({ k: 'edit', row: e.row, type: e.row.item.type }) } }, t('health.fix'))))
+        ...(mayWrite(ctx.plan) ? [h('button', { class: 'sm hl-fix', type: 'button', 'aria-label': t('health.changeLabel', { title: e.row.item.title }),
+          onclick: async () => { if (e.vault.id !== ctx.vault.id) await ctx.setVault(e.vault, true); ctx.go({ k: 'edit', row: e.row, type: e.row.item.type }) } }, t('health.fix'))] : [])))
     }
   }
   for (const g of rep.reused) add('reused', g, t('health.badge.reused', { n: g.length }))
   for (const v of BADGES.slice(1)) add(v, flat(rep, v === '2fa' ? 'missing2fa' : (v as keyof HealthReport)), t(`health.badge.${v}`))
-  return [h('div', { class: 'hl-cards' }, ...cards), ...(rows.length ? [h('div', { class: 'group hl-rows' }, ...rows)] : [h('p', { class: 'sub' }, t('health.allGood'))])]
+  return [h('div', { class: 'hl-cards' }, ...cards), ...(rows.length ? [h('div', { class: 'group hl-rows' }, ...rows)] : rep.breachUnavailable ? [] : [h('p', { class: 'sub' }, t('health.allGood'))])]
 }

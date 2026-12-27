@@ -1,10 +1,13 @@
 import { plainError } from '../../../ui/src/pass/core.ts'
 import { OFFER_SNOOZE, OFFER_SNOOZE_MS } from '../../../ui/src/pass/settings.ts'
+import { t } from '../../../ui/src/i18n.ts'
+import { halfSignIn, isWrongCode, verifyCode } from '../../../ui/src/second-factor.ts'
 import { logoMark } from '../../../ui/src/logo.ts'
 import { icon as uiIcon } from '../../../ui/src/app/dom.ts'
+import { bioName, isWindows } from '../platform.ts'
 import type { PopupView } from '../popup-state.ts'
 import { pass, h, icon as realIcon, show, markBad, svgEl, openVaultTab } from './common.ts'
-import { render } from './router.ts'
+import { render, signOutAsked } from './router.ts'
 
 /** Looks of frames 09-11, 43-47. popup.css is not this task's file, and the page's CSP bars <style>, so the sheet is adopted (CSSOM). */
 const CSS = `
@@ -15,7 +18,7 @@ const CSS = `
 .lk-theme { width: 36px; height: 36px; min-height: 0; padding: 0; border: 0; border-radius: 10px; background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--ink-2); }
 .lk h1 { margin: 0; font-size: 22px; line-height: 28px; font-weight: 600; text-align: center; color: var(--ink); }
 .lk .lk-sub { margin: 4px 0 0; font-size: 13px; line-height: 18px; text-align: center; color: var(--ink-3); }
-.lk .lk-sub.bad { color: light-dark(oklch(0.42 0.17 25), color-mix(in oklch, var(--red) 60%, white)); }
+.lk .lk-sub.bad { color: var(--red-text); }
 .lk-foot { margin-top: auto; padding: 0 0 22px; display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 12px; line-height: 16px; color: var(--ink-3); text-align: center; }
 .lk-foot .ic { vertical-align: -3px; margin-right: 6px; }
 .lk-foot b { color: var(--ink); font-weight: 700; }
@@ -23,7 +26,7 @@ const CSS = `
 .lk-links { display: flex; justify-content: center; align-items: center; gap: 10px; margin-top: 12px; color: var(--ink-3); }
 .lk-form { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 0; width: 100%; }
 .lk-field { position: relative; display: flex; align-items: center; gap: 12px; height: 62px; padding: 0 12px 0 14px; border-radius: 12px; background: var(--well, var(--cp-bg)); box-shadow: inset 0 0 0 1px var(--hairline); box-sizing: border-box; color: var(--ink-3); }
-.lk-field:focus-within { box-shadow: inset 0 0 0 1px var(--amber-deep, var(--jewel)), 0 0 0 3px color-mix(in oklch, var(--jewel) 14%, transparent); }
+.lk-field:focus-within { box-shadow: inset 0 0 0 1px var(--amber-deep), 0 0 0 3px color-mix(in oklch, var(--amber) 14%, transparent); }
 .lk-field[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--red), 0 0 0 3px color-mix(in oklch, var(--red) 14%, transparent); }
 .lk-field .lk-in { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .lk-field .lk-lbl { font-size: 11px; line-height: 14px; color: var(--ink-3); }
@@ -33,14 +36,15 @@ const CSS = `
 .lk-field textarea { height: auto; font-size: 14px; line-height: 20px; resize: none; }
 .lk-field.tall { height: auto; min-height: 96px; padding-top: 12px; padding-bottom: 12px; align-items: flex-start; }
 .lk-field .lk-eye { width: 32px; height: 32px; min-height: 0; padding: 0; border: 0; border-radius: 8px; background: var(--cp-bg); color: var(--ink-2); flex: none; }
-.lk-go { height: 48px; min-height: 48px; border-radius: 12px; border: 0; font-size: 15px; font-weight: 700; background: var(--jewel); color: var(--on-jewel, oklch(0.22 0.01 70)); box-shadow: var(--jewel-glow); width: 100%; }
+.lk-go { height: 48px; min-height: 48px; border-radius: var(--r-main); border: 0; font-size: 15px; font-weight: 700; background: var(--amber); color: var(--on-amber); width: 100%; }
+.lk-go:hover:not(:disabled) { background: var(--amber-hover); } .lk-go:active:not(:disabled) { background: var(--amber-press); }
 .lk-go[disabled] { opacity: .6; }
-.lk-alt { height: 44px; min-height: 44px; border-radius: 12px; border: 0; width: 100%; font-size: 14px; font-weight: 600; background: var(--card); color: var(--ink); box-shadow: inset 0 0 0 1px var(--hairline), var(--cp-sh); }
-.lk-banner { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 12px; font-size: 13px; line-height: 18px; color: light-dark(oklch(0.42 0.17 25), color-mix(in oklch, var(--red) 55%, white)); background: color-mix(in oklch, var(--red) 14%, var(--ground)); box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--red) 22%, transparent); }
+.lk-alt { height: 44px; min-height: 44px; border-radius: var(--r-main); border: 0; width: 100%; font-size: 14px; font-weight: 600; background: var(--card); color: var(--ink); box-shadow: inset 0 0 0 1px var(--hairline), var(--cp-sh); }
+.lk-banner { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 12px; font-size: 13px; line-height: 18px; color: var(--red-text); background: color-mix(in oklch, var(--red) 14%, var(--ground)); box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--red) 22%, transparent); }
 .lk-banner .ic { flex: none; margin-top: 1px; }
 .lk-cells { display: flex; justify-content: center; gap: 8px; margin-top: 17px; }
 .lk-cells input { width: 46px; height: 60px; padding: 0; text-align: center; font-size: 22px; font-family: var(--mono); border-radius: 12px; background: var(--well, var(--cp-bg)); border: 0; box-shadow: inset 0 0 0 1px var(--hairline); color: var(--ink); }
-.lk-cells input:focus { outline: none; box-shadow: inset 0 0 0 1px var(--amber-deep, var(--jewel)), 0 0 0 3px color-mix(in oklch, var(--jewel) 14%, transparent); }
+.lk-cells input:focus { outline: none; box-shadow: inset 0 0 0 1px var(--amber-deep), 0 0 0 3px color-mix(in oklch, var(--amber) 14%, transparent); }
 .lk-what { margin: 0 0 12px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
 .lk-what li { display: flex; gap: 12px; align-items: center; padding: 10px 12px; border-radius: 12px; background: var(--card); box-shadow: inset 0 0 0 1px var(--hairline), var(--cp-sh); font-size: 12px; line-height: 16px; color: var(--ink-3); }
 .lk.lk-err .lk-what { display: none; } /* an error takes the cards' room so the form and its buttons stay inside the 600 px popup (frames 45, 46) */
@@ -48,7 +52,7 @@ const CSS = `
 .lk-what li b { display: block; font-size: 13px; line-height: 18px; color: var(--ink); font-weight: 600; }
 .lk-offer-scrim { position: fixed; inset: 0; z-index: 80; background: oklch(0 0 0 / .55); display: flex; align-items: flex-end; }
 .lk-offer { width: 100%; height: 342px; box-sizing: border-box; padding: 26px 22px 0; border-radius: 20px 20px 0 0; background: var(--card); box-shadow: var(--glass-sh); display: flex; flex-direction: column; align-items: center; text-align: center; }
-.lk-offer .tid-s { width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--jewel); }
+.lk-offer .tid-s { width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; background: var(--cp-bg); box-shadow: var(--cp-sh); color: var(--amber); }
 .lk-offer h2 { margin: 18px 0 0; font-size: 22px; line-height: 28px; font-weight: 600; }
 .lk-offer p { margin: 8px 0 20px; font-size: 13px; line-height: 21px; color: var(--ink-3); }
 .lk-offer .lk-go, .lk-offer .lk-alt { width: 100%; }
@@ -129,8 +133,8 @@ const invalid = (box: Element, on: boolean) => on ? box.setAttribute('aria-inval
 export function banner(kind: 'shield' | 'info', text: string): HTMLElement {
   return el('div', { class: 'lk-banner', role: 'alert' }, icon(kind === 'shield' ? 'shield' : 'zap', 16), el('span', {}, text))
 }
-const offline = (m: string) => /fetch|network|offline|unreachable|timeout|failed to|econn|502|503|504|cannot reach/i.test(m)
-const OFFLINE_TEXT = 'Cannot reach Beebeeb. You may be offline, or the service is down. Nothing is lost and your vault stays locked.'
+export const offline = (m: string) => /fetch|network|offline|unreachable|timeout|failed to|econn|502|503|504|cannot reach/i.test(m)
+export const OFFLINE_TEXT = 'Cannot reach Beebeeb. You may be offline, or the service is down. Nothing is lost and your vault stays locked.'
 
 export interface AuthOpts { sessionEnded?: boolean; /** Called after a good unlock instead of render(). */ after?: () => Promise<void> | void; /** Row under the button. */ links?: Node[] }
 
@@ -158,7 +162,7 @@ export function authForm(kind: 'sign-in' | 'unlock', email: string, opts: AuthOp
     go.setAttribute('disabled', ''); retry.setAttribute('disabled', '')
     try {
       const out = await (kind === 'sign-in' ? pass.signIn(em.value.trim(), pw.value) : pass.unlock(pw.value))
-      if (out === 'second_factor') return secondFactorScreen()
+      if (out === 'second_factor') return secondFactorScreen(em.value.trim() || email, pw.value)
       if (o.after) await o.after(); else await render()
       if (kind === 'unlock' && !ended) void maybeOffer()
     } catch (e) {
@@ -177,23 +181,13 @@ export function authForm(kind: 'sign-in' | 'unlock', email: string, opts: AuthOp
 }
 
 export const betaPill = () => el('span', { class: 'beta-pill' }, 'Beta')
-export async function notEnabledScreen() {
-  lockStyles()
-  const email = await pass.email().catch(() => '')
-  show(el('div', { class: 'lk' }, lockBar(false, true),
-    el('h1', { style: 'margin-top: 30px' }, 'Pass isn\'t enabled for your account yet'),
-    el('p', { class: 'lk-sub' }, 'Beebeeb Pass is in a closed beta. We turn it on for accounts one by one.'),
-    ...(email ? [el('p', { class: 'lk-sub' }, email)] : []),
-    el('div', { class: 'lk-form', style: 'margin-top: 20px' },
-      el('button', { class: 'lk-go', type: 'button', onclick: () => void render() }, 'Check again'),
-      el('button', { class: 'link', type: 'button', onclick: async () => { await pass.signOut(); await render() } }, 'Sign out'))))
-}
 
 export async function signInScreen() {
   lockStyles()
-  const email = await pass.email().catch(() => '')
+  const [email, info] = await Promise.all([pass.email().catch(() => ''), pass.lockInfo().catch(() => undefined)])
+  const ended = !!info?.ended
   const links = el('div', { class: 'lk-links' },
-    el('button', { class: 'link', type: 'button', onclick: () => openVaultTab('#welcome-account') }, 'Forgot password?'), '·',
+    el('button', { class: 'link', type: 'button', onclick: () => openVaultTab('#forgot') }, 'Forgot password?'), '·',
     el('button', { class: 'link', type: 'button', onclick: () => openVaultTab('#welcome-account') }, 'Create an account'))
   // The QR needs a page that stays open while the other device approves: a popup closes when it loses focus.
   // Its own row: three links do not fit side by side in 380 px (the row was clipped at both edges).
@@ -201,31 +195,35 @@ export async function signInScreen() {
     el('button', { class: 'link', type: 'button', onclick: () => openVaultTab('#signin-device') }, 'Sign in with another device'))
   const wi = (n: string): Node => (typeof document.createElementNS === 'function' ? uiIcon(n, 18) : el('span', { class: 'ic' }))
   const what = el('ul', { class: 'lk-what' },
-    el('li', {}, wi('laptop'), el('span', {}, el('b', {}, 'Encrypted in this browser'), 'Your password unlocks the key. Nothing readable leaves.')),
-    el('li', {}, wi('server'), el('span', {}, el('b', {}, 'Stored in the EU'), 'Beebeeb keeps the sealed blob and cannot open it.')))
-  show(el('div', { class: 'lk' }, lockBar(false, true), el('h1', { style: 'margin-top: 22px' }, 'Sign in, or start a new vault.'), el('p', { class: 'lk-sub', style: 'margin-bottom: 14px' }, 'Beebeeb Pass fills logins, 2FA codes and passkeys. Use your beebeeb.io account.'),
-    what, authForm('sign-in', email), links, another,
+    el('li', {}, wi('laptop'), el('span', {}, el('b', {}, 'Encrypted in this browser'), "Your password unlocks the key. Beebeeb can't read what is in your vault.")),
+    el('li', {}, wi('server'), el('span', {}, el('b', {}, 'Stored in Europe'), 'Beebeeb keeps the sealed blob and cannot open it.')))
+  show(el('div', { class: 'lk' }, lockBar(false, true), el('h1', { style: 'margin-top: 22px' }, ended ? t('auth.signin.ended') : 'Sign in, or start a new vault.'),
+    el('p', { class: 'lk-sub', style: 'margin-bottom: 14px' }, ended ? t('auth.signin.ended.body') + (info?.lost ? ' ' + t('lockscreen.lost') : '') : 'Beebeeb Pass fills logins, two-factor codes and passkeys. Use your beebeeb.io account.'),
+    ...(ended ? [] : [what]), authForm('sign-in', email), links, another,
     el('div', { class: 'lk-foot' }, el('span', {}, icon('lock', 14), 'Your password never leaves this device.'))))
 }
 
-/** Frame 44: six cells, paste fills them, the sixth digit submits. A recovery code (not six digits) goes in through the link. */
-export function secondFactorScreen() {
+/** Frame 44: six cells, paste fills them, the sixth digit submits. A backup code (not six digits) goes in through the link. */
+export function secondFactorScreen(email: string, password: string) {
+  let again: { email: string; password: string } | undefined = { email, password } // for this screen only
+  const half = halfSignIn()
   lockStyles()
-  let recovery = false
+  let backup = false
   const err = el('div', { hidden: '' })
   const cells = Array.from({ length: 6 }, (_, i) => el('input', { type: 'text', inputmode: 'numeric', maxlength: '1', autocomplete: i ? 'off' : 'one-time-code', 'aria-label': 'Digit ' + (i + 1), ...(i ? {} : { autofocus: '' }) }))
-  const rec = el('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Recovery code' })
-  const recBox = lkField('Recovery code', rec, 'key'); recBox.setAttribute('hidden', '')
+  const rec = el('input', { type: 'text', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Backup code' })
+  const recBox = lkField('Backup code', rec, 'key'); recBox.setAttribute('hidden', '')
   const row = el('div', { class: 'lk-cells' }, ...cells)
   const go = el('button', { class: 'lk-go', type: 'submit' }, 'Verify')
   const form = el('form', { class: 'lk-form', style: 'margin-top: 0' }, err, row, recBox, go)
-  const code = () => recovery ? rec.value.trim() : cells.map((c) => c.value).join('')
+  const code = () => backup ? rec.value.trim() : cells.map((c) => c.value).join('')
   const send = async () => {
     go.setAttribute('disabled', '')
-    try { await pass.verifySecondFactor(code()); await render() } catch (e) {
-      err.replaceChildren(banner('shield', plainError((e as Error).message))); err.removeAttribute('hidden')
+    try { await verifyCode(pass, code(), half, again); again = undefined; await render() } catch (e) {
+      const m = (e as Error).message ?? ''
+      err.replaceChildren(offline(m) ? banner('info', OFFLINE_TEXT) : banner('shield', isWrongCode(e) ? t('auth.twofa.wrong') : plainError(m))); err.removeAttribute('hidden')
       go.removeAttribute('disabled')
-      if (!recovery) { cells.forEach((c) => (c.value = '')); cells[0].focus() } else rec.focus()
+      if (!backup) { cells.forEach((c) => (c.value = '')); cells[0].focus() } else rec.focus()
     }
   }
   const fill = (from: number, digits: string) => {
@@ -241,28 +239,29 @@ export function secondFactorScreen() {
   })
   form.addEventListener('submit', (ev) => { ev.preventDefault(); void send() })
   const sub = el('p', { class: 'lk-sub' }, 'Enter the 6-digit code from your authenticator app.')
-  const toggle = el('button', { class: 'link', type: 'button' }, 'Use a recovery code')
+  const toggle = el('button', { class: 'link', type: 'button' }, 'Use a backup code')
   toggle.addEventListener('click', () => {
-    recovery = !recovery
-    row.hidden = recovery; recBox.hidden = !recovery
-    if (recovery) { row.setAttribute('hidden', ''); recBox.removeAttribute('hidden'); rec.focus() } else { recBox.setAttribute('hidden', ''); row.removeAttribute('hidden'); cells[0].focus() }
-    toggle.textContent = recovery ? 'Use the 6-digit code' : 'Use a recovery code'
-    sub.textContent = recovery ? 'Enter one of your backup codes.' : 'Enter the 6-digit code from your authenticator app.'
+    backup = !backup
+    row.hidden = backup; recBox.hidden = !backup
+    if (backup) { row.setAttribute('hidden', ''); recBox.removeAttribute('hidden'); rec.focus() } else { recBox.setAttribute('hidden', ''); row.removeAttribute('hidden'); cells[0].focus() }
+    toggle.textContent = backup ? 'Use the 6-digit code' : 'Use a backup code'
+    sub.textContent = backup ? 'Enter one of your backup codes.' : 'Enter the 6-digit code from your authenticator app.'
   })
-  show(el('div', { class: 'lk' }, lockBar(false), el('h1', { style: 'margin-top: 30px' }, 'Two-step verification'), sub, form,
+  show(el('div', { class: 'lk' }, lockBar(false), el('h1', { style: 'margin-top: 30px' }, 'Two-factor authentication'), sub, form,
     el('div', { class: 'lk-links' }, toggle),
-    el('div', { class: 'lk-foot' }, el('button', { class: 'link', type: 'button', onclick: async () => { await pass.signOut(); await render() } }, icon('back', 14), 'Back to email'))))
+    el('div', { class: 'lk-foot' }, el('button', { class: 'link', type: 'button', onclick: async () => { again = undefined; await pass.lock(); await render() } }, icon('back', 14), 'Back to email'))))
 }
 
 /** The API said 401: the session was revoked elsewhere. 43's layout: the account is known, so only the password is asked. */
-export async function sessionEndedScreen() {
+export async function sessionEndedScreen(note?: string) {
   lockStyles()
-  const email = await pass.email().catch(() => '')
+  const [email, info] = await Promise.all([pass.email().catch(() => ''), pass.lockInfo().catch(() => undefined)])
   show(el('div', { class: 'lk' }, lockBar(false), el('h1', { style: 'margin-top: 30px' }, 'You were signed out'),
-    el('p', { class: 'lk-sub', style: 'margin-bottom: 25px' }, 'Your session ended. Enter your password to sign in again.'),
+    el('p', { class: 'lk-sub', style: 'margin-bottom: 25px' }, 'Your session ended. Enter your password to sign in again.' + (info?.lost ? ' ' + t('lockscreen.lost') : '')),
     ...(email ? [el('p', { class: 'lk-sub', style: 'margin: -17px 0 17px; color: var(--ink-2)' }, email)] : []),
+    ...(note ? [el('div', { style: 'margin-bottom: 10px' }, banner('shield', note))] : []),
     authForm('unlock', email, true),
-    el('div', { class: 'lk-links' }, el('button', { class: 'link', onclick: async () => { await pass.signOut(); await render() } }, 'Use another account')),
+    el('div', { class: 'lk-links' }, el('button', { class: 'link', type: 'button', onclick: () => openVaultTab('#forgot') }, 'Forgot password?'), '·', el('button', { class: 'link', type: 'button', onclick: () => void signOutAsked() }, 'Use another account')),
     el('div', { class: 'lk-foot' }, el('span', {}, icon('lock', 14), 'Your password never leaves this device.'))))
 }
 
@@ -280,15 +279,16 @@ export async function maybeOffer(): Promise<void> {
     // Shown once: the snooze is written when the sheet opens, so a reopen does not repeat it.
     void pass.setSetting(OFFER_SNOOZE as never, (Date.now() + OFFER_SNOOZE_MS) as never).catch(() => undefined)
     lockStyles()
+    const bio = bioName()
     const close = () => scrim.remove()
     const never = () => { void pass.setSetting(OFFER_SNOOZE as never, (Date.now() + 3650 * 24 * 3600 * 1000) as never).catch(() => undefined); close() }
     const fp = typeof document.createElementNS !== 'function' ? el('span') : svgEl('svg', { width: '28', height: '28', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })
     if (fp.tagName !== 'SPAN') for (const d of FINGERPRINT) fp.append(svgEl('path', { d }))
-    const scrim = el('div', { class: 'lk-offer-scrim' }, el('div', { class: 'lk-offer', role: 'dialog', 'aria-label': 'Turn on Touch ID' },
+    const scrim = el('div', { class: 'lk-offer-scrim' }, el('div', { class: 'lk-offer', role: 'dialog', 'aria-label': 'Turn on ' + bio },
       el('span', { class: 'tid-s' }, fp),
-      el('h2', {}, 'Turn on Touch ID?'),
-      el('p', {}, 'Unlock in one touch next time, instead of typing your password.'),
-      el('button', { class: 'lk-go', type: 'button', onclick: () => { close(); openVaultTab('#welcome') } }, 'Turn on Touch ID'),
+      el('h2', {}, 'Turn on ' + bio + '?'),
+      el('p', {}, (isWindows() ? 'Unlock with your face, fingerprint or PIN' : 'Unlock in one touch') + ' next time, instead of typing your password.'),
+      el('button', { class: 'lk-go', type: 'button', onclick: () => { close(); openVaultTab('#welcome-desktop') } }, 'Turn on ' + bio),
       el('button', { class: 'lk-alt', type: 'button', onclick: close }, 'Not now'),
       el('button', { class: 'link', type: 'button', onclick: never }, 'Do not ask again')))
     document.body.append(scrim)

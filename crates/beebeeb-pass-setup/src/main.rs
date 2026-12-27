@@ -1,3 +1,4 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
 //! `beebeeb-pass-setup [--quiet] [--uninstall] [--prefix <dir>] [--register-only <dir>] [--unregister [--prefix <dir>] on Windows] [--extract <dir>]`
 
 use std::process::ExitCode;

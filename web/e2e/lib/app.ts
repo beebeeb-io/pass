@@ -42,12 +42,7 @@ export async function signUp(page: Page, opts: { password?: string; email?: stri
   const phrase = await page.locator('.su-words .w').allTextContents()
   expect(phrase).toHaveLength(12)
   await page.getByLabel(t('signup.phrase.wrote')).check()
-  await page.getByRole('button', { name: t('signup.phrase.go') }).click()
-  for (const l of await page.getByLabel(/^Word \d+$/).all()) {
-    const n = Number(/Word (\d+)/.exec((await l.evaluate((e) => (e as HTMLInputElement).labels?.[0]?.textContent ?? '')) ?? '')?.[1])
-    await l.fill(phrase[n - 1]!)
-  }
-  await page.getByRole('button', { name: t('signup.confirm.go') }).click()
+  await page.getByRole('button', { name: t('signup.continue') }).click()
   await page.getByLabel(tx('signup.pw.label')).fill(password)
   await page.getByLabel(t('signup.pw.confirm')).fill(password)
   await page.getByRole('button', { name: t('signup.continue') }).click()

@@ -23,16 +23,24 @@ impl Hist {
 }
 
 impl State {
-    /// Open the selected item's history; the server keeps the last 30 versions for a year.
+    /// Open the selected item's history; the server keeps the last 30 versions for a year, an offline vault the last 20.
     pub fn open_history(&mut self) {
         self.touch();
+        if self.entry_shown() || self.shown_in_trash() {
+            return;
+        }
         let Some(item) = self.selected_id() else {
             return;
         };
         self.hist.clear();
         self.screen = Screen::History;
         let Some(vault) = self.open.as_ref().filter(|o| o.online).map(|o| o.vault_id) else {
-            self.hist.failed = Some("History needs a connection. You're offline.".into());
+            let words = if self.plan_offline() {
+                "Your plan has ended, so nothing syncs any more."
+            } else {
+                "History needs a connection. You're offline."
+            };
+            self.hist.failed = Some(words.into());
             return;
         };
         if self.busy {
@@ -54,6 +62,11 @@ impl State {
                 }
             }))
         });
+    }
+
+    /// History is on screen, for this item.
+    fn history_of(&self, item: Uuid) -> bool {
+        self.screen == Screen::History && self.selected_id() == Some(item)
     }
 
     pub fn close_history(&mut self) {
@@ -80,17 +93,43 @@ impl State {
         let (session, dir) = (self.session.clone(), self.dir.clone());
         self.spawn(move || {
             let result = flow::restore(&session, &dir, vault, item, revision);
+            let pulled = result
+                .is_err()
+                .then(|| flow::after_failure(&session, vault))
+                .flatten();
             Done::Apply(Box::new(move |s: &mut State| match result {
-                Ok(v) => {
+                // Locked meanwhile: the lock screen stays.
+                Err(_) if s.open.is_none() => s.cut_off(CUT_SAVE),
+                _ if s.open.is_none() => {}
+                Ok((v, behind)) => {
+                    // Left History meanwhile: what is on screen now stays, a half-typed item too.
+                    let here = s.history_of(item);
                     s.apply_vault(v, item);
-                    s.hist.clear();
-                    s.confirm_delete = false;
-                    s.revealed.clear();
-                    s.note = Some("Restored an earlier version.".into());
-                    s.screen = Screen::Vault;
-                    s.pane = Pane::Detail;
+                    s.note = Some(if behind {
+                        flow::SHARES_BEHIND.into()
+                    } else {
+                        "Restored an earlier version.".into()
+                    });
+                    if here {
+                        s.hist.clear();
+                        s.confirm_delete = None;
+                        s.revealed.clear();
+                        s.screen = Screen::Vault;
+                        s.pane = Pane::Detail;
+                    }
                 }
-                Err(words) => s.hist.failed = Some(words),
+                Err(words) => {
+                    let here = s.history_of(item);
+                    s.show_pulled(pulled);
+                    if s.left_without_item() {
+                        return;
+                    }
+                    if here {
+                        s.hist.failed = Some(words);
+                    } else {
+                        s.note = Some(words);
+                    }
+                }
             }))
         });
     }

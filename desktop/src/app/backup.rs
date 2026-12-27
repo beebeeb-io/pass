@@ -72,6 +72,8 @@ impl BackupUi {
     }
 }
 
+const AN_EXPORT: &str = "This is an export, not a backup. Open or make a vault first, then choose Import and pick this file. Nothing was restored.";
+
 /// Words for a failed restore.
 pub fn restore_words(f: &Fail) -> &'static str {
     match f {
@@ -79,6 +81,17 @@ pub fn restore_words(f: &Fail) -> &'static str {
             "That isn't a Beebeeb Pass backup, or the file is damaged. Nothing was restored."
         }
         Fail::Disk => "Beebeeb couldn't read that file or write the vault. Nothing was restored.",
+        other => other.words(),
+    }
+}
+
+/// Words for a backup that could not be made.
+fn backup_words(f: &Fail) -> &'static str {
+    match f {
+        Fail::Failed => "Beebeeb couldn't read your vault for the backup. No backup was made.",
+        Fail::Disk => {
+            "Beebeeb couldn't write to that folder. No backup was made. Choose another folder."
+        }
         other => other.words(),
     }
 }
@@ -153,7 +166,7 @@ impl State {
                         s.backed_up(at);
                         s.backup.note = Some(format!("Backed up to {}", path.display()));
                     }
-                    Err(f) => s.problem = Some(restore_words(&f)),
+                    Err(f) => s.problem = Some(backup_words(&f)),
                 }
             }))
         });
@@ -176,6 +189,10 @@ impl State {
             .iter()
             .filter(|(_, i)| prefs.last_ms.is_none_or(|t| i.updated > t))
             .count();
+        let written = prefs
+            .last_ms
+            .is_some_and(|t| flow::backup::written_since(&self.dir, t));
+        let changes = changes.max(usize::from(written));
         let at = now_ms();
         if !flow::backup::due(&prefs, at, changes) {
             return;
@@ -223,9 +240,15 @@ impl State {
         self.problem = None;
         self.backup.info = None;
         if self.backup.file.text.trim().is_empty() {
+            self.problem = Some("Choose a backup file first.");
             return;
         }
-        match flow::backup::peek(&self.backup_file()) {
+        let file = self.backup_file();
+        if flow::backup::is_export(&file) {
+            self.problem = Some(AN_EXPORT);
+            return;
+        }
+        match flow::backup::peek(&file) {
             Ok(info) => self.backup.info = Some(info),
             Err(f) => self.problem = Some(restore_words(&f)),
         }
@@ -242,10 +265,12 @@ impl State {
         if self.busy || self.backup.info.is_none() {
             return;
         }
-        if crate::local::has_local(&self.dir) {
-            self.problem = Some(
-                "This computer already has an offline vault. A backup can only be restored into an empty Pass.",
-            );
+        // One that cannot be read is set aside by the restore.
+        if crate::local::has_local(&self.dir) && !flow::local::unreadable(&self.dir) {
+            self.problem = Some(crate::platform::by_device(
+                "This Mac already has an offline vault. A backup can only be restored into an empty Pass.",
+                "This PC already has an offline vault. A backup can only be restored into an empty Pass.",
+            ));
             return;
         }
         let typed = if self.backup.use_phrase {
@@ -256,7 +281,7 @@ impl State {
         let text = Zeroizing::new(typed.text.clone());
         if text.trim().is_empty() {
             self.problem = Some(if self.backup.use_phrase {
-                "Enter the 12 words of your recovery phrase."
+                "Enter the 12 words of your master key."
             } else {
                 "Enter your vault password."
             });
@@ -269,21 +294,97 @@ impl State {
         };
         self.problem = None;
         let (file, dir) = (self.backup_file(), self.dir.clone());
+        let session = self.session.clone();
+        let generation = self.live_gen;
         self.spawn(move || {
-            let result = flow::backup::restore(&dir, &file, secret);
-            Done::Apply(Box::new(move |s: &mut State| match result {
-                Ok(root) => {
-                    s.backup.reset_restore();
-                    s.backup.forget_prefs();
-                    s.local.file = Some(root);
-                    s.lock_ui = LockUi::load(&s.dir);
-                    if s.hello_ok {
-                        s.lock_ui.step = Some(Step::Offer);
+            // Restored and open at once: the password or master key was just given.
+            let result = flow::backup::restore(&dir, &file, secret)
+                .map(|(file, root)| (file, flow::downgrade::reopen(&session, &dir, root)));
+            Done::Apply(Box::new(move |s: &mut State| {
+                let (file, opened) = match result {
+                    Ok(r) => r,
+                    Err(f) => {
+                        s.problem = Some(restore_words(&f));
+                        return;
                     }
-                    s.screen = Screen::Locked;
+                };
+                s.backup.reset_restore();
+                s.backup.forget_prefs();
+                s.local.file = Some(file);
+                s.lock_ui = LockUi::load(&s.dir);
+                match opened {
+                    _ if s.locked_since(generation) => s.stay_locked(),
+                    Ok(o) => s.opened(o),
+                    // It is restored; its password opens it from the lock screen.
+                    Err(f) => {
+                        s.screen = Screen::Locked;
+                        s.problem = Some(f.words());
+                    }
                 }
-                Err(f) => s.problem = Some(restore_words(&f)),
             }))
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::fake::Server;
+
+    const PW: &str = "correct horse battery staple 42!";
+
+    fn settle(s: &mut State) {
+        for _ in 0..1200 {
+            s.drain();
+            if !s.busy {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the worker never finished");
+    }
+
+    fn app(hello: bool) -> State {
+        let dir = std::env::temp_dir().join(format!("bbpass-open-backup-{}", Uuid::new_v4()));
+        let net = Net::new(Server::default());
+        State::with(dir, net, "http://test/api".into(), hello)
+    }
+
+    #[test]
+    fn opening_a_backup_ends_in_the_vault() {
+        let mut from = app(false);
+        from.test_make_local(PW);
+        let out = from.dir.join("out");
+        let file = flow::backup::write_now(&from.session, &from.dir, &out, 5_000).unwrap();
+        let mut s = app(true);
+        s.start_restore();
+        s.backup
+            .file
+            .replace_text(file.to_string_lossy().into_owned());
+        s.peek_backup();
+        s.backup.password.replace_text(PW.to_string());
+        s.restore_backup();
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
+        assert!(s.is_local() && s.open.is_some() && s.lock_ui.step.is_none());
+        for d in [&from.dir, &s.dir] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn an_export_is_sent_to_import() {
+        let mut s = app(false);
+        std::fs::create_dir_all(&s.dir).unwrap();
+        let file = s.dir.join("vault.beebeeb");
+        std::fs::write(&file, b"BEEBPASS and the rest").unwrap();
+        s.start_restore();
+        s.backup
+            .file
+            .replace_text(file.to_string_lossy().into_owned());
+        s.peek_backup();
+        assert_eq!(s.problem, Some(AN_EXPORT));
+        assert!(s.backup.info.is_none());
+        let _ = std::fs::remove_dir_all(&s.dir);
     }
 }

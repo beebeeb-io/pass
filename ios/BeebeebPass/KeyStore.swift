@@ -211,7 +211,7 @@ struct KeyStore {
     /// no address known for the kept account, the blob may hold another account's key: it goes.
     func save(sealed: Data, session: Data, email: String, keyProved: Bool = false) {
         if !keyProved, (self.email ?? "").isEmpty { disableFaceID() }
-        replacesAccount(with: email)
+        if !keyProved { replacesAccount(with: email) }
         put("sealed", sealed); put("sealed-session", session); put("email", Data(email.utf8))
         del(Self.linkedSecretAccount); del(Self.linkedBlobAccount)   // signed in again with a password: one way in
         clearSessionEnded()
@@ -400,8 +400,8 @@ extension KeyStore {
         return faceIdOutcome(code) == .cancelled ? .cancelled : .failed
     }
 
-    func saveLinked(session: Data, email: String) {
-        replacesAccount(with: email)
+    func saveLinked(session: Data, email: String, keepCopies: Bool = false) {
+        if !keepCopies { replacesAccount(with: email) }
         put("sealed-session", session); put("email", Data(email.utf8))
         del("sealed"); disableFaceID()   // signed in again without a password: the old one's blobs hold the old session's way in
         clearSessionEnded()

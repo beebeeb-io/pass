@@ -17,6 +17,10 @@ jobs:
     # by the environment's deployment-branch policy (main only); a run from any other branch is refused before the job starts.
     environment: pass-release
     timeout-minutes: 45
+    # The C runtime is built in: a Windows without Microsoft's Visual C++ package has no VCRUNTIME140.dll. For the whole
+    # job, because package.ps1 builds again and must use the same flags.
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
     permissions:
       contents: read
       id-token: write

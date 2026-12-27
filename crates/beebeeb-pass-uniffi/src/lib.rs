@@ -9,6 +9,7 @@
 //! blocking request, called from the thread that called the session method, so call the session from a
 //! background thread / coroutine.
 
+mod access;
 mod account;
 mod attach;
 mod billing;
@@ -35,11 +36,14 @@ mod send;
 mod session;
 mod share;
 mod tools;
+mod trash;
 mod travel;
+mod twin;
 mod upgrade;
 mod usage;
 mod vault_delete;
 
+pub use access::{PassAccess, PassState, plan_refusal, plan_refusal_in};
 pub use account::{
     PassSignUp, recover_cancel, recover_finish, recover_second_factor, recover_start, sign_up_start,
 };
@@ -54,6 +58,7 @@ pub use duplicates::{
 };
 pub use driver::{FetchError, HttpBytesReply, HttpFetch, HttpReply};
 pub use erase::{EraseOutcome, EraseScan};
+pub use export::{ExportReport, MissingFile};
 pub use health::strength;
 pub use import_push::{ImportClock, ImportProgress};
 pub use local::{
@@ -68,9 +73,11 @@ pub use session::{
     SignInResult, SyncResult, VaultCreated, new_id,
 };
 pub use tools::*;
+pub use trash::{TrashErased, TrashSweepAsk, TrashSweepHost, TrashSweepOutcome, trash_watch_pause};
 pub use upgrade::{
-    AccountVaultFfi, DowngradePlanFfi, DuplicateFfi, DuplicateRuleFfi, EraseGuard, PlanVaultFfi,
-    ProgressSink, SkippedVaultFfi, UpgradePlanFfi, UpgradeTargetFfi, VerifyReportFfi,
+    AccountVaultFfi, DowngradePlanFfi, DowngradeReportFfi, DuplicateFfi, DuplicateRuleFfi,
+    EraseGuard, PlanVaultFfi, ProgressSink, SkippedVaultFfi, UpgradePlanFfi, UpgradeTargetFfi,
+    VerifyReportFfi,
 };
 
 uniffi::setup_scaffolding!();

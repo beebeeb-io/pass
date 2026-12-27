@@ -37,7 +37,8 @@ pub async fn item_history<T: PassTransport, C: PassCache>(
     Ok(out)
 }
 
-/// Saves the old revision as a new one (history is never rewritten).
+/// Saves the old revision as a new one (history is never rewritten). The item stays where it is now, in the trash,
+/// in the archive or in neither, whatever the old revision was. The Beebeeb Pass entry is refused (`key_entry_protected`).
 pub async fn restore_revision<T: PassTransport, C: PassCache>(
     client: &mut SyncClient<T, C>,
     vault_id: &Uuid,

@@ -16,6 +16,7 @@ pub fn why(e: &PassError) -> String {
     match e {
         _ if is_offline(e) => "Beebeeb can't be reached. Check your connection.".into(),
         _ if is_unauthorized(e) => Fail::Expired.words().into(),
+        _ if e.plan_refusal().is_some() => Fail::PlanEnded.words().into(),
         PassError::Limit(words) => words.clone(),
         PassError::Transport(Te::Http { status: 413, .. }) => {
             "Your storage is full. Free some space or pick a smaller file.".into()
@@ -101,14 +102,13 @@ pub fn downloads_dir() -> PathBuf {
 pub fn usage(s: &Shared) -> Result<(u64, u64), String> {
     let sess = lock(s);
     if sess.is_local() {
-        // On this computer: what the open vault's attachments add up to, no quota.
-        let (vault, _) = sess.current(true).map_err(|e| why(&e))?;
-        let used = vault
-            .items
-            .iter()
-            .flat_map(|(_, i)| i.attachments.iter())
-            .map(|a| a.size)
-            .sum();
+        // On this computer: what the attachments of every vault here add up to, no quota.
+        let mut used = 0;
+        for (vault, _, _) in sess.vaults() {
+            let items = sess.full_items(&vault).map_err(|e| why(&e))?;
+            let files = items.iter().flat_map(|(_, i)| i.attachments.iter());
+            used += files.map(|a| a.size).sum::<u64>();
+        }
         return Ok((used, 0));
     }
     block_on(attach::usage(&sess.auth)).map_err(|e| why(&e))
@@ -137,7 +137,7 @@ pub fn upload(
     }
     if meta.len() > MAX_FILE_SIZE as u64 {
         return Err(format!(
-            "Attachments can be at most {} MiB.",
+            "Attachments can be at most {} MB.",
             MAX_FILE_SIZE / (1024 * 1024)
         ));
     }
@@ -160,7 +160,7 @@ pub fn upload(
         progress,
     ))
     .map_err(|e| why(&e))?;
-    let (vault, snap) = sess.current(true).map_err(|e| why(&e))?;
+    let (vault, snap) = sess.current_of(&vault, true).map_err(|e| why(&e))?;
     save_copy(&snap, dir);
     Ok(vault)
 }
@@ -195,7 +195,7 @@ pub fn delete_attachment(
     let mut guard = lock(s);
     let sess = &mut *guard;
     block_on(attach::remove(&mut sess.sync, &vault, &item, att)).map_err(|e| why(&e))?;
-    let (vault, snap) = sess.current(true).map_err(|e| why(&e))?;
+    let (vault, snap) = sess.current_of(&vault, true).map_err(|e| why(&e))?;
     save_copy(&snap, dir);
     Ok(vault)
 }
@@ -250,7 +250,7 @@ mod tests {
             &f,
             &mut |_, _| {},
         );
-        assert!(r.err().unwrap().contains("at most 100 MiB"));
+        assert!(r.err().unwrap().contains("at most 100 MB"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
