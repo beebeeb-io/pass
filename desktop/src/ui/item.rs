@@ -52,7 +52,7 @@ pub(super) fn detail(s: &State, t: &Theme) -> El {
                 .child(avatar("detail-initial", &item.title, 40.0, t))
                 .child(label("detail-title", &item.title, type_::TITLE, t.text).wrap()),
         )
-        .children((!s.plan_ended() && !s.only_look()).then(|| actions))
+        .children((!s.plan_ended() && !s.only_look()).then_some(actions))
         .children(trashed.then(|| {
             label(
                 "detail-trashed",

@@ -170,6 +170,17 @@ pub fn banner_words(hidden: Option<usize>) -> String {
     }
 }
 
+/// Travel mode went off: read every vault again and keep the open one on screen. In the offline state the
+/// server allows it for an hour after this.
+pub fn show_after_off(s: &Shared, dir: &Path, open: Option<Uuid>) -> Result<OpenVault, Fail> {
+    let mut sess = lock(s);
+    let (first, snap) = sess.load_from_start().map_err(|e| fail(&e))?;
+    let _ = snap.save(dir);
+    Ok(open
+        .and_then(|id| sess.view_vault(&id).ok())
+        .unwrap_or(first))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,15 +318,4 @@ mod tests {
         assert_eq!(safe_words(true), "Stays on this device");
         assert_eq!(safe_words(false), "Removed while travelling");
     }
-}
-
-/// Travel mode went off: read every vault again and keep the open one on screen. In the offline state the
-/// server allows it for an hour after this.
-pub fn show_after_off(s: &Shared, dir: &Path, open: Option<Uuid>) -> Result<OpenVault, Fail> {
-    let mut sess = lock(s);
-    let (first, snap) = sess.load_from_start().map_err(|e| fail(&e))?;
-    let _ = snap.save(dir);
-    Ok(open
-        .and_then(|id| sess.view_vault(&id).ok())
-        .unwrap_or(first))
 }

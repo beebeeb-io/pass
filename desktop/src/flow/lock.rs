@@ -366,15 +366,16 @@ pub fn ensure_copy_later(s: &Shared, password: Zeroizing<String>) {
     let s = s.clone();
     let _ = rune::task::spawn("pass-password-copy", move || {
         let g = lock(&s);
-        if g.auth.is_unlocked() && !g.is_local() {
-            if let Err(e) = crate::net::block_on(beebeeb_pass::password_copy::ensure_password_copy(
+        if g.auth.is_unlocked()
+            && !g.is_local()
+            && let Err(e) = crate::net::block_on(beebeeb_pass::password_copy::ensure_password_copy(
                 &g.auth, &password,
-            )) {
-                eprintln!(
-                    "beebeeb-pass: password copy not stored: {}",
-                    copy_error_code(&e)
-                );
-            }
+            ))
+        {
+            eprintln!(
+                "beebeeb-pass: password copy not stored: {}",
+                copy_error_code(&e)
+            );
         }
     });
 }

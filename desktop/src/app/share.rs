@@ -1086,7 +1086,7 @@ mod tests {
         s.email.text = "guus@beebeeb.io".into();
         s.signin_password = Some(Zeroizing::new("hunter2".into()));
         s.screen = Screen::Recovery;
-        s.phrase.text = phrase.into();
+        s.phrase.text = phrase;
         s.submit_recovery();
         settle(&mut s);
         assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
