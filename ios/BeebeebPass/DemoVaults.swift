@@ -7,7 +7,7 @@ import Foundation
 enum DemoVaults {
     static let vaultSpecs: [(name: String, icon: String, color: String)] = [
         ("Personal", "user", "vault-1"), ("Work", "briefcase", "vault-2"), ("Family", "home", "vault-3"),
-        ("Travel", "plane", "vault-4"), ("Finance", "wallet", "vault-5")]
+        ("Travel", "plane", "vault-4")] + (isStore ? [] : [("Finance", "wallet", "vault-5")])
 
     /// The three logins as an import makes them (capitalised names, no lowercase `username`/`password`), in the "Imported"
     /// vault. Fake values; every url is the Safari fixture page.
@@ -34,6 +34,7 @@ enum DemoVaults {
         var noDefaults = false
         var passkeys: [[String: Any]] = []
         var attachments: [[String: Any]] = []
+        var totp = ""
     }
 
     /// pass-ios-items-autofill 11: a stored passkey as core `Passkey` (model.rs) saves it. Public fields as the proof shows
@@ -51,13 +52,38 @@ enum DemoVaults {
             fields.append(field("password", "hidden", s.password))
         }
         for (n, k, v) in s.extra { fields.append(field(n, k, v)) }
-        let o: [String: Any] = [
+        var o: [String: Any] = [
             "v": 2, "type": s.type, "title": s.title, "fields": fields, "sections": [],
             "urls": s.host.isEmpty ? [] : [s.host], "notes": s.notes, "tags": s.tags, "favorite": s.favorite, "pinned": false,
             "passkeys": s.passkeys, "attachments": s.attachments,
             "created": now - day * Int64(s.ageDays), "updated": now - day * Int64(s.updatedDays),
         ]
+        if !s.totp.isEmpty { o["totp"] = s.totp }
         return String(data: (try? JSONSerialization.data(withJSONObject: o)) ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
+    }
+
+    /// `-BBDemoSet store`: the vault in the pictures for the App Store. Made-up services only, never a real company.
+    static var isStore: Bool { UserDefaults.standard.string(forKey: "BBDemoSet") == "store" }
+    private static var store: [String: [Spec]] {
+        let now = Int64(Date().timeIntervalSince1970 * 1000), studio = "anna@northwind.studio"
+        func login(_ title: String, _ host: String, _ user: String, days: Int, favorite: Bool = false, totp: String = "") -> Spec {
+            var s = Spec(title: title, host: host, user: user, password: "Demo-pw-\(title.count)\(days)-Xk9!qZ-\(title.prefix(3))", favorite: favorite, ageDays: 300 + days, updatedDays: days)
+            s.totp = totp; return s
+        }
+        var wiki = login("Studio Wiki", "wiki.northwind.studio", studio, days: 12)
+        wiki.passkeys = [demoPasskey(1, rp: "wiki.northwind.studio", user: studio, now: now)]
+        var forum = login("Old forum", "forum.example.com", "anna", days: 60); forum.password = "password1"
+        return [
+            "Personal": [login("City Library", "library.example.com", "anna", days: 9, favorite: true), login("Garden centre", "garden.example.com", "anna", days: 41),
+                         login("Home insurance", "insurance.example.com", "anna", days: 77), Spec(type: "note", title: "Home Wi-Fi", notes: "Router in the hall cupboard."), forum,
+                         login("Photo prints", "prints.example.com", "anna", days: 18), login("Running club", "running.example.com", "anna", days: 30), login("Water company", "water.example.com", "anna", days: 95)],
+            "Work": [login("Billing portal", "billing.northwind.studio", studio, days: 21), login("Domain registrar", "registrar.example.com", "studio-admin", days: 50),
+                     login("Northwind CRM", "crm.northwind.studio", studio, days: 5, favorite: true, totp: "JBSWY3DPEHPK3PXP"), login("Northwind CRM (admin)", "crm.northwind.studio", "admin@northwind.studio", days: 6),
+                     Spec(type: "note", title: "Office alarm", notes: "Panel beside the front door."), login("Office printer", "printer.northwind.studio", "studio-admin", days: 88), wiki, login("Time sheets", "hours.northwind.studio", studio, days: 14)],
+            "Family": [login("Family calendar", "calendar.example.com", "anna", days: 11), login("Family photos", "photos.example.com", "anna", days: 25), login("Music lessons", "music.example.com", "anna", days: 33),
+                       login("School portal", "school.example.com", "anna", days: 8), login("Swimming club", "swimming.example.com", "anna", days: 70)],
+            "Travel": [login("Ferry tickets", "ferry.example.com", "anna", days: 44), login("Hotel booking", "hotel.example.com", "anna", days: 52), login("Train card", "train.example.com", "anna", days: 28)],
+        ]
     }
 
     /// The i-th item: the first ones carry the cases the screens show, the rest cycle logins, notes and cards.
@@ -149,6 +175,10 @@ enum DemoVaults {
                 let ids = vaultSpecs.compactMap { v in rows.first(where: { ($0["name"] as? String) == v.name })?["id"] as? String }
                 guard ids.count == vaultSpecs.count else { return false }
                 let now = Int64(Date().timeIntervalSince1970 * 1000)
+                if isStore {
+                    for (v, id) in zip(vaultSpecs, ids) { for i in store[v.name] ?? [] { _ = try s.saveItem(vaultId: id, itemId: newId(), itemJson: json(i, now: now), baseRevision: 0) } }
+                    return true
+                }
                 for i in 0..<count {
                     _ = try s.saveItem(vaultId: ids[i % ids.count], itemId: newId(), itemJson: json(spec(i), now: now), baseRevision: 0)
                 }
@@ -170,6 +200,7 @@ extension AppModel {
             guard await DemoVaults.seed(session: session, count: n > 0 ? n : 60) else { NSLog("demo-vaults FAIL seeding"); return }
             await loadVaults()
         }
+        if DemoVaults.isStore { return }
         guard await DemoVaults.seedImported(session: session) else { NSLog("demo-vaults FAIL seeding imported"); return }
         await loadVaults()
         guard await DemoVaults.seedExtras(session: session) else { NSLog("demo-vaults FAIL seeding extras"); return }

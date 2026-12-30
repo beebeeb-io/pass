@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { accountPanel } from '../src/app/account.ts'
+import { accountPanel, deleteWhy, renewalUrl } from '../src/app/account.ts'
 import type { Ctx } from '../src/app/ctx.ts'
 import { t } from '../src/i18n.ts'
 
@@ -44,4 +44,16 @@ test('the Account pane has a Change password row that opens the panel', () => {
   const acc = accountPanel({ ...ctx, go: (p: unknown) => gone.push(p) } as unknown as Ctx, { k: 'account', tab: 'account' }) as unknown as N
   const find = (n: N): N | undefined => n.tag === 'button' && n.text().includes(t('account.changePassword')) ? n : n.children.map((c) => (typeof c === 'string' ? undefined : find(c as N))).find(Boolean)
   expect(find(acc)).toBeDefined()
+})
+
+test('deleteWhy names the store that bills the plan and the link points at its subscriptions page', () => {
+  expect(deleteWhy(new Error('auth: managed_by_google'))).toBe('google')
+  expect(deleteWhy(new Error('auth: managed_by_apple'))).toBe('apple')
+  expect(deleteWhy(new Error('auth: store_renewal_unconfirmed_google'))).toBe('renewalGoogle')
+  expect(deleteWhy(new Error('auth: store_renewal_unconfirmed'))).toBe('renewal')
+  expect(renewalUrl('google')).toBe('https://play.google.com/store/account/subscriptions')
+  expect(renewalUrl('apple')).toBe('https://apps.apple.com/account/subscriptions')
+  expect(t('account.delete.renewBodyGoogle')).toContain('Google Play')
+  expect(t('account.delete.renewLinkGoogle')).toBe('Open Google Play subscriptions')
+  expect(t('account.delete.planGoogle')).toContain('Google Play')
 })

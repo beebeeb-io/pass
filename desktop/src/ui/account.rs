@@ -5,7 +5,7 @@ use super::*;
 
 use super::item::ask_button;
 use super::settings::{chevron, group, item_row, page_title, section_label, shell, value};
-use crate::app::account::{Confirm, DeleteStep, Section, ago, delete_ready, initials};
+use crate::app::account::{Confirm, DeleteStep, Section, Store, ago, delete_ready, initials};
 use crate::app::{now_ms, settings::lock_words};
 use crate::tokens::red_fill;
 
@@ -627,7 +627,13 @@ fn delete_card(s: &State, step: DeleteStep, t: &Theme) -> El {
         DeleteStep::Password => ("stepup-ask-password", "Confirm it's you"),
         DeleteStep::Code if backup => ("stepup-ask-backup", "Enter your code"),
         DeleteStep::Code => ("stepup-ask-code", "Enter your code"),
-        DeleteStep::StoreRenewal => ("stepup-store-plan", "Your account is not deleted yet."),
+        DeleteStep::StoreRenewal(Store::Apple) => {
+            ("stepup-store-plan", "Your account is not deleted yet.")
+        }
+        DeleteStep::StoreRenewal(Store::Google) => (
+            "stepup-store-plan-google",
+            "Your account is not deleted yet.",
+        ),
         DeleteStep::Subscription(_) => ("stepup-subscription", "Cancel your subscription first"),
         DeleteStep::Emailed => ("stepup-emailed", "We emailed you a link"),
     };
@@ -697,46 +703,54 @@ fn delete_card(s: &State, step: DeleteStep, t: &Theme) -> El {
             .child(row().child(toggle))
             .child(send_row(s, !s.code.text.trim().is_empty(), t))
         }
-        DeleteStep::StoreRenewal => card
+        DeleteStep::StoreRenewal(store) => {
+            let words = if store == Store::Google {
+                crate::flow::NoDelete::StoreRenewalGoogle.words()
+            } else {
+                crate::flow::NoDelete::StoreRenewal.words()
+            };
+            let link = if store == Store::Google {
+                "Open Google Play subscriptions"
+            } else {
+                "Open App Store subscriptions"
+            };
+            card.child(head(lede("stepup-lede", words)))
+                .child(
+                    row().child(
+                        row()
+                            .key("stepup-store-link")
+                            .role("button")
+                            .label(link.to_string())
+                            .focusable(true)
+                            .child(
+                                col()
+                                    .child(label(
+                                        "stepup-store-link-label",
+                                        link,
+                                        type_::BODY,
+                                        t.text,
+                                    ))
+                                    .child(el().h(1.0).fill(t.text)),
+                            )
+                            .on_press(move |s: &mut State| s.open_store_subscriptions(store)),
+                    ),
+                )
+                .children(s.acct.problem.map(|_| err(s, t)))
+                .child(red_row(
+                    s,
+                    "I know, go on",
+                    !s.busy,
+                    State::go_on_with_store_plan,
+                    t,
+                ))
+        }
+        DeleteStep::Subscription(store) => card
             .child(head(lede(
                 "stepup-lede",
-                crate::flow::NoDelete::StoreRenewal.words(),
-            )))
-            .child(
-                row().child(
-                    row()
-                        .key("stepup-store-link")
-                        .role("button")
-                        .label("Open App Store subscriptions".to_string())
-                        .focusable(true)
-                        .child(
-                            col()
-                                .child(label(
-                                    "stepup-store-link-label",
-                                    "Open App Store subscriptions",
-                                    type_::BODY,
-                                    t.text,
-                                ))
-                                .child(el().h(1.0).fill(t.text)),
-                        )
-                        .on_press(|s: &mut State| s.open_store_subscriptions()),
-                ),
-            )
-            .children(s.acct.problem.map(|_| err(s, t)))
-            .child(red_row(
-                s,
-                "I know, go on",
-                !s.busy,
-                State::go_on_with_store_plan,
-                t,
-            )),
-        DeleteStep::Subscription(apple) => card
-            .child(head(lede(
-                "stepup-lede",
-                if apple {
-                    crate::flow::NoDelete::AppleSubscription.words()
-                } else {
-                    crate::flow::NoDelete::Subscription.words()
+                match store {
+                    Some(Store::Apple) => crate::flow::NoDelete::AppleSubscription.words(),
+                    Some(Store::Google) => crate::flow::NoDelete::GoogleSubscription.words(),
+                    None => crate::flow::NoDelete::Subscription.words(),
                 },
             )))
             .child(last_button("stepup-close", "Close", t)),

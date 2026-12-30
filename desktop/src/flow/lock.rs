@@ -79,8 +79,15 @@ pub fn unlock_local(s: &Shared, dir: &Path, how: How) -> Result<Opened, Fail> {
     })
 }
 
-/// Unlock from the keybag. Offline (or with the session gone) the last synced copy opens read-only.
-pub fn unlock(s: &Shared, dir: &Path, bag: &Keybag, how: How) -> Result<Opened, Fail> {
+/// Unlock from the keybag. Offline (or with the session gone) the last synced copy opens read-only. With a copy on
+/// disk that opens, `show` gets the vault at once, before the server is asked; the answer then comes on its own.
+pub fn unlock(
+    s: &Shared,
+    dir: &Path,
+    bag: &Keybag,
+    how: How,
+    show: &mut dyn FnMut(Opened),
+) -> Result<Opened, Fail> {
     let key_fail = |e: KeyError| match e {
         KeyError::Wrong => Fail::WrongPassword,
         KeyError::Failed => Fail::Failed,
@@ -130,7 +137,7 @@ pub fn unlock(s: &Shared, dir: &Path, bag: &Keybag, how: How) -> Result<Opened, 
         _ => None,
     };
     let bag = turned_on.as_ref().unwrap_or(bag);
-    let mut opened = open_with(s, dir, bag, how, master, token)?;
+    let mut opened = open_with(s, dir, bag, how, master, token, show)?;
     if opened.keybag.is_none() {
         opened.keybag = turned_on;
     }
@@ -403,14 +410,44 @@ fn open_with(
     how: How,
     master: beebeeb_core::kdf::MasterKey,
     token: String,
+    show: &mut dyn FnMut(Opened),
 ) -> Result<Opened, Fail> {
     let mut sess = lock(s);
     // A lock keeps a sign-in that waits for its code, so the code step still works after it.
-    let r = open_signed_in(&mut sess, dir, bag, how, master, token);
+    sess.adopt_session(&token);
+    sess.unlock(&master).map_err(|_| Fail::Failed)?;
+    let Some(vault) = super::plan::copy_first(&mut sess, dir, &bag.email) else {
+        let loaded = super::plan::load_vault(&mut sess, dir, &bag.email);
+        let r = open_signed_in(&mut sess, dir, bag, how, master, token, loaded);
+        return locked_on_error(&mut sess, r);
+    };
+    // The copy shows at once; the server is asked beside it.
+    let over = sess.over();
+    drop(sess);
+    show(Opened {
+        vault,
+        keybag: None,
+        note: None,
+    });
+    let read = super::pull::read_beside(s, None, true);
+    let mut sess = lock(s);
+    // Locked meanwhile, or opened again since: the session is not this job's any more, so nothing in it is touched.
+    if over.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(Fail::Expired);
+    }
+    let r = if !sess.auth.is_unlocked() || sess.token().as_deref() != Some(token.as_str()) {
+        // Locked, or another sign-in took over, while the server was asked: the copy stays open no longer. The lock
+        // screen's own notice is the words for it.
+        Err(Fail::Expired)
+    } else {
+        let loaded = super::plan::after_copy(&mut sess, dir, &bag.email, read);
+        open_signed_in(&mut sess, dir, bag, how, master, token, loaded)
+    };
     locked_on_error(&mut sess, r)
 }
 
-/// `open_with`, on the held session. Its errors may leave keys in there: only `open_with` calls it.
+/// `open_with`, on the held session, with the server's answer (`loaded`). Its errors may leave keys in there:
+/// only `open_with` calls it.
 fn open_signed_in(
     sess: &mut Session,
     dir: &Path,
@@ -418,9 +455,8 @@ fn open_signed_in(
     how: How,
     master: beebeeb_core::kdf::MasterKey,
     token: String,
+    loaded: Result<Loaded, PassError>,
 ) -> Result<Opened, Fail> {
-    sess.adopt_session(&token);
-    sess.unlock(&master).map_err(|_| Fail::Failed)?;
     let offline = |sess: &mut Session, note: &'static str| -> Result<Opened, Fail> {
         let snap = Snapshot::load(dir).ok_or(Fail::NoNetwork)?;
         let (vault, _) = sess.load_offline(&snap).map_err(|_| Fail::Failed)?;
@@ -430,7 +466,7 @@ fn open_signed_in(
             note: Some(note),
         })
     };
-    match super::plan::load_vault(sess, dir, &bag.email) {
+    match loaded {
         Ok(loaded) => {
             if let Some(snap) = &loaded.snap {
                 let _ = snap.save(dir);
@@ -509,4 +545,154 @@ pub fn try_lock_session(s: &Shared) -> bool {
     };
     ended.tell();
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::{Backend, Net, fake};
+    use beebeeb_core::kdf::MasterKey;
+    use beebeeb_pass::access::{PassAccess, PassState};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, Mutex, mpsc};
+    use std::time::Duration;
+
+    const EMAIL: &str = "guus@beebeeb.io";
+    const PW: &str = "correct horse battery staple 42!";
+
+    /// The fake server with its vault list held until released.
+    #[derive(Clone)]
+    struct Gate {
+        inner: fake::Server,
+        held: Arc<(Mutex<bool>, Condvar)>,
+        vault_calls: Arc<AtomicUsize>,
+    }
+
+    impl Backend for Gate {
+        fn call(
+            &self,
+            method: &str,
+            path: &str,
+            body: Option<String>,
+        ) -> Result<(u16, String), TransportError> {
+            if path.contains("/v1/pass/vaults") {
+                self.vault_calls.fetch_add(1, Ordering::SeqCst);
+                let (lock, cv) = &*self.held;
+                let mut hold = lock.lock().unwrap();
+                while *hold {
+                    hold = cv.wait(hold).unwrap();
+                }
+            }
+            self.inner.call(method, path, body)
+        }
+
+        fn set_token(&self, token: Option<&str>) {
+            self.inner.set_token(token);
+        }
+    }
+
+    fn gate() -> Gate {
+        Gate {
+            inner: fake::Server::default(),
+            held: Arc::new((Mutex::new(false), Condvar::new())),
+            vault_calls: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// A paid account with a copy on disk and its keybag: the session is unlocked once to make the copy.
+    fn with_copy(gate: &Gate) -> (Shared, Keybag, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("bbpass-lock-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::access::save(
+            &dir,
+            EMAIL,
+            Some(&PassAccess {
+                state: PassState::Full,
+                sync_ends_at: None,
+            }),
+        );
+        let master = MasterKey::from_bytes([7; 32]);
+        let shared: Shared = Arc::new(Mutex::new(Session::new(Net::new(gate.clone()))));
+        let snap = {
+            let mut sess = lock(&shared);
+            let net = sess.auth().driver().clone();
+            net.set_access(crate::access::load(&dir, EMAIL));
+            sess.adopt_session("tok-1");
+            sess.unlock(&master).unwrap();
+            sess.load_online().unwrap().1
+        };
+        snap.save(&dir).unwrap();
+        let bag = Keybag::create("http://test/api", EMAIL, &master, "tok-1", PW, None).unwrap();
+        bag.save(&dir).unwrap();
+        (shared, bag, dir)
+    }
+
+    #[test]
+    fn the_copy_shows_before_the_server_answers() {
+        let gate = gate();
+        let (shared, bag, dir) = with_copy(&gate);
+        *gate.held.0.lock().unwrap() = true;
+        let (tx, rx) = mpsc::channel();
+        let (s, d, b) = (shared.clone(), dir.clone(), bag.clone());
+        let worker = std::thread::spawn(move || {
+            let mut show = |o: Opened| {
+                let _ = tx.send(o);
+            };
+            unlock(
+                &s,
+                &d,
+                &b,
+                How::Password(Zeroizing::new(PW.into())),
+                &mut show,
+            )
+        });
+        let shown = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the copy shows before the server answers");
+        assert!(shown.vault.behind, "shown from the copy");
+        assert!(shown.vault.online, "no offline line while the server is asked");
+        assert!(*gate.held.0.lock().unwrap(), "the server has not answered yet");
+        {
+            let mut hold = gate.held.0.lock().unwrap();
+            *hold = false;
+            gate.held.1.notify_all();
+        }
+        let opened = worker.join().unwrap().expect("the server answered");
+        assert!(!opened.vault.behind);
+        assert!(opened.vault.online);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn without_a_copy_it_waits_as_before() {
+        let gate = gate();
+        let dir = std::env::temp_dir().join(format!("bbpass-lock-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::access::save(
+            &dir,
+            EMAIL,
+            Some(&PassAccess {
+                state: PassState::Full,
+                sync_ends_at: None,
+            }),
+        );
+        let master = MasterKey::from_bytes([7; 32]);
+        let shared: Shared = Arc::new(Mutex::new(Session::new(Net::new(gate.clone()))));
+        let bag = Keybag::create("http://test/api", EMAIL, &master, "tok-1", PW, None).unwrap();
+        let showed = Arc::new(AtomicBool::new(false));
+        let flag = showed.clone();
+        let mut show = move |_: Opened| flag.store(true, Ordering::SeqCst);
+        let opened = unlock(
+            &shared,
+            &dir,
+            &bag,
+            How::Password(Zeroizing::new(PW.into())),
+            &mut show,
+        )
+        .expect("opens from the server");
+        assert!(!showed.load(Ordering::SeqCst), "nothing shown before the server");
+        assert!(!opened.vault.behind);
+        assert!(opened.vault.online);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { refreshVaults } from '../src/app/shell.ts'
-import { attachSnapshot, writeSnapshot } from '../src/pass/snapshot.ts'
+import { attachSnapshot, flushCopy, writeSnapshot } from '../src/pass/snapshot.ts'
 
 // 1: edit an item, then snapshot: the mirror (cache) holds the edit.
 test('an edit made this session is in the next snapshot', async () => {
@@ -22,10 +22,12 @@ test('an edit made this session is in the next snapshot', async () => {
   attachSnapshot(core, s)
   await s.pullItems('v', 0)
   await s.saveItem('v', 'a', 'new', 1)
+  await flushCopy(core)
   expect(JSON.parse(new TextDecoder().decode(stored.snapshot))).toEqual([['a', 'new']])
   await s.pullItems('v', 1) // a delta pull keeps the mirror current too
   server.set('b', 'x')
   await s.pullItems('v', 2)
+  await flushCopy(core)
   expect(JSON.parse(new TextDecoder().decode(stored.snapshot))).toEqual([['a', 'new'], ['b', 'x']])
   void writeSnapshot
 })

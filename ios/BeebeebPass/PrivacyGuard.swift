@@ -1,3 +1,4 @@
+import BeebeebWide
 import LocalAuthentication
 import SwiftUI
 import UIKit
@@ -139,11 +140,11 @@ struct IdentityGate: ViewModifier {
                 request = nil
                 Task { await start(r) }
             }
-            .sheet(item: $asking, onDismiss: {
+            .bbSheet(item: $asking, onDismiss: {
                 guard let c = confirmed else { return }
                 confirmed = nil
                 Task { await c.0.action(c.1) }
-            }) { r in PasswordConfirmSheet(request: r) { token in confirmed = (r, token) } }
+            }) { r in PasswordConfirmSheet(request: r) { token in confirmed = (r, token) }.bbSheetSize() }
     }
 
     @MainActor private func start(_ r: IdentityRequest) async {

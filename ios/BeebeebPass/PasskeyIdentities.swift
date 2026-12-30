@@ -116,7 +116,14 @@ enum PasskeyIdentities {
                 }
                 var all: [VaultItem] = []
                 for v in vaults {
-                    all += try Decode.items(try s.pullItems(vaultId: v.id, since: 0), vault: v.id)
+                    if s.isLocal() {
+                        all += try Decode.items(try s.pullItems(vaultId: v.id, since: 0), vault: v.id)
+                    } else {
+                        // Only what changed since the copy; a vault that gives no answer throws, so nothing is written.
+                        let pulled = try ItemCache.pull(session: s, vaultId: v.id, shown: nil, live: true)
+                        pulled.persist()
+                        all += pulled.items
+                    }
                 }
                 return all
             }.value

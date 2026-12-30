@@ -2,9 +2,14 @@
 //! five-character hash prefix of each distinct password leaves the device, and only while "Check for breaches" is on.
 
 use beebeeb_pass::entry_guard::is_protected;
-use beebeeb_pass::health::{Flag, HealthReport, health_report, strength};
+use beebeeb_pass::health::{
+    Flag, HealthReport, LOOKUPS_IN_FLIGHT, collect_items, health_report_for_items_parallel,
+    local_report as crate_local_report, lock_epoch, strength,
+};
 use beebeeb_pass::model::{FieldKind, Item, ItemType};
 
+use crate::net::Net;
+#[cfg(test)]
 use crate::net::block_on;
 
 use super::*;
@@ -141,6 +146,50 @@ pub fn local_report(vault_id: Uuid, items: &[(Uuid, Item)], now_ms: i64) -> Heal
     r
 }
 
+/// The account's items copied out of the session lock, with the driver and lock epoch for the breach lookups.
+pub struct Items {
+    pub net: Net,
+    pub items: Vec<(Uuid, Uuid, Item)>,
+    pub epoch: u64,
+}
+
+/// The lists of a local vault: the open vault in memory, never the network.
+pub fn local_lists(s: &Shared, now_ms: i64) -> Result<HealthReport, Fail> {
+    let sess = lock(s);
+    let (open, _) = sess.current(true).map_err(|e| fail(&e))?;
+    Ok(local_report(open.vault_id, &open.items, now_ms))
+}
+
+/// Copy the account's items out while holding the session lock, then let the lock go. `lock_epoch` is read
+/// before the copy, so a lock during the later lookups shows.
+pub fn collect(s: &Shared, vaults: &[Uuid]) -> Result<Items, Fail> {
+    lock(s).with_parts(|auth, client| {
+        let epoch = lock_epoch();
+        let items = collect_items(client.cache(), vaults).map_err(|e| fail(&e))?;
+        Ok(Items {
+            net: auth.driver().clone(),
+            items,
+            epoch,
+        })
+    })
+}
+
+/// The lists that need no network over the collected account items.
+pub fn lists(items: &Items, now_ms: i64) -> HealthReport {
+    crate_local_report(&items.items, now_ms)
+}
+
+/// The breach lookups over the collected account items, outside the session lock. None when locked meanwhile.
+pub fn breaches(items: &Items, now_ms: i64) -> Option<HealthReport> {
+    health_report_for_items_parallel(
+        &items.net,
+        &items.items,
+        now_ms,
+        items.epoch,
+        LOOKUPS_IN_FLIGHT,
+    )
+}
+
 fn password_of(item: &Item) -> Option<&str> {
     let f = item
         .fields
@@ -156,6 +205,7 @@ fn password_of(item: &Item) -> Option<&str> {
 
 /// Run the report over the vaults in the session's cache. In local mode it reads the open vault and never
 /// touches the network.
+#[cfg(test)]
 pub fn run(s: &Shared, vaults: Vec<Uuid>, now_ms: i64) -> Result<HealthReport, Fail> {
     {
         let sess = lock(s);
@@ -165,7 +215,7 @@ pub fn run(s: &Shared, vaults: Vec<Uuid>, now_ms: i64) -> Result<HealthReport, F
         }
     }
     lock(s)
-        .with_parts(|auth, client| block_on(health_report(auth, client, &vaults, now_ms)))
+        .with_parts(|auth, client| block_on(beebeeb_pass::health::health_report(auth, client, &vaults, now_ms)))
         .map_err(|e| fail(&e))
 }
 

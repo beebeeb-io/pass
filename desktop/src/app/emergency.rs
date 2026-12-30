@@ -1,7 +1,7 @@
 //! The emergency area of the window state: trusted contacts, the invite form, a contact's request with the
 //! wait that is left (PM-24, PM-24b), and the grants where this account is the contact.
 
-use beebeeb_pass::emergency::Grant;
+use beebeeb_pass::emergency::{EmergencyVault, Grant};
 
 use super::*;
 use crate::flow::emergency as fe;
@@ -16,7 +16,8 @@ pub enum Mode {
     Contact(String),
     /// The grantor compares the grantee's safety number before confirming (grant id).
     Safety(String),
-    /// As the contact: the number to read out to the grantor (grant id).
+    /// As the contact: the number to read out to the grantor (grant id). With `EmergencyState::changed` it is the number of
+    /// a new key, and accepting or opening goes on from here.
     Number(String),
 }
 
@@ -44,6 +45,7 @@ pub enum Step {
     Deny,
     Allow,
     Accept,
+    Open,
     Decline,
     Remove,
     Stop,
@@ -101,12 +103,26 @@ pub struct EmergencyState {
     pub safety_changed: bool,
     /// With `safety_changed`: the account the new key belongs to, for the re-pin.
     pub safety_user: String,
+    /// The grantor's key is not the one pinned: what goes on once the number in `safety` is compared (`Accept` or `Open`),
+    /// and the key it belongs to.
+    pub changed: Option<(Step, fe::NewNumber)>,
 }
 
 impl EmergencyState {
     /// A confirm may go out only for the grant whose safety number was shown and said to match.
     pub fn may_confirm(&self, id: &str) -> bool {
         self.safety_matched && self.safety.as_ref().is_some_and(|(g, _)| g == id)
+    }
+
+    /// What goes on for this grant after a changed key, with the address and the compared number to pin. `None` before the
+    /// person said that the number on the page matches.
+    fn may_go_on(&self, id: &str) -> Option<(Step, String, fe::NewNumber)> {
+        if !self.may_confirm(id) {
+            return None;
+        }
+        let (step, n) = self.changed.clone()?;
+        let email = fe::address(self.grant(id)?).unwrap_or_default();
+        Some((step, email.to_string(), n))
     }
 
     /// Whether `step` runs now for this grant.
@@ -121,6 +137,7 @@ impl EmergencyState {
         self.safety_matched = false;
         self.safety_changed = false;
         self.safety_user.clear();
+        self.changed = None;
     }
 
     /// What the last step said or asked goes with the next one.
@@ -171,6 +188,7 @@ impl EmergencyState {
             safety_matched: false,
             safety_changed: false,
             safety_user: String::new(),
+            changed: None,
         }
     }
 
@@ -212,6 +230,58 @@ fn listed(r: Result<Vec<Grant>, Fail>, then: Mode) -> Apply {
         }),
         Err(f) => error(&f),
     }
+}
+
+/// The invite is accepted. `None`: the list could not be read after it.
+fn accepted(id: String, grants: Option<Vec<Grant>>) -> Apply {
+    Box::new(move |st| {
+        let e = &mut st.emergency;
+        match grants {
+            Some(grants) => {
+                e.grants = grants;
+                e.loaded = true;
+            }
+            None => {
+                if let Some(g) = e.grants.iter_mut().find(|g| g.id == id) {
+                    g.status = "accepted".into();
+                }
+                e.notice = Some("You accepted the invite.".into());
+            }
+        }
+        e.clear_safety();
+        e.mode = Mode::List;
+    })
+}
+
+/// The vaults are open: only their names and how many items they hold stay in the window.
+fn opened(vaults: Vec<EmergencyVault>) -> Apply {
+    let seen = vaults
+        .into_iter()
+        .map(|v| {
+            let n = v.items.iter().filter(|(_, i)| i.trashed.is_none()).count();
+            (v.name, n)
+        })
+        .collect();
+    Box::new(move |st| {
+        st.emergency.released = Some(seen);
+        st.emergency.clear_safety();
+        st.emergency.mode = Mode::List;
+    })
+}
+
+/// The grantor's key changed and nothing went through: the page with the new number, not compared yet.
+fn compare_new(step: Step, id: String, n: fe::NewNumber) -> Apply {
+    Box::new(move |st| {
+        // Closed meanwhile: nothing of it stays, the next accept or open asks again.
+        if st.screen != Screen::Emergency {
+            return;
+        }
+        let e = &mut st.emergency;
+        e.clear_safety();
+        e.safety = Some((id.clone(), n.digits.clone()));
+        e.changed = Some((step, n));
+        e.mode = Mode::Number(id);
+    })
 }
 
 impl State {
@@ -514,18 +584,39 @@ impl State {
     pub fn emergency_accept(&mut self, id: String) {
         self.touch();
         self.emergency.fresh();
+        self.emergency_go(Step::Accept, id, None);
+    }
+
+    /// Accept or open (`step`). `compared`: the address and the new number of the grantor, after the person compared it.
+    fn emergency_go(&mut self, step: Step, id: String, compared: Option<(String, fe::NewNumber)>) {
         let grant = id.clone();
-        self.emergency_step(Step::Accept, &grant, move |s| match fe::accept(s, &id) {
-            Ok(Some(grants)) => listed(Ok(grants), Mode::List),
-            Ok(None) => Box::new(move |st| {
-                if let Some(g) = st.emergency.grants.iter_mut().find(|g| g.id == id) {
-                    g.status = "accepted".into();
-                }
-                st.emergency.notice = Some("You accepted the invite.".into());
-                st.emergency.mode = Mode::List;
-            }),
-            Err(words) => Box::new(move |st| st.emergency.problem = Some(words.to_string())),
+        self.emergency_step(step, &grant, move |s| {
+            let compared = compared.as_ref().map(|(email, n)| (email.as_str(), n));
+            let went = if step == Step::Open {
+                fe::open(s, &id, compared).map(opened)
+            } else {
+                fe::accept(s, &id, compared).map(|grants| accepted(id.clone(), grants))
+            };
+            match went {
+                Ok(apply) => apply,
+                Err(fe::Stopped::Changed(n)) => compare_new(step, id, n),
+                Err(fe::Stopped::Other(f)) => error(&f),
+            }
         });
+    }
+
+    /// The new number was compared: trust that key, and do what stopped on it once more.
+    pub fn emergency_go_on(&mut self, id: String) {
+        self.touch();
+        if self.busy {
+            return;
+        }
+        let Some((step, email, n)) = self.emergency.may_go_on(&id) else {
+            self.emergency.problem = Some("Compare the new number with them first.".into());
+            return;
+        };
+        self.emergency.problem = None;
+        self.emergency_go(step, id, Some((email, n)));
     }
 
     /// As the contact: read the number to say out loud to the grantor.
@@ -581,25 +672,206 @@ impl State {
     pub fn emergency_open(&mut self, id: String) {
         self.touch();
         self.emergency.fresh();
-        self.tools_job(move |s| match fe::open(s, &id) {
-            Ok(vaults) => {
-                let seen = vaults
-                    .into_iter()
-                    .map(|v| {
-                        let n = v.items.iter().filter(|(_, i)| i.trashed.is_none()).count();
-                        (v.name, n)
-                    })
-                    .collect();
-                Box::new(move |st| st.emergency.released = Some(seen))
-            }
-            Err(f) => error(&f),
-        });
+        self.emergency_go(Step::Open, id, None);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::{Backend, fake::Server};
+    use beebeeb_core::kdf::MasterKey;
+    use beebeeb_core::opaque::{derive_x25519_private, derive_x25519_public};
+    use beebeeb_core::recovery::generate_recovery_phrase;
+    use beebeeb_pass::api::b64;
+    use beebeeb_pass::error::TransportError;
+    use beebeeb_pass::peers::PeerStore;
+
+    const ME: &str = "0b6f1c1e-5d52-4a2b-9a57-3f6b0c2a9d11";
+    const GRANTOR: &str = "2b6f1c1e-5d52-4a2b-9a57-3f6b0c2a9d12";
+    const GRANT: &str = "3b6f1c1e-5d52-4a2b-9a57-3f6b0c2a9d13";
+
+    /// The fake server with one invite from `GRANTOR`, whose key can change.
+    #[derive(Clone)]
+    struct Invited {
+        inner: Server,
+        key: Arc<Mutex<String>>,
+        accepts: Arc<Mutex<u32>>,
+    }
+
+    impl Invited {
+        fn new_key(&self, seed: u8) {
+            let private = derive_x25519_private(&MasterKey::from_bytes([seed; 32]));
+            *self.key.lock().unwrap() = b64(&derive_x25519_public(&private));
+        }
+
+        fn accepts(&self) -> u32 {
+            *self.accepts.lock().unwrap()
+        }
+    }
+
+    impl Backend for Invited {
+        fn call(
+            &self,
+            method: &str,
+            path: &str,
+            body: Option<String>,
+        ) -> Result<(u16, String), TransportError> {
+            let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+            let answer = match (method, parts.as_slice()) {
+                ("GET", ["v1", "auth", "me"]) => serde_json::json!({ "user_id": ME }),
+                ("GET", ["v1", "auth", "public-key", _]) => {
+                    serde_json::json!({ "public_key": *self.key.lock().unwrap() })
+                }
+                ("GET", ["v1", "pass", "emergency"]) => serde_json::json!({
+                    "granted": [],
+                    "received": [{
+                        "id": GRANT,
+                        "email": "mara@x.eu",
+                        "status": "invited",
+                        "wait_days": 7,
+                        "grantor_id": GRANTOR,
+                    }],
+                }),
+                ("POST", ["v1", "pass", "emergency", GRANT, "accept"]) => {
+                    *self.accepts.lock().unwrap() += 1;
+                    serde_json::json!({})
+                }
+                _ => return self.inner.call(method, path, body),
+            };
+            Ok((200, answer.to_string()))
+        }
+
+        fn set_token(&self, token: Option<&str>) {
+            self.inner.set_token(token);
+        }
+    }
+
+    /// `accept` on a store in memory: the real one stands in a folder that all tests share.
+    fn accept(
+        s: &State,
+        store: &mut PeerStore,
+        compared: Option<(&str, &fe::NewNumber)>,
+    ) -> Result<(), fe::Stopped> {
+        fe::accept_in(&mut s.session.lock().unwrap(), store, GRANT, compared)
+    }
+
+    fn changed(r: Result<(), fe::Stopped>) -> fe::NewNumber {
+        match r {
+            Err(fe::Stopped::Changed(n)) => n,
+            r => panic!("no changed key: {r:?}"),
+        }
+    }
+
+    /// Signed in on the page of the contacts, with the key of `GRANTOR` pinned; then that key changed and an accept stopped
+    /// on it, so the new number is on the page.
+    fn stopped_on_a_new_key() -> (State, Invited, PeerStore) {
+        let inner = Server::default();
+        let (phrase, _) = generate_recovery_phrase().unwrap();
+        inner.seed_phrase(&phrase);
+        let server = Invited {
+            inner,
+            key: Arc::default(),
+            accepts: Arc::default(),
+        };
+        server.new_key(9);
+        let mut s = State::with(
+            std::env::temp_dir().join(format!("bbpass-em-{}", Uuid::new_v4())),
+            Net::new(server.clone()),
+            "http://t/api".into(),
+            false,
+        );
+        s.session.lock().unwrap().adopt_session("tok-1");
+        s.email.text = "guus@beebeeb.io".into();
+        s.signin_password = Some(Zeroizing::new("hunter2".into()));
+        s.screen = Screen::Recovery;
+        s.phrase.text = phrase;
+        s.submit_recovery();
+        let end = std::time::Instant::now() + Duration::from_secs(120);
+        while s.busy {
+            assert!(std::time::Instant::now() < end, "the worker never finished");
+            std::thread::sleep(Duration::from_millis(20));
+            s.drain();
+        }
+        assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
+        let _ = std::fs::remove_dir_all(&s.dir);
+
+        let mut store = PeerStore::default();
+        accept(&s, &mut store, None).unwrap();
+        assert_eq!(server.accepts(), 1);
+        server.new_key(10);
+        let n = changed(accept(&s, &mut store, None));
+        assert_eq!(server.accepts(), 1, "nothing goes out on a changed key");
+        assert_eq!((n.digits.len(), n.user_id.as_str()), (71, GRANTOR));
+
+        s.screen = Screen::Emergency;
+        s.emergency.grants = vec![Grant {
+            id: GRANT.into(),
+            email: "mara@x.eu".into(),
+            mine: false,
+            wait_days: 7,
+            status: "invited".into(),
+            requested_at: None,
+            wait_started_at: None,
+            release_at: None,
+            mail_pending: false,
+            codes: None,
+            travel: false,
+        }];
+        compare_new(Step::Accept, GRANT.into(), n)(&mut s);
+        (s, server, store)
+    }
+
+    #[test]
+    fn accept_goes_on_after_the_new_number_is_compared() {
+        let (mut s, server, mut store) = stopped_on_a_new_key();
+        assert_eq!(s.emergency.mode, Mode::Number(GRANT.into()));
+        s.emergency_safety_matches();
+        let (step, email, n) = s.emergency.may_go_on(GRANT).expect("compared");
+        assert_eq!((step, email.as_str()), (Step::Accept, "mara@x.eu"));
+        assert_eq!(s.emergency.safety, Some((GRANT.into(), n.digits.clone())));
+        accept(&s, &mut store, Some((&email, &n))).unwrap();
+        assert_eq!(server.accepts(), 2);
+        let pin = store.by_user_id(GRANTOR).unwrap();
+        assert!(pin.compared && pin.key_fp == n.key_fp);
+        accepted(GRANT.into(), None)(&mut s);
+        assert_eq!(s.emergency.mode, Mode::List);
+        assert!(s.emergency.safety.is_none() && s.emergency.changed.is_none());
+        assert_eq!(s.emergency.grants[0].status, "accepted");
+    }
+
+    #[test]
+    fn without_they_match_nothing_is_kept() {
+        let (mut s, server, store) = stopped_on_a_new_key();
+        let n = s.emergency.changed.clone().unwrap().1;
+        s.emergency_go_on(GRANT.into());
+        assert!(!s.busy, "no job started");
+        assert!(s.emergency.problem.is_some(), "and it says why");
+        assert_eq!(server.accepts(), 1);
+        assert_ne!(store.by_user_id(GRANTOR).unwrap().key_fp, n.key_fp);
+        // "Not now".
+        s.emergency_back();
+        assert_eq!(s.emergency.mode, Mode::List);
+        assert!(s.emergency.safety.is_none() && s.emergency.changed.is_none());
+        s.emergency_safety_matches();
+        assert!(s.emergency.may_go_on(GRANT).is_none());
+    }
+
+    #[test]
+    fn another_number_meanwhile_asks_again() {
+        let (mut s, server, mut store) = stopped_on_a_new_key();
+        let pinned = store.by_user_id(GRANTOR).unwrap().key_fp.clone();
+        s.emergency_safety_matches();
+        let (step, email, first) = s.emergency.may_go_on(GRANT).unwrap();
+        server.new_key(11);
+        let second = changed(accept(&s, &mut store, Some((&email, &first))));
+        assert_ne!(second.digits, first.digits);
+        assert_eq!(server.accepts(), 1);
+        assert_eq!(store.by_user_id(GRANTOR).unwrap().key_fp, pinned);
+        compare_new(step, GRANT.into(), second.clone())(&mut s);
+        assert_eq!(s.emergency.safety, Some((GRANT.into(), second.digits)));
+        assert!(s.emergency.may_go_on(GRANT).is_none(), "not compared yet");
+    }
 
     #[test]
     fn a_question_counts_only_while_it_fits_the_contact() {

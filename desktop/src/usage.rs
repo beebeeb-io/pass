@@ -45,11 +45,13 @@ pub fn record(s: &State, index: usize) {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
     let _ = rune::task::spawn("pass-usage", move || {
-        let mut sess = session.lock().unwrap_or_else(PoisonError::into_inner);
-        if sess.is_local() {
-            return;
-        }
-        let _ = sess.with_parts(|_, c| block_on(c.record_use(&vault, &id, &key, at_ms)));
+        // Only the client is built under the session: the request runs beside it, so copying a password holds up nothing.
+        let client = {
+            let sess = session.lock().unwrap_or_else(PoisonError::into_inner);
+            sess.beside(&vault)
+        };
+        let Some(mut c) = client else { return };
+        let _ = block_on(c.record_use(&vault, &id, &key, at_ms));
     });
 }
 

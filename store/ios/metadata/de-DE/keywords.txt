@@ -1,0 +1,1 @@
+passkey,tresor,authenticator,2fa,totp,code,anmelden,generator,sicher,verschlüsselt,otp,autofill

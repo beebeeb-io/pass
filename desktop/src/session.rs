@@ -6,6 +6,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use beebeeb_core::kdf::MasterKey;
 use beebeeb_core::product_keys::ProductKey;
@@ -16,7 +17,7 @@ use beebeeb_pass::cache::{MemoryCache, PassCache};
 use beebeeb_pass::entry_guard::{self, guard_write, is_protected};
 use beebeeb_pass::entry_move::{MOVE_BY_ITSELF, seal_open_entries};
 use beebeeb_pass::entry_seal::EntryKeySlot;
-use beebeeb_pass::envelope::unwrap_vault_key;
+use beebeeb_pass::envelope::{VaultKey, unwrap_vault_key};
 use beebeeb_pass::error::{PassError, TransportError};
 use beebeeb_pass::http::HttpDriver as _;
 use beebeeb_pass::http::HttpTransport;
@@ -146,21 +147,23 @@ pub struct Session {
     net: Net,
     pub(crate) auth: AuthSession<Net>,
     pub(crate) sync: Client,
-    rows: Vec<VaultRow>,
+    pub(crate) rows: Vec<VaultRow>,
     /// How many vaults of others the last load could not read and left out.
     unread: usize,
     local: Option<LocalRoot>,
     /// The root file of `local`, with this vault's own 12 words sealed in it.
     local_file: Option<LocalRootFile>,
     /// The `online` of the last load, for `view_vault`.
-    online: std::cell::Cell<bool>,
+    pub(crate) online: std::cell::Cell<bool>,
+    /// Once true, the clients from `until_lock` stop going out: the session was locked. `lock` puts a new one in place.
+    over: Arc<AtomicBool>,
     /// The wait of a running "Turn on sync" or "Go offline", and how a lock stops it.
     pub waiting: Arc<Waiting>,
 }
 
 /// `slot`: the key of the Beebeeb Pass entry, shared with the sign-in it comes from. It is filled at unlock, also after
 /// this client was made.
-fn new_client(net: &Net, slot: EntryKeySlot) -> Client {
+pub(crate) fn new_client(net: &Net, slot: EntryKeySlot) -> Client {
     SyncClient::new(
         AnyTransport::Remote(HttpTransport(net.clone())),
         MemoryCache::new(),
@@ -169,7 +172,7 @@ fn new_client(net: &Net, slot: EntryKeySlot) -> Client {
     .with_entry_key(slot)
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -241,6 +244,7 @@ impl Session {
             local: None,
             local_file: None,
             online: std::cell::Cell::new(true),
+            over: Arc::new(AtomicBool::new(false)),
             waiting: Arc::default(),
         }
     }
@@ -289,6 +293,39 @@ impl Session {
         }
     }
 
+    /// A client of this session over a `Net` whose requests stop once this session is locked.
+    pub(crate) fn until_lock(&self) -> Net {
+        self.net.until(self.over.clone())
+    }
+
+    /// True once this session was locked; a new one is put in place at each lock.
+    pub(crate) fn over(&self) -> Arc<AtomicBool> {
+        self.over.clone()
+    }
+
+    /// A client for one vault, beside the session: the same token and plan, only this vault's key. For work that runs
+    /// without holding the session. `None` in a local vault or when this vault's key is not here.
+    pub(crate) fn beside(&self, vault: &Uuid) -> Option<Client> {
+        self.beside_on(vault, self.until_lock())
+    }
+
+    /// `beside` for an upload: after a lock it can still take back a file it did not finish.
+    pub(crate) fn beside_upload(&self, vault: &Uuid) -> Option<Client> {
+        self.beside_on(vault, self.net.until_own(self.over.clone()))
+    }
+
+    fn beside_on(&self, vault: &Uuid, net: Net) -> Option<Client> {
+        if self.is_local() {
+            return None;
+        }
+        let key = VaultKey::from_bytes(*self.sync.vault_key(vault)?.as_bytes());
+        let mut c = new_client(&net, self.auth.entry_key());
+        c.add_vault_key(*vault, key);
+        c.set_pass_state(self.pass_state());
+        c.set_vault_rows(self.rows.clone());
+        Some(c)
+    }
+
     fn offline_plan(&self) -> bool {
         self.pass_state() == Some(PassState::Offline)
     }
@@ -319,6 +356,8 @@ impl Session {
 
     /// Drop every key and every plaintext item; the sign-in stays.
     pub fn lock(&mut self) {
+        self.over.store(true, Ordering::SeqCst);
+        self.over = Arc::new(AtomicBool::new(false));
         beebeeb_pass::lock::lock(&mut self.auth);
         self.sync.lock();
         self.sync = new_client(&self.net, self.auth.entry_key());
@@ -443,7 +482,7 @@ impl Session {
     /// Keeps the fields of the Beebeeb Pass entries in the vaults you own in their own envelope. No request when there is
     /// nothing to do. What could not be written now is tried again at the next load, so this never stops a vault from
     /// opening.
-    fn settle_entries(&mut self) {
+    pub(crate) fn settle_entries(&mut self) {
         if !MOVE_BY_ITSELF {
             return;
         }
@@ -765,8 +804,23 @@ impl Session {
         self.current(false)
     }
 
+    /// The copy on this device opened ahead of the server: as `load_offline`, but the vault counts as online (no
+    /// offline line while the server is asked) and carries `behind`. No new snapshot is made.
+    pub fn open_copy(&mut self, snap: &Snapshot) -> Result<OpenVault, PassError> {
+        let mut client = new_client(&self.net, self.auth.entry_key());
+        snapshot_load(&mut client, self.root()?, &snap.0)?;
+        self.rows = client.vault_rows().to_vec();
+        self.unread = 0;
+        self.sync = client;
+        self.tell_client();
+        self.online.set(true);
+        let mut open = self.view(true)?;
+        open.behind = true;
+        Ok(open)
+    }
+
     /// The vault the screens show: the first one this account owns.
-    fn view(&self, online: bool) -> Result<OpenVault, PassError> {
+    pub(crate) fn view(&self, online: bool) -> Result<OpenVault, PassError> {
         let row = self
             .rows
             .iter()
@@ -1007,7 +1061,6 @@ impl Session {
         self.rows.iter().map(of).collect()
     }
 
-    #[cfg(test)]
     pub fn is_unlocked(&self) -> bool {
         self.auth.is_unlocked()
     }

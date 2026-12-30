@@ -431,6 +431,23 @@ pub(super) fn ask_dialog(
     act: fn(&mut State),
     t: &Theme,
 ) -> El {
+    ask_dialog_with(title, body, go, stay, keep, act, keep, false, t)
+}
+
+/// `ask_dialog` with its own answer to Escape. `focus_go`: the focus starts on `go`, for a question where `stay` is the
+/// one that throws something away.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ask_dialog_with(
+    title: String,
+    body: &str,
+    go: &str,
+    stay: &str,
+    keep: fn(&mut State),
+    act: fn(&mut State),
+    escape: fn(&mut State),
+    focus_go: bool,
+    t: &Theme,
+) -> El {
     let confirm = row()
         .key("delete-confirm".to_string())
         .role("button")
@@ -453,13 +470,17 @@ pub(super) fn ask_dialog(
         .hover(t.hover)
         .press(t.press)
         .focusable(true)
-        .autofocus()
         .child(label(
             "delete-cancel-label",
             stay,
             type_::BUTTON,
             t.text_secondary,
         ));
+    let (confirm, cancel) = if focus_go {
+        (confirm.autofocus(), cancel)
+    } else {
+        (confirm, cancel.autofocus())
+    };
     let card = col()
         .w(420.0)
         .radius(crate::tokens::radius::XL)
@@ -490,8 +511,8 @@ pub(super) fn ask_dialog(
                 .gap(8.0)
                 .border_sides([0.5, 0.0, 0.0, 0.0], t.separator)
                 .child(spacer())
-                .child(ask_button(cancel, false, keep))
-                .child(ask_button(confirm, true, act)),
+                .child(ask_button(cancel, focus_go, keep))
+                .child(ask_button(confirm, !focus_go, act)),
         );
     col()
         .key("delete-dialog".to_string())
@@ -501,7 +522,7 @@ pub(super) fn ask_dialog(
         .items_center()
         .justify_center()
         .fill(rune::oklch(0.0, 0.0, 0.0).alpha(if t.dark { 0.55 } else { 0.28 }))
-        .modal(false, keep)
+        .modal(false, escape)
         .child(card)
 }
 

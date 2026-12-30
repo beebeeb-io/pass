@@ -53,9 +53,13 @@ impl PassSession {
 
     /// The plan and who bills it (`GET /v1/account/plan`) as JSON: plan, billing_source (the server's value: apple, web, none, or one added later),
     /// apple_product_id, renews, expires_at, billing_retry (Apple could not collect and still tries).
+    /// The request runs beside the session: an unlock, a read or a lock does not wait for it.
     pub fn apple_plan_state(&self) -> R<String> {
-        let g = self.g();
-        Ok(block_on(beebeeb_pass::account::plan_state(&g.driver))?)
+        let driver = {
+            let g = self.g();
+            g.driver.until(g.over.clone())
+        };
+        Ok(block_on(beebeeb_pass::account::plan_state(&driver))?)
     }
 
     /// Hands Apple's signed transaction (`jwsRepresentation`) to the server. Ok only when the server accepted it;

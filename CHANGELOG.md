@@ -5,9 +5,31 @@ All notable changes to this project will be documented in this file, one entry p
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each client is versioned on its own: the desktop app and the extension share the workspace number, the iOS app and the web vault have their own.
 
-## Desktop 0.2.1 - 2026-12-30
+## Desktop 0.2.2
 
 ### Added
+- Who has access also lists single items that others shared from your vault, and invites that are still open.
+- Opening Pass a second time brings the window you have to the front.
+- With Microsoft Edge, Pass shows you where to get its browser extension.
+
+### Changed
+- Your vault opens at once; what changed follows.
+- An import of 1,500 items takes seconds, and shows how far it is.
+- Files go up and down while you go on working.
+- Health shows its lists at once.
+- Search also finds websites.
+
+### Fixed
+- A press on Unlock counts, also while Pass is still finishing something.
+- Quick access has its own size on Windows.
+- Browse opens the file window at once on Windows.
+- On a Mac, Install the browser extension opens the store page. With Chrome it did nothing.
+- When you sign out in your browser while typing an item, Pass asks first.
+
+## Desktop 0.2.1
+
+### Added
+- Signed in to another Beebeeb app on this Mac? Continue with Touch ID.
 - You can decline an invite to a vault.
 
 ### Changed
@@ -95,9 +117,41 @@ Each client is versioned on its own: the desktop app and the extension share the
 - Long pages scroll to the message when something is wrong, and long names and addresses stay inside their card.
 - Windows: the setup no longer opens a black window beside it.
 
-## iPhone 1.1.2 - 2026-12-30, App Store
+## iPhone and iPad 1.2.1
 
 ### Added
+- Named groups of fields from another password manager are shown and can be changed.
+- Add verification code finds logins in all your vaults.
+
+### Changed
+- Your list is there right after Face ID, also on a slow connection.
+- A saved item stands in the list at once.
+- AutoFill saves a login faster.
+- Search answers faster while you type.
+- Activity opens at once.
+
+### Fixed
+- The screen stays on during a long import, export or erase.
+- Importing a file again finds an item you renamed in Pass.
+- Save tells you what still has to be filled in.
+- In a vault you can only view, Pass no longer offers to change anything.
+- With more than one open invite, each person has their own buttons.
+
+## iPhone and iPad 1.2.0
+
+### Added
+- Pass is now made for iPad and iPhone Duo.
+- There is room for your list and the item side by side.
+
+### Changed
+- Turn, fold or unfold your device and Pass moves along.
+- Signing in, setting up and the lock look the same on every device.
+- On your iPhone it works as it does now.
+
+## iPhone 1.1.2
+
+### Added
+- Signed in to another Beebeeb app on this iPhone? Continue with one tap.
 - An item that somebody shared with you opens: look at it and copy from it.
 - Search finds items that people shared with you.
 
@@ -184,7 +238,22 @@ Not released on its own. Everything here is in 1.1.1.
 - Turning on travel mode or leaving a shared vault takes its items out of Home, Vaults and Search at once.
 - Coming back after the auto-lock time shows the lock screen straight away.
 
-## Extension 0.2.1 - 2026-12-30
+## Extension 0.2.2
+
+### Changed
+- The vault opens faster: the page is smaller and only what changed is fetched.
+- Searching and clicking no longer rebuild the list.
+- An import of 1,500 items takes seconds.
+- Copying a password no longer empties the small window's lists.
+
+### Fixed
+- Importing a file again finds an item you renamed in Pass, and what is already in another vault of yours.
+- Items that somebody else shared from your vault stand under Who has access.
+- The set-up can open a file with a password.
+- The small window shows at once whether your vault is open.
+- The extension does much less work on pages without a sign-in.
+
+## Extension 0.2.1
 
 ### Changed
 - After unlocking, the list you look at loads first.
@@ -204,7 +273,7 @@ Not released on its own. Everything here is in 1.1.1.
 - Importing from more than one app keeps the notes of each.
 - Putting a backup back after you renamed a field keeps both fields, each on its own.
 
-## Extension 0.2.0 - never released on its own, part of 0.2.1
+## Extension 0.2.0
 
 ### Added
 - You can approve an invite to your vault in the extension too.
@@ -255,7 +324,21 @@ Not released on its own. Everything here is in 1.1.1.
 - A new auto-lock time counts at once.
 - When a website can't be added to or taken off the never-offer list, the extension says why.
 
-## Web vault 0.2.1 - 2026-12-30
+## Web vault, February 2027
+
+### Added
+- With Microsoft Edge, Pass shows you where to get its browser extension.
+
+### Changed
+- The vault opens faster: the page is smaller and only what changed is fetched.
+- Searching and clicking no longer rebuild the list.
+- An import of 1,500 items takes seconds.
+
+### Fixed
+- Importing a file again finds an item you renamed in Pass, and what is already in another vault of yours.
+- Items that somebody else shared from your vault stand under Who has access.
+
+## Web vault, January 2027
 
 ### Changed
 - After unlocking, the list you look at loads first.
@@ -275,7 +358,7 @@ Not released on its own. Everything here is in 1.1.1.
 - Importing from more than one app keeps the notes of each.
 - Putting a backup back after you renamed a field keeps both fields, each on its own.
 
-## Web vault 0.2.0 - never released on its own, part of 0.2.1
+## Web vault, December 2026
 
 ### Added
 - You can remove a trusted contact, decline an invite to be one, and stop being one.

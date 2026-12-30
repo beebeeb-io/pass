@@ -47,6 +47,8 @@ pub const SOURCE_ID: &str = "import_source_id";
 pub const IMPORTED_FROM: &str = "imported_from";
 /// `extra` key: the tags the import applied, so an update replaces those and keeps the ones the user added.
 pub const SOURCE_TAGS: &str = "import_tags";
+/// `extra` key: which line of the file the item came from, so it is found again under another title.
+pub const IMPORT_KEY: &str = "import_key";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {

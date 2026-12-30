@@ -124,4 +124,91 @@ final class ItemCacheTests: XCTestCase {
         pulled.persist()   // started before the sign-out
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "a late write does not bring the file back")
     }
+
+    private func account() throws -> (PassSession, String, FakePassServer, Data) {
+        let srv = FakePassServer()
+        let master = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
+        let s = try PassSession.withMasterKey(fetch: srv, masterKey: master)
+        let vault = try s.createVault(name: "Cache", icon: "").id
+        _ = try s.listVaults()
+        return (s, vault, srv, master)
+    }
+
+    /// pass-022: the editor reads one item with one listing since the copy's revision, never the whole vault.
+    func testOneItemIsReadWithOneSmallRequest() throws {
+        let (s, vault, srv, master) = try account()
+        let a = id(), b = id()
+        let aRev = try s.saveItem(vaultId: vault, itemId: a, itemJson: login("Alpha", user: "anna", password: "pw-alpha-1"), baseRevision: 0)
+        _ = try s.saveItem(vaultId: vault, itemId: b, itemJson: login("Bravo", user: "bob", password: "pw-bravo-1"), baseRevision: 0)
+        let pulled = try ItemCache.pull(session: s, vaultId: vault, shown: nil)
+        pulled.persist()
+        let copyRev = pulled.revision
+        // Another device edits Alpha after the copy was written.
+        let aNew = try s.saveItem(vaultId: vault, itemId: a, itemJson: login("Alpha Two", user: "anna", password: "pw-alpha-2"), baseRevision: aRev)
+
+        let s2 = try PassSession.withMasterKey(fetch: srv, masterKey: master)
+        _ = try s2.listVaults()
+        let mark = srv.log.count
+        XCTAssertTrue(ItemCache.hold(session: s2, vaultId: vault), "the copy becomes the session's without a list")
+        let c = try XCTUnwrap(try EditorStore.storedCopy(session: s2, vaultId: vault, itemId: a))
+        XCTAssertEqual(c.raw["title"] as? String, "Alpha Two")
+        XCTAssertEqual(c.revision, aNew, "the item's own revision comes back")
+        let listings = srv.log.dropFirst(mark)
+        XCTAssertEqual(listings, ["GET /v1/pass/vaults/\(vault)/items?since=\(copyRev)"], "one listing, since the copy's revision, for one item")
+    }
+
+    /// A file of an earlier version (no per-item revision) still opens, and the next pull renews it once.
+    func testAFileWithoutRevisionsStillOpens() throws {
+        let (s, vault, srv, master) = try account()
+        let a = id()
+        _ = try s.saveItem(vaultId: vault, itemId: a, itemJson: login("Alpha", user: "anna", password: "pw-alpha-1"), baseRevision: 0)
+        try ItemCache.pull(session: s, vaultId: vault, shown: nil).persist()
+        let url = try XCTUnwrap(ItemCache.fileURL(vault))
+        let data = try Data(contentsOf: url)
+        var plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        plist["revs"] = nil
+        plist["keyed"] = nil
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0).write(to: url)
+
+        let s2 = try PassSession.withMasterKey(fetch: srv, masterKey: master)
+        _ = try s2.listVaults()
+        let cached = try XCTUnwrap(ItemCache.load(session: s2, vaultId: vault), "the old file still opens")
+        XCTAssertEqual(cached.items.map(\.item.title), ["Alpha"])
+        XCTAssertFalse(ItemCache.hold(session: s2, vaultId: vault), "no per-item revision to hold with yet")
+
+        try ItemCache.pull(session: s2, vaultId: vault, shown: nil).persist()
+        let after = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any])
+        XCTAssertEqual((after["revs"] as? [Any])?.count, 1, "the renewed file has a revision per item")
+        XCTAssertEqual((after["keyed"] as? [Any])?.count, 1)
+        XCTAssertEqual(ItemCache.load(session: s2, vaultId: vault)?.items.map(\.item.title), ["Alpha"], "and still opens")
+        XCTAssertTrue(ItemCache.hold(session: s2, vaultId: vault))
+    }
+
+    /// `put` writes the revision it was given and keeps the three lists in step; revision 0 counts as not known.
+    func testPutKeepsRevisionAndList() throws {
+        let (s, vault, _, _) = try account()
+        let a = id()
+        _ = try s.saveItem(vaultId: vault, itemId: a, itemJson: login("Alpha", user: "anna", password: "pw-alpha-1"), baseRevision: 0)
+        try ItemCache.pull(session: s, vaultId: vault, shown: nil).persist()
+        let url = try XCTUnwrap(ItemCache.fileURL(vault))
+        func plist() throws -> [String: Any] {
+            try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any])
+        }
+
+        let b = id()
+        ItemCache.put(session: s, vaultId: vault, itemId: b, json: login("Bravo", user: "bob", password: "pw-bravo-1"), revision: 5)
+        var p = try plist()
+        XCTAssertEqual((p["ids"] as? [Any])?.count, 2)
+        XCTAssertEqual((p["blobs"] as? [Any])?.count, 2)
+        XCTAssertEqual((p["keyed"] as? [Any])?.count, 2)
+        XCTAssertEqual((p["revs"] as? [NSNumber])?.map(\.uint64Value), [2, 5])
+        XCTAssertEqual(ItemCache.load(session: s, vaultId: vault)?.items.map(\.item.title), ["Alpha", "Bravo"])
+
+        ItemCache.put(session: s, vaultId: vault, itemId: a, json: login("Alpha Two", user: "anna", password: "pw-alpha-2"), revision: 0)
+        p = try plist()
+        XCTAssertEqual((p["ids"] as? [Any])?.count, 2)
+        XCTAssertEqual((p["revs"] as? [NSNumber])?.map(\.uint64Value), [0, 5], "a write without a revision counts as not known")
+        XCTAssertEqual((p["keyed"] as? [Any])?.count, 2)
+        XCTAssertEqual(ItemCache.load(session: s, vaultId: vault)?.items.map(\.item.title), ["Alpha Two", "Bravo"])
+    }
 }

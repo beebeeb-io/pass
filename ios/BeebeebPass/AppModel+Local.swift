@@ -1,3 +1,4 @@
+import BeebeebWide
 import Foundation
 import LocalAuthentication
 import Security
@@ -49,10 +50,10 @@ extension AppModel {
 
     /// Said when a new vault could not be written: core kept nothing on the disk and the same 12 words.
     nonisolated static var localSetupFailedCopy: String {
-        String(localized: "Pass couldn't save your vault. Check that this iPhone has free space, then tap Continue again. Your master key stays the same.")
+        String(localized: "Pass couldn't save your vault. Check that this \(BBDevice.word) has free space, then tap Continue again. Your master key stays the same.")
     }
     nonisolated static var localVaultExistsCopy: String {
-        String(localized: "This iPhone already has an offline vault.")
+        String(localized: "This \(BBDevice.word) already has an offline vault.")
     }
 
     /// PI-K12 Continue: writes the vault set with "Personal" and opens the session. A failed write stays on this step.
@@ -304,7 +305,7 @@ extension AppModel {
         switch await KeyStore().localFaceIdSecretResult(reason: "Unlock Pass") {
         case .cancelled: return .faceCancelled
         case .failed: return .faceFailed
-        case .unavailable: error = "Face ID changed on this iPhone. Use your password."; return .faceFailed
+        case .unavailable: error = "\(Biometry.word) changed on this \(BBDevice.word). Use your password."; return .faceFailed
         case .secret(let d): secret = d
         }
         defer { KeyStore.wipe(&secret) }

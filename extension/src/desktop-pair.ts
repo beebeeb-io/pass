@@ -41,7 +41,7 @@ export interface DesktopOps {
   onAlarm(name: string): void
   /** The worker's install-time lock: never tells the app. */
   quietLock(): Promise<void>
-  desktopStatus(): Promise<DesktopStatus>
+  desktopStatus(): Promise<DesktopState>
   desktopPairStart(): Promise<{ code: string }>
   desktopPairConfirm(): Promise<'paired' | 'refused'>
   desktopPairCancel(): Promise<void>
@@ -51,6 +51,8 @@ export interface DesktopOps {
 
 interface Step { send: string[]; event?: string; code?: string; app?: string; reason?: string }
 interface Waiter<T> { resolve(v: T): void; reject(e: Error): void }
+/** What the popup and the page card see: the app's state, and whether its own window was opened for an unlock. */
+export type DesktopState = DesktopStatus & { inWindow?: boolean }
 const chromeAlarms = (): DesktopAlarms => ({
   create: (n, d) => void chrome.alarms.create(n, { delayInMinutes: d }),
   clear: (n) => void chrome.alarms.clear(n),
@@ -70,6 +72,8 @@ export function createDesktopPair(pass: DesktopHost, env: Env, connect: () => Po
   let pair: DesktopPairLike | undefined
   let pairing = false
   let opened = false
+  let greeted = false // a state frame after `opened` came: a second locked one means the app opened its own window
+  let inWindow = false
   let app: DesktopStatus['app'] = 'closed'
   let host = true
   let browser: string | undefined
@@ -95,7 +99,7 @@ export function createDesktopPair(pass: DesktopHost, env: Env, connect: () => Po
   }
   function close() {
     const p = port
-    port = undefined; opened = false; pairing = false
+    port = undefined; opened = false; greeted = false; inWindow = false; pairing = false
     try { pair?.free?.() } catch { /* already freed */ }
     pair = undefined
     try { p?.disconnect() } catch { /* already gone */ }
@@ -133,12 +137,19 @@ export function createDesktopPair(pass: DesktopHost, env: Env, connect: () => Po
         break
       }
       case 'opened':
-        opened = true; app = 'locked'
+        opened = true; greeted = false; inWindow = false; app = 'locked'
         alarms.clear(RETRY_ALARM)
         if (wantUnlock) post(pair!.send('request_unlock'))
         break
-      case 'state': app = (s.app as DesktopStatus['app']) ?? app; break
+      case 'state': {
+        const next = (s.app as DesktopStatus['app']) ?? app
+        if (!greeted) { greeted = true; app = next; break }
+        app = next
+        if (app === 'locked' && unlocks.size) { inWindow = true; failWaiters('in_window') }
+        break
+      }
       case 'unlock':
+        inWindow = false
         app = 'open'
         if ((await pass.state()) === 'unlocked') { settleUnlock(); break }
         resuming++
@@ -146,6 +157,7 @@ export function createDesktopPair(pass: DesktopHost, env: Env, connect: () => Po
         break
       case 'lock':
         app = 'locked'
+        if (!resuming && unlocks.size) failWaiters('refused')
         if (resuming || (await pass.state()) === 'unlocked') await rawLock(); else await dropPending().catch(() => {})
         break
       case 'signed_out':
@@ -249,7 +261,9 @@ export function createDesktopPair(pass: DesktopHost, env: Env, connect: () => Po
     quietLock: () => rawLock(),
     async desktopStatus() {
       const paired = await hasRecord()
-      if (port) return { host, app, paired, browser }
+      if (port) return { host, app, paired, browser, inWindow }
+      // Never linked and the vault is locked: nothing to ask the host; the lock screen must not wait for it.
+      if (!paired && (await pass.state()) === 'locked') return { host, app: 'closed', paired, browser }
       // No session port (never paired, or the retry is pending): ask the host whether the app runs, so Pair can enable.
       if (pairing || !env.desktopPair) return { host, app: 'closed', paired, browser }
       const a = await probe()

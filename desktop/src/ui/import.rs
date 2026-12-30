@@ -111,15 +111,27 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
                 .child(
                     input_submit("imp-path", "File", PATH_HINT, &s.import_path, t, |s: &mut State| &mut s.import_path, |s: &mut State, _| {
                             s.detect_import();
-                            s.preview_import()
+                            s.preview_start()
                         })
                         .grow(1.0),
                 )
-                .child(outline("imp-browse", "Choose file…", t).on_press(|s: &mut State| {
-                    s.browse_import();
-                    if !s.import_path.text.is_empty() {
-                        s.preview_import();
-                    }
+                .child(outline("imp-browse", "Choose file…", t).on_press_tx(|s: &mut State, tx: &mut rune::Tx| {
+                    s.touch();
+                    let options = rune::FileDialogOptions {
+                        title: "Choose a file".into(),
+                        ..Default::default()
+                    };
+                    tx.open_file(options, |s: &mut State, result, _tx| {
+                        let Ok(Some(path)) = result else {
+                            return;
+                        };
+                        s.touch();
+                        s.import_path.replace_text(path.to_string_lossy().into_owned());
+                        s.detect_import();
+                        if !s.import_path.text.is_empty() {
+                            s.preview_start();
+                        }
+                    });
                 })),
         );
     if s.import_format.needs_password() {
@@ -130,16 +142,19 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
             &s.data.import_password,
             t,
             |s: &mut State| &mut s.data.import_password,
-            |s: &mut State, _| s.preview_import(),
+            |s: &mut State, _| s.preview_start(),
         ));
     }
+    let preview_words = if !s.busy {
+        "Preview"
+    } else if s.import_note.is_none() {
+        "Reading the file…"
+    } else {
+        "Working…"
+    };
     body = body.child(
-        primary(
-            "imp-preview",
-            if s.busy { "Working…" } else { "Preview" },
-            t,
-        )
-        .on_press(|s: &mut State| s.preview_import()),
+        primary("imp-preview", preview_words, t)
+            .on_press(|s: &mut State| s.preview_start()),
     );
     if let Some(p) = &s.import_preview {
         let pv = &p.preview;

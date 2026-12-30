@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 
 /// The line above the list when the plan has ended: read only, or offline on this iPhone. First card in the list, under
@@ -23,7 +24,7 @@ struct PlanLine: View {
     }
 
     private var offline: (title: String, text: String) {
-        (String(localized: "Works offline on this iPhone"),
+        (String(localized: "Works offline on this \(BBDevice.word)"),
          String(localized: "Your plan has ended, so nothing syncs any more. Everything here stays."))
     }
 
@@ -107,7 +108,7 @@ struct NoCopyView: View {
             VStack(alignment: .center, spacing: Space.lg) {
                 VStack(spacing: Space.sm) {
                     Image(systemName: "iphone").font(.title2).foregroundStyle(t.text).frame(width: 52, height: 52).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl)).accessibilityHidden(true)
-                    Text("Nothing on this iPhone yet").font(.title3.weight(.semibold)).foregroundStyle(t.text)
+                    Text("Nothing on this \(BBDevice.word) yet").font(.title3.weight(.semibold)).foregroundStyle(t.text)
                         .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.center)
                     Text("Your plan has ended, so Pass no longer syncs. Choose a plan, or get one copy of your vaults.")
                         .font(.subheadline).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.center)
@@ -139,7 +140,7 @@ struct NoCopyView: View {
                         .buttonStyle(.plain).font(.headline).foregroundStyle(t.textSecondary).frame(minHeight: 44).accessibilityIdentifier("no-copy-sign-out")
                 }
             }
-            .padding(Space.lg).frame(maxWidth: .infinity)
+            .padding(Space.lg).frame(maxWidth: .infinity).bbColumn()
         }
         .defaultScrollAnchor(.center, for: .alignment)
         .readsGate($reads)
@@ -147,13 +148,14 @@ struct NoCopyView: View {
             Button("Sign out", role: .destructive) { Task { await app.signOut() } }.accessibilityIdentifier("no-copy-sign-out-confirm")
             Button("Cancel", role: .cancel) {}.accessibilityIdentifier("no-copy-sign-out-cancel")
         } message: {
-            Text(verbatim: [app.signOutText(String(localized: "To sign in again on this iPhone you need your password and either your 12 words or another signed-in device.")),
+            Text(verbatim: [app.signOutText(String(localized: "To sign in again on this \(BBDevice.word) you need your password and either your 12 words or another signed-in device.")),
                             UnsavedLogins.signOutNote].compactMap { $0 }.joined(separator: "\n\n"))
         }
-        .sheet(isPresented: $settings, onDismiss: checkTravel) {
+        .bbSheet(isPresented: $settings, onDismiss: checkTravel) {
             NavigationStack {
                 TravelView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { settings = false } } }
             }.environmentObject(app).toggleStyle(BBSwitchStyle())
+            .bbSheetSize()
         }
         .task { await checkTravel() }
         .accessibilityIdentifier("no-copy")

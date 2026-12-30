@@ -1,3 +1,4 @@
+import BeebeebWide
 import AuthenticationServices
 import SwiftUI
 import UIKit
@@ -129,6 +130,9 @@ final class PasskeyModel: ObservableObject {
     func cancel() {
         guard !ended else { return }
         ended = true
+        let open = live; live = nil
+        // A read may still hold the session: Cancel does not wait for it, and iOS lets the extension run until it is locked.
+        if let open { AfterFill().run { open.lock() } }
         dropUnlocked()
         done(.failure(NSError(domain: ASExtensionErrorDomain, code: ASExtensionError.userCanceled.rawValue)))
     }
@@ -191,7 +195,7 @@ final class PasskeyModel: ObservableObject {
 
     private func markLinkedGone() {
         linkedGone = true
-        phase = .error(String(localized: "Pass couldn't read the vault on this iPhone, so no passkey was used. Open Pass to check it, then try again."))
+        phase = .error(String(localized: "Pass couldn't read the vault on this \(BBDevice.word), so no passkey was used. Open Pass to check it, then try again."))
     }
 
     private var unlockGuard = UnlockGuard()
@@ -224,6 +228,7 @@ final class PasskeyModel: ObservableObject {
 
     /// Opens with the Face ID or linked secret only; a password-format seal hands over to the app (no fallback).
     private func open(secret: Data, linked: Bool = false) async {
+        guard !ended else { return }   // cancelled while Face ID was asked
         let since = unlockGuard.begin()
         phase = .loading
         let f = fetch, local = isLocal, acct = account, device = store.deviceId, ks = store
@@ -274,6 +279,7 @@ final class PasskeyModel: ObservableObject {
                     return (Self.holdsExcluded(rows, excluded: excluded), Self.registerTarget(rows, rp: host, user: user),
                             Self.sharedRegisterTarget(rows, rp: host, user: user))
                 }.value
+                guard !ended else { return }   // cancelled while the vaults were read
                 if hit {
                     #if DEBUG
                     Self.record("excluded rp=\(host)")
@@ -440,13 +446,23 @@ final class PasskeyModel: ObservableObject {
         }
     }
 
-    /// Every live item of every vault. With no network: of the sealed copies (their revision is not known, 0).
+    /// Every live item of every vault. An account reads the sealed copy and only what changed since
+    /// (`ItemCache.hold`, `itemsNow`); an offline vault reads its pull. With no network: of the sealed copies
+    /// (their revision is not known, 0).
     nonisolated static func rows(_ s: PassSession) throws -> [Row] {
         var out: [Row] = []
         var offline: Error?, read = 0
+        let local = s.isLocal()
         for v in try Decode.vaults(try s.listVaults()) {
             let raw: String
-            do { raw = try s.pullItems(vaultId: v.id, since: 0) } catch where ItemCache.keepsCopy(error) {
+            do {
+                if local {
+                    raw = try s.pullItems(vaultId: v.id, since: 0)
+                } else {
+                    ItemCache.hold(session: s, vaultId: v.id)
+                    raw = try s.itemsNow(vaultId: v.id)
+                }
+            } catch where ItemCache.keepsCopy(error) {
                 guard let copy = ItemCache.rawItems(session: s, vaultId: v.id) else { offline = error; continue }
                 read += 1
                 for c in copy {
@@ -552,14 +568,18 @@ final class PasskeyModel: ObservableObject {
 
     /// The item as the vault has it after the write.
     nonisolated private static func writeRecord(_ record: [String: Any], rp: String, user: String, session s: PassSession, now: Int64, into: String?) throws -> String {
-        let rows = try rows(s)
-        if let into, var r = rows.first(where: { "\($0.vault)/\($0.id)" == into }) {
-            guard let base = json(r.item) else { throw PassFfiError.Failed(message: "passkey_malformed") }
-            var list = r.passkeys; list.append(record)
-            // Always newer than the form it replaces, also when the other device's clock is ahead.
-            r.item["passkeys"] = list; r.item["updated"] = max(now, ((r.item["updated"] as? NSNumber)?.int64Value ?? 0) + 1)
-            guard let j = json(r.item) else { throw PassFfiError.Failed(message: "passkey_malformed") }
-            return try AFWrite(vault: r.vault, id: r.id, title: r.title, json: j, base: base).save(s)
+        // Only the chosen login is read (`into` is "<vault>/<item>"). Gone or in Trash: a new login, as before.
+        if let into, let slash = into.firstIndex(of: "/") {
+            let vault = String(into[..<slash]), id = String(into[into.index(after: slash)...])
+            if let c = try EditorStore.storedCopy(session: s, vaultId: vault, itemId: id), !(c.raw["trashed"] is NSNumber) {
+                var r = Row(vault: vault, id: id, revision: c.revision, item: c.raw)
+                guard let base = json(r.item) else { throw PassFfiError.Failed(message: "passkey_malformed") }
+                var list = r.passkeys; list.append(record)
+                // Always newer than the form it replaces, also when the other device's clock is ahead.
+                r.item["passkeys"] = list; r.item["updated"] = max(now, ((r.item["updated"] as? NSNumber)?.int64Value ?? 0) + 1)
+                guard let j = json(r.item) else { throw PassFfiError.Failed(message: "passkey_malformed") }
+                return try AFWrite(vault: vault, id: id, title: r.title, json: j, base: base, revision: c.revision).save(s)
+            }
         }
         guard let vault = try Decode.ownedVault(try s.listVaults()) else {
             throw PassFfiError.Failed(message: String(localized: "No vault of your own to save the passkey in."))
@@ -708,7 +728,7 @@ struct PasskeySheet: View {
         lockedBody
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
-                    PrimaryButton(title: String(localized: "Unlock with Face ID"), systemImage: "faceid", busy: m.phase == .loading, id: "pk-face-id") {
+                    PrimaryButton(title: String(localized: "Unlock with \(Biometry.word)"), systemImage: Biometry.symbol, busy: m.phase == .loading, id: "pk-face-id") {
                         Task { await m.unlockWithFaceId() }
                     }
                 }
@@ -734,10 +754,10 @@ struct PasskeySheet: View {
 
     /// The extension never asks for the password (Argon2id, 256 MiB): the app unlocks the vault.
     private var handOver: some View {
-        AFMessage(symbol: "lock", title: m.noSecret ? String(localized: "Turn on Face ID in Pass") : String(localized: "Open Pass to unlock"),
+        AFMessage(symbol: "lock", title: m.noSecret ? String(localized: "Turn on \(Biometry.word) in Pass") : String(localized: "Open Pass to unlock"),
                   text: m.noSecret
-                    ? String(localized: "Turn on Face ID or passcode unlock in Pass to use AutoFill: open Pass, go to Settings, and switch on Unlock with Face ID.")
-                    : String(localized: "Open Pass and unlock it once. Then Face ID works here."),
+                    ? String(localized: "Turn on \(Biometry.word) or passcode unlock in Pass to use AutoFill: open Pass, go to Settings, and switch on Unlock with \(Biometry.word).")
+                    : String(localized: "Open Pass and unlock it once. Then \(Biometry.word) works here."),
                   titleId: "pk-hand-over", textId: "pk-hand-over-text")
         .safeAreaInset(edge: .bottom) { AFHandOverButtons(cancel: { m.cancel() }, prefix: "pk") }
         #if DEBUG
@@ -779,7 +799,7 @@ struct PasskeySheet: View {
                     PrimaryButton(title: String(localized: "Save passkey"), id: "pk-create") { Task { await m.createPasskey() } }
                         .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 } footer: {
-                    if m.isLocal { Text("The passkey stays in your vault on this iPhone. It syncs only if you turn on sync. Keep a backup of this vault: until then this passkey is only here.") }
+                    if m.isLocal { Text("The passkey stays in your vault on this \(BBDevice.word). It syncs only if you turn on sync. Keep a backup of this vault: until then this passkey is only here.") }
                 }
             }
             .listStyle(.insetGrouped)
@@ -818,7 +838,7 @@ struct PasskeySheet: View {
                     }
                     .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 } footer: {
-                    Text("The passkey signs in on this iPhone. Its private key never leaves your encrypted vault.")
+                    Text("The passkey signs in on this \(BBDevice.word). Its private key never leaves your encrypted vault.")
                 }
                 if !m.passwords.isEmpty {
                     Section {

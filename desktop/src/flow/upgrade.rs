@@ -45,11 +45,38 @@ pub fn end_account(s: &Shared) {
     ended.tell();
 }
 
-/// "Start over": delete the journal. What was copied stays in the account, where the next run finds it; the local files
-/// are not touched.
+/// "Start over": delete the journal and the saved address. What was copied stays in the account, where the next
+/// run finds it; the local files are not touched.
 pub fn start_over(dir: &Path) -> Result<(), Fail> {
-    block_on(up::abort(&FsBackend::new(dir))).map_err(|_| Fail::Failed)?;
-    Ok(())
+    let r = block_on(up::abort(&FsBackend::new(dir)))
+        .map(|_| ())
+        .map_err(|_| Fail::Failed);
+    forget_email(dir);
+    r
+}
+
+/// The address "Turn on sync" remembers for "Finish turning on sync", under `local/`, so a local wipe removes it.
+const EMAIL_FILE: &str = "upgrade-email";
+
+fn email_path(dir: &Path) -> std::path::PathBuf {
+    dir.join(crate::local::LOCAL_DIR).join(EMAIL_FILE)
+}
+
+/// Remember the address of the account being signed in to, without the password or anything else.
+pub fn save_email(dir: &Path, email: &str) -> Result<(), Fail> {
+    crate::keybag::write_atomic(&email_path(dir), email.as_bytes()).map_err(|_| Fail::Disk)
+}
+
+/// The saved address; absent or unreadable gives None, and the field stays empty.
+pub fn read_email(dir: &Path) -> Option<String> {
+    let s = std::fs::read_to_string(email_path(dir)).ok()?;
+    let s = s.trim().to_string();
+    (!s.is_empty()).then_some(s)
+}
+
+/// Forget the saved address.
+pub fn forget_email(dir: &Path) {
+    let _ = crate::keybag::wipe_remove(&email_path(dir));
 }
 
 /// True when the account vault has no item of the person's: a deleted row and the Beebeeb Pass entry do not count.

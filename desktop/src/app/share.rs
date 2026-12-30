@@ -34,6 +34,9 @@ const CUT_TAKEN: &str = "Access was taken back before Pass locked.";
 const NO_TAKEN: &str = "Access was not taken back: Pass locked first.";
 const MAYBE_TAKEN: &str =
     "Access may not be taken back: Pass locked first. Look under Who has access.";
+const CUT_CANCEL: &str = "The invite was cancelled before Pass locked.";
+const MAYBE_CANCEL: &str =
+    "The invite may not be cancelled: Pass locked first. Look under Who has access.";
 
 /// All of them, for the test that reads them.
 #[cfg(test)]
@@ -50,6 +53,8 @@ pub(super) const CUT_WORDS: &[&str] = &[
     CUT_TAKEN,
     NO_TAKEN,
     MAYBE_TAKEN,
+    CUT_CANCEL,
+    MAYBE_CANCEL,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +115,8 @@ pub struct ShareState {
     pub item_unread: bool,
     /// The same for the people of the vault.
     pub members_unread: bool,
+    /// The pending invite whose cancel question is open (invite id).
+    pub cancelling_invite: Option<String>,
     /// The address just given one item; it can open it now until it is taken back.
     pub shared_with: Option<String>,
     /// The single-item share being revoked (share id).
@@ -140,6 +147,7 @@ impl ShareState {
             item_people: Vec::new(),
             item_unread: false,
             members_unread: false,
+            cancelling_invite: None,
             shared_with: None,
             revoking_item: None,
             fingerprint: None,
@@ -161,6 +169,7 @@ impl ShareState {
         self.revoking = None;
         self.revoking_item = None;
         self.fingerprint = None;
+        self.cancelling_invite = None;
         self.open_people();
     }
 
@@ -663,6 +672,53 @@ impl State {
         });
     }
 
+    /// Open the question before cancelling a pending invite.
+    pub fn ask_cancel_invite(&mut self, invite_id: String) {
+        self.touch();
+        self.share.problem = None;
+        self.share.cancelling_invite = Some(invite_id);
+    }
+
+    /// Keep the invite: close its question.
+    pub fn keep_invite(&mut self) {
+        self.touch();
+        self.share.cancelling_invite = None;
+    }
+
+    /// Cancel the invite once the question was answered yes. A second press while it runs does nothing.
+    pub fn confirm_cancel_invite(&mut self) {
+        self.touch();
+        if self.busy || self.is_local() {
+            return;
+        }
+        let Some(vault) = self.open.as_ref().map(|o| o.vault_id) else {
+            return;
+        };
+        let Some(id) = self.share.cancelling_invite.take() else {
+            return;
+        };
+        let keep_id = id.clone();
+        self.share_job_cut(move |s| {
+            match fs::cancel_invite(s, vault, &id) {
+                Ok(list) => {
+                    let show: Apply = Box::new(move |st| {
+                        st.share.pending = list;
+                    });
+                    (show, Some(CUT_CANCEL))
+                }
+                Err(f) => {
+                    let words = format!("Couldn't cancel the invite. {}", f.words());
+                    let show: Apply = Box::new(move |st| st.share.problem = Some(words));
+                    (show, Some(MAYBE_CANCEL))
+                }
+            }
+        });
+        // No worker could start: the question stays open.
+        if !self.busy {
+            self.share.cancelling_invite = Some(keep_id);
+        }
+    }
+
     pub fn ask_revoke(&mut self, user_id: String) {
         self.share.revoking_item = None;
         self.share.revoking = Some(user_id);
@@ -722,6 +778,15 @@ impl State {
             return;
         }
         let share_id = self.share.revoking_item.clone();
+        // The row leaves the list at once: on a failure it comes back with the reason.
+        let removed = share_id.as_ref().filter(|_| !self.is_local()).and_then(|id| {
+            let at = self
+                .share
+                .item_people
+                .iter()
+                .position(|o| o.share_id == *id)?;
+            Some(self.share.item_people.remove(at))
+        });
         self.share_job_cut(move |s| {
             let proven = if typed {
                 bag.open_password(&password).is_ok()
@@ -738,7 +803,12 @@ impl State {
                         crate::platform::unlock_name()
                     )
                 };
-                let wrong: Apply = Box::new(move |st| st.share.problem = Some(words));
+                let wrong: Apply = Box::new(move |st| {
+                    if let Some(o) = removed {
+                        st.share.item_people.insert(0, o);
+                    }
+                    st.share.problem = Some(words);
+                });
                 return (wrong, Some(NO_TAKEN));
             }
             if let Some(id) = share_id {
@@ -760,7 +830,22 @@ impl State {
                         });
                         (show, Some(CUT_TAKEN))
                     }
-                    Err(f) => (Self::share_error(&f), Some(MAYBE_TAKEN)),
+                    Err(f) => {
+                        let words = f.words().to_string();
+                        let back: Apply = Box::new(move |st| {
+                            if let Some(o) = removed
+                                && !st.share.item_people.iter().any(|x| x.share_id == o.share_id)
+                            {
+                                st.share.item_people.insert(0, o);
+                            }
+                            st.share.problem = Some(words);
+                            st.share.revoking_item = None;
+                            st.share.revoking = None;
+                            st.share.password.clear();
+                            st.share.mode = Mode::People;
+                        });
+                        (back, Some(MAYBE_TAKEN))
+                    }
                 }
             } else {
                 match fs::revoke(s, vault, &user) {
@@ -803,13 +888,18 @@ mod tests {
     use beebeeb_pass::error::TransportError;
     use beebeeb_pass::share::Invite;
     use rune::{Env, Runtime};
-    use std::sync::atomic::Ordering;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     /// `BEEBEEB_PASS_DIR` is process-wide, so this test holds SERIAL while it points the pin store at a temp dir.
     static SERIAL: Mutex<()> = Mutex::new(());
 
     const ME: &str = "0b6f1c1e-5d52-4a2b-9a57-3f6b0c2a9d11";
     const RECIPIENT: &str = "2b6f1c1e-5d52-4a2b-9a57-3f6b0c2a9d12";
+    // The server names shares and invites by UUID, and the client sends no other id.
+    const MANAGER_SHARE: &str = "5b6f1c1e-5d52-4a2b-9a57-3f6b0c2a9d15";
+    const MANAGER_SHARE_2: &str = "6b6f1c1e-5d52-4a2b-9a57-3f6b0c2a9d16";
+    const INVITE: &str = "7b6f1c1e-5d52-4a2b-9a57-3f6b0c2a9d17";
+    const INVITE_GONE: &str = "8b6f1c1e-5d52-4a2b-9a57-3f6b0c2a9d18";
 
     struct TempDir(PathBuf);
     impl Drop for TempDir {
@@ -841,13 +931,18 @@ mod tests {
         role: String,
         status: String,
         recipient_id: String,
+        shared_by: String,
     }
 
-    /// The fake server plus the account identity and item-share routes (shares, approve, list, revoke).
+    /// The fake server plus the account identity and item-share routes (shares, approve, list, revoke),
+    /// the members and invites of a vault, and cancelling an invite.
     #[derive(Clone)]
     struct Shares {
         inner: Server,
         rows: Arc<Mutex<Vec<Row>>>,
+        from_my_vaults: Arc<Mutex<Vec<Row>>>,
+        members: Arc<Mutex<Vec<serde_json::Value>>>,
+        invites: Arc<Mutex<Vec<serde_json::Value>>>,
         pk_b64: String,
     }
 
@@ -899,6 +994,7 @@ mod tests {
                                 role,
                                 status: "pending".into(),
                                 recipient_id: RECIPIENT.into(),
+                                shared_by: String::new(),
                             });
                             sid
                         }
@@ -917,27 +1013,60 @@ mod tests {
                     Ok((200, "{}".into()))
                 }
                 ("GET", ["v1", "pass", "shared-items"]) => {
-                    let rows = self.rows.lock().unwrap_or_else(|e| e.into_inner());
-                    let out: Vec<serde_json::Value> = rows
-                        .iter()
-                        .map(|r| {
-                            serde_json::json!({
-                                "share_id": r.share_id,
-                                "vault_id": r.vault_id,
-                                "item_id": r.item_id,
-                                "role": r.role,
-                                "status": r.status,
-                                "recipient_id": r.recipient_id,
-                            })
+                    let row_json = |r: &Row| {
+                        serde_json::json!({
+                            "share_id": r.share_id,
+                            "vault_id": r.vault_id,
+                            "item_id": r.item_id,
+                            "role": r.role,
+                            "status": r.status,
+                            "recipient_id": r.recipient_id,
+                            "shared_by": r.shared_by,
                         })
-                        .collect();
-                    Ok((200, serde_json::json!({ "outgoing": out }).to_string()))
+                    };
+                    let rows = self.rows.lock().unwrap_or_else(|e| e.into_inner());
+                    let out: Vec<serde_json::Value> = rows.iter().map(row_json).collect();
+                    let mine = self.from_my_vaults.lock().unwrap_or_else(|e| e.into_inner());
+                    let from: Vec<serde_json::Value> = mine.iter().map(row_json).collect();
+                    Ok((
+                        200,
+                        serde_json::json!({ "outgoing": out, "from_my_vaults": from })
+                            .to_string(),
+                    ))
                 }
                 ("DELETE", ["v1", "pass", "shared-items", sid]) => {
                     let mut rows = self.rows.lock().unwrap_or_else(|e| e.into_inner());
                     let before = rows.len();
                     rows.retain(|r| r.share_id.as_str() != *sid);
-                    let status = if rows.len() < before { 200 } else { 404 };
+                    let mut mine =
+                        self.from_my_vaults.lock().unwrap_or_else(|e| e.into_inner());
+                    let before_mine = mine.len();
+                    mine.retain(|r| r.share_id.as_str() != *sid);
+                    let status = if rows.len() < before || mine.len() < before_mine {
+                        200
+                    } else {
+                        404
+                    };
+                    Ok((status, "{}".into()))
+                }
+                ("GET", ["v1", "pass", "vaults", _, "members"]) => {
+                    let members = self.members.lock().unwrap_or_else(|e| e.into_inner());
+                    let invites = self.invites.lock().unwrap_or_else(|e| e.into_inner());
+                    Ok((
+                        200,
+                        serde_json::json!({
+                            "members": &*members,
+                            "invites": &*invites,
+                        })
+                        .to_string(),
+                    ))
+                }
+                ("DELETE", ["v1", "pass", "invites", iid]) => {
+                    let mut invites =
+                        self.invites.lock().unwrap_or_else(|e| e.into_inner());
+                    let before = invites.len();
+                    invites.retain(|i| i.get("id").and_then(|v| v.as_str()) != Some(*iid));
+                    let status = if invites.len() < before { 200 } else { 404 };
                     Ok((status, "{}".into()))
                 }
                 _ => self.inner.call(method, path, body),
@@ -1179,6 +1308,9 @@ mod tests {
         let shares = Shares {
             inner: server,
             rows: rows.clone(),
+            from_my_vaults: Arc::new(Mutex::new(Vec::new())),
+            members: Arc::new(Mutex::new(Vec::new())),
+            invites: Arc::new(Mutex::new(Vec::new())),
             pk_b64: b64(&pk),
         };
         let mut s = State::with(
@@ -1263,5 +1395,231 @@ mod tests {
         assert!(s.share.shared_with.is_none());
         assert!(s.share.revoking_item.is_none() && s.share.revoking.is_none());
         assert!(rows.lock().unwrap().is_empty());
+    }
+
+    /// A signed-in state with the `Shares` fake, the pin store in a temp dir, and one saved item.
+    fn signed_in_shares(
+        rows: Arc<Mutex<Vec<Row>>>,
+        from_my_vaults: Arc<Mutex<Vec<Row>>>,
+        members: Arc<Mutex<Vec<serde_json::Value>>>,
+        invites: Arc<Mutex<Vec<serde_json::Value>>>,
+    ) -> (State, Arc<AtomicBool>, EnvDir, TempDir, TempDir) {
+        let env = EnvDir {
+            old: std::env::var_os("BEEBEEB_PASS_DIR"),
+        };
+        let pins_dir =
+            TempDir(std::env::temp_dir().join(format!("bbpass-sh-pins-{}", Uuid::new_v4())));
+        std::fs::create_dir_all(&pins_dir.0).unwrap();
+        // SAFETY: SERIAL is held, so nothing else touches the environment meanwhile.
+        unsafe {
+            std::env::set_var("BEEBEEB_PASS_DIR", &pins_dir.0);
+        }
+        let state_dir =
+            TempDir(std::env::temp_dir().join(format!("bbpass-sh-state-{}", Uuid::new_v4())));
+        let server = Server::default();
+        let offline = server.offline.clone();
+        let (phrase, _) = generate_recovery_phrase().unwrap();
+        server.seed_phrase(&phrase);
+        let pk = derive_x25519_public(&derive_x25519_private(&MasterKey::from_bytes([9; 32])));
+        let shares = Shares {
+            inner: server,
+            rows,
+            from_my_vaults,
+            members,
+            invites,
+            pk_b64: b64(&pk),
+        };
+        let mut s = State::with(
+            state_dir.0.clone(),
+            Net::new(shares),
+            "http://t/api".into(),
+            false,
+        );
+        s.session.lock().unwrap().adopt_session("tok-1");
+        s.email.text = "guus@beebeeb.io".into();
+        s.signin_password = Some(Zeroizing::new("hunter2".into()));
+        s.screen = Screen::Recovery;
+        s.phrase.text = phrase;
+        s.submit_recovery();
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
+
+        let vault = s.open.as_ref().unwrap().vault_id;
+        let item = Uuid::new_v4();
+        let open = flow::save(
+            &s.session,
+            &s.dir,
+            vault,
+            item,
+            Item::new(ItemType::Login, "CRM", 1),
+        )
+        .unwrap();
+        s.open = Some(open);
+        s.selected = Some(0);
+        s.screen = Screen::Vault;
+        s.open_share();
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::Share, "{:?}", s.problem);
+        assert_eq!(s.share.target.as_ref().map(|(_, i, _)| *i), Some(item));
+        (s, offline, env, state_dir, pins_dir)
+    }
+
+    /// A single item a manager shared out of the vault stands in the list with "Shared by", and is taken back.
+    #[test]
+    fn an_item_shared_by_a_manager_is_listed_and_taken_back() {
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let rows = Arc::new(Mutex::new(Vec::new()));
+        let from_my_vaults = Arc::new(Mutex::new(Vec::new()));
+        let members = Arc::new(Mutex::new(Vec::new()));
+        let invites = Arc::new(Mutex::new(Vec::new()));
+        let (mut s, offline, _env, _state_dir, _pins) = signed_in_shares(
+            rows.clone(),
+            from_my_vaults.clone(),
+            members.clone(),
+            invites.clone(),
+        );
+        let vault = s.open.as_ref().unwrap().vault_id;
+        let item = s.open.as_ref().unwrap().items[0].0;
+        let manager = "3b6f1c1e-5d52-4a2b-9a57-3f6b0c2a9d13";
+        *members.lock().unwrap() = vec![
+            serde_json::json!({ "user_id": ME, "email": "guus@beebeeb.io", "role": "owner" }),
+            serde_json::json!({ "user_id": manager, "email": "manager@x.eu", "role": "manager" }),
+            serde_json::json!({ "user_id": RECIPIENT, "email": "mara@x.eu", "role": "viewer" }),
+        ];
+        *from_my_vaults.lock().unwrap() = vec![Row {
+            share_id: MANAGER_SHARE.into(),
+            vault_id: vault.to_string(),
+            item_id: item.to_string(),
+            role: "viewer".into(),
+            status: "active".into(),
+            recipient_id: RECIPIENT.into(),
+            shared_by: manager.into(),
+        }];
+        s.share.mode = Mode::People;
+        s.read_people();
+        settle(&mut s);
+        assert!(s.share.problem.is_none(), "{:?}", s.share.problem);
+        assert_eq!(s.share.item_people.len(), 1);
+        let o = &s.share.item_people[0];
+        assert_eq!(o.share_id, MANAGER_SHARE);
+        assert_eq!(o.shared_by, "manager@x.eu");
+        assert_eq!(o.recipient_email, "mara@x.eu");
+
+        // Without them in the vault, the pin store answers, else "Member xxxxxxxx".
+        *members.lock().unwrap() = vec![
+            serde_json::json!({ "user_id": ME, "email": "guus@beebeeb.io", "role": "owner" }),
+        ];
+        s.read_people();
+        settle(&mut s);
+        let o = &s.share.item_people[0];
+        assert_eq!(
+            o.shared_by,
+            crate::flow::share::member_words(manager)
+        );
+        assert_eq!(
+            o.recipient_email,
+            crate::flow::share::member_words(RECIPIENT)
+        );
+
+        // Taking it back: the row leaves the list at once and is gone at the server.
+        s.ask_revoke_item(MANAGER_SHARE.into(), "mara@x.eu".into());
+        assert_eq!(s.share.mode, Mode::Revoke);
+        s.share.password.text = "hunter2".into();
+        s.confirm_revoke();
+        assert!(s.share.item_people.is_empty(), "the row leaves at once");
+        settle(&mut s);
+        assert!(s.share.problem.is_none(), "{:?}", s.share.problem);
+        assert_eq!(s.share.mode, Mode::People);
+        assert!(s.share.item_people.is_empty());
+        assert!(from_my_vaults.lock().unwrap().is_empty());
+
+        // On a failure the row comes back with the reason of revoke_fail.
+        *from_my_vaults.lock().unwrap() = vec![Row {
+            share_id: MANAGER_SHARE_2.into(),
+            vault_id: vault.to_string(),
+            item_id: item.to_string(),
+            role: "viewer".into(),
+            status: "active".into(),
+            recipient_id: RECIPIENT.into(),
+            shared_by: manager.into(),
+        }];
+        s.read_people();
+        settle(&mut s);
+        assert_eq!(s.share.item_people.len(), 1);
+        s.ask_revoke_item(MANAGER_SHARE_2.into(), "mara@x.eu".into());
+        s.share.password.text = "hunter2".into();
+        offline.store(true, Ordering::SeqCst);
+        s.confirm_revoke();
+        assert!(s.share.item_people.is_empty(), "the row leaves at once");
+        settle(&mut s);
+        assert_eq!(s.share.item_people.len(), 1, "it comes back");
+        assert_eq!(s.share.item_people[0].share_id, MANAGER_SHARE_2);
+        let why = s.share.problem.clone().expect("a reason");
+        assert!(!why.is_empty());
+        assert_eq!(s.share.mode, Mode::People);
+    }
+
+    /// A pending invite stands on the page with Pending, and "Cancel the invite" asks first, then cancels.
+    #[test]
+    fn a_pending_invite_can_be_cancelled() {
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let rows = Arc::new(Mutex::new(Vec::new()));
+        let from_my_vaults = Arc::new(Mutex::new(Vec::new()));
+        let members = Arc::new(Mutex::new(Vec::new()));
+        let invites = Arc::new(Mutex::new(vec![serde_json::json!({
+            "id": INVITE,
+            "role": "viewer",
+            "status": "pending",
+            "invitee_id": "4b6f1c1e-5d52-4a2b-9a57-3f6b0c2a9d14",
+        })]));
+        let (mut s, offline, _env, _state_dir, _pins) = signed_in_shares(
+            rows.clone(),
+            from_my_vaults.clone(),
+            members.clone(),
+            invites.clone(),
+        );
+        s.share.mode = Mode::People;
+        s.read_people();
+        settle(&mut s);
+        assert!(s.share.problem.is_none(), "{:?}", s.share.problem);
+        assert_eq!(s.share.pending.len(), 1);
+        assert_eq!(s.share.pending[0].invite.id, INVITE);
+        assert_eq!(s.share.pending[0].invite.status, "pending");
+
+        // The question opens; "Keep it" leaves the invite.
+        s.ask_cancel_invite(INVITE.into());
+        assert_eq!(s.share.cancelling_invite.as_deref(), Some(INVITE));
+        s.keep_invite();
+        assert!(s.share.cancelling_invite.is_none());
+        assert_eq!(s.share.pending.len(), 1);
+
+        // A second press while it runs does nothing: the off-line failure comes back and the invite stays.
+        s.ask_cancel_invite(INVITE.into());
+        offline.store(true, Ordering::SeqCst);
+        s.confirm_cancel_invite();
+        s.confirm_cancel_invite();
+        assert!(s.share.cancelling_invite.is_none());
+        settle(&mut s);
+        assert_eq!(s.share.pending.len(), 1, "the invite is still here");
+        let why = s.share.problem.clone().expect("a reason");
+        assert!(why.starts_with("Couldn't cancel the invite. "), "{why}");
+        offline.store(false, Ordering::SeqCst);
+
+        // Answerology yes: the invite is gone at the server and from the list.
+        s.share.problem = None;
+        s.ask_cancel_invite(INVITE.into());
+        s.confirm_cancel_invite();
+        settle(&mut s);
+        assert!(s.share.problem.is_none(), "{:?}", s.share.problem);
+        assert!(s.share.pending.is_empty());
+        assert!(invites.lock().unwrap().is_empty());
+        assert!(s.share.cancelling_invite.is_none());
+
+        // Already gone counts as done.
+        s.ask_cancel_invite(INVITE_GONE.into());
+        s.confirm_cancel_invite();
+        settle(&mut s);
+        assert!(s.share.problem.is_none(), "{:?}", s.share.problem);
+        assert!(s.share.cancelling_invite.is_none());
     }
 }

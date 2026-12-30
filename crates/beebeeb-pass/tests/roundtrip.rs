@@ -11,7 +11,7 @@ use beebeeb_core::kdf::MasterKey;
 use beebeeb_core::product_keys::{Product, ProductKey, derive_product_key};
 use beebeeb_pass::api::*;
 use beebeeb_pass::attach::{self, CHUNK_SIZE};
-use beebeeb_pass::cache::MemoryCache;
+use beebeeb_pass::cache::{MemoryCache, PassCache};
 use beebeeb_pass::entry_seal::EntryKeySlot;
 use beebeeb_pass::local::LocalRoot;
 use beebeeb_pass::merge::MergePolicy;
@@ -603,6 +603,86 @@ async fn trip(same_root: bool, merge: bool) {
             .unwrap();
         assert!(&got == data, "attachment {aid}");
     }
+}
+
+#[test]
+fn an_older_row_never_wins_from_the_cache() {
+    block_on(async {
+        let root = derive_product_key(&MasterKey::from_bytes([7; 32]), Product::Pass).unwrap();
+        let slot = EntryKeySlot::of(&MasterKey::from_bytes([7; 32]));
+        let fake = Fake::default();
+        let mut c = rc(&fake, &slot);
+        let (v, _) = c.create_new_vault(&root, &meta("Personal")).await.unwrap();
+        c.list_vaults(&root).await.unwrap();
+        let id = Uuid::new_v4();
+        let cur = c
+            .save_item(&v, &id, login("new", "https://a.org/", "ann", 2))
+            .await
+            .unwrap();
+        let newer = Item::new(ItemType::Login, "newer", 3);
+        let rev = c.put_at(&v, &id, &newer, cur.revision).await.unwrap();
+        c.pull(&v).await.unwrap();
+        // A row sealed with the item's key at a lower revision than the cached item.
+        let stale_ct = c
+            .seal_item(&v, &id, &login("old", "https://a.org/", "ann", 1))
+            .unwrap();
+        let resp = ItemsResponse {
+            items: vec![ItemRow {
+                id,
+                revision: rev - 1,
+                deleted: false,
+                ciphertext: Some(b64(&stale_ct)),
+            }],
+            revision: rev + 1,
+        };
+        let report = c.apply_pull(&v, rev, resp).unwrap();
+        assert!(report.updated.is_empty());
+        assert_eq!(c.cache().get_item(&v, &id).unwrap().unwrap().revision, rev);
+        assert_eq!(
+            c.cache().get_item(&v, &id).unwrap().unwrap().item.title,
+            "newer"
+        );
+    });
+}
+
+#[test]
+fn says_more_is_false_for_an_own_save() {
+    block_on(async {
+        let root = derive_product_key(&MasterKey::from_bytes([7; 32]), Product::Pass).unwrap();
+        let slot = EntryKeySlot::of(&MasterKey::from_bytes([7; 32]));
+        let fake = Fake::default();
+        let mut c = rc(&fake, &slot);
+        let (v, _) = c.create_new_vault(&root, &meta("Personal")).await.unwrap();
+        c.list_vaults(&root).await.unwrap();
+        let id = Uuid::new_v4();
+        let saved = c
+            .save_item(&v, &id, login("one", "https://a.org/", "ann", 1))
+            .await
+            .unwrap();
+        let ct = c
+            .seal_item(&v, &id, &login("one", "https://a.org/", "ann", 1))
+            .unwrap();
+        let seen = ItemsResponse {
+            items: vec![ItemRow {
+                id,
+                revision: saved.revision,
+                deleted: false,
+                ciphertext: Some(b64(&ct)),
+            }],
+            revision: saved.revision,
+        };
+        assert!(!c.says_more(&v, &seen).unwrap());
+        let newer = ItemsResponse {
+            items: vec![ItemRow {
+                id,
+                revision: saved.revision + 1,
+                deleted: false,
+                ciphertext: Some(b64(&ct)),
+            }],
+            revision: saved.revision + 1,
+        };
+        assert!(c.says_more(&v, &newer).unwrap());
+    });
 }
 
 #[test]

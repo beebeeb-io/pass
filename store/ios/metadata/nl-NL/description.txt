@@ -1,0 +1,29 @@
+Beebeeb Pass bewaart je wachtwoorden, passkeys en eenmalige codes, en vult ze voor je in. Wij kunnen ze niet lezen.
+
+- Begin zonder account en gebruik je kluis offline
+- Laat wachtwoorden, passkeys en codes invullen in Safari en andere apps
+- Bewaar nieuwe logins en maak sterke wachtwoorden
+- Bewaar ook kaarten, notities en SSH-sleutels
+- Importeer uit een andere wachtwoordmanager, en exporteer wanneer je wilt
+- Zie welke wachtwoorden zwak, hergebruikt of oud zijn
+- Vergrendel de app met Face ID of Touch ID
+- Op de iPad en een open iPhone Duo is er plaats voor je lijst en het item naast elkaar
+
+Je krijgt 12 woorden als je je kluis maakt. Bewaar ze goed: ze openen je kluis als je je wachtwoord vergeet. Ben je je wachtwoord én de woorden kwijt, dan kunnen wij je kluis niet voor je openen.
+
+Zonder account kan Pass een back-up van je kluis maken in je eigen iCloud. De back-up wordt eerst op je apparaat versleuteld, en je opent die alleen met je 12 woorden.
+
+Met een abonnement krijg je ook:
+- Je kluis op je andere apparaten en in de browser
+- Een item of een hele kluis delen
+- Links naar een wachtwoord of notitie die vanzelf ophouden te werken
+- Noodtoegang voor iemand die je vertrouwt
+
+Voor een abonnement heb je een Beebeeb-account nodig, hetzelfde als voor Beebeeb Drive. Heeft dat al een abonnement, dan hoef je het niet nog een keer te kopen. Wat je synchroniseert staat in Europa, versleuteld.
+
+De abonnementen zijn Starter, Basic en Pro, per maand of per jaar. Nieuwe abonnees krijgen 14 dagen om het te proberen. Je betaalt via Apple, en het abonnement wordt verlengd tot je het opzegt bij je abonnementen in de App Store, uiterlijk 24 uur voor het einde van de periode. Stopt een abonnement, dan kun je alles nog lezen, kopiëren en exporteren.
+
+De app is in het Engels.
+
+Voorwaarden: https://beebeeb.io/terms
+Privacy: https://beebeeb.io/privacy

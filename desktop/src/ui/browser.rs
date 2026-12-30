@@ -51,6 +51,26 @@ pub(super) fn pair_card(s: &State, t: &Theme) -> Option<El> {
     )
 }
 
+/// The question a browser sign-out raises while an item is being typed: save it and sign out, or sign out without
+/// saving. The focus starts on saving, and Escape leaves the question open. It closes by itself when Pass was locked
+/// meanwhile (and signs out then), or after a minute.
+pub(super) fn sign_out_question(s: &State, t: &Theme) -> Option<El> {
+    if !s.browser_sign_out_ask_open() {
+        return None;
+    }
+    Some(super::item::ask_dialog_with(
+        "You signed out in your browser.".to_string(),
+        "Save this item before Pass signs out here?",
+        "Save and sign out",
+        "Sign out without saving",
+        State::browser_sign_out_without,
+        State::browser_sign_out_save,
+        State::browser_sign_out_wait,
+        true,
+        t,
+    ))
+}
+
 /// Settings > Autofill: the paired browser extensions, each with Remove.
 pub(super) fn view(s: &State, t: &Theme) -> El {
     let list = s.browsers.as_ref().map(|b| b.paired()).unwrap_or_default();

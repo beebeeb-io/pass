@@ -365,9 +365,11 @@ for (const ev of ['copy', 'cut']) document.addEventListener(ev, (e) => { if (e.i
 const fillAction = (role: Role): { kind: FillKind } | undefined => (role === 'otp' ? { kind: 'totp' } : undefined)
 
 function fillLogin(origin: HTMLInputElement, username: string, password: string) {
-  const fields = inputsIn(scopeOf(origin)).filter((i) => roleOf(i) === 'username' || roleOf(i) === 'password')
-  const pw = fields.find((i) => roleOf(i) === 'password')
-  const user = fields.filter((i) => roleOf(i) === 'username' && (!pw || (i.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING))).pop()
+  const all = inputsIn(scopeOf(origin))
+  const roles = new Map(all.map((i) => [i, roleOf(i)]))
+  const fields = all.filter((i) => roles.get(i) === 'username' || roles.get(i) === 'password')
+  const pw = fields.find((i) => roles.get(i) === 'password')
+  const user = fields.filter((i) => roles.get(i) === 'username' && (!pw || (i.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING))).pop()
   if (user && username) setValue(user, username)
   if (pw && password) setValue(pw, password)
   // Two-step logins: only the username is on screen; the password page opens its own menu.
@@ -444,10 +446,13 @@ function captureCard(inputs: HTMLInputElement[]): boolean {
 }
 function capture(scope: ParentNode) {
   if (neverHere || Date.now() - lastSubmit < 1000) return
-  const inputs = inputsIn(scope)
+  const inputs = inputsIn(scope).filter((i) => i.value)
+  if (!inputs.length) return
+  const role = new Map(inputs.map((i) => [i, roleOf(i)]))
+  const roleOfIn = (i: HTMLInputElement) => (role.has(i) ? role.get(i) : roleOf(i))
   if (captureCard(inputs)) return
-  const pwEl = pickNewPassword(inputs.filter((i) => i.value && (roleOf(i) === 'new-password' || roleOf(i) === 'password')))
-  const filled = (list: HTMLInputElement[]) => list.filter((i) => i.value.trim() && roleOf(i) === 'username')
+  const pwEl = pickNewPassword(inputs.filter((i) => i.value && (roleOfIn(i) === 'new-password' || roleOfIn(i) === 'password')))
+  const filled = (list: HTMLInputElement[]) => list.filter((i) => i.value.trim() && roleOfIn(i) === 'username')
   if (!pwEl) {
     // Step 1 of a two-step page: no password yet; hand the broker the user name for the password step.
     const u = filled(inputs).pop()
@@ -484,6 +489,6 @@ async function checkPending() {
 }
 void checkPending()
 // The 2FA card (29): offered by itself, top right, when a one-time-code field is on the page.
-startOtp({ find: () => (neverHere ? undefined : inputsIn(document).find((i) => roleOf(i) === 'otp')), shown: () => !!menuCard, open: (i) => { menuFor = i; openFrame('otp', 'none', 'otp') }, close: () => closeMenu() })
+startOtp({ any: () => !neverHere && !!document.querySelector('input'), find: () => (neverHere ? undefined : inputsIn(document).find((i) => roleOf(i) === 'otp')), shown: () => !!menuCard, open: (i) => { menuFor = i; openFrame('otp', 'none', 'otp') }, close: () => closeMenu() })
 // Passkeys: the MAIN-world hook (passkeys-main.js) asks through window.postMessage; this answers over a port to the worker.
 startPasskeyBridge({ ui, el: el as never, header })

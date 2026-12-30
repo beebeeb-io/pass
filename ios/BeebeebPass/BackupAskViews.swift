@@ -1,8 +1,10 @@
+import BeebeebWide
 import SwiftUI
 
 /// Setup step 5 of 6 (PI-B01): the question, yes suggested. A yes is remembered even when iCloud is signed out; setup goes on.
 struct BackupAskView: View {
     @EnvironmentObject var app: AppModel
+    @Environment(\.theme) private var t
 
     private func yes() {
         // The words were ticked in step 1, which setup never stored.
@@ -16,27 +18,72 @@ struct BackupAskView: View {
         app.localSetupBack(to: .importFiles)
     }
 
+    private var backLabel: String { String(localized: "AutoFill") }
+    private var sub: String { String(localized: "If this \(BBDevice.word) is lost or breaks, open your vault on a new one.") }
+
+    private func goBack() { app.localSetupBack(to: .autofill) }
+
     var body: some View {
+        ByWindow { blockPage } phone: { phonePage }
+    }
+
+    private var header: some View {
+        LocalHeader(lit: 5, name: String(localized: "Backup", comment: "Offline setup: name of step 5"))
+    }
+
+    private var titleView: some View {
+        ScreenTitle(title: String(localized: "Back up to iCloud?"), sub: sub)
+    }
+
+    private var facts: some View { BackupFacts() }
+    private var footnote: some View { BackupFootnote() }
+    private var errorLine: some View { ErrorLine(text: app.error) }
+    private var answers: some View { BackupAnswers(yes: yes, no: no) }
+
+    private var blockPage: some View {
+        PassBlock(ground: t.surface, back: (label: backLabel, go: goBack)) {
+            header.blockPart(.head)
+            titleView.blockPart(.head)
+            facts.blockPart(.aside)
+            footnote
+            errorLine
+            answers
+        }
+    }
+
+    private var phonePage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
-                LocalHeader(lit: 5, name: String(localized: "Backup", comment: "Offline setup: name of step 5"))
-                BackupQuestion(sub: String(localized: "If this iPhone is lost or breaks, open your vault on a new one."))
-                ErrorLine(text: app.error)
+                header
+                titleView
+                facts
+                footnote
+                errorLine
             }
             .padding(.horizontal, 20).padding(.bottom, 12)
         }
         .scrollBounceBehavior(.basedOnSize)
         .safeAreaInset(edge: .bottom) {
-            BackupAnswers(yes: yes, no: no).padding(.horizontal, 20).padding(.bottom, 12)
+            answers.padding(.horizontal, 20).padding(.bottom, 12)
         }
-        .localNav(back: String(localized: "AutoFill"), id: "backup-back") { app.localSetupBack(to: .autofill) }
+        .localNav(back: backLabel, id: "backup-back", action: goBack)
     }
 }
 
 /// Title, lead line, the three facts and the footnote, shared by PI-B01 and PI-B02.
 private struct BackupQuestion: View {
-    @Environment(\.theme) private var t
     let sub: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.lg) {
+            ScreenTitle(title: String(localized: "Back up to iCloud?"), sub: sub)
+            BackupFacts()
+            BackupFootnote()
+        }
+    }
+}
+
+private struct BackupFacts: View {
+    @Environment(\.theme) private var t
 
     private func fact(_ icon: String, _ title: LocalizedStringKey, _ line: LocalizedStringKey, turn: Double = 0) -> some View {
         HStack(spacing: 14) {
@@ -54,19 +101,22 @@ private struct BackupQuestion: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.lg) {
-            ScreenTitle(title: String(localized: "Back up to iCloud?"), sub: sub)
-            VStack(spacing: 0) {
-                fact("lock", "Encrypted on this iPhone first", "Only then does it go to iCloud.")
-                Divider().padding(.leading, 58)
-                fact("cloud", "Apple can't open it", "Neither can Beebeeb.")
-                Divider().padding(.leading, 58)
-                fact("key.horizontal", "Only your 12 words open it", "Without them nobody can. Beebeeb can't help.", turn: -45)
-            }
-            .card(t)
-            Text("iCloud is Apple's, not ours. Change this in Settings.").font(.footnote).foregroundStyle(t.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+        VStack(spacing: 0) {
+            fact("lock", "Encrypted on this \(BBDevice.word) first", "Only then does it go to iCloud.")
+            Divider().padding(.leading, 58)
+            fact("cloud", "Apple can't open it", "Neither can Beebeeb.")
+            Divider().padding(.leading, 58)
+            fact("key.horizontal", "Only your 12 words open it", "Without them nobody can. Beebeeb can't help.", turn: -45)
         }
+        .card(t)
+    }
+}
+
+private struct BackupFootnote: View {
+    @Environment(\.theme) private var t
+    var body: some View {
+        Text("iCloud is Apple's, not ours. Change this in Settings.").font(.footnote).foregroundStyle(t.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -162,7 +212,7 @@ private struct BackupAskHost: ViewModifier {
         content
             .onChange(of: due, initial: true) { _, d in asking = d }
             .sheet(isPresented: $asking, onDismiss: dismissed) {
-                Themed { BackupAskSheet(close: { asking = false }) }.environmentObject(app)
+                Themed { BackupAskSheet(close: { asking = false }) }.environmentObject(app).bbSheetSize()
             }
     }
 

@@ -106,7 +106,8 @@ export async function items(core: PassCore, vaultId: string): Promise<ItemRow[]>
   ensureLive(core, () => [...(cache?.keys() ?? [])])
   const have = cache?.get(vaultId)
   const seq = have?.seq ?? 0
-  const r = await serialise(core, () => s.pullItems(vaultId, have?.revision ?? 0)) // behind the queue: recordUse holds &mut on the wasm object
+  const since = have?.revision ?? 0
+  const r = await serialise(core, () => (s.pullRows ? s.pullRows(vaultId, since) : s.pullItems(vaultId, since))) // behind the queue: recordUse holds &mut on the wasm object
     .catch((e) => { if (vaultGone(e instanceof Error ? e.message : String(e))) forgetVaults(core); throw e }) // the next answer lists again, without it
   if (sealDue(s) || r.items.some((i: { deleted?: boolean; item?: Item }) => !i.deleted && i.item && isKeyEntry(i.item))) sealEntries(core, s)
   if (!have) {
@@ -308,8 +309,13 @@ export async function matches(core: PassCore, pageUrl: string, otp = false): Pro
 }
 
 export async function allLogins(core: PassCore): Promise<LoginMatch[]> {
+  core.s()
   const out: LoginMatch[] = []
-  for (const v of (await serialise(core, () => core.s().listVaults())) as { id: string }[]) for (const row of await items(core, v.id)) if (isLogin(row.item)) out.push({ vaultId: v.id, row })
+  for (const v of await vaultIds(core)) {
+    for (const row of await heldRows(core, v.id)) {
+      if (isLogin(row.item)) out.push({ vaultId: v.id, row })
+    }
+  }
   return out.sort((a, b) => a.row.item.title.localeCompare(b.row.item.title))
 }
 export async function findLogin(core: PassCore, vaultId: string, itemId: string): Promise<LoginMatch | undefined> {

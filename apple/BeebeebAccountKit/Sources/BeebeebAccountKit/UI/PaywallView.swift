@@ -1,9 +1,10 @@
+import BeebeebWide
 import SwiftUI
 import StoreKit
 
 /// The plans sheet, design F: one plan for every Beebeeb app. The
 /// yellow ticket names the plan and its storage, with the plan switch inside it; two tiles pick the period; the pinned
-/// footer buys. Every plan, amount, unit, name, price, trial and saving comes from `StoreClient.offers`.
+/// footer buys. In a large window the same parts stand together as one block. Every plan, amount, unit, name, price, trial and saving comes from `StoreClient.offers`.
 public struct PaywallView: View {
     @ObservedObject var store: StoreClient
     let onClose: () -> Void
@@ -18,6 +19,9 @@ public struct PaywallView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.paywallStaticLayout) private var staticLayout
     @Environment(\.openURL) private var openURL
+    #if os(iOS)
+    @Environment(\.bbWindow) private var window
+    #endif
     @State private var plan: String?
     @State private var period = "yearly"
     @State private var opened = false
@@ -58,16 +62,26 @@ public struct PaywallView: View {
     private var iconTint: Color { t.dark ? t.accent : t.accentDeep }
 
     public var body: some View {
-        Group {
-            if case .active(let name) = store.outcome { activeBody(name) } else if let held = store.held { heldBody(held) } else { buyBody }
+        ZStack {   // one view: the tasks and sheets around it stay when the form changes
+            #if os(iOS)
+            if !staticLayout, BlockWindow.fits(window.size) { blockPage } else { sheet }
+            #else
+            sheet
+            #endif
         }
-        .padding(.horizontal, 20).padding(.bottom, 12)
         .manageSubscriptionsSheet(isPresented: $manage)
         .onChange(of: manage) { _, open in if !open { Task { await store.checkChargedTwice() } } }
         .task {
             if !opened { opened = true; store.opened() }
             store.start()
         }
+    }
+
+    private var sheet: some View {
+        Group {
+            if case .active(let name) = store.outcome { activeBody(name) } else if let held = store.held { heldBody(held) } else { buyBody }
+        }
+        .padding(.horizontal, 20).padding(.bottom, 12)
     }
 
     // MARK: buy
@@ -95,6 +109,48 @@ public struct PaywallView: View {
         }
         .overlay(alignment: .topTrailing) { closeButton }
     }
+
+    #if os(iOS)
+    /// The same parts in a large window, as one block. The cross is in the bar of the system there.
+    private var blockPage: some View {
+        NavigationStack {
+            ScrollViewReader { proxy in
+                BlockPage(ground: t.surface, close: onClose) {
+                    if case .active(let name) = store.outcome {
+                        appsRow.padding(.horizontal, 4).blockPart(.head)
+                        activeTicket(name)
+                            // On an anchor behind it, so the parts keep their own ids.
+                            .background(Color.clear.accessibilityElement().accessibilityIdentifier("paywall-active"))
+                            .blockPart(.head)
+                        activeNote(name).padding(.horizontal, 4).blockPart(.head)
+                        benefits.padding(.horizontal, 6)
+                        activeButton
+                    } else if let held = store.held {
+                        appsRow.padding(.horizontal, 4).blockPart(.head)
+                        heldTicket(held).blockPart(.head)
+                        heldNote(held).padding(.horizontal, 4).blockPart(.head)
+                        if store.chargedTwice { messageLine }
+                        if held.hasSync { benefits.padding(.horizontal, 6) }
+                        heldButton(held)
+                        heldManage(held).blockCentred()
+                    } else {
+                        header.blockPart(.head)
+                        ticket(current, active: false)
+                        if !ownedElsewhere {
+                            benefits.padding(.horizontal, 6).blockPart(.aside)
+                            periods
+                        }
+                        status.id("paywall-status")
+                        mainButton
+                        secondary.blockCentred()
+                    }
+                }
+                .onChange(of: store.outcome) { _, o in if o != nil { withAnimation { proxy.scrollTo("paywall-status", anchor: .center) } } }
+                .onChange(of: store.message) { _, m in if m != nil { withAnimation { proxy.scrollTo("paywall-status", anchor: .center) } } }
+            }
+        }
+    }
+    #endif
 
     /// The purchase belongs to another Beebeeb account (PI-SAP06): no benefits, tiles or buy button, only the card.
     private var ownedElsewhere: Bool { if case .otherAccount = store.outcome { return true } else { return false } }
@@ -379,10 +435,18 @@ public struct PaywallView: View {
     }
 
     private var footer: some View {
+        VStack(spacing: 0) {
+            mainButton
+            if !typeSize.isAccessibilitySize { secondary }
+        }
+        .padding(.top, Space.md)
+    }
+
+    private var mainButton: some View {
         let state: StoreClient.Load = store.load
         let c = Self.cta(state == .ready ? chosen : nil)
         let pending: Bool = { if case .pending = store.outcome { return !store.askedEarlier } else { return false } }()
-        return VStack(spacing: 0) {
+        return Group {
             if ownedElsewhere {
                 AmberButton(title: String(localized: "Sign in with that account"), sub: nil, busy: false, id: "paywall-other-sign-in") {
                     store.clearOutcome(); onSignInElsewhere()
@@ -395,9 +459,7 @@ public struct PaywallView: View {
                 .disabled(!staticLayout && (chosen?.displayPrice == nil || state != .ready || pending || store.restoring || store.buying != nil))
                 .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             }
-            if !typeSize.isAccessibilitySize { secondary }
         }
-        .padding(.top, Space.md)
     }
 
     private var secondary: some View {
@@ -444,49 +506,75 @@ public struct PaywallView: View {
             scroller {
                 VStack(alignment: .leading, spacing: 0) {
                     appsRow.padding(.top, 14).padding(.horizontal, 4)
-                    ticket(h.manageURL == nil || h.paymentFailed ? nil : plans.first { $0.id == h.planID }, name: h.name, active: true,
-                           hasSync: h.hasSync, paymentFailed: h.paymentFailed).padding(.top, 18)
-                    Text(h.note).font(.system(size: ty.lead)).lineSpacing(3).foregroundStyle(t.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true).padding(.top, 14).padding(.horizontal, 4)
-                        .accessibilityIdentifier("paywall-held-note")
+                    heldTicket(h).padding(.top, 18)
+                    heldNote(h).padding(.top, 14).padding(.horizontal, 4)
                     if store.chargedTwice { VStack(alignment: .leading, spacing: 0) { messageLine }.padding(.top, 14).padding(.horizontal, 4) }
                     if h.hasSync { benefits.padding(.top, 18).padding(.horizontal, 6) }
                 }
                 .padding(.bottom, Space.md)
             }
-            AmberButton(title: h.hasSync ? String(localized: "Continue") : String(localized: "Not now"), sub: nil, id: "paywall-held-continue",
-                        action: h.hasSync ? onContinue : onClose)
-                .dynamicTypeSize(...DynamicTypeSize.accessibility1).padding(.top, Space.md)
-            if let url = h.manageURL {
-                textButton(String(localized: "Manage subscription"), id: "paywall-held-manage") { openURL(url) }.padding(.top, 3)
-            }
+            heldButton(h).padding(.top, Space.md)
+            heldManage(h).padding(.top, 3)
         }
         .overlay(alignment: .topTrailing) { closeButton }
+    }
+
+    private func heldTicket(_ h: HeldPlan) -> some View {
+        ticket(h.manageURL == nil || h.paymentFailed ? nil : plans.first { $0.id == h.planID }, name: h.name, active: true,
+               hasSync: h.hasSync, paymentFailed: h.paymentFailed)
+    }
+
+    private func heldNote(_ h: HeldPlan) -> some View {
+        Text(h.note).font(.system(size: ty.lead)).lineSpacing(3).foregroundStyle(t.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("paywall-held-note")
+    }
+
+    private func heldButton(_ h: HeldPlan) -> some View {
+        AmberButton(title: h.hasSync ? String(localized: "Continue") : String(localized: "Not now"), sub: nil, id: "paywall-held-continue",
+                    action: h.hasSync ? onContinue : onClose)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+
+    @ViewBuilder private func heldManage(_ h: HeldPlan) -> some View {
+        if let url = h.manageURL {
+            textButton(String(localized: "Manage subscription"), id: "paywall-held-manage") { openURL(url) }
+        }
     }
 
     // MARK: plan active
 
     private func activeBody(_ name: String?) -> some View {
-        let bought = name.flatMap { n in plans.first { $0.name == n } } ?? current
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             scroller {
                 VStack(alignment: .leading, spacing: 0) {
                     appsRow.padding(.top, 14).padding(.horizontal, 4)
-                    ticket(bought, active: true).padding(.top, 18)
-                    Text(name.map { String(localized: "Your \($0) plan is active. Sync, sharing and Send come with it.", comment: "The placeholder is a plan name, such as Starter") }
-                         ?? String(localized: "Your plan is active. Sync, sharing and Send come with it."))
-                        .font(.system(size: ty.lead)).lineSpacing(3).foregroundStyle(t.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true).padding(.top, 14).padding(.horizontal, 4)
-                        .accessibilityIdentifier("paywall-active-body")
+                    activeTicket(name).padding(.top, 18)
+                    activeNote(name).padding(.top, 14).padding(.horizontal, 4)
                     benefits.padding(.top, 18).padding(.horizontal, 6)
                 }
                 .padding(.bottom, Space.md)
             }
-            AmberButton(title: String(localized: "Done"), sub: nil, id: "paywall-continue") { store.clearOutcome(); onClose() }
-                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                .padding(.top, Space.md).padding(.bottom, Space.lg)
+            activeButton.padding(.top, Space.md).padding(.bottom, Space.lg)
         }
         .accessibilityIdentifier("paywall-active")
+    }
+
+    private func activeTicket(_ name: String?) -> some View {
+        ticket(name.flatMap { n in plans.first { $0.name == n } } ?? current, active: true)
+    }
+
+    private func activeNote(_ name: String?) -> some View {
+        Text(name.map { String(localized: "Your \($0) plan is active. Sync, sharing and Send come with it.", comment: "The placeholder is a plan name, such as Starter") }
+             ?? String(localized: "Your plan is active. Sync, sharing and Send come with it."))
+            .font(.system(size: ty.lead)).lineSpacing(3).foregroundStyle(t.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("paywall-active-body")
+    }
+
+    private var activeButton: some View {
+        AmberButton(title: String(localized: "Done"), sub: nil, id: "paywall-continue") { store.clearOutcome(); onClose() }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 }
 

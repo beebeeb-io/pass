@@ -48,6 +48,8 @@ fn count_row(key: &str, kind: Kind, n: usize, t: &Theme) -> El {
 fn summary(s: &State, t: &Theme) -> El {
     let h = &s.health;
     let local = s.is_local();
+    let running = h.running;
+    let busy = running.is_some();
     let mut body = col().gap(12.0);
     match &h.report {
         Some(r) => {
@@ -93,52 +95,67 @@ fn summary(s: &State, t: &Theme) -> El {
                 .child(section("health-fix-head", "To fix", t))
                 .child(fix);
             if h.breach_on && !local {
-                let n = r.breached.len();
-                // Without this a check that stopped halfway would read as "nothing found".
-                let cut = r.breach_unavailable;
-                let (title, sub) = if n == 0 && cut {
-                    (
-                        "The breach check didn't finish".to_string(),
-                        "Not every password was checked. Check again later.".to_string(),
-                    )
-                } else if n == 0 {
-                    (
-                        "No passwords found in breaches".to_string(),
-                        format!("Last checked {}", date_words(h.at_ms, true)),
-                    )
+                if running.is_some() {
+                    body = body
+                        .child(section("health-breach-head", "Breaches", t))
+                        .child(
+                            card(t)
+                                .child(breach_head(
+                                    "Checking for breaches…",
+                                    "The lists above are ready.",
+                                    false,
+                                    t,
+                                ))
+                                .child(breach_switch(s, t)),
+                        );
                 } else {
-                    (
-                        format!(
-                            "{n} {} found in breaches",
-                            if n == 1 { "password" } else { "passwords" }
-                        ),
-                        if cut {
-                            "Change them now. Not every password was checked."
-                        } else {
-                            "Change them now"
-                        }
-                        .to_string(),
-                    )
-                };
-                body = body
-                    .child(section("health-breach-head", "Breaches", t))
-                    .child(
-                        card(t)
-                            .child(breach_head(&title, &sub, n > 0, t))
-                            .child(breach_switch(s, t)),
-                    );
-                if n > 0 {
-                    body = body.child(card(t).child(count_row(
-                        "health-breached",
-                        Kind::Breached,
-                        n,
-                        t,
-                    )));
+                    let n = r.breached.len();
+                    // Without this a check that stopped halfway would read as "nothing found".
+                    let cut = r.breach_unavailable;
+                    let (title, sub) = if n == 0 && cut {
+                        (
+                            "The breach check didn't finish".to_string(),
+                            "Not every password was checked. Check again later.".to_string(),
+                        )
+                    } else if n == 0 {
+                        (
+                            "No passwords found in breaches".to_string(),
+                            format!("Last checked {}", date_words(h.at_ms, true)),
+                        )
+                    } else {
+                        (
+                            format!(
+                                "{n} {} found in breaches",
+                                if n == 1 { "password" } else { "passwords" }
+                            ),
+                            if cut {
+                                "Change them now. Not every password was checked."
+                            } else {
+                                "Change them now"
+                            }
+                            .to_string(),
+                        )
+                    };
+                    body = body
+                        .child(section("health-breach-head", "Breaches", t))
+                        .child(
+                            card(t)
+                                .child(breach_head(&title, &sub, n > 0, t))
+                                .child(breach_switch(s, t)),
+                        );
+                    if n > 0 {
+                        body = body.child(card(t).child(count_row(
+                            "health-breached",
+                            Kind::Breached,
+                            n,
+                            t,
+                        )));
+                    }
                 }
             }
         }
         None => {
-            let words = if !h.breach_on && !local {
+            let words = if !busy && !h.breach_on && !local {
                 &format!(
                     "Turn on Check for breaches to check this vault. Only a short hash prefix of each password leaves {}.",
                     crate::platform::device_name()
@@ -170,16 +187,19 @@ fn summary(s: &State, t: &Theme) -> El {
     } else {
         "Checks run on this device. Only a short hash prefix is sent to look up a breach list, never a password."
     };
+    let rerun = outline(
+        "health-rerun",
+        if busy { "Checking…" } else { "Check again" },
+        t,
+    );
+    let rerun = if busy {
+        rerun.disabled(true).opacity(0.5)
+    } else {
+        rerun.on_press(|s: &mut State| s.health_run())
+    };
     body = body
         .child(label("health-foot", foot, type_::BODY, t.text_secondary).wrap())
-        .child(
-            outline(
-                "health-rerun",
-                if s.busy { "Checking…" } else { "Check again" },
-                t,
-            )
-            .on_press(|s: &mut State| s.health_run()),
-        );
+        .child(rerun);
     page(
         "health",
         "Health",

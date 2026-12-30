@@ -88,13 +88,10 @@ struct SharedHitRow: View {
 
     var body: some View {
         let row = entry.row
-        NavigationLink {
-            ItemView(row: row, sharedBy: entry.share).environmentObject(shares)
-        } label: {
+        PassLink(OpenPage.shared(entry.share, row, shares)) {
             HStack(spacing: 12) {
                 ItemMonogram(row: row)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: entry.item.title).font(.body)
+                RowWords { Text(verbatim: entry.item.title).font(.body) } second: {
                     Text(verbatim: "\(row.subtitle) · \(senderLabel(entry.share.fromEmail))").font(.subheadline).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

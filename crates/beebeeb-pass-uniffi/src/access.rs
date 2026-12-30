@@ -70,9 +70,13 @@ pub fn plan_refusal_in(message: String, known: Option<PassState>) -> Option<Pass
 #[uniffi::export]
 impl PassSession {
     /// `GET /v1/account/plan`: the Pass part of the plan. `None` on an older server.
+    /// The request runs beside the session.
     pub fn pass_access(&self) -> R<Option<PassAccess>> {
-        let g = self.ga()?;
-        Ok(block_on(core::pass_access(&g.driver))?.map(PassAccess::from))
+        let driver = {
+            let g = self.ga()?;
+            g.driver.until(g.over.clone())
+        };
+        Ok(block_on(core::pass_access(&driver))?.map(PassAccess::from))
     }
 
     /// What the account may do with Pass, as last told. Nothing in local mode.

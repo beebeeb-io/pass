@@ -1,8 +1,7 @@
-- Signed in to another Beebeeb app on this iPhone? Continue with one tap.
-- An item that somebody shared with you opens: look at it and copy from it.
-- Search finds items that people shared with you.
-- Importing the same file again adds nothing twice, and you read in plain words what stayed out and why.
-- The lock page scrolls, so with large text the password, Unlock and your master key are always in reach.
-- Cancel on Turn on sync brings you back with your vault still open.
-- When travel mode hides the vault you are looking at, the page says so and how to get it back.
-- Signing in again fills in your email.
+- Your list is there right after Face ID, also on a slow connection
+- A saved item stands in the list at once
+- AutoFill saves a login faster, and Search answers faster while you type
+- Add verification code finds logins in all your vaults
+- Named groups of fields from another password manager are shown and can be changed
+- The screen stays on during a long import, export or erase
+- Save tells you what still has to be filled in

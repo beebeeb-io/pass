@@ -529,7 +529,12 @@ pub mod native {
             .map_err(net)?;
             self.note_date(resp.headers());
             let status = resp.status().as_u16();
-            let text = resp.body_mut().read_to_string().map_err(net)?;
+            let text = resp
+                .body_mut()
+                .with_config()
+                .limit(64 * 1024 * 1024)
+                .read_to_string()
+                .map_err(net)?;
             Ok((status, text))
         }
 

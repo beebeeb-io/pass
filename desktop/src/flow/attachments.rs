@@ -7,9 +7,12 @@ use super::*;
 use std::path::PathBuf;
 
 use beebeeb_pass::attach::{self, MAX_FILE_SIZE};
+use beebeeb_pass::cache::PassCache;
+use beebeeb_pass::envelope::ItemKey;
 use beebeeb_pass::error::TransportError as Te;
 
 use crate::net::block_on;
+use crate::session::Client;
 
 /// What went wrong with a file, in words.
 pub fn why(e: &PassError) -> String {
@@ -121,6 +124,28 @@ fn save_copy(snap: &Snapshot, dir: &Path) {
     }
 }
 
+/// A client for `vault` beside the session, with `item` as the session's cache holds it (and its key and the vault
+/// revision), so the file job does not pull the whole vault again. `None` in a local vault (or one whose key is not
+/// here): then the job runs under the session. `upload`: a file that a lock cut off can still be taken back.
+fn beside(s: &Shared, vault: &Uuid, item: &Uuid, upload: bool) -> Option<Client> {
+    let sess = lock(s);
+    let mut c = if upload {
+        sess.beside_upload(vault)?
+    } else {
+        sess.beside(vault)?
+    };
+    if let Some(cached) = sess.sync.cache().get_item(vault, item).ok().flatten() {
+        let _ = c.cache_mut().put_item(vault, item, cached);
+        if let Ok(rev) = sess.sync.cache().vault_revision(vault) {
+            let _ = c.cache_mut().set_vault_revision(vault, rev);
+        }
+        if let Some(ik) = sess.sync.item_key(vault, item) {
+            c.set_item_key(*vault, *item, ItemKey::from_bytes(*ik.as_bytes()));
+        }
+    }
+    Some(c)
+}
+
 /// Read the file at `path`, encrypt it and upload it as an attachment of `item`; then show the vault as the
 /// server now has it. `progress(done, total)` runs after each 4 MiB chunk.
 pub fn upload(
@@ -148,21 +173,43 @@ pub fn upload(
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default(),
     );
-    let mut guard = lock(s);
-    let sess = &mut *guard;
-    block_on(attach::upload(
-        &mut sess.sync,
-        &vault,
-        &item,
-        &name,
-        mime_for(&name),
-        &bytes,
-        progress,
-    ))
-    .map_err(|e| why(&e))?;
-    let (vault, snap) = sess.current_of(&vault, true).map_err(|e| why(&e))?;
-    save_copy(&snap, dir);
-    Ok(vault)
+    match beside(s, &vault, &item, true) {
+        Some(mut c) => {
+            // The session is free meanwhile: a lock stops the transfer at its next request.
+            block_on(attach::upload(
+                &mut c,
+                &vault,
+                &item,
+                &name,
+                mime_for(&name),
+                &bytes,
+                progress,
+            ))
+            .map_err(|e| why(&e))?;
+            let mut sess = lock(s);
+            block_on(sess.sync.pull(&vault)).map_err(|e| why(&e))?;
+            let (vault, snap) = sess.current_of(&vault, true).map_err(|e| why(&e))?;
+            save_copy(&snap, dir);
+            Ok(vault)
+        }
+        None => {
+            let mut guard = lock(s);
+            let sess = &mut *guard;
+            block_on(attach::upload(
+                &mut sess.sync,
+                &vault,
+                &item,
+                &name,
+                mime_for(&name),
+                &bytes,
+                progress,
+            ))
+            .map_err(|e| why(&e))?;
+            let (vault, snap) = sess.current_of(&vault, true).map_err(|e| why(&e))?;
+            save_copy(&snap, dir);
+            Ok(vault)
+        }
+    }
 }
 
 /// Download, decrypt and write the attachment into `into`; returns where it landed.
@@ -174,10 +221,13 @@ pub fn download(
     name: &str,
     into: &Path,
 ) -> Result<PathBuf, String> {
-    let bytes = {
-        let mut guard = lock(s);
-        let sess = &mut *guard;
-        block_on(attach::download(&mut sess.sync, &vault, &item, att)).map_err(|e| why(&e))?
+    let bytes = match beside(s, &vault, &item, false) {
+        Some(mut c) => block_on(attach::download(&mut c, &vault, &item, att)).map_err(|e| why(&e))?,
+        None => {
+            let mut guard = lock(s);
+            block_on(attach::download(&mut guard.sync, &vault, &item, att))
+                .map_err(|e| why(&e))?
+        }
     };
     let target = free_path(into, name);
     std::fs::write(&target, bytes)
@@ -324,6 +374,81 @@ mod tests {
         assert_eq!(usage(&shared).unwrap(), (0, 0));
         assert!(!dir.join("cache.json").exists());
         assert_eq!(server.calls(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An online account with its vault loaded: the client, the vault and the data folder.
+    fn online_shared(server: &crate::net::fake::Server, phrase: &str) -> (Shared, Uuid, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("bbpass-att-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut sess = Session::new(crate::net::Net::new(server.clone()));
+        sess.adopt_session("tok-1");
+        sess.unlock(&beebeeb_pass::auth::master_from_phrase(phrase).unwrap())
+            .unwrap();
+        let (vault, snap) = sess.load_online().unwrap();
+        save_copy(&snap, &dir);
+        (Arc::new(Mutex::new(sess)), vault.vault_id, dir)
+    }
+
+    fn seeded() -> (crate::net::fake::Server, String) {
+        let server = crate::net::fake::Server::default();
+        let (phrase, _) = beebeeb_core::recovery::generate_recovery_phrase().unwrap();
+        server.seed_phrase(&phrase);
+        (server, phrase)
+    }
+
+    #[test]
+    fn the_session_is_free_during_an_upload() {
+        use beebeeb_pass::model::ItemType;
+        let (server, phrase) = seeded();
+        let (shared, vault, dir) = online_shared(&server, &phrase);
+        let item = Uuid::new_v4();
+        crate::flow::save(&shared, &dir, vault, item, Item::new(ItemType::Note, "n", 1)).unwrap();
+        let f = dir.join("nine.bin");
+        std::fs::write(&f, vec![7u8; 9 * 1024 * 1024]).unwrap();
+        let mut seen = 0;
+        let v = upload(&shared, &dir, vault, item, &f, &mut |done, total| {
+            assert!(
+                shared.try_lock().is_ok(),
+                "the session is free while chunk {done} of {total} goes up"
+            );
+            seen += 1;
+        })
+        .unwrap();
+        assert!(seen >= 2, "the progress ran {seen} times");
+        let att = &v.items.iter().find(|(i, _)| *i == item).unwrap().1.attachments;
+        assert_eq!(att.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_lock_stops_an_upload_and_the_item_has_no_file() {
+        use beebeeb_pass::model::ItemType;
+        let (server, phrase) = seeded();
+        let (shared, vault, dir) = online_shared(&server, &phrase);
+        let item = Uuid::new_v4();
+        crate::flow::save(&shared, &dir, vault, item, Item::new(ItemType::Note, "n", 1)).unwrap();
+        let f = dir.join("nine.bin");
+        std::fs::write(&f, vec![7u8; 9 * 1024 * 1024]).unwrap();
+        let (inside, d) = (shared.clone(), dir.clone());
+        let r = std::thread::spawn(move || {
+            upload(&inside, &d, vault, item, &f, &mut |done, _| {
+                if done == 1 {
+                    lock(&inside).lock();
+                }
+            })
+        })
+        .join()
+        .unwrap();
+        assert!(r.is_err(), "the upload went on after the lock");
+        let mut fresh = Session::new(crate::net::Net::new(server.clone()));
+        fresh.adopt_session("tok-1");
+        fresh
+            .unlock(&beebeeb_pass::auth::master_from_phrase(&phrase).unwrap())
+            .unwrap();
+        let (v, _) = fresh.load_online().unwrap();
+        let atts = &v.items.iter().find(|(i, _)| *i == item).unwrap().1.attachments;
+        assert!(atts.is_empty(), "the item got a file after a stopped upload");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

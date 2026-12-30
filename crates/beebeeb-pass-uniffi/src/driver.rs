@@ -1,5 +1,6 @@
 //! The host's HTTP: a foreign callback wrapped as the shared [`HttpDriver`].
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use beebeeb_pass::TransportError;
@@ -71,6 +72,8 @@ pub trait HttpFetch: Send + Sync {
 pub(crate) struct NativeDriver {
     fetch: Arc<dyn HttpFetch>,
     token: Arc<Mutex<Option<Zeroizing<String>>>>,
+    /// Set by a lock: a call made with this driver goes nowhere (except a delete).
+    over: Option<Arc<AtomicBool>>,
 }
 
 impl NativeDriver {
@@ -78,6 +81,7 @@ impl NativeDriver {
         Self {
             fetch,
             token: Arc::new(Mutex::new(None)),
+            over: None,
         }
     }
 
@@ -87,7 +91,21 @@ impl NativeDriver {
         Self {
             fetch: self.fetch.clone(),
             token: Arc::new(Mutex::new(token)),
+            over: None,
         }
+    }
+
+    /// A driver sharing fetch and token that stops sending once `over` is set (but a delete still goes out).
+    pub(crate) fn until(&self, over: Arc<AtomicBool>) -> Self {
+        Self {
+            fetch: self.fetch.clone(),
+            token: self.token.clone(),
+            over: Some(over),
+        }
+    }
+
+    fn stopped(&self, method: &str) -> bool {
+        self.over.as_ref().is_some_and(|o| o.load(Ordering::SeqCst)) && method != "DELETE"
     }
 }
 
@@ -98,6 +116,9 @@ impl HttpDriver for NativeDriver {
         path: &str,
         body: Option<String>,
     ) -> Result<(u16, String), TransportError> {
+        if self.stopped(method) {
+            return Err(TransportError::Network("locked".into()));
+        }
         let token = self
             .token
             .lock()
@@ -118,6 +139,9 @@ impl HttpDriver for NativeDriver {
         body: Option<String>,
         headers: &[(&str, &str)],
     ) -> Result<(u16, String), TransportError> {
+        if self.stopped(method) {
+            return Err(TransportError::Network("locked".into()));
+        }
         if headers.is_empty() {
             return self.request(method, path, body).await;
         }
@@ -145,6 +169,9 @@ impl HttpDriver for NativeDriver {
         body: Option<Vec<u8>>,
         content_type: Option<&str>,
     ) -> Result<(u16, Vec<u8>), TransportError> {
+        if self.stopped(method) {
+            return Err(TransportError::Network("locked".into()));
+        }
         let token = self
             .token
             .lock()

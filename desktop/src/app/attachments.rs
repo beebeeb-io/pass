@@ -1,5 +1,5 @@
 //! The attachments area of the window state: add, download and remove files on the selected item.
-//! The path to add is typed (no file dialog in Rune yet), like the importer's.
+//! A file is chosen through the system's own file window; the path can still be typed.
 
 #[allow(unused_imports)]
 use super::*;
@@ -18,6 +18,8 @@ pub struct Files {
     pub failed: bool,
     /// An upload is running; the chunks done and the chunks in all.
     pub uploading: bool,
+    /// A download is running.
+    pub downloading: bool,
     pub progress: Arc<(AtomicU32, AtomicU32)>,
     /// The attachment the open remove question is about.
     pub confirm: Option<String>,
@@ -26,6 +28,19 @@ pub struct Files {
 impl Files {
     pub fn clear(&mut self) {
         *self = Files::default();
+    }
+
+    /// Leaving the page: what was typed or shown under the list goes; a running transfer stays.
+    pub fn leave(&mut self) {
+        self.path.clear();
+        self.status = None;
+        self.failed = false;
+        self.confirm = None;
+    }
+
+    /// One transfer at a time: add and download are off while one runs.
+    pub fn busy(&self) -> bool {
+        self.uploading || self.downloading
     }
 
     /// Share of the current upload in 0..=1.
@@ -43,30 +58,31 @@ impl Files {
 }
 
 impl State {
-    /// Show the attachments of the selected item, and fetch the storage meter.
+    /// Show the attachments of the selected item, and fetch the storage meter (also while Pass is busy).
     pub fn open_attachments(&mut self) {
         self.touch();
         if self.selected_id().is_none() {
             return;
         }
-        self.files.clear();
+        self.files.leave();
         self.screen = Screen::Attachments;
-        if self.busy || !self.open.as_ref().is_some_and(|o| o.online) {
+        if !self.open.as_ref().is_some_and(|o| o.online) {
             return;
         }
         let session = self.session.clone();
-        self.spawn(move || {
+        let _ = self.start_worker(move || {
             let usage = flow::usage(&session);
-            Done::Apply(Box::new(move |s: &mut State| match usage {
-                Ok(u) => s.files.usage = Some(u),
-                Err(words) => s.files_fail(words),
+            Done::Quiet(Box::new(move |s: &mut State| {
+                if let Ok(u) = usage {
+                    s.files.usage = Some(u);
+                }
             }))
         });
     }
 
     pub fn close_attachments(&mut self) {
         self.touch();
-        self.files.clear();
+        self.files.leave();
         self.screen = Screen::Vault;
     }
 
@@ -74,13 +90,14 @@ impl State {
         self.files.failed = true;
         self.files.status = Some(words);
         self.files.uploading = false;
+        self.files.downloading = false;
         self.files.confirm = None;
     }
 
     /// Encrypt the file at the typed path and upload it.
     pub fn add_attachment(&mut self) {
         self.touch();
-        if self.busy || self.entry_shown() {
+        if self.busy || self.files.busy() || self.entry_shown() {
             return;
         }
         let path = self.files.path.text.trim().trim_matches('"').to_string();
@@ -90,6 +107,13 @@ impl State {
         let (Some(vault), Some(item)) = (self.writable(), self.selected_id()) else {
             return;
         };
+        let local = self.is_local();
+        let note_name = flow::safe_name(
+            &std::path::Path::new(&path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        );
         self.files.failed = false;
         self.files.status = None;
         self.files.uploading = true;
@@ -101,7 +125,7 @@ impl State {
             self.files.progress.clone(),
             self.waker.clone(),
         );
-        self.spawn(move || {
+        let work = move || {
             let mut tick = |done: u32, total: u32| {
                 progress.0.store(done, Ordering::Relaxed);
                 progress.1.store(total, Ordering::Relaxed);
@@ -122,17 +146,27 @@ impl State {
                 .is_err()
                 .then(|| flow::after_failure(&session, vault))
                 .flatten();
-            Done::Apply(Box::new(move |s: &mut State| {
+            let land = move |s: &mut State| {
                 s.files.uploading = false;
                 match result {
                     Ok(v) => {
-                        s.apply_vault(v, item);
+                        // Another vault may be on screen by now: that one stays.
+                        if s.open.as_ref().is_some_and(|o| o.vault_id == v.vault_id) {
+                            s.apply_vault(v, item);
+                        } else {
+                            s.list.vaults.borrow_mut().0 = None;
+                        }
                         s.files.path.clear();
                         s.files.failed = false;
                         s.files.status = Some(format!(
                             "Added. The file was encrypted on {} before it uploaded.",
                             crate::platform::device_name()
                         ));
+                        if s.open.is_some()
+                            && !(s.screen == Screen::Attachments && s.selected_id() == Some(item))
+                        {
+                            s.note = Some(format!("{note_name} is added."));
+                        }
                         if usage.is_some() {
                             s.files.usage = usage;
                         }
@@ -141,18 +175,33 @@ impl State {
                     Err(words) => {
                         s.show_pulled(pulled);
                         if !s.left_without_item() {
-                            s.files_fail(words);
+                            let on_page =
+                                s.screen == Screen::Attachments && s.selected_id() == Some(item);
+                            s.files_fail(words.clone());
+                            if s.open.is_some() && !on_page {
+                                s.note = Some(words);
+                            }
                         }
                     }
                 }
-            }))
-        });
+            };
+            if local {
+                Done::Apply(Box::new(land))
+            } else {
+                Done::Quiet(Box::new(land))
+            }
+        };
+        if local {
+            self.spawn(work);
+        } else if !self.start_worker(work) {
+            self.files_fail("Beebeeb couldn't start that. Try again.".into());
+        }
     }
 
     /// Download one attachment into the Downloads folder.
     pub fn download_attachment(&mut self, att: String, name: String) {
         self.touch();
-        if self.busy {
+        if self.busy || self.files.busy() {
             return;
         }
         let (Some(vault), Some(item)) =
@@ -160,19 +209,49 @@ impl State {
         else {
             return;
         };
+        let local = self.is_local();
+        let note_name = name.clone();
         self.files.failed = false;
+        self.files.downloading = true;
         self.files.status = Some(format!("Downloading {name}…"));
         let session = self.session.clone();
-        self.spawn(move || {
+        let work = move || {
             let result = flow::download(&session, vault, item, &att, &name, &flow::downloads_dir());
-            Done::Apply(Box::new(move |s: &mut State| match result {
-                Ok(p) => {
-                    s.files.failed = false;
-                    s.files.status = Some(format!("Saved to {}", p.display()));
+            let land = move |s: &mut State| {
+                s.files.downloading = false;
+                match result {
+                    Ok(p) => {
+                        s.files.failed = false;
+                        s.files.status = Some(format!("Saved to {}", p.display()));
+                        if s.open.is_some()
+                            && !(s.screen == Screen::Attachments && s.selected_id() == Some(item))
+                        {
+                            s.note = Some(format!("{note_name} is saved."));
+                        }
+                    }
+                    Err(_) if s.open.is_none() => {
+                        s.cut_off("The download stopped because Pass locked.")
+                    }
+                    Err(words) => {
+                        let on_page = s.screen == Screen::Attachments && s.selected_id() == Some(item);
+                        s.files_fail(words.clone());
+                        if s.open.is_some() && !on_page {
+                            s.note = Some(words);
+                        }
+                    }
                 }
-                Err(words) => s.files_fail(words),
-            }))
-        });
+            };
+            if local {
+                Done::Apply(Box::new(land))
+            } else {
+                Done::Quiet(Box::new(land))
+            }
+        };
+        if local {
+            self.spawn(work);
+        } else if !self.start_worker(work) {
+            self.files_fail("Beebeeb couldn't start that. Try again.".into());
+        }
     }
 
     /// Remove only opens the question, like deleting an item; the button inside it removes (`remove_confirmed`).
@@ -251,5 +330,79 @@ impl State {
         self.keep_vault();
         self.list.menu = None;
         self.selected = self.place_of(picked);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::Net;
+    use crate::net::fake::Server;
+    use beebeeb_core::recovery::generate_recovery_phrase;
+    use beebeeb_pass::model::{Item, ItemType};
+    use uuid::Uuid;
+    use zeroize::Zeroizing;
+
+    fn settle_upload(s: &mut State) {
+        for _ in 0..1200 {
+            s.drain();
+            if !s.files.busy() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the upload never finished");
+    }
+
+    #[test]
+    fn the_result_shows_after_leaving_the_page() {
+        let server = Server::default();
+        let (phrase, _) = generate_recovery_phrase().unwrap();
+        server.seed_phrase(&phrase);
+        let dir = std::env::temp_dir().join(format!("bbpass-files-{}", Uuid::new_v4()));
+        let mut s = State::with(dir.clone(), Net::new(server), "http://test/api".into(), false);
+        s.session.lock().unwrap().adopt_session("tok-1");
+        s.email.text = "you@example.com".into();
+        s.signin_password = Some(Zeroizing::new("hunter2".into()));
+        s.screen = Screen::Recovery;
+        s.phrase.text = phrase;
+        s.submit_recovery();
+        for _ in 0..1200 {
+            if !s.busy {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            s.drain();
+        }
+        assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
+        let vault = s.open.as_ref().unwrap().vault_id;
+        let item = Uuid::new_v4();
+        s.open = Some(
+            flow::save(&s.session, &s.dir, vault, item, Item::new(ItemType::Note, "Note", 1))
+                .unwrap(),
+        );
+        s.selected = s.place_of(item);
+        let file = dir.join("note.txt");
+        std::fs::write(&file, b"hello").unwrap();
+        s.open_attachments();
+        assert_eq!(s.screen, Screen::Attachments);
+        s.files.path.replace_text(file.to_string_lossy().into_owned());
+        s.add_attachment();
+        s.close_attachments();
+        assert_eq!(s.screen, Screen::Vault);
+        settle_upload(&mut s);
+        assert_eq!(s.note.as_deref(), Some("note.txt is added."));
+        let it = s
+            .open
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .find(|(i, _)| *i == item)
+            .unwrap()
+            .1
+            .clone();
+        assert_eq!(it.attachments.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

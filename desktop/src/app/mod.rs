@@ -38,7 +38,7 @@ mod continue_as;
 mod lock;
 pub use downgrade::{DELETE_WORD, DownStep};
 pub use local::LocalStep;
-pub use lock::{CUT_SAVE, LockUi, Step, auto_lock_words};
+pub use lock::{CUT_SAVE, LockUi, Press, Step, auto_lock_words};
 pub use plan::SAVE_REFUSED;
 mod list;
 pub use list::{View, actions_for, counts, groups, in_view, tags};
@@ -102,7 +102,7 @@ pub const AUTO_LOCK: [Option<f64>; 6] = [
 const QUICK_SIZE: (f32, f32) = (520.0, 440.0);
 const MAIN_SIZE: (f32, f32) = (960.0, 640.0);
 /// Under this the item pane beside the sidebar (232) and the list (330) has no room left.
-const MIN_SIZE: (f32, f32) = (860.0, 480.0);
+pub(crate) const MIN_SIZE: (f32, f32) = (860.0, 480.0);
 
 thread_local! {
     /// The size of the window as the person left it, without quick access (the UI thread only).
@@ -228,9 +228,9 @@ pub struct State {
     pub signin_password: Option<Zeroizing<String>>,
     pub hello_ok: bool,
     /// The browser the extension offer is for (set while `Screen::ExtOffer` shows).
-    pub ext_browser: Option<crate::browsers::Browser>,
+    pub ext_browser: Option<crate::ext_links::Browser>,
     /// Who decides whether the offer applies; tests swap it.
-    pub ext_probe: fn() -> Option<crate::browsers::Browser>,
+    pub ext_probe: fn() -> Option<crate::ext_links::Browser>,
     /// A job is running on a worker thread.
     pub busy: bool,
     /// Signed out while that job ran: what it still wrote of the account goes when its answer comes.
@@ -309,6 +309,8 @@ pub struct State {
     print: u64,
     /// The lock screen's own state: notice, Hello tries, PIN.
     pub lock_ui: LockUi,
+    /// The thread of the last lock that is still letting go of the session; an unlock waits for it first.
+    pub(super) lock_ending: Option<std::sync::mpsc::Receiver<()>>,
     /// The offline vault on this PC, if any.
     pub local: local::LocalUi,
     pub upgrade: upgrade::UpgradeUi,
@@ -418,8 +420,8 @@ impl State {
             hello_ok,
             ext_browser: None,
             ext_probe: {
-                crate::browsers::warm();
-                crate::browsers::offer_target
+                crate::ext_links::warm();
+                crate::ext_links::offer_target
             },
             busy: false,
             outlived: false,
@@ -468,6 +470,7 @@ impl State {
             quick_sized: false,
             print: 0,
             lock_ui,
+            lock_ending: None,
             local: local::LocalUi {
                 file: local_file,
                 ..Default::default()
@@ -505,6 +508,7 @@ impl State {
         self.busy = true;
         if !self.start_worker(work) {
             self.busy = false;
+            self.lock_ui.opening = false;
             self.problem = Some("Beebeeb couldn't start that. Try again.");
         }
     }
@@ -538,6 +542,7 @@ impl State {
         for d in done {
             if !matches!(d, Done::Browser(_) | Done::Quiet(_)) {
                 self.busy = false;
+                self.lock_ui.opening = false;
                 if !matches!(d, Done::Link)
                     && std::mem::take(&mut self.outlived)
                     && self.keybag.is_none()
@@ -640,6 +645,17 @@ impl State {
             let all = std::mem::take(&mut self.live_resync);
             self.live_pull(batch, all);
         }
+        if changed && !self.busy && self.open.is_none() && self.screen == Screen::Locked {
+            match self.lock_ui.take_then() {
+                Some(Press::Password) => self.submit_unlock(),
+                Some(Press::Pin) => self.submit_pin(),
+                Some(Press::Hello) => self.unlock_hello(),
+                None => {}
+            }
+        }
+        if self.screen != Screen::Locked {
+            self.lock_ui.then = None;
+        }
         changed
     }
 
@@ -689,9 +705,11 @@ impl State {
         self.live_resync = false;
         self.live_running = false;
         self.live_gen = self.live_gen.wrapping_add(1);
+        self.lock_ui.then = None;
     }
 
     fn opened(&mut self, o: Opened) {
+        let behind = o.vault.behind;
         // The real first open: a keybag is written where this app had none. A token refresh or turning on Windows
         // Hello also returns a keybag, but over one already held, and must not raise the offer on a routine unlock.
         let first_open = o.keybag.is_some() && self.keybag.is_none();
@@ -723,16 +741,28 @@ impl State {
         self.touch();
         // No clock ran on the lock screen.
         self.last_seen = unix_now();
-        self.live_start();
-        self.trash_next = list::TRASH_JUST_OPENED;
-        self.browsers_open();
+        if behind {
+            // Shown from the copy: no live pull runs beside it, and the names of the vaults are read once. What
+            // belongs to a finished opening starts in `caught_up`.
+            self.live_running = true;
+            let _ = self.vault_list();
+        } else {
+            self.live_start();
+            self.trash_next = list::TRASH_JUST_OPENED;
+            self.plan_opened();
+        }
+        // From the copy, the server may still end this session: the browsers and the other apps get it in `caught_up`.
+        if !behind {
+            self.browsers_open();
+        }
         self.land_pending_upgrade();
         if std::mem::take(&mut self.quick_pending) {
             self.quick = true;
             self.quick_query.clear();
         }
-        self.plan_opened();
-        self.leave_account();
+        if !behind {
+            self.leave_account();
+        }
     }
 
     /// A write or sync came back. Dropped when the vault locked meanwhile: nothing to show it in. A save that failed is
@@ -877,10 +907,21 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= s.delete_sweep();
     #[cfg(target_os = "macos")]
     sync_panel(s, tx);
+    // Windows: the lowest size follows quick access (the window is subclassed once, through GetActiveWindow).
+    #[cfg(windows)]
+    {
+        crate::floor::QUICK.store(s.quick, std::sync::atomic::Ordering::Relaxed);
+        crate::floor::install();
+    }
     #[cfg(any(target_os = "macos", windows))]
     sync_frame(s);
     if std::mem::take(&mut s.clear_clip) {
         tx.clear_secret_clipboard();
+    }
+    // Quick access opened after the unlock waited for it (through the shortcut): the window gets its own size.
+    if s.quick && !s.quick_sized {
+        s.quick_sized = true;
+        tx.resize_window(QUICK_SIZE);
     }
     // A lock or a sign-out closed quick access.
     if s.quick_sized && !s.quick {
@@ -1019,12 +1060,9 @@ pub fn run() {
     let spec = AppSpec::<State> {
         fonts: FONTS,
         families: FAMILIES,
-        // macOS: quick access is smaller than the app window, so the floor of the app window is set by window::set_floor.
-        min_size: Some(if cfg!(target_os = "macos") {
-            (480.0, 400.0)
-        } else {
-            MIN_SIZE
-        }),
+        // Quick access is smaller than the app window: the window opens at 480x400, and on Windows floor.rs
+        // raises the lowest size to MIN_SIZE while quick access is closed (macOS uses window::set_floor).
+        min_size: Some((480.0, 400.0)),
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
@@ -1060,7 +1098,7 @@ mod tests {
     /// Wait for the worker thread, as the frame loop would.
     fn settle(s: &mut State) {
         for _ in 0..1200 {
-            if !s.busy {
+            if !s.busy && !s.live_running {
                 return;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -1145,8 +1183,15 @@ mod tests {
         s.test_make_local("correct horse battery staple 42!");
         s.health.breach_on = false;
         s.health_run();
-        assert!(s.busy, "health did not start");
-        settle(&mut s);
+        assert!(s.health.running.is_some(), "health did not start");
+        for _ in 0..1200 {
+            s.drain();
+            if s.health.running.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(s.health.running.is_none() && s.health.report.is_some());
     }
 
     #[test]
@@ -1700,11 +1745,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    fn chrome() -> Option<crate::browsers::Browser> {
-        Some(crate::browsers::Browser::Chrome)
+    fn chrome() -> Option<crate::ext_links::Browser> {
+        Some(crate::ext_links::Browser::Chrome)
     }
 
-    fn none() -> Option<crate::browsers::Browser> {
+    fn none() -> Option<crate::ext_links::Browser> {
         None
     }
 
@@ -1712,7 +1757,7 @@ mod tests {
     fn first_open(
         server: &Server,
         dir: &std::path::Path,
-        probe: fn() -> Option<crate::browsers::Browser>,
+        probe: fn() -> Option<crate::ext_links::Browser>,
         phrase: &str,
     ) -> State {
         let mut s = app(server, dir);

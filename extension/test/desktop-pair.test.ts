@@ -195,3 +195,45 @@ test('a desktop lock frame clears the pending entries', async () => {
   expect(locks).toBe(1)
   expect(pendingCleared).toBe(1)
 })
+
+test('a lock frame ends a waiting unlock as refused', async () => {
+  st = 'locked'
+  const { d } = await open()
+  const p = d.unlockWithDesktop()
+  p.catch(() => {}) // it is refused before the line below listens
+  await tick()
+  rx({ t: 'lock' }); await tick()
+  let err = ''
+  try { await p } catch (e) { err = (e as Error).message }
+  expect(err).toBe('refused')
+})
+
+test('the first locked state does not, a second one says in_window', async () => {
+  st = 'locked'
+  const { d } = await open()
+  steps.state = { send: [], event: 'state', app: 'locked' }
+  const p = d.unlockWithDesktop()
+  await tick()
+  rx({ t: 'state' }); await tick() // the first after opened: just the greeting
+  let settled = false
+  void p.then(() => { settled = true }, () => { settled = true })
+  await tick()
+  expect(settled).toBe(false)
+  rx({ t: 'state' }); await tick()
+  let err = ''
+  try { await p } catch (e) { err = (e as Error).message }
+  expect(err).toBe('in_window')
+  expect((await d.desktopStatus()).inWindow).toBe(true)
+  st = 'unlocked'
+  rx({ t: 'unlock' }); await tick()
+  expect((await d.desktopStatus()).inWindow).toBe(false)
+})
+
+test('an unpaired locked browser is answered without a port', async () => {
+  let connects = 0
+  const d = createDesktopPair({ ...host(), state: async () => 'locked' }, env(), () => { connects++; return port() }, { alarms: { create: () => {}, clear: () => {} } })
+  const s = await d.desktopStatus()
+  expect(s).toMatchObject({ host: true, app: 'closed', paired: false })
+  expect(connects).toBe(0)
+  expect(sent).toEqual([])
+})

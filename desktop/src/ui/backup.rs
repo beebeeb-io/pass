@@ -8,10 +8,7 @@ use crate::app::account::ago;
 const FOLDER_HINT: &str = "/Users/you/Documents/Beebeeb Pass backups";
 #[cfg(not(target_os = "macos"))]
 const FOLDER_HINT: &str = "C:\\Users\\you\\Documents\\Beebeeb Pass backups";
-#[cfg(target_os = "macos")]
-const FILE_HINT: &str = "/Users/you/Documents/Beebeeb Pass backup.bbpass-backup";
-#[cfg(not(target_os = "macos"))]
-const FILE_HINT: &str = "C:\\Users\\you\\Documents\\Beebeeb Pass backup.bbpass-backup";
+const FILE_HINT: &str = "The .bbpass-backup file you saved";
 
 pub(super) fn view(s: &State, t: &Theme) -> El {
     auth_card(
@@ -54,25 +51,25 @@ fn manage(s: &State, t: &Theme) -> El {
     } else {
         hint
     };
-    let mut folder = row().gap(8.0).items_end().child(
-        input_submit(
-            "backup-folder",
-            "Folder",
-            &hint,
-            &s.backup.folder,
-            t,
-            |s: &mut State| &mut s.backup.folder,
-            |s: &mut State, _| s.backup_now(),
+    let folder = row()
+        .gap(8.0)
+        .items_end()
+        .child(
+            input_submit(
+                "backup-folder",
+                "Folder",
+                &hint,
+                &s.backup.folder,
+                t,
+                |s: &mut State| &mut s.backup.folder,
+                |s: &mut State, _| s.backup_now(),
+            )
+            .grow(1.0),
         )
-        .grow(1.0),
-    );
-    // The folder panel is the Mac's; elsewhere the field has the whole row.
-    if cfg!(target_os = "macos") {
-        folder = folder.child(
+        .child(
             outline("backup-browse", "Choose…", t)
-                .on_press(|s: &mut State| s.browse_backup_folder()),
+                .on_press_tx(|s: &mut State, tx: &mut rune::Tx| s.browse_backup_folder(tx)),
         );
-    }
     let mut c = col()
         .gap(12.0)
         .child(label("backup-title", "Backups", H1, t.text))
@@ -137,7 +134,7 @@ fn restore(s: &State, t: &Theme) -> El {
                 )
                 .child(
                     outline("backup-choose", "Choose file…", t)
-                        .on_press(|s: &mut State| s.browse_backup_file()),
+                        .on_press_tx(|s: &mut State, tx: &mut rune::Tx| s.browse_backup_file(tx)),
                 ),
         );
     if b.info.is_none() {

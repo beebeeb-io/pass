@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -308,6 +309,7 @@ private final class OpenFlow: ObservableObject {
 
 /// From a chosen backup to an open vault (PI-B06..B08b).
 struct OpenBackupView: View {
+    @Environment(\.bbWidth) private var width
     @EnvironmentObject private var app: AppModel
     @Environment(\.theme) private var t
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -341,7 +343,6 @@ struct OpenBackupView: View {
 
     var body: some View {
         screen
-            .background(t.bg.ignoresSafeArea())
             .task { flow.start(signedIn: signedIn) }
             .identityGate($gate)
             .backupTurnOn($turnOn) { on in
@@ -377,12 +378,43 @@ struct OpenBackupView: View {
     // MARK: getting and checking
 
     private func getting(_ part: Double?) -> some View {
+        ByWindow { gettingBlock(part) } phone: { gettingPhone(part) }
+    }
+
+    private func gettingBlock(_ part: Double?) -> some View {
+        PassBlock(ground: t.bg, close: { flow.close() }, closeLabel: String(localized: "Cancel")) {
+            gettingProgress(part).blockPart(.head).blockCentred()
+            gettingTitle.blockPart(.head).blockCentred()
+            backupRow.blockPart(.aside)
+        }
+    }
+
+    private var gettingTitle: some View {
+        ScreenTitle(title: String(localized: "Getting your backup from iCloud"), center: true)
+    }
+
+    @ViewBuilder private func gettingProgress(_ part: Double?) -> some View {
+        if let part { ProgressView(value: part).tint(t.text).padding(.horizontal, 40) } else { ProgressView() }
+    }
+
+    private func gettingPhone(_ part: Double?) -> some View {
         outcome(title: String(localized: "Getting your backup from iCloud")) {
             if let part { ProgressView(value: part).tint(t.text).padding(.horizontal, 40) } else { ProgressView() }
         } extra: { backupRow } actions: { TextAction(title: String(localized: "Cancel"), id: "open-backup-close") { flow.close() } }
     }
 
     private func waiting(_ title: String) -> some View {
+        ByWindow { waitingBlock(title) } phone: { waitingPhone(title) }
+    }
+
+    private func waitingBlock(_ title: String) -> some View {
+        PassBlock(ground: t.bg, close: { flow.close() }, closeLabel: String(localized: "Cancel")) {
+            ProgressView().blockPart(.head).blockCentred()
+            ScreenTitle(title: title, center: true).blockPart(.head).blockCentred()
+        }
+    }
+
+    private func waitingPhone(_ title: String) -> some View {
         outcome(title: title) { ProgressView() } extra: { EmptyView() } actions: {
             TextAction(title: String(localized: "Cancel"), id: "open-backup-close") { flow.close() }
         }
@@ -391,26 +423,34 @@ struct OpenBackupView: View {
     // MARK: PI-B06d, B06f
 
     private func cant(_ why: CantOpen) -> some View {
-        let text: String, footer: String
-        switch why {
-        case .damaged:
-            text = String(localized: "It's damaged, or it isn't a Beebeeb Pass backup.")
-            footer = String(localized: "Pass backups end in .bbpass-backup. Nothing was changed on this iPhone.")
-        case .unreadable:
-            text = String(localized: "It couldn't be read.")
-            footer = String(localized: "Nothing was changed on this iPhone.")
-        case .passExport:
-            text = String(localized: "It's an exported Pass file, not a backup. Add what's in it with Import.")
-            footer = String(localized: "Import is in your vault. Nothing was changed on this iPhone.")
-        case .signedIn:
-            text = String(localized: "This iPhone is signed in to an account. A backup opens on an iPhone without one.")
-            footer = String(localized: "Nothing was changed on this iPhone.")
+        ByWindow { cantBlock(why) } phone: { cantPhone(why) }
+    }
+
+    private func cantBlock(_ why: CantOpen) -> some View {
+        let text = cantText(why), footer = cantFooter(why)
+        return PassBlock(ground: t.bg, close: { flow.close() }, closeLabel: String(localized: "Cancel")) {
+            tile("info.circle", t.red, t.redTint).blockPart(.head).blockCentred()
+            ScreenTitle(title: String(localized: "This file can't be opened"), sub: text, center: true).blockPart(.head).blockCentred()
+            VStack(alignment: .leading, spacing: 8) {
+                cantRow
+                Text(footer).font(.footnote).foregroundStyle(t.textTertiary).padding(.horizontal, 16)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .blockPart(.aside)
+            if why != .signedIn {
+                PrimaryButton(title: flow.cloud == nil ? String(localized: "Choose another file") : String(localized: "Choose another backup"),
+                              id: "open-another") { if flow.cloud == nil { picking = true } else { flow.close() } }
+            }
         }
+    }
+
+    private func cantPhone(_ why: CantOpen) -> some View {
+        let text = cantText(why), footer = cantFooter(why)
         return outcome(title: String(localized: "This file can't be opened"), text: text) {
             tile("info.circle", t.red, t.redTint)
         } extra: {
             VStack(alignment: .leading, spacing: 8) {
-                if flow.cloud != nil { backupRow } else { badFileRow }
+                cantRow
                 Text(footer).font(.footnote).foregroundStyle(t.textTertiary).padding(.horizontal, 16)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -423,7 +463,49 @@ struct OpenBackupView: View {
         }
     }
 
+    @ViewBuilder private var cantRow: some View {
+        if flow.cloud != nil { backupRow } else { badFileRow }
+    }
+
+    private func cantText(_ why: CantOpen) -> String {
+        switch why {
+        case .damaged: return String(localized: "It's damaged, or it isn't a Beebeeb Pass backup.")
+        case .unreadable: return String(localized: "It couldn't be read.")
+        case .passExport: return String(localized: "It's an exported Pass file, not a backup. Add what's in it with Import.")
+        case .signedIn: return String(localized: "This \(BBDevice.word) is signed in to an account. A backup opens on an \(BBDevice.word) without one.")
+        }
+    }
+
+    private func cantFooter(_ why: CantOpen) -> String {
+        switch why {
+        case .damaged: return String(localized: "Pass backups end in .bbpass-backup. Nothing was changed on this \(BBDevice.word).")
+        case .unreadable, .signedIn: return String(localized: "Nothing was changed on this \(BBDevice.word).")
+        case .passExport: return String(localized: "Import is in your vault. Nothing was changed on this \(BBDevice.word).")
+        }
+    }
+
     private var tooNew: some View {
+        ByWindow { tooNewBlock } phone: { tooNewPhone }
+    }
+
+    private var tooNewBlock: some View {
+        PassBlock(ground: t.bg, close: { flow.close() }, closeLabel: String(localized: "Not now")) {
+            tile("arrow.clockwise", t.textSecondary, t.tile).blockPart(.head).blockCentred()
+            ScreenTitle(title: String(localized: "Update Pass to open this backup"),
+                        sub: String(localized: "It was made with a newer version of Pass."), center: true).blockPart(.head).blockCentred()
+            VStack(alignment: .leading, spacing: 8) {
+                backupRow
+                (flow.cloud == nil ? Text("Nothing is wrong with the file.") : Text("Nothing is wrong with it. It stays in iCloud."))
+                    .font(.footnote).foregroundStyle(t.textTertiary).padding(.horizontal, 16)
+            }
+            .blockPart(.aside)
+            PrimaryButton(title: String(localized: "Open the App Store"), id: "open-app-store") {
+                if let u = URL(string: "https://apps.apple.com/app/id6840894007") { UIApplication.shared.open(u) }
+            }
+        }
+    }
+
+    private var tooNewPhone: some View {
         outcome(title: String(localized: "Update Pass to open this backup"),
                 text: String(localized: "It was made with a newer version of Pass.")) {
             tile("arrow.clockwise", t.textSecondary, t.tile)
@@ -442,13 +524,29 @@ struct OpenBackupView: View {
     }
 
     private func unreachable(_ why: BackupProblem?) -> some View {
-        let text: String
+        ByWindow { unreachableBlock(why) } phone: { unreachablePhone(why) }
+    }
+
+    private func unreachableText(_ why: BackupProblem?) -> String {
         switch why {
-        case .offline: text = String(localized: "You're offline. Connect to the internet and try again.")
-        case .signedOut: text = String(localized: "iCloud is signed out or iCloud Drive is off. Turn it on in Settings.")
-        default: text = String(localized: "iCloud didn't give the file. Try again in a moment.")
+        case .offline: return String(localized: "You're offline. Connect to the internet and try again.")
+        case .signedOut: return String(localized: "iCloud is signed out or iCloud Drive is off. Turn it on in Settings.")
+        default: return String(localized: "iCloud didn't give the file. Try again in a moment.")
         }
-        return outcome(title: String(localized: "Couldn't get this backup"), text: text) {
+    }
+
+    private func unreachableBlock(_ why: BackupProblem?) -> some View {
+        PassBlock(ground: t.bg, close: { flow.close() }, closeLabel: String(localized: "Cancel")) {
+            tile("icloud.slash", t.textSecondary, t.tile).blockPart(.head).blockCentred()
+            ScreenTitle(title: String(localized: "Couldn't get this backup"), sub: unreachableText(why), center: true)
+                .blockPart(.head).blockCentred()
+            backupRow.blockPart(.aside)
+            PrimaryButton(title: String(localized: "Try again"), id: "open-try-again") { flow.load(flow.source, signedIn: signedIn) }
+        }
+    }
+
+    private func unreachablePhone(_ why: BackupProblem?) -> some View {
+        outcome(title: String(localized: "Couldn't get this backup"), text: unreachableText(why)) {
             tile("icloud.slash", t.textSecondary, t.tile)
         } extra: { backupRow } actions: {
             PrimaryButton(title: String(localized: "Try again"), id: "open-try-again") { flow.load(flow.source, signedIn: signedIn) }
@@ -478,30 +576,57 @@ struct OpenBackupView: View {
     }
 
     private var choose: some View {
-        page(title: String(localized: "This iPhone already has a vault"),
-             sub: String(localized: "An iPhone holds one offline vault. Choose the one to keep.")) {
-            VStack(alignment: .leading, spacing: 8) {
-                header("On this iPhone now")
-                row("lock", String(localized: "Your vault"), vaultLine, plain: true)
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                header("In the backup")
-                backupRow
-            }
+        ByWindow { chooseBlock } phone: { choosePhone }
+            .overlay { if asking { replaceSheet } }
+            .task { await backup.check() }
+    }
+
+    private var chooseTitle: some View {
+        ScreenTitle(title: String(localized: "This \(BBDevice.word) already has a vault"),
+                    sub: String(localized: "An \(BBDevice.word) holds one offline vault. Choose the one to keep."))
+    }
+
+    private var hereSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            phoneHeader("On this \(BBDevice.word) now")
+            row("lock", String(localized: "Your vault"), vaultLine, plain: true)
+        }
+    }
+
+    private var backupSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            phoneHeader("In the backup")
+            backupRow
+        }
+    }
+
+    private var chooseBlock: some View {
+        PassBlock(ground: t.bg, back: (label: String(localized: "Settings"), go: { flow.close() })) {
+            chooseTitle.blockPart(.head)
+            hereSection.blockPart(.aside)
+            backupSection.blockPart(.aside)
+            PrimaryButton(title: String(localized: "Keep the vault on this \(BBDevice.word)"), id: "open-keep") { flow.close() }
+            GlassButton(title: String(localized: "Replace it with the backup"), id: "open-replace") { exportError = nil; asking = true }
+        }
+    }
+
+    private var choosePhone: some View {
+        page(title: String(localized: "This \(BBDevice.word) already has a vault"),
+             sub: String(localized: "An \(BBDevice.word) holds one offline vault. Choose the one to keep.")) {
+            hereSection
+            backupSection
         } actions: {
-            PrimaryButton(title: String(localized: "Keep the vault on this iPhone"), id: "open-keep") { flow.close() }
+            PrimaryButton(title: String(localized: "Keep the vault on this \(BBDevice.word)"), id: "open-keep") { flow.close() }
             GlassButton(title: String(localized: "Replace it with the backup"), id: "open-replace") { exportError = nil; asking = true }
         }
         .localNav(back: String(localized: "Settings"), id: "open-backup-close") { flow.close() }
-        .overlay { if asking { replaceSheet } }
-        .task { await backup.check() }
     }
 
     private var replaceText: String {
         let made = flow.info.map { Date(timeIntervalSince1970: Double($0.createdMs) / 1000) }
         let older = made.map { m in vaultChanged.map { m < $0 } ?? false } ?? false
-        let here = itemsHere.map { String(localized: "The \($0) items on this iPhone are deleted") }
-            ?? String(localized: "The items on this iPhone are deleted")
+        let here = itemsHere.map { String(localized: "The \($0) items on this \(BBDevice.word) are deleted") }
+            ?? String(localized: "The items on this \(BBDevice.word) are deleted")
         let there: String
         if let n = flow.info?.items.map(Int.init) {
             there = older ? String(localized: "and \(n) older ones take their place.") : String(localized: "and the \(n) in the backup take their place.")
@@ -529,6 +654,7 @@ struct OpenBackupView: View {
             .background(t.surface, in: RoundedRectangle(cornerRadius: 30))
             .overlay(RoundedRectangle(cornerRadius: 30).stroke(t.cardBorder, lineWidth: 0.5))
             .padding(.horizontal, 12).padding(.bottom, 8)
+            .frame(maxWidth: width == .narrow ? nil : 560)
         }
         .accessibilityAddTraits(.isModal)
     }
@@ -552,7 +678,14 @@ struct OpenBackupView: View {
             ErrorLine(text: exportError)
             Text("Nothing is deleted until the backup opens.").font(.footnote).foregroundStyle(t.textTertiary)
             HStack(spacing: Space.md) {
-                QuietButton(title: String(localized: "Cancel"), id: "open-replace-cancel") { asking = false }
+                Button { asking = false } label: {
+                    Text(String(localized: "Cancel")).font(.body.weight(.semibold)).foregroundStyle(t.text).multilineTextAlignment(.center)
+                        .padding(.horizontal, 14).padding(.vertical, Space.sm).frame(maxWidth: .infinity, minHeight: 50)
+                        .background(t.card, in: RoundedRectangle(cornerRadius: Radius.main))
+                        .overlay(RoundedRectangle(cornerRadius: Radius.main).strokeBorder(t.separatorStrong, lineWidth: 1))
+                        .contentShape(RoundedRectangle(cornerRadius: Radius.main))
+                }
+                .buttonStyle(.plain).accessibilityIdentifier("open-replace-cancel")
                 Button { confirmReplace() } label: { Text("Replace") }
                     .buttonStyle(.mainDanger)
                     .accessibilityIdentifier("open-replace-confirm")
@@ -583,7 +716,7 @@ struct OpenBackupView: View {
     private func confirmReplace() {
         guard !exporting else { return }
         gate = .destructive("reauth-replace-vault", title: String(localized: "Replace your vault"),
-                            reason: String(localized: "Replace the vault on this iPhone", comment: "Face ID prompt reason")) { _ in
+                            reason: String(localized: "Replace the vault on this \(BBDevice.word)", comment: "Face ID prompt reason")) { _ in
             asking = false
             flow.step = .secret
         }
@@ -597,26 +730,52 @@ struct OpenBackupView: View {
     }
 
     private var secretScreen: some View {
+        ByWindow { secretBlock } phone: { secretPhone }
+    }
+
+    private var secretBlock: some View {
+        PassBlock(ground: t.bg, back: (label: String(localized: "Back"), go: { leaveSecret() })) {
+            ScreenTitle(title: String(localized: "Open your backup"),
+                        sub: flow.wordsOnly ? String(localized: "Type the 12 words you wrote down. Only they open an iCloud backup.") : nil)
+                .blockPart(.head)
+            backupRow.blockPart(.aside)
+            if flow.wrong { phoneWrongBanner }
+            if !flow.wordsOnly { kindPicker }
+            if flow.kind == .words { phoneWordGrid } else { phonePasswordForm }
+            wrongNote
+            ErrorLine(text: flow.error)
+            PrimaryButton(title: String(localized: "Open backup"), busy: flow.working, id: "open-backup", action: submit)
+                .disabled(!flow.secretReady || flow.working)
+        }
+    }
+
+    private var kindPicker: some View {
+        Picker("Open with", selection: $flow.kind) {
+            Text("Password").tag(SecretKind.password)
+            Text("12 words").tag(SecretKind.words)
+        }
+        .pickerStyle(.segmented).accessibilityIdentifier("open-with")
+        .onChange(of: flow.kind) { _, _ in flow.clearFields(); flow.wrong = false; flow.error = nil }
+    }
+
+    @ViewBuilder private var wrongNote: some View {
+        if flow.wrong {
+            (flow.wordsOnly ? Text("Without the 12 words, nobody can open this backup. Beebeeb can't either.")
+                : Text("Without the password or the 12 words, nobody can open this backup. Beebeeb can't either."))
+                .font(.footnote).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var secretPhone: some View {
         page(title: String(localized: "Open your backup"),
              sub: flow.wordsOnly ? String(localized: "Type the 12 words you wrote down. Only they open an iCloud backup.") : nil,
              typing: passwordFocus || wordFocus != nil) {
             backupRow
-            if flow.wrong { wrongBanner }
-            if !flow.wordsOnly {
-                Picker("Open with", selection: $flow.kind) {
-                    Text("Password").tag(SecretKind.password)
-                    Text("12 words").tag(SecretKind.words)
-                }
-                .pickerStyle(.segmented).accessibilityIdentifier("open-with")
-                .onChange(of: flow.kind) { _, _ in flow.clearFields(); flow.wrong = false; flow.error = nil }
-            }
+            if flow.wrong { phoneWrongBanner }
+            if !flow.wordsOnly { kindPicker }
             typed {
-                if flow.kind == .words { wordGrid } else { passwordForm }
-                if flow.wrong {
-                    (flow.wordsOnly ? Text("Without the 12 words, nobody can open this backup. Beebeeb can't either.")
-                        : Text("Without the password or the 12 words, nobody can open this backup. Beebeeb can't either."))
-                        .font(.footnote).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
-                }
+                if flow.kind == .words { phoneWordGrid } else { phonePasswordForm }
+                wrongNote
                 ErrorLine(text: flow.error)
             }
         } actions: {
@@ -632,30 +791,21 @@ struct OpenBackupView: View {
         Task { await flow.openBackup(app: app) }
     }
 
-    private var wrongBanner: some View {
-        let words = flow.kind == .words
-        let title = words ? String(localized: "These words don't open this backup") : String(localized: "That password doesn't open this backup")
-        let made = flow.info.map { BackupText.day(Date(timeIntervalSince1970: Double($0.createdMs) / 1000)) } ?? ""
-        let text = words
-            ? String(localized: "Check them against what you wrote down. It takes the words of the vault this backup was made from.")
-            : String(localized: "Changed your password since? Use the one you had on \(made), or your 12 words.")
-        return HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "info.circle").foregroundStyle(t.red).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.callout.weight(.semibold))
-                Text(text).font(.callout).foregroundStyle(t.textSecondary)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(14).background(t.red.opacity(0.14), in: RoundedRectangle(cornerRadius: Radius.xl))
-        .accessibilityElement(children: .combine).accessibilityIdentifier(words ? "alert-wrong-words" : "alert-wrong-password")
+    private var wrongTitle: String {
+        flow.kind == .words ? String(localized: "These words don't open this backup") : String(localized: "That password doesn't open this backup")
     }
 
-    private var passwordForm: some View {
+    private var wrongText: String {
+        let made = flow.info.map { BackupText.day(Date(timeIntervalSince1970: Double($0.createdMs) / 1000)) } ?? ""
+        return flow.kind == .words
+            ? String(localized: "Check them against what you wrote down. It takes the words of the vault this backup was made from.")
+            : String(localized: "Changed your password since? Use the one you had on \(made), or your 12 words.")
+    }
+
+    private var phonePasswordForm: some View {
         VStack(alignment: .leading, spacing: 6) {
-            PasswordBox(label: String(localized: "Password"), text: $flow.password, reveal: reveal, id: "open-password",
-                        focus: $passwordFocus, onSubmit: submit) { eye }
+            PhonePasswordBox(label: String(localized: "Password"), text: $flow.password, reveal: reveal, id: "open-password",
+                             focus: $passwordFocus, onSubmit: submit) { eye }
             if !flow.wrong {
                 Text("The password you had when this backup was made.").font(.footnote).foregroundStyle(t.textTertiary).padding(.leading, 4)
                     .fixedSize(horizontal: false, vertical: true)
@@ -664,9 +814,13 @@ struct OpenBackupView: View {
     }
 
     private var eye: some View {
-        Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary) }
-            .accessibilityLabel(reveal ? Text("Hide password") : Text("Show password"))
-            .accessibilityIdentifier("open-password-reveal")
+        Button { reveal.toggle() } label: {
+            Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary)
+                .frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(reveal ? Text("Hide password") : Text("Show password"))
+        .accessibilityIdentifier("open-password-reveal")
     }
 
     /// One word per box; a paste of several fills the boxes after it.
@@ -685,7 +839,22 @@ struct OpenBackupView: View {
         return !localWordSuggestions(prefix: w, limit: 8).contains(w)
     }
 
-    private func box(_ i: Int) -> some View {
+    private var phoneWrongBanner: some View {
+        let words = flow.kind == .words
+        return HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "info.circle").foregroundStyle(t.red).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(wrongTitle).font(.callout.weight(.semibold))
+                Text(wrongText).font(.callout).foregroundStyle(t.textSecondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(14).background(t.red.opacity(0.14), in: RoundedRectangle(cornerRadius: Radius.xl))
+        .accessibilityElement(children: .combine).accessibilityIdentifier(words ? "alert-wrong-words" : "alert-wrong-password")
+    }
+
+    private func phoneBox(_ i: Int) -> some View {
         let focused = wordFocus == i, bad = unknownWord(i)
         return HStack(spacing: 8) {
             Text("\(i + 1)").font(.system(.caption, design: .monospaced)).foregroundStyle(t.textTertiary).fixedSize().frame(minWidth: 18, alignment: .trailing)
@@ -702,11 +871,11 @@ struct OpenBackupView: View {
                                                                     lineWidth: bad || focused ? 1.5 : 0.5))
     }
 
-    private var wordGrid: some View {
+    private var phoneWordGrid: some View {
         VStack(spacing: 8) {
-            let cols = typeSize.isAccessibilitySize ? 1 : 3   // one a row at the largest text sizes: a word fits its box
+            let cols = typeSize.isAccessibilitySize ? 1 : 3
             ForEach(0..<12 / cols, id: \.self) { r in
-                HStack(spacing: 8) { ForEach(0..<cols, id: \.self) { c in box(r * cols + c) } }
+                HStack(spacing: 8) { ForEach(0..<cols, id: \.self) { c in phoneBox(r * cols + c) } }
             }
         }
     }
@@ -717,19 +886,54 @@ struct OpenBackupView: View {
         let c = localPasswordCheck(password: flow.newPassword)
         let valid = c.ok && flow.newPassword == flow.newAgain
         let set: () -> Void = { if valid { Task { await flow.restore(app: app) } } }
-        return page(title: String(localized: "Choose a new password"),
-                    sub: String(localized: "Your 12 words opened the backup. This password unlocks Pass on this iPhone."),
-                    typing: newFocus || againFocus,
-                    focused: newFocus ? "open-new-password" : againFocus ? "open-new-password-again" : nil) {
+        return ByWindow { newPasswordBlock(c, valid: valid, set: set) } phone: { newPasswordPhone(c, valid: valid, set: set) }
+    }
+
+    private func newPasswordBlock(_ c: PasswordCheckFfi, valid: Bool, set: @escaping () -> Void) -> some View {
+        ScrollViewReader { scroll in
+        PassBlock(ground: t.bg, back: (label: String(localized: "Back"), go: { flow.clearFields(); flow.error = nil; flow.step = .secret })) {
+            ScreenTitle(title: String(localized: "Choose a new password"),
+                        sub: String(localized: "Your 12 words opened the backup. This password unlocks Pass on this \(BBDevice.word)."))
+                .blockPart(.head)
+            VStack(alignment: .leading, spacing: Space.sm) {
+                PhonePasswordBox(label: String(localized: "New password"), text: $flow.newPassword, reveal: reveal, id: "open-new-password",
+                                 focus: $newFocus) { eye }
+                    .id("open-new-password")
+                strength(minLength: Int(c.minLength), score: Int(c.score))
+            }
+            VStack(alignment: .leading, spacing: Space.sm) {
+                PhonePasswordBox(label: String(localized: "Confirm password"), text: $flow.newAgain, reveal: reveal, id: "open-new-password-again",
+                                 focus: $againFocus, onSubmit: set) { EmptyView() }
+                    .id("open-new-password-again")
+                if !flow.newAgain.isEmpty && flow.newPassword != flow.newAgain {
+                    Text("The two passwords don't match.").font(.footnote).foregroundStyle(t.redText)
+                }
+            }.id("again")
+            Text("Beebeeb can't reset it. If you forget it, only your 12 words open your vault.").font(.footnote)
+                .foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
+            ErrorLine(text: flow.error)
+            PrimaryButton(title: String(localized: "Set new password"), id: "open-set-password", action: set).disabled(!valid)
+        }
+        // The line under the field stays above the keyboard too.
+        .onGeometryChange(for: CGFloat.self) { $0.size.height - $0.safeAreaInsets.bottom } action: { _ in if againFocus { Task { @MainActor in scroll.scrollTo("again") } } }
+        .onChange(of: flow.newAgain) { Task { @MainActor in scroll.scrollTo("again") } }
+        }
+    }
+
+    private func newPasswordPhone(_ c: PasswordCheckFfi, valid: Bool, set: @escaping () -> Void) -> some View {
+        page(title: String(localized: "Choose a new password"),
+             sub: String(localized: "Your 12 words opened the backup. This password unlocks Pass on this \(BBDevice.word)."),
+             typing: newFocus || againFocus,
+             focused: newFocus ? "open-new-password" : againFocus ? "open-new-password-again" : nil) {
             typed(spacing: Space.md, under: Space.md) {
                 VStack(alignment: .leading, spacing: Space.sm) {
-                    PasswordBox(label: String(localized: "New password"), text: $flow.newPassword, reveal: reveal, id: "open-new-password",
-                                focus: $newFocus) { eye }
+                    PhonePasswordBox(label: String(localized: "New password"), text: $flow.newPassword, reveal: reveal, id: "open-new-password",
+                                     focus: $newFocus) { eye }
                         .id("open-new-password")
                     strength(minLength: Int(c.minLength), score: Int(c.score))
                 }
-                PasswordBox(label: String(localized: "Confirm password"), text: $flow.newAgain, reveal: reveal, id: "open-new-password-again",
-                            focus: $againFocus, onSubmit: set) { EmptyView() }
+                PhonePasswordBox(label: String(localized: "Confirm password"), text: $flow.newAgain, reveal: reveal, id: "open-new-password-again",
+                                 focus: $againFocus, onSubmit: set) { EmptyView() }
                     .id("open-new-password-again")
                 if !flow.newAgain.isEmpty && flow.newPassword != flow.newAgain {
                     Text("The two passwords don't match.").font(.footnote).foregroundStyle(t.redText)
@@ -754,12 +958,11 @@ struct OpenBackupView: View {
         let bars = HStack(spacing: 6) {
             ForEach(1...4, id: \.self) { i in Capsule().fill(i <= lit ? color : t.cardBorder).frame(height: 3) }
         }
-        let line = Text(n == 0 ? "" : short ? "Needs at least \(minLength) characters, \(minLength - n) more."
-                        : ["", "Weak.", "Okay.", "Good.", "Strong."][min(4, max(1, score))])
-            .font(.footnote).foregroundStyle(t.textSecondary)
+        let text = n == 0 ? "" : short ? "Needs at least \(minLength) characters, \(minLength - n) more."
+                        : ["", "Weak.", "Okay.", "Good.", "Strong."][min(4, max(1, score))]
         return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) { bars; line.fixedSize() }
-            VStack(alignment: .leading, spacing: 8) { bars; line.fixedSize(horizontal: false, vertical: true) }
+            HStack(spacing: 8) { bars; Text(text).font(.footnote).foregroundStyle(t.textSecondary).fixedSize() }
+            VStack(alignment: .leading, spacing: 8) { bars; Text(text).font(.footnote).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true) }
         }
         .accessibilityIdentifier("open-strength")
     }
@@ -767,6 +970,23 @@ struct OpenBackupView: View {
     // MARK: PI-B07, B07b
 
     private var restoring: some View {
+        ByWindow { restoringBlock } phone: { restoringPhone }
+    }
+
+    private var restoringBlock: some View {
+        PassBlock(ground: t.bg) {
+            Spinner().blockPart(.head).blockCentred()
+            Text("Restoring your vault").font(.largeTitle.weight(.bold)).tracking(-0.8).multilineTextAlignment(.center)
+                .blockPart(.head).blockCentred()
+            Text(flow.info?.items.map { "\(count(Int($0))). " + String(localized: "Keep Pass open.") } ?? String(localized: "Keep Pass open."))
+                .font(.body).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                .blockPart(.head).blockCentred()
+            Text("The backup itself isn't changed.").font(.footnote.weight(.medium)).foregroundStyle(t.textTertiary)
+                .multilineTextAlignment(.center).blockPart(.head).blockCentred()
+        }
+    }
+
+    private var restoringPhone: some View {
         VStack(spacing: Space.md) {
             Spinner().padding(.bottom, Space.md)
             Text("Restoring your vault").font(.largeTitle.weight(.bold)).tracking(-0.8).multilineTextAlignment(.center)
@@ -776,6 +996,7 @@ struct OpenBackupView: View {
                 .multilineTextAlignment(.center)
         }
         .padding(.horizontal, 20).padding(.top, 160).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(t.bg.ignoresSafeArea())
     }
 
     private var doneText: String {
@@ -786,38 +1007,74 @@ struct OpenBackupView: View {
     }
 
     private var done: some View {
+        ByWindow { doneBlock } phone: { donePhone }
+    }
+
+    private var doneBlock: some View {
+        let face = app.biometryAvailable
+        return PassBlock(ground: t.bg) {
+            tile("checkmark", t.green, t.greenTint).blockPart(.head).blockCentred()
+            ScreenTitle(title: String(localized: "Your vault is back"), sub: doneText, center: true)
+                .blockPart(.head).blockCentred()
+            VStack(alignment: .leading, spacing: 8) {
+                doneCard(face: face)
+                if face {
+                    Text("\(Biometry.word) never moves to another \(BBDevice.word), so turn it on again here.").font(.footnote).foregroundStyle(t.textTertiary)
+                        .padding(.horizontal, 16).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .blockPart(.aside)
+            ErrorLine(text: app.error ?? flow.error).padding(.horizontal, 16)
+            if face {
+                PrimaryButton(title: String(localized: "Turn on \(Biometry.word)"), systemImage: Biometry.symbol, busy: flow.working, id: "open-faceid") {
+                    Task { await finish(faceID: true) }
+                }
+                .disabled(flow.working)
+                TextAction(title: String(localized: "Not now, I'll use my password"), id: "open-not-now") { Task { await finish(faceID: false) } }
+                    .disabled(flow.working)
+            } else {
+                PrimaryButton(title: String(localized: "Open Pass"), id: "open-not-now") { Task { await finish(faceID: false) } }
+            }
+        }
+    }
+
+    private func doneCard(face: Bool) -> some View {
+        VStack(spacing: 0) {
+            if face {
+                HStack(spacing: 14) {
+                    Image(systemName: Biometry.symbol).foregroundStyle(t.textSecondary).frame(width: 28).accessibilityHidden(true)
+                    Text("\(Biometry.word)")
+                    Spacer()
+                    Text("Off").foregroundStyle(t.textTertiary)
+                }
+                .padding(.horizontal, 16).frame(minHeight: 44).accessibilityElement(children: .combine)
+                Divider().padding(.leading, 58)
+            }
+            HStack(spacing: 14) {
+                Image(systemName: "cloud").foregroundStyle(t.textSecondary).frame(width: 28).accessibilityHidden(true)
+                Toggle("Back up to iCloud", isOn: $flow.backUp).accessibilityIdentifier("open-back-up")
+            }
+            .padding(.horizontal, 16).frame(minHeight: 44)
+        }
+        .card(t)
+    }
+
+    private var donePhone: some View {
         let face = app.biometryAvailable
         return outcome(title: String(localized: "Your vault is back"), text: doneText) {
             tile("checkmark", t.green, t.greenTint)
         } extra: {
             VStack(alignment: .leading, spacing: 8) {
-                VStack(spacing: 0) {
-                    if face {
-                        HStack(spacing: 14) {
-                            Image(systemName: "faceid").foregroundStyle(t.textSecondary).frame(width: 28).accessibilityHidden(true)
-                            Text("Face ID")
-                            Spacer()
-                            Text("Off").foregroundStyle(t.textTertiary)
-                        }
-                        .padding(.horizontal, 16).frame(minHeight: 44).accessibilityElement(children: .combine)
-                        Divider().padding(.leading, 58)
-                    }
-                    HStack(spacing: 14) {
-                        Image(systemName: "cloud").foregroundStyle(t.textSecondary).frame(width: 28).accessibilityHidden(true)
-                        Toggle("Back up to iCloud", isOn: $flow.backUp).accessibilityIdentifier("open-back-up")
-                    }
-                    .padding(.horizontal, 16).frame(minHeight: 44)
-                }
-                .card(t)
+                doneCard(face: face)
                 if face {
-                    Text("Face ID never moves to another iPhone, so turn it on again here.").font(.footnote).foregroundStyle(t.textTertiary)
+                    Text("\(Biometry.word) never moves to another \(BBDevice.word), so turn it on again here.").font(.footnote).foregroundStyle(t.textTertiary)
                         .padding(.horizontal, 16).fixedSize(horizontal: false, vertical: true)
                 }
                 ErrorLine(text: app.error ?? flow.error).padding(.horizontal, 16)
             }
         } actions: {
             if face {
-                PrimaryButton(title: String(localized: "Turn on Face ID"), systemImage: "faceid", busy: flow.working, id: "open-faceid") {
+                PrimaryButton(title: String(localized: "Turn on \(Biometry.word)"), systemImage: Biometry.symbol, busy: flow.working, id: "open-faceid") {
                     Task { await finish(faceID: true) }
                 }
                 .disabled(flow.working)
@@ -861,7 +1118,7 @@ struct OpenBackupView: View {
     /// when that fits; with very large text it does not, and `focused` (the id of the field with the keyboard) is scrolled to.
     private func page<C: View, A: View>(title: String, sub: String? = nil, typing: Bool = false, focused: String? = nil,
                                         @ViewBuilder content: () -> C, @ViewBuilder actions: () -> A) -> some View {
-        let fields = content() // `ScrollViewReader` keeps its closure, which `content` may not be captured in.
+        let fields = content()
         return ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.lg) {
@@ -906,6 +1163,7 @@ struct OpenBackupView: View {
             .padding(.horizontal, 20).padding(.top, 60).padding(.bottom, 12)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .background(t.bg.ignoresSafeArea())
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 6) { actions() }.padding(.horizontal, 20).padding(.bottom, 12)
         }
@@ -917,7 +1175,7 @@ struct OpenBackupView: View {
             .accessibilityHidden(true)
     }
 
-    private func header(_ title: LocalizedStringKey) -> some View {
+    private func phoneHeader(_ title: LocalizedStringKey) -> some View {
         Text(title).textCase(.uppercase).font(.footnote).foregroundStyle(t.textTertiary).padding(.leading, 16)
     }
 
@@ -937,7 +1195,6 @@ struct OpenBackupView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// The chosen backup: an iCloud copy by its iPhone's model, date and size; a file by its name, date and item count.
     @ViewBuilder private var backupRow: some View {
         if let f = flow.cloud {
             let date = BackupText.when(Date(timeIntervalSince1970: Double(flow.info?.createdMs ?? f.ms) / 1000))
@@ -955,7 +1212,6 @@ struct OpenBackupView: View {
         return date + (i.items.map { " · " + count(Int($0)) } ?? "")
     }
 
-    /// PI-B06d names the size and the folder of the file that was picked. The top of On My iPhone is iOS's own storage folder: no name.
     @ViewBuilder private var badFileRow: some View {
         if case .file(let url) = flow.source {
             let parent = url.deletingLastPathComponent()
@@ -985,7 +1241,7 @@ private struct PageRoom: Equatable {
 
 /// `BBField` for a password, and with the keyboard as drawn (PI-B06, PI-B07a): the card colour, an amber line and a soft
 /// ring outside it, as sign-up has.
-private struct PasswordBox<Trailing: View>: View {
+private struct PhonePasswordBox<Trailing: View>: View {
     @Environment(\.theme) private var t
     let label: String
     @Binding var text: String

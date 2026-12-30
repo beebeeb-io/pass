@@ -345,3 +345,51 @@ fn a_renamed_field_and_the_one_of_the_backup_stay_two() {
     assert_eq!((p.updated, p.unchanged), (0, 1));
     assert_eq!(v[0].1, before);
 }
+
+#[test]
+fn a_renamed_item_is_found_by_the_same_file() {
+    let mut v = Vault::new();
+    run(&mut v, &chrome("first", "", 1_000), 1_000);
+    v[0].1.title = "Work GitHub".into();
+    set(&mut v[0].1, "Username", "anna-at-work");
+    v[0].1.updated = 2_000;
+    let p = run(&mut v, &chrome("first", "", 3_000), 3_000);
+    assert_eq!((p.added, p.updated, p.unchanged), (0, 0, 1));
+    assert_eq!(v.len(), 1);
+    assert_eq!(v[0].1.title, "Work GitHub");
+    assert_eq!(values(&v[0].1, "Username"), ["anna-at-work"]);
+}
+
+#[test]
+fn two_entries_of_one_look_keep_their_own_item_after_a_rename() {
+    let csv = "name,url,username,password,note\n\
+               GitHub Work,https://github.example/login,anna,one,first\n\
+               GitHub Personal,https://github.example/login,anna,two,second\n";
+    let file = || import(Format::ChromeCsv, csv.as_bytes(), 1_000, None).unwrap();
+    let mut v = Vault::new();
+    run(&mut v, &file(), 1_000);
+    assert_eq!(v.len(), 2);
+    v[0].1.title = "Work".into();
+    v[0].1.updated = 2_000;
+    let p = run(&mut v, &file(), 3_000);
+    assert_eq!((p.added, p.updated, p.unchanged), (0, 0, 2));
+    assert_eq!(v.len(), 2);
+    assert_eq!(v[0].1.title, "Work");
+    assert_eq!(values(&v[0].1, "Password"), ["one"]);
+    assert_eq!(v[1].1.title, "GitHub Personal");
+    assert_eq!(values(&v[1].1, "Password"), ["two"]);
+}
+
+#[test]
+fn a_file_with_a_new_password_updates_the_renamed_item() {
+    let mut v = Vault::new();
+    run(&mut v, &chrome("first", "", 1_000), 1_000);
+    v[0].1.title = "Work GitHub".into();
+    v[0].1.updated = 2_000;
+    let p = run(&mut v, &chrome("second", "", 3_000), 3_000);
+    assert_eq!((p.added, p.updated, p.unchanged), (0, 1, 0));
+    assert_eq!(v.len(), 1);
+    assert_eq!(v[0].1.title, "Work GitHub");
+    assert_eq!(values(&v[0].1, "Password"), ["first"]);
+    assert_eq!(values(&v[0].1, "Old password"), ["second"]);
+}

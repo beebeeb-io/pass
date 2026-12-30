@@ -173,51 +173,109 @@ pub fn confirm(
     crate::flow::share::peers_keep(&mut sess, &mut store);
     drop(sess);
     if let Err(e) = r {
-        return Err(match beebeeb_pass::peers::code_of(&e) {
-            Some((c, j)) if c == beebeeb_pass::peers::PEER_KEY_CHANGED => {
-                let v: serde_json::Value = serde_json::from_str(j).unwrap_or_default();
-                let new_digits = v
-                    .get("new_digits")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                let user_id = v
-                    .get("user_id")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                let new_fp = v
-                    .get("new_key_fp")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some((id.to_string(), new_fp));
+        return Err(match new_number(&e) {
+            Some(n) => {
+                *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some((id.to_string(), n.key_fp));
                 ConfirmFail::Changed {
-                    new_digits,
-                    user_id,
+                    new_digits: n.digits,
+                    user_id: n.user_id,
                 }
             }
-            _ => ConfirmFail::Other(em_write(&e)),
+            None => ConfirmFail::Other(em_write(&e)),
         });
     }
     list(s).map_err(ConfirmFail::Other)
 }
 
-/// Nothing was accepted: the person has another key than the one this device knows.
-const KEY_CHANGED: &str =
-    "Their key changed, so nothing was accepted. Ask them whether they set up Beebeeb again.";
+/// The number of a key that is not the one this device knows, with the fingerprint of that key and whose it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewNumber {
+    pub digits: String,
+    pub key_fp: String,
+    pub user_id: String,
+}
 
-/// The contact accepts an invite. Pins the grantor's key first, so a later open notices a different key. `None`: it is
-/// accepted, but the list could not be read after it.
-pub fn accept(s: &Shared, id: &str) -> Result<Option<Vec<Grant>>, &'static str> {
+/// What a `peer_key_changed` of the crate holds. `None` for every other error, and when a part is missing: there is nothing
+/// to compare then.
+fn new_number(e: &PassError) -> Option<NewNumber> {
+    let (code, body) = beebeeb_pass::peers::code_of(e)?;
+    if code != beebeeb_pass::peers::PEER_KEY_CHANGED {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let part = |k: &str| {
+        v.get(k)
+            .and_then(|x| x.as_str())
+            .filter(|x| !x.is_empty())
+            .map(str::to_string)
+    };
+    Some(NewNumber {
+        digits: part("new_digits")?,
+        key_fp: part("new_key_fp")?,
+        user_id: part("user_id")?,
+    })
+}
+
+/// Why an accept or an open did not go through.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Stopped {
+    /// The grantor's key is not the one pinned: the new number to compare. Nothing was accepted or opened.
+    Changed(NewNumber),
+    Other(Fail),
+}
+
+fn stopped(e: &PassError, other: fn(&PassError) -> Fail) -> Stopped {
+    new_number(e).map_or_else(|| Stopped::Other(other(e)), Stopped::Changed)
+}
+
+/// The address of a person and the number that was compared with them: their pin is replaced by that key first.
+pub type Compared<'a> = Option<(&'a str, &'a NewNumber)>;
+
+/// Pins the key whose number was compared. A key that is another one again by now is `peer_key_changed`, and nothing is
+/// pinned.
+async fn trust<D: beebeeb_pass::http::HttpDriver>(
+    auth: &beebeeb_pass::auth::AuthSession<D>,
+    store: &mut beebeeb_pass::peers::PeerStore,
+    compared: Compared<'_>,
+) -> Result<(), PassError> {
+    use beebeeb_pass::share::repin;
+    let Some((email, n)) = compared else {
+        return Ok(());
+    };
+    repin(auth, store, email, &n.user_id, true, &n.key_fp).await?;
+    // Their old key can stand under an older address too: it would be found first and ask the same again each time.
+    if store
+        .by_user_id(&n.user_id)
+        .is_some_and(|p| !p.key_fp.eq_ignore_ascii_case(&n.key_fp))
+    {
+        repin(auth, store, "", &n.user_id, true, &n.key_fp).await?;
+    }
+    Ok(())
+}
+
+/// `accept` without the list after it, on a store the caller keeps.
+pub(crate) fn accept_in(
+    sess: &mut Session,
+    store: &mut beebeeb_pass::peers::PeerStore,
+    id: &str,
+    compared: Compared<'_>,
+) -> Result<(), Stopped> {
+    sess.with_parts(|auth, _| {
+        block_on(async {
+            trust(auth, store, compared).await?;
+            crate_em::emergency_accept(auth, store, id).await
+        })
+    })
+    .map_err(|e| stopped(&e, em_write))
+}
+
+/// The contact accepts an invite. Pins the grantor's key first, so a later open notices a different key. `compared`: after a
+/// changed key, once the person said that the new number matches. `None`: it is accepted, but the list could not be read
+/// after it.
+pub fn accept(s: &Shared, id: &str, compared: Compared<'_>) -> Result<Option<Vec<Grant>>, Stopped> {
     let mut store = crate::flow::share::peers_copy(s);
     let mut sess = lock(s);
-    let r = sess
-        .with_parts(|auth, _| block_on(crate_em::emergency_accept(auth, &mut store, id)))
-        .map_err(|e| match beebeeb_pass::peers::code_of(&e) {
-            Some((beebeeb_pass::peers::PEER_KEY_CHANGED, _)) => KEY_CHANGED,
-            _ => em_write(&e).words(),
-        });
+    let r = accept_in(&mut sess, &mut store, id, compared);
     crate::flow::share::peers_keep(&mut sess, &mut store);
     drop(sess);
     r?;
@@ -279,12 +337,19 @@ pub fn codes(s: &Shared, id: &str, allow: bool) -> Result<Vec<Grant>, Fail> {
     list(s)
 }
 
-/// The vaults of a released grant, read-only.
-pub fn open(s: &Shared, id: &str) -> Result<Vec<EmergencyVault>, Fail> {
-    let store = crate::flow::share::peers_copy(s);
-    lock(s)
-        .with_parts(|auth, client| block_on(crate_em::emergency_open(auth, client, &store, id)))
-        .map_err(|e| em_fail(&e))
+/// The vaults of a released grant, read-only. `compared` as for `accept`.
+pub fn open(s: &Shared, id: &str, compared: Compared<'_>) -> Result<Vec<EmergencyVault>, Stopped> {
+    let mut store = crate::flow::share::peers_copy(s);
+    let mut sess = lock(s);
+    let r = sess.with_parts(|auth, client| {
+        block_on(async {
+            trust(auth, &mut store, compared).await?;
+            crate_em::emergency_open(auth, client, &store, id).await
+        })
+    });
+    crate::flow::share::peers_keep(&mut sess, &mut store);
+    drop(sess);
+    r.map_err(|e| stopped(&e, em_fail))
 }
 
 /// A trimmed address that looks like one (`a@b.c`); the server decides whether it belongs to anyone.

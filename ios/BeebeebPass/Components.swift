@@ -32,7 +32,6 @@ struct BBField<Trailing: View>: View {
     var onSubmit: () -> Void = {}
     var labelId: String? = nil
     @ViewBuilder var trailing: () -> Trailing
-
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label).font(.footnote.weight(.medium)).foregroundStyle(t.textSecondary).padding(.leading, 4)

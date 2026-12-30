@@ -102,6 +102,9 @@ pub struct OutgoingShare {
     /// From the pin store; empty when this client never pinned that person.
     pub recipient_email: String,
     pub recipient_compared: bool,
+    /// The manager who shared this item from a vault this account owns (a user id); empty: this account shared it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub shared_by: String,
 }
 
 /// What the user compares: the 60 digits as 12 groups of 5, and the fingerprint of the exact key they were computed
@@ -983,8 +986,31 @@ pub async fn push_item_shares<D: HttpDriver, T: PassTransport, C: PassCache>(
     vault_id: &Uuid,
     item_id: &Uuid,
 ) -> Result<usize, PassError> {
+    push_shares(auth, client, None, vault_id, item_id).await
+}
+
+/// As [`push_item_shares`], and a copy that got another item key is not left behind: the current key is handed over to
+/// the recipient (`POST /v1/pass/shared-items/{share_id}/approve`) when `store` holds that recipient as compared and
+/// their fetched key still has the pinned fingerprint, then the copy is written. Anything else stays `share_key_changed`.
+pub async fn push_item_shares_with<D: HttpDriver, T: PassTransport, C: PassCache>(
+    auth: &AuthSession<D>,
+    client: &SyncClient<T, C>,
+    store: &PeerStore,
+    vault_id: &Uuid,
+    item_id: &Uuid,
+) -> Result<usize, PassError> {
+    push_shares(auth, client, Some(store), vault_id, item_id).await
+}
+
+async fn push_shares<D: HttpDriver, T: PassTransport, C: PassCache>(
+    auth: &AuthSession<D>,
+    client: &SyncClient<T, C>,
+    store: Option<&PeerStore>,
+    vault_id: &Uuid,
+    item_id: &Uuid,
+) -> Result<usize, PassError> {
     let list = call(auth, "GET", "/v1/pass/shared-items", None).await?;
-    let shares: Vec<(String, bool)> = list
+    let shares: Vec<(String, String, bool)> = list
         .get("outgoing")
         .and_then(Value::as_array)
         .map(|a| a.as_slice())
@@ -994,8 +1020,8 @@ pub async fn push_item_shares<D: HttpDriver, T: PassTransport, C: PassCache>(
             s(o, "vault_id") == vault_id.to_string() && s(o, "item_id") == item_id.to_string()
         })
         // Pending: no key was handed over yet, so there is nothing to keep readable.
-        .map(|o| (s(o, "share_id"), s(o, "status") == "pending"))
-        .filter(|(x, _)| !x.is_empty())
+        .map(|o| (s(o, "share_id"), s(o, "recipient_id"), s(o, "status") == "pending"))
+        .filter(|(x, _, _)| !x.is_empty())
         .collect();
     if shares.is_empty() {
         return Ok(0);
@@ -1010,7 +1036,7 @@ pub async fn push_item_shares<D: HttpDriver, T: PassTransport, C: PassCache>(
         .item;
     let ciphertext = b64(&seal_item_copy(ik, vault_id, item_id, &item)?);
     let (mut done, mut first_err) = (0, None);
-    for (share_id, pending) in shares {
+    for (share_id, recipient_id, pending) in shares {
         let opens = if pending {
             Ok(true)
         } else {
@@ -1018,7 +1044,13 @@ pub async fn push_item_shares<D: HttpDriver, T: PassTransport, C: PassCache>(
         };
         let sent = match opens {
             Ok(true) => put_share_copy(auth, &share_id, &ciphertext).await,
-            Ok(false) => Err(PassError::Format("share_key_changed".into())),
+            Ok(false) => match store {
+                Some(store) => {
+                    hand_key_and_put(auth, store, &share_id, &recipient_id, ik, item_id, &ciphertext)
+                        .await
+                }
+                None => Err(PassError::Format("share_key_changed".into())),
+            },
             Err(e) => Err(e),
         };
         match sent {
@@ -1029,6 +1061,38 @@ pub async fn push_item_shares<D: HttpDriver, T: PassTransport, C: PassCache>(
         }
     }
     first_err.map_or(Ok(done), Err)
+}
+
+/// The recipient has a copy under another item key: seals the current key for the pinned, compared recipient and posts
+/// it, then writes the new copy. No compared pin, or a key that differs from it, stays `share_key_changed`.
+async fn hand_key_and_put<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    store: &PeerStore,
+    share_id: &str,
+    recipient_id: &str,
+    ik: &ItemKey,
+    item_id: &Uuid,
+    ciphertext: &str,
+) -> Result<(), PassError> {
+    let Some(pin) = store.by_user_id(recipient_id) else {
+        return Err(PassError::Format("share_key_changed".into()));
+    };
+    if !pin.compared {
+        return Err(PassError::Format("share_key_changed".into()));
+    }
+    let peer = fetch_peer(auth, recipient_id).await?;
+    if hex(&peer.fp) != pin.key_fp {
+        return Err(PassError::Format("share_key_changed".into()));
+    }
+    let wrapped = seal_for(auth, share_id, item_id, &peer, ik.as_bytes())?;
+    call(
+        auth,
+        "POST",
+        &format!("/v1/pass/shared-items/{}/approve", id(share_id)?),
+        Some(json!({"wrapped_key": wrapped})),
+    )
+    .await?;
+    put_share_copy(auth, share_id, ciphertext).await
 }
 
 /// Whether the copy a recipient has opens with `ik`: then they can open a new copy sealed with it too.
@@ -1114,13 +1178,9 @@ pub async fn shared_items<D: HttpDriver>(
         .collect()
 }
 
-/// The item shares this account made (`outgoing`), with the recipient's address from the pin store.
-pub async fn my_item_shares<D: HttpDriver>(
-    auth: &AuthSession<D>,
-    store: &PeerStore,
-) -> Result<Vec<OutgoingShare>, PassError> {
-    let v = call(auth, "GET", "/v1/pass/shared-items", None).await?;
-    v.get("outgoing")
+/// The rows of one share array in the answer, with the recipient's address from the pin store.
+fn share_rows(list: &Value, key: &str, store: &PeerStore) -> Result<Vec<OutgoingShare>, PassError> {
+    list.get(key)
         .and_then(Value::as_array)
         .map(|a| a.as_slice())
         .unwrap_or(&[])
@@ -1137,9 +1197,31 @@ pub async fn my_item_shares<D: HttpDriver>(
                 recipient_email: pin.map(|p| p.email.clone()).unwrap_or_default(),
                 recipient_compared: pin.is_some_and(|p| p.compared),
                 recipient_id: to,
+                shared_by: s(o, "shared_by"),
             })
         })
         .collect()
+}
+
+/// The item shares this account made (`outgoing`), with the recipient's address from the pin store.
+pub async fn my_item_shares<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    store: &PeerStore,
+) -> Result<Vec<OutgoingShare>, PassError> {
+    let v = call(auth, "GET", "/v1/pass/shared-items", None).await?;
+    share_rows(&v, "outgoing", store)
+}
+
+/// Every item share this account may see: what it made (`outgoing`), then what a manager shared from a vault it owns
+/// (`from_my_vaults`, with `shared_by`). One request; an older server without that list gives the first only.
+pub async fn all_item_shares<D: HttpDriver>(
+    auth: &AuthSession<D>,
+    store: &PeerStore,
+) -> Result<Vec<OutgoingShare>, PassError> {
+    let v = call(auth, "GET", "/v1/pass/shared-items", None).await?;
+    let mut rows = share_rows(&v, "outgoing", store)?;
+    rows.extend(share_rows(&v, "from_my_vaults", store)?);
+    Ok(rows)
 }
 
 /// The item shares this account made in `vault_id` to one member, for the UI to offer after removing that member
@@ -1150,7 +1232,7 @@ pub async fn member_item_shares<D: HttpDriver>(
     vault_id: &Uuid,
     user_id: &str,
 ) -> Result<Vec<OutgoingShare>, PassError> {
-    Ok(my_item_shares(auth, store)
+    Ok(all_item_shares(auth, store)
         .await?
         .into_iter()
         .filter(|o| o.vault_id == *vault_id && o.recipient_id == user_id)

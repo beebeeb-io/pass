@@ -1,6 +1,7 @@
 Beebeeb Pass 0.2.1 for macOS and Windows.
 
 What's new:
+- Signed in to another Beebeeb app on this Mac? Continue with Touch ID.
 - Pass opens faster: it only fetches what changed.
 - Long lists scroll smoothly, and the letters beside the list take you there.
 - Importing your own export into the vault it came from no longer adds every item twice.

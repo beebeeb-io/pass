@@ -39,6 +39,8 @@ struct AFWrite: Sendable {
     let json: String
     /// For a change: the stored item it was made from. nil: a new login.
     var base: String? = nil
+    /// For a change: the revision `base` was read at. 0 merges as before (always stale, so always merged).
+    var revision: UInt64 = 0
 
     /// Writes it into the vault, and at once into the sealed copy the next fill reads. A change is merged against `base`, so what
     /// other devices did to other fields stays, however old the copy was; the same field changed there too is `Conflict` and
@@ -46,12 +48,11 @@ struct AFWrite: Sendable {
     @discardableResult
     func save(_ s: PassSession) throws -> String {
         let saved = if let base {
-            // Revision 0 is always stale, so the write always merges.
-            try s.saveItemEdit(vaultId: vault, itemId: id, itemJson: json, baseJson: base, baseRevision: 0)
+            try s.saveItemEdit(vaultId: vault, itemId: id, itemJson: json, baseJson: base, baseRevision: revision)
         } else {
             try s.saveItemMerged(vaultId: vault, itemId: id, itemJson: json)
         }
-        ItemCache.put(session: s, vaultId: vault, itemId: id, json: saved.itemJson)
+        ItemCache.put(session: s, vaultId: vault, itemId: id, json: saved.itemJson, revision: saved.revision)
         return saved.itemJson
     }
 

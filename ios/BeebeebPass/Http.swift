@@ -10,6 +10,10 @@ final class URLSessionFetch: HttpFetch {
     private var retired: String?   // taken for sign-out: a late request with it must not become `lastToken` again
     /// The `Date` of the server's last answer, and when it came by a clock that runs on in sleep and that nobody can set.
     private var served: (ms: Int64, at: ContinuousClock.Instant)?
+    /// Above zero while an unlock runs: the crate's question whether the list is still there is answered here, not by the server.
+    private var unlocking = 0
+    /// The token of a session that is being locked: a read that was still in line behind the others asks nothing any more.
+    private var closing: String?
 
     /// The sign from the contract (contracts/pass-plan.md in repos/server): this Pass knows the offline state. Here and nowhere else.
     static let planSign = (name: "X-Beebeeb-Capabilities", value: "pass-offline")
@@ -27,11 +31,20 @@ final class URLSessionFetch: HttpFetch {
         self.session = URLSession(configuration: cfg)
     }
 
+    /// Runs `work` with the vault-list question answered as "asked later", as `FillFetch` does for AutoFill: an unlock does not wait for the server.
+    func unlock<T>(_ work: () throws -> T) rethrows -> T {
+        lock.withLock { unlocking += 1 }
+        defer { lock.withLock { unlocking -= 1 } }
+        return try work()
+    }
+
     private func send(_ method: String, _ path: String, body: Data?, contentType: String?, token: String?,
                       headers: [String: String]) throws -> (UInt16, Data) {
         // The logout is the last request with its token: a sign-in meanwhile keeps its own.
         if let token, path != "/v1/auth/logout" { lock.lock(); if token != retired { lastToken = token }; lock.unlock() }
         if path.hasPrefix("/v1/pass/"), stops?(method, path) == true { return (403, Data(#"{"error":"pass_sync_stopped"}"#.utf8)) }
+        if method == "GET", path == "/v1/pass/vaults", lock.withLock({ unlocking > 0 }) { throw FetchError.Network(message: "asked later") }
+        if method == "GET", let token, Self.isListRead(path), lock.withLock({ closing == token }) { throw FetchError.Network(message: "locked") }
         guard let url = URL(string: base + path) else { throw FetchError.Network(message: "bad url") }
         var req = URLRequest(url: url)
         req.httpMethod = method
@@ -117,6 +130,33 @@ final class URLSessionFetch: HttpFetch {
     /// Ends every request that still runs, except a logout: its call fails as without a connection and gives the session back.
     func stopRunning() async {
         for t in await session.allTasks where t.originalRequest?.url?.path.hasSuffix("/v1/auth/logout") != true { t.cancel() }
+    }
+
+    /// From the start of a lock until it landed: no new list read goes out with the token of that session.
+    func closeReads(_ token: String?) { lock.withLock { closing = token } }
+
+    private static func isListRead(_ path: String) -> Bool {
+        if path.contains("/shared-items"), shareGate.withLock({ sharing > 0 }) { return false }
+        return path.contains("/v1/pass/") && !path.contains("/items")
+    }
+
+    private static let shareGate = NSLock()
+    nonisolated(unsafe) private static var sharing = 0
+    /// Runs the call that sends a changed item to whoever it was shared with. It reads lists between its writes: a lock lets those
+    /// go on, else the other person keeps the old password.
+    static func sharing<T>(_ work: () throws -> T) rethrows -> T {
+        shareGate.withLock { sharing += 1 }
+        defer { shareGate.withLock { sharing -= 1 } }
+        return try work()
+    }
+
+    /// Ends the list reads that still run, for a lock: a save or a merge goes on, and an item read is not a list read.
+    func stopReads() async {
+        for t in await session.allTasks {
+            let req = t.originalRequest
+            guard req?.httpMethod == "GET", let p = req?.url?.path, Self.isListRead(p) else { continue }
+            t.cancel()
+        }
     }
 
     func revoke(token t: String) {

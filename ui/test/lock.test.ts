@@ -3,6 +3,7 @@ import { Pass } from '../src/pass/index.ts'
 import { PassCore } from '../src/pass/core.ts'
 import { PinGone, PinWrong, SessionEnded, armAutoLock, lock, dropWithoutPersist, unlockWithPin, unlockPassword, lockInfo } from '../src/pass/lock.ts'
 import type { Env, KV, SessionLike } from '../src/pass/types.ts'
+import { flushCopy } from '../src/pass/snapshot.ts'
 
 const kv = (init: Record<string, any> = {}): KV & { d: Record<string, any> } => {
   const d: Record<string, any> = { ...init }
@@ -129,6 +130,7 @@ test('online: a sync writes the snapshot and nothing is loaded', async () => {
   await unlockPassword(t.core, 'pw')
   expect(t.loaded()).toBeUndefined()
   await t.core.s().pullItems('v', 0)
+  await flushCopy(t.core)
   expect(t.local.d.snapshot).toEqual(new Uint8Array([7, 7]))
   await t.core.s().saveItem('v', 'i', {}, 1)
   expect(t.saves()).toBe(1)

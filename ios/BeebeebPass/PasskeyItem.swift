@@ -10,10 +10,11 @@ extension AppModel {
     /// Removes one passkey from the login and saves it; the other keys of the stored item stay (the editor's raw copy).
     /// The system identities refresh through `loadItems` after the save.
     func deletePasskey(_ row: VaultItem, passkeyId: String) async -> Bool {
-        guard var d = await draft(for: row) else { return false }
+        guard var d = await draft(for: row) else { return sayGone() }
+        let was = d.raw
         let list = (d.raw["passkeys"] as? [[String: Any]] ?? []).filter { ($0["id"] as? String) != passkeyId }
         d.raw["passkeys"] = list
-        return await save(d)
+        return await save(d, base: was)
     }
 }
 

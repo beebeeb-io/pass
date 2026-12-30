@@ -1,3 +1,4 @@
+import BeebeebWide
 import BeebeebAccountKit
 import StoreKit
 import SwiftUI
@@ -43,8 +44,6 @@ struct PaywallStep: View {
             if other { store.clearOutcome() }
             if other || store.held != nil { Task { await store.load() } }
         }
-        .toolbar(.hidden, for: .navigationBar)
-        .navigationBarBackButtonHidden(true)
     }
 
     /// Close ("Not now", the x) or Done.
@@ -112,6 +111,7 @@ struct FinishSetupSheet: View {
 private struct FinishPaywall: View {
     @StateObject private var m: UpgradeModel
     @ObservedObject private var store: StoreClient
+    @Environment(\.bbWindow) private var window
     let close: () -> Void
     let next: () -> Void
     init(app: AppModel, close: @escaping () -> Void, next: @escaping () -> Void) {
@@ -120,9 +120,9 @@ private struct FinishPaywall: View {
         self.close = close; self.next = next
     }
     var body: some View {
-        NavigationStack {
-            PaywallStep(m: m, store: store, close: close, onContinue: { next() }, onSignInElsewhere: next)
-                .padding(.horizontal, 20).padding(.bottom, 12)
-        }
+        let wide = BlockWindow.fits(window.size)
+        // One PaywallStep for both forms: the chosen plan and what was bought stand in it, and a window can be made smaller.
+        PaywallStep(m: m, store: store, close: close, onContinue: { next() }, onSignInElsewhere: next)
+            .padding(.horizontal, wide ? 0 : 20).padding(.bottom, wide ? 0 : 12)
     }
 }

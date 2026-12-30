@@ -142,7 +142,8 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
                     .grow(1.0),
                 )
                 .child(
-                    outline("exp-browse", "Choose…", t).on_press(|s: &mut State| s.browse_export()),
+                    outline("exp-browse", "Choose…", t)
+                        .on_press_tx(|s: &mut State, tx: &mut rune::Tx| s.browse_export(tx)),
                 ),
         )
         .child(

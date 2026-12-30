@@ -183,7 +183,13 @@ final class LiveSync {
             self.refreshTask = nil
             self.lastRefresh = Date()
             Self.log.notice("live: refresh \(reason, privacy: .public)")
-            await self.app?.loadVaults()
+            if reason == "poll" || reason == "connect" {
+                await self.app?.freshen()   // only asks if there is news: shares one load with everybody else asking
+            } else {
+                // An event of another device: wait for a running freshen, then load once more so its change is never missed.
+                await self.app?.waitForFreshen()
+                await self.app?.loadVaults(quiet: true)
+            }
         }
     }
 }

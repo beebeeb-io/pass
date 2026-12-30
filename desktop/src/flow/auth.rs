@@ -336,12 +336,24 @@ mod tests {
         let (s, server, dir, bag, _) = changed_elsewhere("pc-refused");
         let before = keybag_bytes(&dir);
         // The fake has no sign-in route: the server refuses the typed password.
-        let r = crate::flow::unlock(&s, &dir, &bag, How::Password(Zeroizing::new(NEW.into())));
+        let r = crate::flow::unlock(
+            &s,
+            &dir,
+            &bag,
+            How::Password(Zeroizing::new(NEW.into())),
+            &mut |_| {},
+        );
         assert!(matches!(r, Err(Fail::WrongPassword)));
         assert_eq!(keybag_bytes(&dir), before);
         // Offline: the password was not checked, still untouched.
         server.offline.store(true, Ordering::SeqCst);
-        let r = crate::flow::unlock(&s, &dir, &bag, How::Password(Zeroizing::new(NEW.into())));
+        let r = crate::flow::unlock(
+            &s,
+            &dir,
+            &bag,
+            How::Password(Zeroizing::new(NEW.into())),
+            &mut |_| {},
+        );
         assert!(matches!(r, Err(Fail::NotChecked)));
         assert_eq!(keybag_bytes(&dir), before);
         // The old keybag still opens with the old password.

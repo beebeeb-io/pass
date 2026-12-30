@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 
 /// Settings > Data > "Delete imported items...": removes what imports wrote, after counting it and asking.
@@ -20,6 +21,7 @@ struct ImportCleanupView: View {
     /// The vault this page was opened for. It stays the same when the selected vault changes.
     @State private var vault: VaultInfo?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.closePage) private var closePage
 
     private var vaultName: String { (vault ?? app.selected)?.name ?? "" }
 
@@ -32,16 +34,20 @@ struct ImportCleanupView: View {
                     option(id: "cleanup-marked", title: String(localized: "Imported items"),
                            detail: s.marked == 0
                                ? String(localized: "None found. Earlier versions of Pass did not mark imported items, so only items imported with this version or later can be told apart.")
-                               : String(localized: "\(s.marked) items were added by an import and have not been told apart from your own since."),
-                           button: String(localized: "Delete \(s.marked) imported items"), count: s.marked) { pending = "marked" }
+                               : bbPlural("^[\(Int(s.marked)) item](inflect: true) were added by an import and have not been told apart from your own since."),
+                           button: bbPlural("Delete ^[\(Int(s.marked)) imported item](inflect: true)"), count: s.marked) { pending = "marked" }
                     if s.legacyBatches > 0 {
                         option(id: "cleanup-legacy", title: String(localized: "Imported by an earlier version (best guess)"),
-                               detail: String(localized: "\(s.legacyBatches) more items were created at the very same moment and never edited. That is what one import looks like, but earlier versions left no mark, so this is a guess. Anything you added by hand is created at its own time and is not in this group."),
-                               button: String(localized: "Delete \(s.marked + s.legacyBatches) items"), count: s.marked + s.legacyBatches) { pending = "legacy" }
+                               detail: bbPlural("^[\(Int(s.legacyBatches)) more item](inflect: true) were created at the very same moment and never edited. That is what one import looks like, but earlier versions left no mark, so this is a guess. Anything you added by hand is created at its own time and is not in this group."),
+                               button: bbPlural("Delete ^[\(Int(s.marked + s.legacyBatches)) item](inflect: true)"), count: s.marked + s.legacyBatches) { pending = "legacy" }
                     }
                     option(id: "cleanup-all", title: String(localized: "Everything in this vault"),
-                           detail: String(localized: "All \(s.total) items, imported or not. You confirm by typing the vault name."),
-                           button: String(localized: "Delete all \(s.total) items…"), count: s.total, destructiveStrong: true) { typed = ""; pending = "all" }
+                           detail: bbPlural("All ^[\(Int(s.total)) item](inflect: true), imported or not. You confirm by typing the vault name."),
+                           button: bbPlural("Delete all ^[\(Int(s.total)) item](inflect: true)…"), count: s.total, destructiveStrong: true) { typed = ""; pending = "all" }
+                } else if error != nil {
+                    Button("Try again") { Task { await load() } }
+                        .buttonStyle(.bordered).accessibilityIdentifier("cleanup-retry")
+                        .frame(maxWidth: .infinity).padding(.top, 40)
                 } else { ProgressView().frame(maxWidth: .infinity).padding(.top, 40) }
                 if let result {
                     Text(result).font(.body).foregroundStyle(t.greenText).accessibilityIdentifier("cleanup-result")
@@ -50,18 +56,19 @@ struct ImportCleanupView: View {
                 ErrorLine(text: error)
             }.padding(.horizontal, 20).padding(.bottom, 24)
         }
+        .bbColumn(680)
         .navigationBarTitleDisplayMode(.inline)
         .task { if vault == nil { vault = app.selected }; await load() }
         // Its vault went away (travel mode, left): the page closes with its question.
         .onChange(of: app.vaults.contains { $0.id == vault?.id }) { was, here in
-            if was, !here, app.stage == .unlocked { pending = nil; dismiss() }
+            if was, !here, app.stage == .unlocked { pending = nil; if !closePage("settings:import-cleanup") { dismiss() } }
         }
         .alert(pending == "all" ? String(localized: "Delete every item?") : String(localized: "Delete these items?"),
                isPresented: Binding(get: { pending != nil && pending != "all" }, set: { if !$0 { pending = nil } })) {
             Button("Move to Trash", role: .destructive) { if let p = pending { Task { await run(p) } } }.accessibilityIdentifier("cleanup-confirm")
             Button("Cancel", role: .cancel) { pending = nil }
         } message: { Text("They are moved to Trash in \"\(vaultName)\". You can restore them there for 30 days.") }
-        .sheet(isPresented: Binding(get: { pending == "all" }, set: { if !$0 { pending = nil } })) { typedConfirm }
+        .bbSheet(isPresented: Binding(get: { pending == "all" }, set: { if !$0 { pending = nil } })) { typedConfirm.bbSheetSize() }
     }
 
     private func option(id: String, title: String, detail: String, button: String, count: UInt64, destructiveStrong: Bool = false,
@@ -78,12 +85,12 @@ struct ImportCleanupView: View {
     private var typedConfirm: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
             Text("Delete every item?").font(.title2.weight(.bold))
-            Text("Type \"\(vaultName)\" or DELETE to move all \(scan?.total ?? 0) items to Trash. You can restore them there for 30 days.").font(.body).foregroundStyle(t.textSecondary)
+            Text(bbPlural("Type \"\(vaultName)\" or DELETE to move all ^[\(Int(scan?.total ?? 0)) item](inflect: true) to Trash. You can restore them there for 30 days.")).font(.body).foregroundStyle(t.textSecondary)
             TextField("", text: $typed).textFieldStyle(.roundedBorder).autocorrectionDisabled().textInputAutocapitalization(.never)
                 .accessibilityIdentifier("cleanup-typed")
             Button(role: .destructive) { Task { await run("all") } } label: { Text("Move all to Trash") }
                 .buttonStyle(MainButtonStyle(danger: true, busy: busy)).disabled(!matches || busy).accessibilityIdentifier("cleanup-all-confirm")
-            Button("Cancel") { pending = nil }.frame(maxWidth: .infinity)
+            Button("Cancel") { pending = nil }.keyboardShortcut(.cancelAction).frame(maxWidth: .infinity)
             Spacer()
         }.padding(20).presentationDetents([.medium])
     }
@@ -93,22 +100,25 @@ struct ImportCleanupView: View {
         return s == "DELETE" || (!vaultName.isEmpty && s.caseInsensitiveCompare(vaultName) == .orderedSame)
     }
 
-    private func load() async {
+    private func load(clearError: Bool = true) async {
         guard let vid = vault?.id else { return }
+        if clearError { error = nil }
         let s = app.session
-        scan = try? await Task.detached { try s.importCleanupScan(vaultId: vid) }.value
+        do { scan = try await Task.detached { try s.importCleanupScan(vaultId: vid) }.value }
+        catch { self.error = AppModel.message(error) }
     }
 
     private func run(_ scope: String) async {
         guard let vid = vault?.id, !busy else { return }
+        let job = LongJob.begin("pass-import-cleanup"); defer { LongJob.end(job) }
         busy = true; pending = nil; error = nil; result = nil
         let s = app.session
         do {
             let o = try await Task.detached(priority: .userInitiated) { try s.importCleanupRun(vaultId: vid, scope: scope) }.value
-            result = o.failed.isEmpty ? String(localized: "\(o.trashed) items moved to Trash.")
-                                      : String(localized: "\(o.trashed) items moved to Trash, \(o.failed.count) could not be changed.")
+            result = o.failed.isEmpty ? bbPlural("^[\(Int(o.trashed)) item](inflect: true) moved to Trash.")
+                                      : bbPlural("^[\(Int(o.trashed)) item](inflect: true) moved to Trash, \(o.failed.count) could not be changed.")
             await app.loadItems()
-            await load()
+            await load(clearError: false)
         } catch { self.error = AppModel.message(error) }
         busy = false
     }
@@ -140,6 +150,7 @@ struct EraseItemsView: View {
     @State private var outcome: EraseOutcome?
     @State private var error: String?
     @State private var gate: IdentityRequest?
+    @State private var onScreen = false
 
     private var owned: [VaultInfo] { app.vaults.filter { $0.role == nil || $0.role == "owner" } }
     private var scopeName: String {
@@ -149,8 +160,8 @@ struct EraseItemsView: View {
     private var busy: Bool { run != nil }
     private var whereText: String {
         (scan?.synced ?? !app.localUnlocked)
-            ? String(localized: "They are deleted on this iPhone and on Beebeeb, so also on every device signed in to your account.")
-            : String(localized: "They are deleted on this iPhone.")
+            ? String(localized: "They are deleted on this \(BBDevice.word) and on Beebeeb, so also on every device signed in to your account.")
+            : String(localized: "They are deleted on this \(BBDevice.word).")
     }
 
     var body: some View {
@@ -164,7 +175,12 @@ struct EraseItemsView: View {
             } footer: {
                 Group {
                     if let s = scan {
-                        Text("\(s.items) items in \(s.vaults) vaults, including items in Trash. The vaults themselves stay. Vaults shared with you are not touched.")
+                        Text(bbPlural("^[\(Int(s.items)) item](inflect: true) in \(s.vaults) vaults, including items in Trash. The vaults themselves stay. Vaults shared with you are not touched."))
+                    } else if error != nil {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Couldn't count the items.")
+                            Button("Try again") { Task { await load() } }.accessibilityIdentifier("erase-retry")
+                        }
                     } else { Text("Counting…") }
                 }.sectionText().accessibilityIdentifier("erase-count")
             }
@@ -188,14 +204,15 @@ struct EraseItemsView: View {
             if let o = outcome { resultSection(o) }
             if error != nil { Section { ErrorLine(text: error) } }
         }
-        .bbList(t)
+        .bbList(t).bbColumn(680)
         .navigationTitle("Erase all items").navigationBarTitleDisplayMode(.inline)
         .task(id: scope) { await load() }
-        .confirmationDialog("Erase \(count) items from \(scopeName)?", isPresented: $confirm, titleVisibility: .visible) {
+        .onAppear { onScreen = true }.onDisappear { onScreen = false }
+        .confirmationDialog(bbPlural("Erase ^[\(Int(count)) item](inflect: true) from \(scopeName)?"), isPresented: $confirm, titleVisibility: .visible) {
             Button("Continue…", role: .destructive) { typed = ""; typing = true }.accessibilityIdentifier("erase-continue")
             Button("Cancel", role: .cancel) {}
         } message: { Text("\(whereText) This cannot be undone.") }
-        .sheet(isPresented: $typing) { typedConfirm }
+        .bbSheet(isPresented: $typing) { typedConfirm.bbSheetSize() }
         .interactiveDismissDisabled(busy)
     }
 
@@ -220,7 +237,7 @@ struct EraseItemsView: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("This deletes all \(count) items in \(scopeName), including items in Trash. \(whereText) The vaults stay. This cannot be undone.")
+                    Text(bbPlural("This deletes all ^[\(Int(count)) item](inflect: true) in \(scopeName), including items in Trash. \(whereText) The vaults stay. This cannot be undone."))
                 }
                 Section {
                     TextField("ERASE", text: $typed).autocorrectionDisabled().textInputAutocapitalization(.characters)
@@ -231,12 +248,12 @@ struct EraseItemsView: View {
                         gate = .destructive("reauth-erase", title: String(localized: "Erase all items"),
                                             reason: String(localized: "Erase all items")) { _ in typing = false; await erase() }
                     } label: {
-                        Text("Erase \(count) items").frame(maxWidth: .infinity).redWords()
+                        Text(bbPlural("Erase ^[\(Int(count)) item](inflect: true)")).frame(maxWidth: .infinity).redWords()
                     }.disabled(typed.trimmingCharacters(in: .whitespaces) != "ERASE").accessibilityIdentifier("erase-confirm")
                 }
             }
             .navigationTitle("Erase all items?").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { typing = false } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { typing = false }.keyboardShortcut(.cancelAction) } }
             .identityGate($gate)
         }.presentationDetents([.medium, .large])
     }
@@ -249,13 +266,23 @@ struct EraseItemsView: View {
 
     private func erase() async {
         guard !busy, count > 0 else { return }
+        let job = LongJob.begin("pass-erase"); defer { LongJob.end(job) }
         outcome = nil; error = nil
         run = EraseRun(total: count)
         let s = app.session, v: String? = scope.isEmpty ? nil : scope
         let sink = EraseProgressSink { r in Task { @MainActor in if run != nil { run = r } } }
         do {
-            outcome = try await Task.detached(priority: .userInitiated) { try s.eraseItems(vaultId: v, progress: sink) }.value
-        } catch { self.error = AppModel.message(error) }
+            let o = try await Task.detached(priority: .userInitiated) { try s.eraseItems(vaultId: v, progress: sink) }.value
+            outcome = o
+            // Another page took its place beside the list: what is not deleted is said there.
+            if !onScreen, app.session === s, !o.pending.isEmpty || !o.failed.isEmpty {
+                app.actionFailed = o.pending.isEmpty ? String(localized: "Could not be deleted") + ": \(o.failed.count)"
+                    : String(localized: "The server kept asking to wait. Erase again to delete the rest.")
+            }
+        } catch {
+            self.error = AppModel.message(error)
+            if !onScreen, app.session === s { app.actionFailed = AppModel.message(error) }
+        }
         run = nil
         await app.loadItems()
         await load()

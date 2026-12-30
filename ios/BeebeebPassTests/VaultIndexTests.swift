@@ -88,6 +88,81 @@ final class VaultIndexTests: XCTestCase {
         XCTAssertEqual(x.all.filter { $0.item.hasPasskey }.count, 1)
     }
 
+    private func republish(_ x: VaultIndex, vaRevision: UInt64 = 3, va: [VaultItem], vb: [VaultItem] = []) throws {
+        let a = VaultInfo(id: "va", name: "Personal", icon: "home", color: "vault-5", revision: vaRevision)
+        let b = VaultInfo(id: "vb", name: "Work", icon: "work")
+        var held: [String: VaultIndex.Held] = ["va": .init(revision: vaRevision, items: va)]
+        if !vb.isEmpty { held["vb"] = .init(revision: 1, items: vb) }
+        x.publish(VaultIndex.build(vaults: vb.isEmpty ? [a] : [a, b], held: held))
+    }
+
+    func testAWrittenRowStandsInItsPlace() throws {
+        let x = try filled()
+        x.take(vault: "va", id: "i2", item: try item("i2", vault: "va", title: "Zeta"), revision: 4)
+        XCTAssertEqual(x.all.map(\.id), ["i1", "i3", "i2"])   // GitLab, Sonarr, Zeta
+        XCTAssertEqual(x.item(id: "i2")?.item.title, "Zeta")
+        XCTAssertEqual(x.search("zeta", types: [], hasCode: false).map(\.id), ["i2"])
+        XCTAssertTrue(x.search("starlink", types: [], hasCode: false).isEmpty)
+        XCTAssertEqual(x.count(vault: "va"), 2)
+        x.take(vault: "va", id: "i0", item: try item("i0", vault: "va", title: "Atom"), revision: 4)
+        XCTAssertEqual(x.all.map(\.id), ["i0", "i1", "i3", "i2"])
+        XCTAssertEqual(x.count(vault: "va"), 3)
+        XCTAssertEqual(x.search("atom", types: [], hasCode: false).map(\.id), ["i0"])
+    }
+
+    func testAnOlderPullDoesNotPutTheOldRowBack() throws {
+        let x = try filled()
+        x.take(vault: "va", id: "i2", item: try item("i2", vault: "va", title: "Zeta"), revision: 4)
+        let old = try item("i2", vault: "va", title: "Starlink", created: 30)
+        try republish(x, va: [try item("i1", vault: "va", title: "GitLab", favorite: true, created: 10), old],
+                      vb: [try item("i3", vault: "vb", title: "Sonarr", created: 20)])
+        XCTAssertEqual(x.item(id: "i2")?.item.title, "Zeta")
+        XCTAssertEqual(x.all.map(\.id), ["i1", "i3", "i2"])
+        XCTAssertEqual(x.withOwn("va", 3, [old]).map(\.item.title), ["Zeta"])
+    }
+
+    func testANewerPullWins() throws {
+        let x = try filled()
+        x.take(vault: "va", id: "i2", item: try item("i2", vault: "va", title: "Zeta"), revision: 4)
+        let server = try item("i2", vault: "va", title: "From server", created: 30)
+        try republish(x, vaRevision: 5, va: [try item("i1", vault: "va", title: "GitLab", favorite: true, created: 10), server],
+                      vb: [try item("i3", vault: "vb", title: "Sonarr", created: 20)])
+        XCTAssertEqual(x.item(id: "i2")?.item.title, "From server")
+        XCTAssertEqual(x.withOwn("va", 5, [server]).map(\.item.title), ["From server"])
+        // The write is forgotten: a list of an older revision is nothing it holds back any more.
+        try republish(x, va: [try item("i1", vault: "va", title: "GitLab", favorite: true, created: 10),
+                              try item("i2", vault: "va", title: "Starlink", created: 30)],
+                      vb: [try item("i3", vault: "vb", title: "Sonarr", created: 20)])
+        XCTAssertEqual(x.item(id: "i2")?.item.title, "Starlink")
+    }
+
+    func testATrashedRowStaysAwayUntilThePullKnows() throws {
+        let x = try filled()
+        x.take(vault: "va", id: "i2", item: nil, revision: 4)
+        XCTAssertEqual(x.all.map(\.id), ["i1", "i3"])
+        XCTAssertEqual(x.count(vault: "va"), 1)
+        XCTAssertTrue(x.search("starlink", types: [], hasCode: false).isEmpty)
+        let gitlab = try item("i1", vault: "va", title: "GitLab", favorite: true, created: 10)
+        let starlink = try item("i2", vault: "va", title: "Starlink", created: 30)
+        let sonarr = try item("i3", vault: "vb", title: "Sonarr", created: 20)
+        try republish(x, va: [gitlab, starlink], vb: [sonarr])   // a pull that began before the trash
+        XCTAssertEqual(x.all.map(\.id), ["i1", "i3"])
+        try republish(x, vaRevision: 4, va: [gitlab], vb: [sonarr])   // the pull that reaches the trash's revision
+        XCTAssertEqual(x.all.map(\.id), ["i1", "i3"])
+        try republish(x, vaRevision: 5, va: [gitlab, starlink], vb: [sonarr])
+        XCTAssertEqual(x.all.map(\.id), ["i1", "i3", "i2"])
+    }
+
+    func testLockDropsWrittenRows() throws {
+        let x = try filled()
+        x.take(vault: "va", id: "i0", item: try item("i0", vault: "va", title: "Atom"), revision: 4)
+        XCTAssertEqual(x.all.map(\.id), ["i0", "i1", "i3", "i2"])
+        x.clear()
+        XCTAssertTrue(x.all.isEmpty)
+        try republish(x, va: [try item("i1", vault: "va", title: "GitLab", favorite: true, created: 10)])
+        XCTAssertEqual(x.all.map(\.id), ["i1"])
+    }
+
     func testClearDropsEveryDecryptedItem() throws {
         let x = try filled()
         XCTAssertFalse(x.all.isEmpty); XCTAssertFalse(x.search("g", types: [], hasCode: false).isEmpty)

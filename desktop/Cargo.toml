@@ -15,7 +15,7 @@ bip39 = "2"
 beebeeb-core = { git = "https://github.com/beebeeb-io/core", rev = "63bd90ea2c75f9bfbaf2bc4ef0008f942f1f88fe", default-features = false }
 # "Continue as": the card our apps on the same Mac leave for each other. Its keychain part is only there on macOS.
 beebeeb-continue = { git = "https://github.com/beebeeb-io/core", rev = "63bd90ea2c75f9bfbaf2bc4ef0008f942f1f88fe" }
-rune = { git = "https://github.com/anomalyco/rune", rev = "c92e462e", default-features = false, features = ["accessibility"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "c92e462e", default-features = false, features = ["accessibility", "native-file-dialog"] }
 uuid = { version = "1", features = ["v4"] }
 # Live sync socket: blocking WebSocket client, rustls with the same bundled roots as ureq.
 tungstenite = { version = "0.29", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
@@ -33,7 +33,7 @@ dev-unsigned = ["beebeeb-pass-nm/dev-unsigned"]
 
 # Windows Hello: the KeyCredential API (a hardware-backed key the person unlocks with face, finger or PIN).
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Foundation", "Security_Credentials", "Security_Cryptography", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_Registry", "Win32_UI_Input_KeyboardAndMouse"] }
+windows = { version = "0.62", features = ["Foundation", "Security_Credentials", "Security_Cryptography", "Storage_Streams", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_Registry", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 # macOS: Touch ID unlock (Keychain item guarded by biometryCurrentSet) and the native open/save panels.
 [target.'cfg(target_os = "macos")'.dependencies]

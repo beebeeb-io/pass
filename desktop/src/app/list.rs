@@ -3,6 +3,7 @@
 #[allow(unused_imports)]
 use super::*;
 use beebeeb_pass::api::Role;
+use beebeeb_pass::cache::PassCache;
 
 impl State {
     /// Retry the server from an offline copy.
@@ -66,12 +67,14 @@ impl State {
         let unchosen = !self.plan_ended()
             && self.list.vault != Some(open_id)
             && self.open.as_ref().is_some_and(|o| o.received);
-        let (session, generation) = (self.session.clone(), self.live_gen);
+        let away = self.open.as_ref().is_some_and(|o| !o.online);
+        let (session, dir, generation) = (self.session.clone(), self.dir.clone(), self.live_gen);
         self.live_running = true;
         let started = self.start_worker(move || {
-            let pulled = live_job(&session, open_id, &batch, all, fresh, unchosen);
+            let pulled = live_job(&session, &dir, open_id, &batch, all, fresh, unchosen, away);
             Done::Quiet(Box::new(move |s: &mut State| {
                 if s.live_gen != generation {
+                    s.left_behind();
                     return;
                 }
                 s.live_running = false;
@@ -116,6 +119,7 @@ impl State {
             let (swept, more) = sweep_job(&session, &dir, open_id, &keep);
             Done::Quiet(Box::new(move |s: &mut State| {
                 if s.live_gen != generation {
+                    s.left_behind();
                     return;
                 }
                 s.live_running = false;
@@ -132,18 +136,15 @@ impl State {
 
     /// A live pull came back: swap what it changed into the window.
     pub(super) fn live_landed(&mut self, open_id: Uuid, pulled: LivePulled) {
-        let (vault, snap, gone) = match pulled {
+        let (vault, gone) = match pulled {
             LivePulled::Nothing => return,
-            LivePulled::Items(v, snap) => (v, snap, false),
-            LivePulled::Gone(v, snap) => (v, snap, true),
+            LivePulled::Items(v) => (v, false),
+            LivePulled::Gone(v) => (v, true),
         };
         let Some(open) = &self.open else { return };
         if !open.online {
             // A live pull reached the server: the "offline copy" note no longer holds.
             self.note = None;
-        }
-        if !snap.is_empty() {
-            let _ = snap.save(&self.dir);
         }
         self.list.vaults.borrow_mut().0 = None;
         if gone {
@@ -181,8 +182,9 @@ impl State {
             }
             return;
         }
-        // The person switched vault meanwhile: that switch shows the fresh cache itself.
+        // The person switched vault meanwhile: read the vault shown now, so it does not stay behind.
         if open.vault_id != open_id || vault.vault_id != open_id {
+            self.look_again(vault);
             return;
         }
         let place = |id: Uuid| vault.items.iter().position(|(i, _)| *i == id);
@@ -196,6 +198,45 @@ impl State {
         }
         self.open = Some(vault);
         self.left_without_item();
+    }
+
+    /// A copy on disk belongs to an account that is signed in: with no keybag and nothing running, erase it.
+    pub(super) fn left_behind(&mut self) {
+        if self.keybag.is_none() && !self.busy {
+            Snapshot::erase(&self.dir);
+        }
+    }
+
+    /// The answer was for a vault that is no longer the one shown: read the vault shown now (`first` is shown when that
+    /// vault, too, is gone).
+    fn look_again(&mut self, first: OpenVault) {
+        let Some(now) = self.open.as_ref().map(|o| o.vault_id) else {
+            return;
+        };
+        let (session, generation) = (self.session.clone(), self.live_gen);
+        self.live_running = true;
+        let started = self.start_worker(move || {
+            let pulled = {
+                let sess = session
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match sess.view_vault(&now) {
+                    Ok(v) => LivePulled::Items(v),
+                    Err(_) => LivePulled::Gone(first),
+                }
+            };
+            Done::Quiet(Box::new(move |s: &mut State| {
+                if s.live_gen != generation {
+                    s.left_behind();
+                    return;
+                }
+                s.live_running = false;
+                s.live_landed(now, pulled);
+            }))
+        });
+        if !started {
+            self.live_running = false;
+        }
     }
 
     /// Forget the line above the list: the person went on to something else. The banner of an offline copy goes back to
@@ -493,22 +534,22 @@ pub(super) fn shown_now(session: &Shared, open_id: Uuid, first: Option<OpenVault
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Ok(v) = sess.view_vault(&open_id) {
-        return LivePulled::Items(v, Snapshot::default());
+        return LivePulled::Items(v);
     }
     let first = first
         .or_else(|| sess.current(sess.is_online()).ok().map(|(v, _)| v))
         .unwrap_or_else(OpenVault::nothing);
-    LivePulled::Gone(first, Snapshot::default())
+    LivePulled::Gone(first)
 }
 
 /// The sidebar's vault order: your own first, then by name and id, so it does not follow the order the store happens to return
 /// (before and after Go offline, or across restarts).
 /// What a live pull hands back: nothing to show, the open vault's fresh items, or (the open vault gone) the
-/// vault to show instead. Each with the offline copy to save.
+/// vault to show instead. The offline copy is written on the worker, before this lands.
 pub(super) enum LivePulled {
     Nothing,
-    Items(OpenVault, Snapshot),
-    Gone(OpenVault, Snapshot),
+    Items(OpenVault),
+    Gone(OpenVault),
 }
 
 /// How often the trash is looked at while the vault stays open: every six hours.
@@ -538,86 +579,105 @@ fn sweep_job(
         return (LivePulled::Nothing, false);
     }
     let shown = match (sess.current(true), sess.view_vault(&open_id)) {
-        (Ok((_, snap)), Ok(v)) => LivePulled::Items(v, snap),
+        (Ok((_, snap)), Ok(v)) => {
+            let _ = snap.save(dir);
+            LivePulled::Items(v)
+        }
         _ => LivePulled::Nothing,
     };
     (shown, swept.more)
 }
 
 /// The worker half of a live pull. A failed pull (offline) changes nothing: the offline banner stays driven by
-/// the app's own pulls. `unchosen`: the open vault is somebody else's and gives way to one of your own.
+/// the app's own pulls. `unchosen`: the open vault is somebody else's and gives way to one of your own. `away`: the
+/// shown vault is an offline copy. `dir`: where the copy is written, while the session is held.
+#[allow(clippy::too_many_arguments)]
 fn live_job(
     session: &Shared,
+    dir: &std::path::Path,
     open_id: Uuid,
     batch: &[(Uuid, u64)],
     all: bool,
     fresh: bool,
     unchosen: bool,
+    away: bool,
 ) -> LivePulled {
-    use beebeeb_pass::cache::PassCache;
-    use beebeeb_pass::error::{PassError, TransportError};
     use beebeeb_pass::live::{LiveEvent, LiveKind, needs_pull};
+
+    // What the batch asks for, without holding the session during the requests.
+    let known: Vec<Uuid> = {
+        let mut sess = session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if fresh {
+            // The plan is back (or no longer offline): start over from nothing, as the first load does.
+            let Ok((first, snap)) = sess.load_from_start() else {
+                return LivePulled::Nothing;
+            };
+            let _ = snap.save(dir);
+            return match sess.view_vault(&open_id) {
+                Ok(v) if !unchosen || first.received => LivePulled::Items(v),
+                _ => LivePulled::Gone(first),
+            };
+        }
+        sess.with_parts(|_, c| c.vault_rows().iter().map(|r| r.id).collect())
+    };
+    if unchosen || batch.iter().any(|(id, _)| !known.contains(id)) {
+        return load_long_way(session, dir, open_id, unchosen);
+    }
+    let mut wanted: Vec<Uuid> = if all { known.clone() } else { Vec::new() };
+    {
+        let mut sess = session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for &(vault_id, revision) in batch {
+            let cached = sess.with_parts(|_, c| c.cache().vault_revision(&vault_id).unwrap_or(0));
+            let ev = LiveEvent {
+                vault_id,
+                kind: LiveKind::Vault { revision },
+            };
+            if known.contains(&vault_id) && needs_pull(cached, &ev) && !wanted.contains(&vault_id) {
+                wanted.push(vault_id);
+            }
+        }
+    }
+    match flow::pull::read_beside(session, Some(&wanted), all) {
+        flow::pull::Read::Same if !away => LivePulled::Nothing,
+        flow::pull::Read::Same | flow::pull::Read::New => {
+            let sess = session
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match sess.current_of(&open_id, true) {
+                Ok((v, snap)) => {
+                    let _ = snap.save(dir);
+                    LivePulled::Items(v)
+                }
+                Err(_) => LivePulled::Nothing,
+            }
+        }
+        flow::pull::Read::LongWay => load_long_way(session, dir, open_id, unchosen),
+        flow::pull::Read::Away(_) | flow::pull::Read::Over => LivePulled::Nothing,
+    }
+}
+
+/// The whole list and every vault read again, as the first load does (`load_online`). `unchosen`: the open vault is
+/// somebody else's and gives way to one of your own.
+fn load_long_way(
+    session: &Shared,
+    dir: &std::path::Path,
+    open_id: Uuid,
+    unchosen: bool,
+) -> LivePulled {
     let mut sess = session
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if fresh {
-        // The plan is back (or no longer offline): start over from nothing, as the first load does.
-        let Ok((first, snap)) = sess.load_from_start() else {
-            return LivePulled::Nothing;
-        };
-        return match sess.view_vault(&open_id) {
-            Ok(v) if !unchosen || first.received => LivePulled::Items(v, snap),
-            _ => LivePulled::Gone(first, snap),
-        };
-    }
-    let known: Vec<Uuid> = sess.with_parts(|_, c| c.vault_rows().iter().map(|r| r.id).collect());
-    let mut reload = unchosen || batch.iter().any(|(id, _)| !known.contains(id));
-    let mut wanted: Vec<Uuid> = if all { known.clone() } else { Vec::new() };
-    for &(vault_id, revision) in batch {
-        let cached = sess.with_parts(|_, c| c.cache().vault_revision(&vault_id).unwrap_or(0));
-        let ev = LiveEvent {
-            vault_id,
-            kind: LiveKind::Vault { revision },
-        };
-        if known.contains(&vault_id) && needs_pull(cached, &ev) && !wanted.contains(&vault_id) {
-            wanted.push(vault_id);
-        }
-    }
-    let mut pulled = false;
-    for vault_id in wanted {
-        match sess.with_parts(|_, c| crate::net::block_on(c.pull(&vault_id))) {
-            Ok(_) => pulled = true,
-            Err(e)
-                if e.plan_refusal().is_none()
-                    && matches!(
-                        &e,
-                        PassError::Transport(TransportError::Http {
-                            status: 403 | 404,
-                            ..
-                        }) | PassError::UnknownVault(_)
-                    ) =>
-            {
-                // The vault is gone for this session (removed, or no longer listed): only the list decides.
-                reload = true;
-            }
-            Err(_) => {}
-        }
-    }
-    if reload {
-        let Ok((first, snap)) = sess.load_online() else {
-            return LivePulled::Nothing;
-        };
-        return match sess.view_vault(&open_id) {
-            Ok(v) if !unchosen || first.received => LivePulled::Items(v, snap),
-            _ => LivePulled::Gone(first, snap),
-        };
-    }
-    if !pulled {
+    let Ok((first, snap)) = sess.load_online() else {
         return LivePulled::Nothing;
-    }
-    match (sess.current(true), sess.view_vault(&open_id)) {
-        (Ok((_, snap)), Ok(v)) => LivePulled::Items(v, snap),
-        _ => LivePulled::Nothing,
+    };
+    let _ = snap.save(dir);
+    match sess.view_vault(&open_id) {
+        Ok(v) if !unchosen || first.received => LivePulled::Items(v),
+        _ => LivePulled::Gone(first),
     }
 }
 
@@ -652,7 +712,7 @@ pub struct ListState {
     /// The vault the person chose in the sidebar (None: the session's first). Kept over sync and lock.
     pub vault: Option<Uuid>,
     /// The sidebar's vault rows, with the (open vault, its items not in Trash) they were read for.
-    vaults: RefCell<VaultCache>,
+    pub(super) vaults: RefCell<VaultCache>,
     /// The item whose context menu is open.
     pub menu: Option<Uuid>,
 }
@@ -766,6 +826,7 @@ pub fn matches_query(item: &Item, q: &str) -> bool {
             .fields
             .iter()
             .any(|f| !crate::draft::is_secret(f.kind) && f.value.to_lowercase().contains(q))
+        || item.urls.iter().any(|u| u.to_lowercase().contains(q))
 }
 
 /// The group letter of a title: its first letter upper-cased, `#` for anything else.
@@ -1058,10 +1119,10 @@ mod tests {
         let (one, two) = (first(), first());
         s.screen = Screen::Share;
         s.share.mode = share::Mode::Incoming;
-        s.live_landed(work, LivePulled::Gone(one, Snapshot::default()));
+        s.live_landed(work, LivePulled::Gone(one));
         assert_eq!(s.screen, Screen::Share, "that page is about no one vault");
         s.share.mode = share::Mode::Compose;
-        s.live_landed(work, LivePulled::Gone(two, Snapshot::default()));
+        s.live_landed(work, LivePulled::Gone(two));
         assert_eq!(s.screen, Screen::Vault);
     }
 
@@ -1388,5 +1449,75 @@ mod tests {
         settle_live(&mut s);
         assert!(s.open.as_ref().unwrap().online);
         assert_eq!(s.note, None);
+    }
+
+    #[test]
+    fn an_own_save_coming_back_shows_nothing_new() {
+        let (mut s, personal, _) = account(false);
+        flow::save(
+            &s.session,
+            &s.dir,
+            personal,
+            Uuid::new_v4(),
+            Item::new(ItemType::Login, "Own save", 1),
+        )
+        .unwrap();
+        s.resync();
+        settle(&mut s);
+        let shown = titles(&s);
+        // The save's answer is already in the cache: the listing since its revision is empty.
+        let read = flow::pull::read_beside(&s.session, None, true);
+        assert!(matches!(read, flow::pull::Read::Same), "an own save read as new");
+        s.refresh_vaults(vec![(personal, u64::MAX)]);
+        settle_live(&mut s);
+        s.refresh_all();
+        settle_live(&mut s);
+        assert_eq!(titles(&s), shown);
+        assert_eq!(s.open.as_ref().unwrap().vault_id, personal);
+    }
+
+    #[test]
+    fn a_change_lands_after_switching_vault() {
+        let (mut s, server, phrase, personal, work) = two_devices(true);
+        other_device_writes(&server, &phrase, personal, "Changed personal");
+        s.switch_vault(work);
+        settle(&mut s);
+        assert_eq!(s.open.as_ref().unwrap().vault_id, work);
+        // The answer for Personal arrives while Work is shown: Work is read again, not left behind.
+        let view = s.session.lock().unwrap().view_vault(&personal).unwrap();
+        s.live_landed(personal, LivePulled::Items(view));
+        settle_live(&mut s);
+        assert_eq!(s.open.as_ref().unwrap().vault_id, work);
+        // Switching to Personal shows the change written on the other device once the pull lands.
+        s.switch_vault(personal);
+        settle(&mut s);
+        s.refresh_all();
+        settle_live(&mut s);
+        assert!(titles(&s).contains(&"Changed personal".to_string()));
+    }
+
+    #[test]
+    fn search_finds_a_website() {
+        let mut a = it("Bank");
+        a.urls = vec!["https://MyBank.example/login".into()];
+        assert!(matches_query(&a, "mybank"));
+        assert!(matches_query(&a, "example/login"));
+        assert!(!matches_query(&a, "not-there"));
+    }
+
+    #[test]
+    fn nothing_lands_after_a_lock() {
+        let (mut s, personal, _) = account(false);
+        let open = s.open.clone().unwrap();
+        s.lock();
+        settle(&mut s);
+        assert!(matches!(
+            flow::pull::read_beside(&s.session, None, true),
+            flow::pull::Read::Over
+        ));
+        // A live pull that was on its way lands after the lock: the screen stays locked.
+        s.live_landed(personal, LivePulled::Items(open));
+        assert!(s.open.is_none());
+        assert_eq!(s.screen, Screen::Locked);
     }
 }

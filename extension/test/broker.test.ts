@@ -469,3 +469,16 @@ test('a state poll does not postpone the health report; a user request still doe
   expect(reports).toBe(1)
   expect(Date.now() - t0).toBeLessThan(1500)
 })
+
+test('state answers while a call runs', async () => {
+  const { host } = setup()
+  let release!: () => void
+  const fake = { state: async () => 'locked', lock: async () => {}, signOut: async () => {},
+    vaults: () => new Promise((r) => { release = () => r([]) }) } as unknown as Pass
+  const b = createBroker(fake, host, undefined, { healthQuietMs: 0 })
+  const slow = call(b, { t: 'popup', op: 'vaults', args: [] }, popup)
+  await Bun.sleep(10)
+  const r = await Promise.race([call(b, { t: 'popup', op: 'state', args: [] }, popup), Bun.sleep(200).then(() => 'late')])
+  expect(r).toEqual({ ok: true, value: 'locked' })
+  release(); await slow
+})

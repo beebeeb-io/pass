@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -21,7 +22,7 @@ struct OfflinePill: View {
     }
 }
 
-/// Quiet text action under the primary button: system borderless button.
+/// Text action under the primary button: system borderless button.
 struct TextAction: View {
     @Environment(\.theme) private var t
     let title: String
@@ -162,7 +163,7 @@ private struct ToneAlert: View {
     }
 }
 
-/// Password field with lock icon, eye toggle and an optional outer focus binding.
+/// Password field with an eye and an optional outer focus binding.
 private struct PwField: View {
     @Environment(\.theme) private var t
     let label: String
@@ -174,6 +175,7 @@ private struct PwField: View {
     var eye = true
     var onSubmit: () -> Void = {}
     @FocusState private var ownFocus: Bool
+
     var body: some View {
         let f = focus ?? $ownFocus
         VStack(alignment: .leading, spacing: 6) {
@@ -184,18 +186,26 @@ private struct PwField: View {
                     if reveal { TextField(placeholder, text: $text) } else { SecureField(placeholder, text: $text) }
                 }
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
-                .focused(f).accessibilityIdentifier(id).submitLabel(.next).onSubmit(onSubmit)
-                if eye {
-                    Button { reveal.toggle() } label: {
-                        Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary)
-                    }.accessibilityIdentifier("\(id)-reveal")
-                }
+                .focused(f).accessibilityLabel(label).accessibilityIdentifier(id).submitLabel(.next).onSubmit(onSubmit)
+                if eye { eyeButton(f) }
             }
             .font(.body)
             .padding(.horizontal, 14).frame(minHeight: 46)
             .background(f.wrappedValue ? t.card : t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
             .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(f.wrappedValue ? t.accentDeep : t.cardBorder, lineWidth: f.wrappedValue ? 1.5 : 0.5))
         }
+    }
+
+    private func eyeButton(_ f: FocusState<Bool>.Binding) -> some View {
+        Button {
+            let typing = f.wrappedValue
+            reveal.toggle()
+            // Another field takes its place; the keyboard goes along.
+            if typing { Task { @MainActor in f.wrappedValue = true } }
+        } label: {
+            Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary).frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityLabel(reveal ? "Hide password" : "Show password").accessibilityIdentifier("\(id)-reveal")
     }
 }
 
@@ -220,7 +230,7 @@ private struct StrengthBar: View {
     }
 }
 
-/// PI-K10's Copy and Save as file: a neutral outlined button, primary text colour, compact.
+/// Copy and Save as file: as wide as their words.
 private struct OutlineButton: View {
     @Environment(\.theme) private var t
     let title: String
@@ -257,6 +267,7 @@ private struct WordCell: View {
         .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
         .accessibilityElement(children: .ignore).accessibilityLabel(word).accessibilityIdentifier("word-cell-\(n)")
+        .privacySensitive()
     }
 }
 
@@ -337,36 +348,65 @@ struct WelcomeView: View {
     }
 
     private var welcome: some View {
+        ByWindow { blockPage } phone: { phonePage }
+    }
+
+    private var sign: some View { Wordmark() }
+
+    private var titleText: some View {
+        Text("Welcome to Pass").font(.largeTitle.weight(.bold)).tracking(-1)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var leadText: some View {
+        Text("Passwords, notes and keys, in one vault.").font(.body).foregroundStyle(t.textSecondary)
+    }
+
+    private var facts: some View {
+        VStack(spacing: 0) {
+            row("lock", "Encrypted on this \(BBDevice.word)", "Beebeeb can't read it.")
+            Divider().padding(.leading, 58)
+            row("icloud.slash", "No account needed", "Use Pass offline, on this \(BBDevice.word).")
+            Divider().padding(.leading, 58)
+            row("person.2", "Sync is optional", "Sign in to a Beebeeb account to sync.")
+        }
+        .card(t)
+    }
+
+    private var actions: some View {
+        VStack(spacing: 6) {
+            // The two first-run choices say what they make. "Create a Beebeeb account" makes the account
+            // right away; "Use offline (no account)" makes only the master key and a password.
+            PrimaryButton(title: "Create a Beebeeb account", busy: false, id: "welcome-create-account") { tapped = true; app.startSignUp() }
+            GlassButton(title: "Use offline (no account)", id: "use-offline") { tapped = true; app.startLocalSetup() }
+            GlassButton(title: "Sign in", id: "welcome-sign-in") { tapped = true; app.showSignIn = true }
+            TextAction(title: "Open a backup", id: "welcome-open-backup", color: t.textSecondary) {
+                tapped = true
+                OpenBackup.shared.pickFile()
+            }
+            ErrorLine(text: app.error)
+        }
+    }
+
+    private var blockPage: some View {
+        PassBlock(ground: t.surface) {
+            sign.blockPart(.head)
+            titleText.blockPart(.head)
+            leadText.blockPart(.head)
+            facts.blockPart(.aside)
+            actions
+        }
+    }
+
+    private var phonePage: some View {
         FitOrScroll { VStack(alignment: .leading, spacing: 0) {
-            Wordmark().padding(.top, Space.xl)
+            sign.padding(.top, Space.xl)
             Spacer().frame(height: 72)
-            Text("Welcome to Pass").font(.largeTitle.weight(.bold)).tracking(-1)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("Passwords, notes and keys, in one vault.").font(.body).foregroundStyle(t.textSecondary)
-                .padding(.top, Space.md)
-            VStack(spacing: 0) {
-                row("lock", "Encrypted on this iPhone", "Beebeeb can't read it.")
-                Divider().padding(.leading, 58)
-                row("icloud.slash", "No account needed", "Use Pass offline, on this iPhone.")
-                Divider().padding(.leading, 58)
-                row("person.2", "Sync is optional", "Sign in to a Beebeeb account to sync.")
-            }
-            .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-            .padding(.top, Space.lg)
+            titleText
+            leadText.padding(.top, Space.md)
+            facts.padding(.top, Space.lg)
             Spacer()
-            VStack(spacing: 6) {
-                // Guus 12-18: the two first-run choices say what they make. "Create a Beebeeb account" makes the account
-                // right away; "Use offline (no account)" makes only the master key and a password.
-                PrimaryButton(title: "Create a Beebeeb account", busy: false, id: "welcome-create-account") { tapped = true; app.startSignUp() }
-                GlassButton(title: "Use offline (no account)", id: "use-offline") { tapped = true; app.startLocalSetup() }
-                GlassButton(title: "Sign in", id: "welcome-sign-in") { tapped = true; app.showSignIn = true }
-                TextAction(title: "Open a backup", id: "welcome-open-backup", color: t.textSecondary) {
-                    tapped = true
-                    OpenBackup.shared.pickFile()
-                }
-                ErrorLine(text: app.error)
-            }
+            actions
         }.padding(.horizontal, 20).padding(.bottom, 12) }
     }
 }
@@ -438,53 +478,98 @@ struct LocalMasterKeyView: View {
     }
 
     var body: some View {
+        ByWindow { blockPage } phone: { phonePage }
+            .fileExporter(isPresented: $exporting, document: kit, contentType: .plainText, defaultFilename: "beebeeb-master-key") { r in
+                kit = KitDocument(text: "")
+                if case .failure = r { notSaved = true }
+            }
+            .alert("The file was not saved", isPresented: $notSaved) {
+                Button("OK", role: .cancel) {}
+            } message: { Text("Choose another place, or write the 12 words down.") }
+            .task { if step == nil { locked = await app.lockedInCopyNote() } }
+    }
+
+    private var header: some View { LocalHeader(lit: step, name: "Master key", total: total) }
+
+    private var titleView: some View {
+        ScreenTitle(title: "Your master key", sub: sub, subPrimary: true)
+    }
+
+    private var wordsGrid: some View {
+        // Three columns as in PI-K10; fewer at larger text so a word is never cut off, as in Settings.
+        let cols = WordsGrid.columns(sizeCategory)
+        return Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+            ForEach(Array(stride(from: 0, to: shown.count, by: cols)), id: \.self) { r in
+                GridRow {
+                    ForEach(r..<min(r + cols, shown.count), id: \.self) { i in WordCell(n: i + 1, word: shown[i]) }
+                }
+            }
+        }
+    }
+
+    private var fileButtons: some View {
+        // Compact and side by side as in PI-K10; stacked full width when the text size no longer fits.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                copyButton.fixedSize(); saveButton.fixedSize()
+                Spacer(minLength: 0)
+            }
+            VStack(spacing: 10) { copyButton; saveButton }
+        }
+    }
+
+    @ViewBuilder private var notes: some View {
+        Text("Write them on paper. Don't screenshot them or send them.").font(.footnote).foregroundStyle(t.textSecondary)
+        Text("You can show these again in Settings > Master key, and they are kept in the Beebeeb Pass entry at the top of your vault.")
+            .font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("master-settings-line")
+        if let locked {
+            Text(verbatim: locked).font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("master-locked")
+        }
+    }
+
+    private var savedToggle: some View {
+        Toggle(isOn: $saved) { Text("I have saved my master key somewhere safe, outside Beebeeb.").font(.footnote).multilineTextAlignment(.leading) }
+            .toggleStyle(CheckToggle(small: true)).accessibilityIdentifier("master-saved")
+    }
+
+    private var errorLine: some View { ErrorLine(text: onSaved == nil ? app.error : accountError) }
+
+    private var continueButton: some View {
+        PrimaryButton(title: "Continue", busy: false, id: "master-continue") { if let onSaved { onSaved() } else { app.localMasterSaved() } }
+            .disabled(!saved)
+    }
+
+    private var blockPage: some View {
+        PassBlock(ground: t.surface, back: back.map { ($0, { if let onBack { onBack() } else { app.cancelLocalSetup() } }) }) {
+            header.blockPart(.head)
+            titleView.blockPart(.head)
+            wordsGrid
+            fileButtons
+            notes
+            savedToggle
+            errorLine
+            continueButton
+        }
+    }
+
+    private var phonePage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
-                LocalHeader(lit: step, name: "Master key", total: total)
-                ScreenTitle(title: "Your master key", sub: sub, subPrimary: true)
-                // Three columns as in PI-K10; fewer at larger text so a word is never cut off, as in Settings.
-                let cols = WordsGrid.columns(sizeCategory)
-                Grid(horizontalSpacing: 8, verticalSpacing: 8) {
-                    ForEach(Array(stride(from: 0, to: shown.count, by: cols)), id: \.self) { r in
-                        GridRow {
-                            ForEach(r..<min(r + cols, shown.count), id: \.self) { i in WordCell(n: i + 1, word: shown[i]) }
-                        }
-                    }
-                }
-                // Compact and side by side as in PI-K10; stacked full width when the text size no longer fits.
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 10) {
-                        copyButton.fixedSize(); saveButton.fixedSize()
-                        Spacer(minLength: 0)
-                    }
-                    VStack(spacing: 10) { copyButton; saveButton }
-                }
-                Text("Write them on paper. Don't screenshot them or send them.").font(.footnote).foregroundStyle(t.textSecondary)
-                Text("You can show these again in Settings > Master key, and they are kept in the Beebeeb Pass entry at the top of your vault.")
-                    .font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("master-settings-line")
-                if let locked {
-                    Text(verbatim: locked).font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("master-locked")
-                }
-                Toggle(isOn: $saved) { Text("I have saved my master key somewhere safe, outside Beebeeb.").font(.footnote).multilineTextAlignment(.leading) }
-                    .toggleStyle(CheckToggle(small: true)).accessibilityIdentifier("master-saved")
-                ErrorLine(text: onSaved == nil ? app.error : accountError)
+                header
+                titleView
+                wordsGrid
+                fileButtons
+                notes
+                savedToggle
+                errorLine
             }
             .padding(.horizontal, 20).padding(.bottom, 12)
         }
         .safeAreaInset(edge: .bottom) {
-            PrimaryButton(title: "Continue", busy: false, id: "master-continue") { if let onSaved { onSaved() } else { app.localMasterSaved() } }
-                .disabled(!saved)
+            continueButton
                 .padding(.horizontal, 20).padding(.bottom, 12)
         }
         .localNav(back: back, id: "master-back") { if let onBack { onBack() } else { app.cancelLocalSetup() } }
-        .fileExporter(isPresented: $exporting, document: kit, contentType: .plainText, defaultFilename: "beebeeb-master-key") { r in
-            kit = KitDocument(text: "")
-            if case .failure = r { notSaved = true }
-        }
-        .alert("The file was not saved", isPresented: $notSaved) {
-            Button("OK", role: .cancel) {}
-        } message: { Text("Choose another place, or write the 12 words down.") }
-        .task { if step == nil { locked = await app.lockedInCopyNote() } }
     }
 }
 
@@ -514,25 +599,53 @@ struct LocalPasswordView: View {
     var body: some View {
         let c = check
         let minLen = Int(c.minLength)
+        ByWindow { blockPage(c: c, minLen: minLen) } phone: { phonePage(c: c, minLen: minLen) }
+            .onAppear { focused = true }
+    }
+
+    private func strengthBar(c: PasswordCheckFfi, minLen: Int) -> some View {
+        StrengthBar(password: pw, minLength: minLen, score: Int(c.score))
+    }
+
+    private func hint(minLen: Int) -> some View {
+        Text(pw.count < minLen ? "Mix upper and lowercase, and add a number or symbol."
+             : "Beebeeb can't reset it: there's no account behind this vault. If you forget it, only your master key opens it.")
+            .font(.subheadline).foregroundStyle(t.textTertiary).accessibilityIdentifier("password-hint")
+    }
+
+    private func blockPage(c: PasswordCheckFfi, minLen: Int) -> some View {
+        PassBlock(ground: t.surface, back: (label: "Master key", go: { app.localSetupBack(to: .master) })) {
+            LocalHeader(lit: 2, name: "Password").blockPart(.head)
+            ScreenTitle(title: "Choose a password for this device", sub: "Your password only unlocks your master key on this device.").blockPart(.head)
+            PwField(label: "Password", text: $pw, id: "local-password", focus: $focused, reveal: $reveal)
+            strengthBar(c: c, minLen: minLen)
+            PwField(label: "Confirm password", placeholder: "Type it again", text: $again, id: "local-password-again", reveal: $reveal, onSubmit: go)
+            if !again.isEmpty && pw != again {
+                Text("The two passwords don't match.").font(.footnote).foregroundStyle(t.redText)
+            }
+            hint(minLen: minLen)
+            ErrorLine(text: app.error)
+            PrimaryButton(title: "Continue", busy: app.busy, id: "password-continue", action: go).disabled(!valid)
+        }
+    }
+
+    private func phonePage(c: PasswordCheckFfi, minLen: Int) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
                 LocalHeader(lit: 2, name: "Password")
                 ScreenTitle(title: "Choose a password for this device", sub: "Your password only unlocks your master key on this device.")
                 PwField(label: "Password", text: $pw, id: "local-password", focus: $focused, reveal: $reveal)
-                StrengthBar(password: pw, minLength: minLen, score: Int(c.score))
+                strengthBar(c: c, minLen: minLen)
                 PwField(label: "Confirm password", placeholder: "Type it again", text: $again, id: "local-password-again", reveal: $reveal, onSubmit: go)
                 if !again.isEmpty && pw != again {
                     Text("The two passwords don't match.").font(.footnote).foregroundStyle(t.redText)
                 }
-                Text(pw.count < minLen ? "Mix upper and lowercase, and add a number or symbol."
-                     : "Beebeeb can't reset it: there's no account behind this vault. If you forget it, only your master key opens it.")
-                    .font(.subheadline).foregroundStyle(t.textTertiary).accessibilityIdentifier("password-hint")
+                hint(minLen: minLen)
                 ErrorLine(text: app.error)
                 PrimaryButton(title: "Continue", busy: app.busy, id: "password-continue", action: go).disabled(!valid).padding(.top, Space.md)
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }.scrollDismissesKeyboard(.interactively)
         .localNav(back: "Master key", id: "password-back") { app.localSetupBack(to: .master) }
-        .onAppear { focused = true }
     }
 }
 
@@ -589,7 +702,8 @@ struct LocalLockedView: View {
             NSLog("BB-MKCHECK-SELFCHECK %@", GroupStorage.masterKeySelfCheck())
             if let n = app.debugStageName { applyDebug(n); return }
             #endif
-            if !faceOn { mode = .password }
+            // Runs again at every change of `mode`: only the first page is chosen here.
+            if !faceOn, mode == .face { mode = .password }
         }
         .task {
             #if DEBUG
@@ -633,68 +747,106 @@ struct LocalLockedView: View {
 
     // PI-O04 / O50 / O50b / O51 / O51b
     private var lock: some View {
+        ByWindow { lockBlock } phone: { lockPhone }
+            .onChange(of: mode) { _, m in if m == .password { pwFocus = true } }
+    }
+
+    private var lockSign: some View {
+        HStack(spacing: 10) {
+            Image("PassLogo").resizable().interpolation(.high).frame(width: 44, height: 44)
+                .clipShape(RoundedRectangle(cornerRadius: 9)).accessibilityHidden(true)
+            VStack(alignment: .center, spacing: 0) {
+                (Text("beebeeb").foregroundStyle(t.text) + Text(".io").foregroundStyle(t.accent)).font(.title.weight(.bold))
+                    .lineLimit(1).minimumScaleFactor(0.5)   // the logo: never broken over two lines
+                Text("PASS").font(.system(.caption2, design: .monospaced).weight(.medium)).tracking(2).foregroundStyle(t.textTertiary)
+            }
+        }
+    }
+
+    private var lockTitle: some View {
+        Text("Pass is locked").font(.largeTitle.weight(.bold)).tracking(-0.8)
+            .multilineTextAlignment(.center)
+    }
+
+    private var lockPlace: some View {
+        AdaptiveStack(spacing: 8) {
+            OfflinePill()
+            Text(BackupCopy.placeNow(backup)).font(.body).foregroundStyle(t.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder private var lockAlertView: some View {
+        if let a = alert, mode == .password || a == .faceFailed || a == .faceCancelled || a == .wrongPassword {
+            lockAlert(a)
+        }
+    }
+
+    private var lockActions: some View {
+        VStack(spacing: 6) {
+            if mode == .face {
+                IconPrimaryButton(title: alert == nil ? "Unlock with \(Biometry.word)" : "Try \(Biometry.word) again", icon: Biometry.symbol, busy: app.busy, id: "faceid-unlock") {
+                    Task { await faceID() }
+                }
+                TextAction(title: "Use password", id: "use-password") { mode = .password; app.error = nil; pwFocus = true }
+            } else {
+                PrimaryButton(title: "Unlock", busy: app.busy, id: "unlock", action: unlock).disabled(password.isEmpty)
+                if faceOn {
+                    TextAction(title: "Use \(Biometry.word)", id: "use-face-id", icon: Biometry.symbol) { mode = .face; alert = nil; app.error = nil; Task { await faceID() } }
+                }
+            }
+            AdaptiveStack(spacing: 4) {
+                Text("Forgot password?").foregroundStyle(t.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button { app.error = nil; alert = nil; mode = .forgotWords } label: {
+                    Text("Use your master key").underline().fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(t.text).accessibilityIdentifier("forgot-master-key")
+            }.font(.body).frame(minHeight: 44)
+        }
+    }
+
+    private var lockBlock: some View {
+        PassBlock(ground: t.surface) {
+            lockSign.blockPart(.head).blockCentred()
+            lockTitle.blockPart(.head).blockCentred()
+            lockPlace.blockPart(.head).blockCentred()
+            lockAlertView
+            if mode == .password {
+                PwField(label: "Password", text: $password, id: "unlock-password", focus: $pwFocus, reveal: $reveal, onSubmit: unlock)
+            }
+            ErrorLine(text: app.error)
+            lockActions
+        }
+    }
+
+    private var lockPhone: some View {
         FillOrScroll { VStack(spacing: 0) {
             Color.clear.frame(height: typeSize.isAccessibilitySize ? 24 : 96)
             VStack(spacing: Space.md) {
-                HStack(spacing: 10) {
-                    Image("PassLogo").resizable().interpolation(.high).frame(width: 44, height: 44)
-                        .clipShape(RoundedRectangle(cornerRadius: 9)).accessibilityHidden(true)
-                    VStack(alignment: .center, spacing: 0) {
-                        (Text("beebeeb").foregroundStyle(t.text) + Text(".io").foregroundStyle(t.accent)).font(.title.weight(.bold))
-                            .lineLimit(1).minimumScaleFactor(0.5)   // the logo: never broken over two lines
-                        Text("PASS").font(.system(.caption2, design: .monospaced).weight(.medium)).tracking(2).foregroundStyle(t.textTertiary)
-                    }
-                }
-                Text("Pass is locked").font(.largeTitle.weight(.bold)).tracking(-0.8)
-                    .multilineTextAlignment(.center)
-                AdaptiveStack(spacing: 8) {
-                    OfflinePill()
-                    Text(BackupCopy.placeNow(backup)).font(.body).foregroundStyle(t.textTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                lockSign
+                lockTitle
+                lockPlace
             }
-            if let a = alert, mode == .password || a == .faceFailed || a == .faceCancelled || a == .wrongPassword {
-                lockAlert(a).padding(.top, Space.xl)
-            }
+            lockAlertView.padding(.top, Space.xl)
             if mode == .password {
                 PwField(label: "Password", text: $password, id: "unlock-password", focus: $pwFocus, reveal: $reveal, onSubmit: unlock)
                     .padding(.top, alert == nil ? Space.xl : Space.lg)
             }
             ErrorLine(text: app.error).padding(.top, Space.md)
             if !pwFocus { Spacer(minLength: 0) }
-            VStack(spacing: 6) {
-                if mode == .face {
-                    IconPrimaryButton(title: alert == nil ? "Unlock with Face ID" : "Try Face ID again", icon: "faceid", busy: app.busy, id: "faceid-unlock") {
-                        Task { await faceID() }
-                    }
-                    TextAction(title: "Use password", id: "use-password") { mode = .password; app.error = nil; pwFocus = true }
-                } else {
-                    PrimaryButton(title: "Unlock", busy: app.busy, id: "unlock", action: unlock).disabled(password.isEmpty)
-                    if faceOn {
-                        TextAction(title: "Use Face ID", id: "use-face-id", icon: "faceid") { mode = .face; alert = nil; app.error = nil; Task { await faceID() } }
-                    }
-                }
-                AdaptiveStack(spacing: 4) {
-                    Text("Forgot password?").foregroundStyle(t.textTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button { app.error = nil; alert = nil; mode = .forgotWords } label: {
-                        Text("Use your master key").underline().fixedSize(horizontal: false, vertical: true)
-                    }
-                    .foregroundStyle(t.text).accessibilityIdentifier("forgot-master-key")
-                }.font(.body).frame(minHeight: 44)
-            }
+            lockActions
             // With the keyboard up the content starts at the top.
             if pwFocus { Spacer(minLength: 0) }
         }
         .padding(.horizontal, 20).padding(.bottom, 8) }
         .scrollDismissesKeyboard(.interactively)
-        .onChange(of: mode) { _, m in if m == .password { pwFocus = true } }
     }
 
     private func lockAlert(_ a: LocalLockAlert) -> some View {
         switch a {
-        case .faceFailed: return ToneAlert(danger: true, title: "Face ID didn't recognize you", text: "Nothing was unlocked. Try again, or use your password.", id: "alert-face-failed")
-        case .faceCancelled: return ToneAlert(danger: false, title: "You cancelled Face ID", text: "Nothing was unlocked. Try again, or use your password.", id: "alert-face-cancelled")
+        case .faceFailed: return ToneAlert(danger: true, title: "\(Biometry.word) didn't recognize you", text: "Nothing was unlocked. Try again, or use your password.", id: "alert-face-failed")
+        case .faceCancelled: return ToneAlert(danger: false, title: "You cancelled \(Biometry.word)", text: "Nothing was unlocked. Try again, or use your password.", id: "alert-face-cancelled")
         case .wrongPassword: return ToneAlert(danger: true, title: "That password doesn't open this vault", text: "Nothing was unlocked. Check it and try again.", id: "alert-wrong-password")
         case .wrongWords: return ToneAlert(danger: true, title: "That master key doesn't open this vault", text: "Check the words against what you wrote down. Nothing was changed, and your password is as it was.", id: "alert-wrong-words", small: true)
         }
@@ -709,18 +861,20 @@ struct LocalLockedView: View {
         wordFocus = min(i + parts.count, 11)
     }
 
-    private func box(_ i: Int) -> some View {
+    private func phoneBox(_ i: Int) -> some View {
         HStack(spacing: 8) {
             Text("\(i + 1)").font(.system(.caption, design: .monospaced)).foregroundStyle(t.textTertiary).fixedSize().frame(minWidth: 18, alignment: .trailing)
             TextField("", text: Binding(get: { words[i] }, set: { spread(i, $0) }))
                 .font(.system(.footnote, design: .monospaced)).textInputAutocapitalization(.never).autocorrectionDisabled()
                 .submitLabel(i == 11 ? .go : .next).focused($wordFocus, equals: i)
                 .onSubmit { if i < 11 { wordFocus = i + 1 } else if wordsComplete { verify() } }
+                .accessibilityLabel("Word \(i + 1)")
                 .accessibilityIdentifier("forgot-word-\(i + 1)")
         }
         .padding(.horizontal, 10).frame(minHeight: 38)
         .background(wordFocus == i ? t.card : t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
         .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(wordFocus == i ? t.accentDeep : t.cardBorder, lineWidth: wordFocus == i ? 1.5 : 0.5))
+        .contentShape(Rectangle()).onTapGesture { wordFocus = i }
     }
 
     /// The core checks the words here (verify only, nothing changes): a miss shows PI-O05b at once, a hit goes on to the
@@ -738,22 +892,49 @@ struct LocalLockedView: View {
     }
 
     private var forgotWords: some View {
+        ByWindow { wordsBlock } phone: { wordsPhone }
+    }
+
+    private var wordsGrid: some View {
+        let cols = typeSize.isAccessibilitySize ? 1 : 3   // one a row at the largest text sizes: a word fits its box
+        return VStack(spacing: 8) {
+            ForEach(0..<12 / cols, id: \.self) { r in
+                HStack(spacing: 8) { ForEach(0..<cols, id: \.self) { c in phoneBox(r * cols + c) } }
+            }
+        }
+    }
+
+    private var wordsTitle: some View {
+        ScreenTitle(title: "Recover with your master key", sub: "Enter the 12 words you wrote down when you made this vault.", subPrimary: true)
+    }
+
+    private var verifyButton: some View {
+        IconPrimaryButton(title: "Verify master key", icon: "key", enabled: wordsComplete, id: "verify-master-key", action: verify)
+    }
+
+    private var wordsBlock: some View {
+        PassBlock(ground: t.surface, back: (label: "Locked", go: { alert = nil; mode = faceOn ? .face : .password })) {
+            wordsTitle.blockPart(.head)
+            if alert == .wrongWords { lockAlert(.wrongWords) }
+            wordsGrid
+            ErrorLine(text: app.error)
+            verifyButton
+            TextAction(title: "I don't have it", id: "i-dont-have-it") { mode = .noKey }
+        }
+    }
+
+    private var wordsPhone: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
-                ScreenTitle(title: "Recover with your master key", sub: "Enter the 12 words you wrote down when you made this vault.", subPrimary: true)
+                wordsTitle
                 if alert == .wrongWords { lockAlert(.wrongWords) }
-                VStack(spacing: 8) {
-                    let cols = typeSize.isAccessibilitySize ? 1 : 3   // one a row at the largest text sizes: a word fits its box
-                    ForEach(0..<12 / cols, id: \.self) { r in
-                        HStack(spacing: 8) { ForEach(0..<cols, id: \.self) { c in box(r * cols + c) } }
-                    }
-                }
+                wordsGrid
                 ErrorLine(text: app.error)
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }.scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 6) {
-                IconPrimaryButton(title: "Verify master key", icon: "key", enabled: wordsComplete, id: "verify-master-key", action: verify)
+                verifyButton
                 if wordFocus == nil { TextAction(title: "I don't have it", id: "i-dont-have-it") { mode = .noKey } }
             }.padding(.horizontal, 20).padding(.bottom, 8)
         }
@@ -764,9 +945,40 @@ struct LocalLockedView: View {
     private var forgotNew: some View {
         let c = localPasswordCheck(password: newPw)
         let valid = c.ok && newPw == newAgain
-        return ScrollView {
+        return ByWindow { newBlock(c: c, valid: valid) } phone: { newPhone(c: c, valid: valid) }
+    }
+
+    private var newTitle: some View {
+        ScreenTitle(title: "Set a new password", sub: "Your master key was verified. Choose a new password for this vault.")
+    }
+
+    private func setButton(valid: Bool) -> some View {
+        PrimaryButton(title: "Set new password", busy: app.busy, id: "set-new-password") {
+            guard valid else { return }
+            let w = phrase, p = newPw
+            Task {
+                let r = await app.localRecover(words: w, newPassword: p)
+                if let r { alert = r; mode = .forgotWords } else if app.stage == .unlocked { newPw = ""; newAgain = ""; words = Array(repeating: "", count: 12) }
+            }
+        }.disabled(!valid)
+    }
+
+    private func newBlock(c: PasswordCheckFfi, valid: Bool) -> some View {
+        PassBlock(ground: t.surface, back: (label: "Back", go: { mode = .forgotWords })) {
+            newTitle.blockPart(.head)
+            PwField(label: "New password", text: $newPw, id: "new-password", reveal: $reveal)
+            StrengthBar(password: newPw, minLength: Int(c.minLength), score: Int(c.score))
+            PwField(label: "Confirm password", placeholder: "Type it again", text: $newAgain, id: "new-password-again", reveal: $reveal, eye: false)
+            if !newAgain.isEmpty && newPw != newAgain { Text("The two passwords don't match.").font(.footnote).foregroundStyle(t.redText) }
+            ErrorLine(text: app.error)
+            setButton(valid: valid)
+        }
+    }
+
+    private func newPhone(c: PasswordCheckFfi, valid: Bool) -> some View {
+        ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
-                ScreenTitle(title: "Set a new password", sub: "Your master key was verified. Choose a new password for this vault.")
+                newTitle
                 PwField(label: "New password", text: $newPw, id: "new-password", reveal: $reveal)
                 StrengthBar(password: newPw, minLength: Int(c.minLength), score: Int(c.score))
                 PwField(label: "Confirm password", placeholder: "Type it again", text: $newAgain, id: "new-password-again", reveal: $reveal, eye: false)
@@ -775,48 +987,65 @@ struct LocalLockedView: View {
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }.scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
-            PrimaryButton(title: "Set new password", busy: app.busy, id: "set-new-password") {
-                guard valid else { return }
-                let w = phrase, p = newPw
-                Task {
-                    let r = await app.localRecover(words: w, newPassword: p)
-                    if let r { alert = r; mode = .forgotWords } else if app.stage == .unlocked { newPw = ""; newAgain = ""; words = Array(repeating: "", count: 12) }
-                }
-            }.disabled(!valid).padding(.horizontal, 20).padding(.bottom, 8)
+            setButton(valid: valid).padding(.horizontal, 20).padding(.bottom, 8)
         }
         .localNav(back: "Back", id: "new-back") { mode = .forgotWords }
     }
 
     // PI-O52
     private var noKey: some View {
-        ScrollView {
-          VStack(alignment: .leading, spacing: Space.lg) {
-            ScreenTitle(title: "We can't open this vault without it",
-                        sub: "Your password or your master key opens it. Beebeeb never had either, so we can't reset anything.")
-            VStack(alignment: .leading, spacing: 8) {
-                Text("WHERE TO LOOK").font(.footnote).foregroundStyle(t.textTertiary).padding(.leading, 16)
-                VStack(spacing: 0) {
-                    lookRow("pencil", "On paper", "Where you wrote the 12 words", mono: false)
-                    Divider().padding(.leading, 58)
-                    lookRow("doc", "In Files", "beebeeb-master-key.txt", mono: true)
-                }.card(t)
-            }
-          }.padding(.horizontal, 20).padding(.bottom, 12)
+        ByWindow { noKeyBlock } phone: { noKeyPhone }
+            .sheet(isPresented: $erasing) { eraseSheet }
+    }
+
+    private var noKeyTitle: some View {
+        ScreenTitle(title: "We can't open this vault without it",
+                    sub: "Your password or your master key opens it. Beebeeb never had either, so we can't reset anything.")
+    }
+
+    private var lookCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("WHERE TO LOOK").font(.footnote).foregroundStyle(t.textTertiary).padding(.leading, 16)
+            VStack(spacing: 0) {
+                lookRow("pencil", "On paper", "Where you wrote the 12 words", mono: false)
+                Divider().padding(.leading, 58)
+                lookRow("doc", "In Files", "beebeeb-master-key.txt", mono: true)
+            }.card(t)
         }
-        .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 4) {
-                PrimaryButton(title: "Try the password again", busy: false, id: "try-password-again") {
-                    alert = nil; app.error = nil; mode = .password
-                }
-                Button { eraseTyped = ""; eraseError = nil; erasing = true } label: {
-                    Text("Erase this vault and start over").font(.headline).foregroundStyle(t.redText)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(.borderless).accessibilityIdentifier("erase-vault-start")
+    }
+
+    private var noKeyActions: some View {
+        VStack(spacing: 4) {
+            PrimaryButton(title: "Try the password again", busy: false, id: "try-password-again") {
+                alert = nil; app.error = nil; mode = .password
+            }
+            Button { eraseTyped = ""; eraseError = nil; erasing = true } label: {
+                Text("Erase this vault and start over").font(.headline).foregroundStyle(t.redText)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.borderless).accessibilityIdentifier("erase-vault-start")
+        }
+    }
+
+    private var noKeyBlock: some View {
+        PassBlock(ground: t.surface, back: (label: "Master key", go: { mode = .forgotWords })) {
+            noKeyTitle.blockPart(.head)
+            lookCard.blockPart(.aside)
+            noKeyActions
+        }
+    }
+
+    private var noKeyPhone: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.lg) {
+                noKeyTitle
+                lookCard
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }
+        .safeAreaInset(edge: .bottom) {
+            noKeyActions.padding(.horizontal, 20).padding(.bottom, 12)
+        }
         .localNav(back: "Master key", id: "nokey-back") { mode = .forgotWords }
-        .sheet(isPresented: $erasing) { eraseSheet }
     }
 
     /// Typed-word confirmation for erasing the offline vault from the lock screen. No words needed: anyone holding the
@@ -825,7 +1054,7 @@ struct LocalLockedView: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("This deletes every item in this vault from this iPhone. It cannot be undone. Backups you exported stay, and still open with their password or words.")
+                    Text("This deletes every item in this vault from this \(BBDevice.word). It cannot be undone. Backups you exported stay, and still open with their password or words.")
                     // Not once the erase runs: the choice is made, and without the vault the engine can't compare any more.
                     if !eraseBusy, let line = eraseBackupLine { Text(verbatim: line).accessibilityIdentifier("erase-vault-copies") }
                 }

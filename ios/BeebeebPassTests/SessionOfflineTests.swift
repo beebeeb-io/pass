@@ -11,13 +11,20 @@ final class FakePassServer: HttpFetch, @unchecked Sendable {
     private var state: Mode = .online
     private var vaults: [String: Vault] = [:]
     private var calls: [String] = []
+    private var nextLater = 0
 
     var mode: Mode { get { lock.withLock { state } } set { lock.withLock { state = newValue } } }
     var log: [String] { lock.withLock { calls } }
+    /// That many next `GET /v1/pass/vaults` answer "no network".
+    var later: Int { get { lock.withLock { nextLater } } set { lock.withLock { nextLater = newValue } } }
 
     func request(method: String, path: String, body: String?, token: String?) throws -> HttpReply {
         try lock.withLock {
             calls.append(method + " " + path)
+            if method == "GET", URLComponents(string: path)?.path == "/v1/pass/vaults", nextLater > 0 {
+                nextLater -= 1
+                throw FetchError.Network(message: "The Internet connection appears to be offline.")
+            }
             switch state {
             case .offline: throw FetchError.Network(message: "The Internet connection appears to be offline.")
             case .refused(let b): return HttpReply(status: 401, body: b)
@@ -353,5 +360,61 @@ final class SessionOfflineTests: XCTestCase {
         f = try openedAttachment()
         await m.handOffToLocal()
         XCTAssertFalse(FileManager.default.fileExists(atPath: f.path), "go offline")
+    }
+
+    // MARK: "The list is there right after Face ID, on any line"
+
+    func testAnUnlockShowsTheKeptListAndThenTheNews() async throws {
+        let first = try await unlockedOnline()
+        first.lock()
+        _ = try other.saveItem(vaultId: vault, itemId: bank, itemJson: login("Bank", "second-password"), baseRevision: 2)
+        server.later = 2
+        let m = launch()
+        await m.unlock(password: password)
+        XCTAssertEqual(m.stage, .unlocked)
+        XCTAssertNil(m.error)
+        try await settle("the server's news is on screen") { passwords(m) == ["Bank": "second-password", "Mail": "mail-password"] }
+        XCTAssertEqual(passwords(m), ["Bank": "second-password", "Mail": "mail-password"])
+    }
+
+    func testAKeptListOfAnEndedSessionAsksToSignIn() async throws {
+        let first = try await unlockedOnline()
+        first.lock()
+        server.mode = .refused(#"{"error":"unauthorized"}"#)
+        server.later = 2
+        let m = launch()
+        await m.unlock(password: password)
+        XCTAssertEqual(m.stage, .unlocked)
+        XCTAssertTrue(m.askSignIn)
+        XCTAssertEqual(passwords(m), ["Bank": "first-password", "Mail": "mail-password"], "the kept list stands")
+    }
+
+    func testAKeptListOfASignedOutDeviceIsWiped() async throws {
+        let first = try await unlockedOnline()
+        first.lock()
+        server.mode = .refused(#"{"error":"device_revoked"}"#)
+        server.later = 2
+        let m = launch()
+        await m.unlock(password: password)
+        XCTAssertEqual(m.stage, .signedOut)
+        XCTAssertFalse(store.hasAccount)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(ItemCache.root).path), "no copy stays")
+    }
+
+    func testUnlockingAsksNothing() {
+        let f = URLSessionFetch(base: "http://localhost:1")
+        func refusal(_ work: () throws -> HttpReply) -> String? {
+            do { _ = try work(); return nil }
+            catch let e as FetchError {
+                if case .Network(let m) = e { return m }
+                return nil
+            } catch { return nil }
+        }
+        let list = { try f.request(method: "GET", path: "/v1/pass/vaults", body: nil, token: "token-1") }
+        XCTAssertNotEqual(refusal(list), "asked later", "outside the unlock the list is asked")
+        XCTAssertEqual(f.unlock { refusal(list) }, "asked later", "inside the unlock the list is not asked")
+        XCTAssertNotEqual(try f.unlock { refusal { try f.request(method: "GET", path: "/v1/pass/vaults/" + vault + "/items", body: nil, token: "token-1") } }, "asked later", "an item read goes out")
+        XCTAssertNotEqual(try f.unlock { refusal { try f.request(method: "POST", path: "/v1/pass/vaults", body: "{}", token: "token-1") } }, "asked later", "a write goes out")
+        XCTAssertEqual(f.unlock { 7 }, 7)
     }
 }

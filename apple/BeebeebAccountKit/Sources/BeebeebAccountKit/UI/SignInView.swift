@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 
 /// What went wrong on an account screen, from core's error code. Screens show copy for the issue; the code itself is never shown or logged.
@@ -47,25 +48,37 @@ struct AccField: View {
     var contentType: UITextContentType?
     var onSubmit: () -> Void = {}
     @State private var reveal = false
+    @FocusState private var focused: Bool
+
+    private var input: some View {
+        Group {
+            if secure && !reveal { SecureField("", text: $text) } else { TextField("", text: $text) }
+        }
+        .textContentType(contentType).keyboardType(keyboard)
+        .textInputAutocapitalization(.never).autocorrectionDisabled()
+        .submitLabel(.go).onSubmit(onSubmit)
+        .accessibilityIdentifier(id).accessibilityLabel(Text(label))
+    }
+
+    private var eye: some View {
+        Button {
+            let typing = focused
+            reveal.toggle()
+            // Another field takes its place; the keyboard goes along.
+            if typing { Task { @MainActor in focused = true } }
+        } label: {
+            Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary)
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }.accessibilityLabel(reveal ? "Hide" : "Show")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label).font(.footnote).foregroundStyle(t.textSecondary).padding(.leading, 4)
             HStack(spacing: Space.md) {
                 Image(systemName: icon).font(.subheadline).foregroundStyle(t.textTertiary).accessibilityHidden(true)
-                Group {
-                    if secure && !reveal { SecureField("", text: $text) } else { TextField("", text: $text) }
-                }
-                .textContentType(contentType).keyboardType(keyboard)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                .submitLabel(.go).onSubmit(onSubmit)
-                .accessibilityIdentifier(id).accessibilityLabel(Text(label))
-                if secure {
-                    Button { reveal.toggle() } label: {
-                        Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary)
-                            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                    }.accessibilityLabel(reveal ? "Hide" : "Show")
-                }
+                input.focused($focused)
+                if secure { eye }
             }
             .padding(.leading, 14).padding(.trailing, secure ? 0 : 14).frame(minHeight: 44)
             .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
@@ -134,6 +147,13 @@ public struct SignInView: View {
     var onEmailNote: ((String) -> Void)?
     /// The app's own logo, left of the name. The package has no pictures; nil shows the name alone.
     var mark: Image?
+
+    /// The way back, in the bar of the page; nil: none.
+    private var back: (label: String, go: () -> Void)?
+    /// What the app has to say first: why the person has to sign in again.
+    private var notice: AnyView?
+    public func back(_ label: String, _ action: @escaping () -> Void) -> SignInView { var v = self; v.back = (label, action); return v }
+    public func notice(_ view: AnyView?) -> SignInView { var v = self; v.notice = view; return v }
 
     public struct ContinueAs: Equatable {
         public var name: String, email: String, signedInTo: String, faceID: Bool
@@ -207,6 +227,173 @@ public struct SignInView: View {
         }
     }
 
+    public var body: some View {
+        #if os(iOS)
+        ByWindow { blockPage } phone: { phoneHost }
+            .onChange(of: email) { _, value in issue = Self.issueAfterEdit(issue); onEmailNote?(value) }
+            .onAppear { onEmailNote?(email) }
+            .onChange(of: password) { _, _ in issue = Self.issueAfterEdit(issue) }
+        #else
+        phonePage
+            .onChange(of: email) { _, value in issue = Self.issueAfterEdit(issue); onEmailNote?(value) }
+            .onAppear { onEmailNote?(email) }
+            .onChange(of: password) { _, _ in issue = Self.issueAfterEdit(issue) }
+        #endif
+    }
+
+    #if os(iOS)
+    /// The same parts in a large window, as one block.
+    private var blockPage: some View {
+        NavigationStack {
+            BlockPage(ground: t.bg, back: wayBack?.go, backLabel: wayBack?.label ?? String(localized: "Back")) {
+                brandRow.blockPart(.head)
+                heading.blockPart(.head)
+                if let notice { notice }
+                offline
+                if let continueAs, let onContinue {
+                    phoneContinueCard(continueAs, onContinue).blockPart(.aside)
+                    otherDeviceButton.blockPart(.aside)
+                    orDivider("or use email and password")
+                }
+                emailField
+                passwordField
+                links
+                signInButton
+                if continueAs == nil {
+                    if onOtherDevice != nil { orDivider("or") }
+                    otherDeviceButton
+                }
+                newHere
+            }
+        }
+    }
+
+    /// The way back, in the bar; also while the sign-in runs, as on the iPhone: leaving ends it.
+    private var wayBack: (label: String, go: @MainActor () -> Void)? {
+        guard let back else { return nil }
+        let go = back.go
+        return (back.label, { go() })
+    }
+
+    /// The page of an ordinary iPhone in its own bar, with what the app has to say above it.
+    private var phoneHost: some View {
+        NavigationStack {
+            GeometryReader { room in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        if let notice { notice.padding(.horizontal, 20).padding(.top, 8) }
+                        phonePage
+                    }.frame(minHeight: room.size.height)
+                }.scrollBounceBehavior(.basedOnSize)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if let back {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(action: back.go) { Label(back.label, systemImage: "chevron.left") }.accessibilityIdentifier("signin-back")
+                    }
+                }
+            }
+        }
+    }
+    #endif
+
+    private var phonePage: some View {
+        VStack(alignment: .leading, spacing: Space.md) {
+            brandRow
+            heading
+            offline
+            if let continueAs, let onContinue {
+                phoneContinueCard(continueAs, onContinue)
+                otherDeviceButton
+                orDivider("or use email and password")
+            }
+            emailField
+            passwordField
+            links
+            Spacer(minLength: 0)
+            signInButton
+            if continueAs == nil {
+                if onOtherDevice != nil { orDivider("or") }
+                otherDeviceButton
+            }
+            newHere
+        }
+        .padding(.horizontal, 20).padding(.top, Space.xl).padding(.bottom, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(t.bg)
+    }
+
+    private var heading: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Sign in to \(appName)").font(.largeTitle.bold()).fixedSize(horizontal: false, vertical: true)
+            Text("One Beebeeb account for Drive, Pass, VPN, Chat and Mail.")
+                .font(.body).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder private var offline: some View {
+        if issue == .offline { AccBanner(icon: "icloud.slash", title: "You're offline", text: "Connect to sign in. Nothing was sent.", deeper: true) }
+    }
+
+    private var flagged: Bool { issue != nil && issue != .offline && issue != .other }
+
+    private var emailField: some View {
+        AccField(label: "Email", icon: "envelope", text: $email, id: "email", keyboard: .emailAddress, contentType: .username)
+    }
+
+    private var passwordField: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            AccField(label: "Password", icon: "lock", text: $password, secure: true, flagged: flagged,
+                     id: "password", contentType: .password, onSubmit: submit)
+            trouble
+        }
+    }
+
+    /// Directly under the password field, before the links.
+    @ViewBuilder private var trouble: some View {
+        if let line = issue?.line {
+            // PI-A19: directly under the password field, before the links.
+            Text(line).font(.footnote).foregroundStyle(t.redText).fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 4).accessibilityIdentifier("error")
+        }
+        if issue == .locked {
+            HStack(alignment: .top, spacing: Space.sm) {
+                Image(systemName: "info.circle").foregroundStyle(t.textSecondary)
+                Text("Five wrong tries lock an account for 30 s to 15 min. We email its owner an unlock link.")
+                    .font(.footnote).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(Space.md).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl)).padding(.top, Space.xs)
+        }
+    }
+
+    private var links: some View {
+        HStack {
+            Button("Forgot password?", action: onTrouble).underline().accessibilityIdentifier("forgot-password")
+            Spacer(minLength: 0)
+            if let onPasskey {
+                Button(action: onPasskey) { Label("Use a passkey", systemImage: "person.badge.key") }
+                    .labelStyle(PasskeyLabel()).underline().accessibilityIdentifier("use-passkey")
+            }
+        }.font(.subheadline).fixedSize(horizontal: false, vertical: true).foregroundStyle(t.textSecondary)
+    }
+
+    private var signInButton: some View {
+        AccPrimaryButton(title: working ? "Unlocking vault..." : "Sign in", busy: working, outlined: continueAs != nil, id: "sign-in", action: submit).disabled(!canSubmit)
+    }
+
+    @ViewBuilder private var newHere: some View {
+        if let onCreateAccount {
+            HStack(spacing: 4) {
+                Text("New to Beebeeb?").foregroundStyle(t.textTertiary)
+                Button("Create an account", action: onCreateAccount).underline().foregroundStyle(t.text)
+                    .accessibilityIdentifier("create-account")
+            }.font(.subheadline).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
+        }
+    }
+
     /// The frames' brand row: the app's logo, "beebeeb.io", and the app's name small under it (PI-A02, A03).
     private var brandRow: some View {
         HStack(spacing: 8) {
@@ -220,7 +407,7 @@ public struct SignInView: View {
     }
 
     /// PI-A02: "Continue as <name>", the email, where it is signed in, and the button (Face ID, or "Continue" for the passcode).
-    private func continueCard(_ who: ContinueAs, _ action: @escaping () -> Void) -> some View {
+    private func phoneContinueCard(_ who: ContinueAs, _ action: @escaping () -> Void) -> some View {
         let initials = who.name.split(whereSeparator: { " ._-+".contains($0) }).prefix(2).compactMap { $0.first.map(String.init) }.joined().uppercased()
         return VStack(alignment: .leading, spacing: Space.md) {
             HStack(spacing: Space.md) {
@@ -230,13 +417,13 @@ public struct SignInView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Continue as \(who.name)").font(.headline)
                     Text(who.email).font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
-                    Text("Signed in to \(who.signedInTo) on this iPhone").font(.caption).foregroundStyle(t.textSecondary)
+                    Text("Signed in to \(who.signedInTo) on this \(BBDevice.word)").font(.caption).foregroundStyle(t.textSecondary)
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
             .accessibilityElement(children: .combine)
-            AccPrimaryButton(title: who.faceID ? "Continue with Face ID" : "Continue", systemImage: who.faceID ? "faceid" : nil, id: "continue-faceid", action: action)
+            AccPrimaryButton(title: who.faceID ? "Continue with \(Biometry.word)" : "Continue", systemImage: who.faceID ? Biometry.symbol : nil, id: "continue-faceid", action: action)
         }
         .padding(14)
         .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
@@ -256,67 +443,6 @@ public struct SignInView: View {
             Text(word).font(.caption).foregroundStyle(t.textTertiary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).layoutPriority(1)
             Rectangle().fill(t.separator).frame(height: 0.5)
         }.accessibilityElement(children: .combine)
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: Space.md) {
-            brandRow
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Sign in to \(appName)").font(.largeTitle.bold()).fixedSize(horizontal: false, vertical: true)
-                Text("One Beebeeb account for Drive, Pass, VPN, Chat and Mail.")
-                    .font(.body).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
-            }
-            if issue == .offline { AccBanner(icon: "icloud.slash", title: "You're offline", text: "Connect to sign in. Nothing was sent.", deeper: true) }
-            if let continueAs, let onContinue {
-                continueCard(continueAs, onContinue)
-                otherDeviceButton
-                orDivider("or use email and password")
-            }
-            AccField(label: "Email", icon: "envelope", text: $email, id: "email", keyboard: .emailAddress, contentType: .username)
-            VStack(alignment: .leading, spacing: 6) {
-                AccField(label: "Password", icon: "lock", text: $password, secure: true, flagged: issue != nil && issue != .offline && issue != .other,
-                         id: "password", contentType: .password, onSubmit: submit)
-                if let line = issue?.line {
-                    // PI-A19: directly under the password field, before the links.
-                    Text(line).font(.footnote).foregroundStyle(t.redText).fixedSize(horizontal: false, vertical: true)
-                        .padding(.leading, 4).accessibilityIdentifier("error")
-                }
-                if issue == .locked {
-                    HStack(alignment: .top, spacing: Space.sm) {
-                        Image(systemName: "info.circle").foregroundStyle(t.textSecondary)
-                        Text("Five wrong tries lock an account for 30 s to 15 min. We email its owner an unlock link.")
-                            .font(.footnote).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(Space.md).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl)).padding(.top, Space.xs)
-                }
-            }
-            HStack {
-                Button("Forgot password?", action: onTrouble).underline().accessibilityIdentifier("forgot-password")
-                Spacer(minLength: 0)
-                if let onPasskey {
-                    Button(action: onPasskey) { Label("Use a passkey", systemImage: "person.badge.key") }
-                        .labelStyle(PasskeyLabel()).underline().accessibilityIdentifier("use-passkey")
-                }
-            }.font(.subheadline).fixedSize(horizontal: false, vertical: true).foregroundStyle(t.textSecondary)
-            Spacer(minLength: 0)
-            AccPrimaryButton(title: working ? "Unlocking vault..." : "Sign in", busy: working, outlined: continueAs != nil, id: "sign-in", action: submit).disabled(!canSubmit)
-            if continueAs == nil {
-                if onOtherDevice != nil { orDivider("or") }
-                otherDeviceButton
-            }
-            if let onCreateAccount {
-                HStack(spacing: 4) {
-                    Text("New to Beebeeb?").foregroundStyle(t.textTertiary)
-                    Button("Create an account", action: onCreateAccount).underline().foregroundStyle(t.text)
-                }.font(.subheadline).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
-            }
-        }
-        .padding(.horizontal, 20).padding(.top, Space.xl).padding(.bottom, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(t.bg)
-        .onChange(of: email) { _, value in issue = Self.issueAfterEdit(issue); onEmailNote?(value) }
-        .onAppear { onEmailNote?(email) }
-        .onChange(of: password) { _, _ in issue = Self.issueAfterEdit(issue) }
     }
 }
 
@@ -363,11 +489,11 @@ public struct ContinueAsFaceIDView: View {
                     Circle().trim(from: 0, to: stage == .failed ? 0.01 : (stage == .prompt ? 0.72 : 0.75))
                         .stroke(stage == .failed ? t.red : t.text, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                         .rotationEffect(.degrees(stage == .prompt ? 110 : 90))
-                    Image(systemName: "faceid").font(.system(size: 40, weight: .light)).foregroundStyle(t.text)
+                    Image(systemName: Biometry.symbol).font(.system(size: 40, weight: .light)).foregroundStyle(t.text)
                 }.frame(width: 104, height: 104).padding(.top, Space.sm + 40).accessibilityHidden(true)
                 Text("Continue as \(who.name)").font(.system(size: 32, weight: .bold)).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("\(appName) joins your Beebeeb account on this iPhone. Confirm with Face ID first: it never happens silently.")
+                Text("\(appName) joins your Beebeeb account on this \(BBDevice.word). Confirm with \(Biometry.word) first: it never happens silently.")
                     .font(.system(size: 16)).foregroundStyle(t.textSecondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 if stage == .cancelled {
                     HStack(spacing: Space.sm) {
@@ -375,14 +501,14 @@ public struct ContinueAsFaceIDView: View {
                             .frame(width: 28, height: 28).background(Color(hex: t.dark ? 0x8fb0d8 : 0xc5dcf5), in: Circle())
                         Text(who.email).font(.system(size: 12, design: .monospaced)).foregroundStyle(t.textSecondary)
                     }
-                    AccBanner(icon: "info.circle", title: "You cancelled Face ID", text: "Nothing was signed in. You can try again or choose another way.")
+                    AccBanner(icon: "info.circle", title: "You cancelled \(Biometry.word)", text: "Nothing was signed in. You can try again or choose another way.")
                 }
                 if stage == .failed {
-                    AccBanner(icon: "exclamationmark.circle", title: "Face ID did not recognize you",
+                    AccBanner(icon: "exclamationmark.circle", title: "\(Biometry.word) did not recognize you",
                               text: "Nothing was signed in. Try again, or choose another way.", red: true)
                 }
                 Spacer(minLength: 0)
-                AccPrimaryButton(title: stage == .prompt ? "Continue with Face ID" : "Try Face ID again", systemImage: "faceid",
+                AccPrimaryButton(title: stage == .prompt ? "Continue with \(Biometry.word)" : "Try \(Biometry.word) again", systemImage: Biometry.symbol,
                                  id: "continue-faceid", action: onRetry).disabled(stage == .prompt)
                 Button(action: onOther) { Text("Use another way to sign in").font(.headline).foregroundStyle(t.textSecondary).frame(minHeight: 44) }
                     .accessibilityIdentifier("continue-other-way")
@@ -398,8 +524,8 @@ public struct ContinueAsFaceIDView: View {
     /// What iOS draws over the screen; only the previews show this.
     private var systemSheetStandIn: some View {
         VStack(spacing: Space.sm) {
-            Image(systemName: "faceid").font(.system(size: 34, weight: .light)).foregroundStyle(stage == .failed ? t.red : t.text)
-            Text(stage == .failed ? "Face ID did not recognize you" : "Face ID").font(.headline).multilineTextAlignment(.center)
+            Image(systemName: Biometry.symbol).font(.system(size: 34, weight: .light)).foregroundStyle(stage == .failed ? t.red : t.text)
+            Text(stage == .failed ? "\(Biometry.word) did not recognize you" : "\(Biometry.word)").font(.headline).multilineTextAlignment(.center)
             Text("Continue to \(appName) as \(who.name)").font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
             if stage == .failed {
                 HStack(spacing: Space.md) {

@@ -45,6 +45,14 @@ test('removeMember returns the member item shares mapped for the revoke offer', 
   expect(r).toEqual([{ shareId: 's', vaultId: 'v', itemId: 'i', role: 'viewer', status: 'active', recipientId: 'u', recipientEmail: 'b@x.eu', recipientCompared: true }])
 })
 
+test('an item share a manager made from my vault comes through with sharedBy', async () => {
+  const { myItemShares } = await import('../src/pass/share.ts')
+  const base = { vault_id: 'v', item_id: 'i', role: 'viewer', status: 'active', recipient_id: 'u', recipient_email: 'b@x.eu', recipient_compared: true }
+  const list = await myItemShares(fake({ myItemShares: async () => [{ ...base, share_id: 's1', shared_by: 'm1' }, { ...base, share_id: 's2' }] }))
+  expect(list[0]!.sharedBy).toBe('m1')
+  expect(list[1]!.sharedBy).toBeUndefined()
+})
+
 test('sharedItems maps the server created_at (seconds) to since (ms); none stays undefined', async () => {
   const { sharedItems } = await import('../src/pass/share.ts')
   const list = await sharedItems(fake({

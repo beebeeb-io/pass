@@ -155,6 +155,10 @@ async fn saved_anyway<T: PassTransport, C: PassCache>(
     attachment_id: &str,
     e: &PassError,
 ) -> Result<bool, PassError> {
+    // Closed by a lock before it was sent: the item does not have the file, so the blob may go.
+    if matches!(e, PassError::Transport(TransportError::Network(why)) if why == "locked") {
+        return Ok(false);
+    }
     let unclear = matches!(
         e,
         PassError::Transport(

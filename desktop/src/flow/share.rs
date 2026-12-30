@@ -212,11 +212,14 @@ pub struct Waiting {
 }
 
 impl Waiting {
-    /// The address, or "Member xxxxxxxx" when somebody else or another device sent the invite.
+    /// The address. When somebody else or another device sent the invite: "Member xxxxxxxx" once it was accepted, and
+    /// "Unknown person" before that, as the server does not say yet whom it is for.
     pub fn who(&self) -> String {
-        self.email
-            .clone()
-            .unwrap_or_else(|| member_words(&self.invite.invitee_id))
+        match &self.email {
+            Some(e) => e.clone(),
+            None if self.invite.invitee_id.is_empty() => "Unknown person".to_string(),
+            None => member_words(&self.invite.invitee_id),
+        }
     }
 }
 
@@ -277,14 +280,43 @@ pub fn members(s: &Shared, vault: Uuid) -> Result<Vec<Member>, ShareFail> {
     Ok(list)
 }
 
-/// The single-item shares this account made of one item in one vault.
+/// The single-item shares of one item in one vault: own ones and those a manager shared out of the vault.
 pub fn item_people(s: &Shared, vault: Uuid, item: Uuid) -> Result<Vec<OutgoingShare>, ShareFail> {
     let store = peers_copy(s);
+    let members = lock(s)
+        .with_parts(|auth, _| block_on(crate_share::members(auth, &vault)))
+        .unwrap_or_default();
+    let member_email = |user_id: &str| {
+        members
+            .iter()
+            .find(|m| m.user_id == user_id)
+            .map(|m| m.email.clone())
+            .filter(|e| !e.is_empty())
+    };
+    let pin_or_words = |user_id: &str| {
+        store
+            .by_user_id(user_id)
+            .map(|p| p.email.clone())
+            .filter(|e| !e.is_empty())
+            .unwrap_or_else(|| member_words(user_id))
+    };
     lock(s)
-        .with_parts(|auth, _| block_on(crate_share::my_item_shares(auth, &store)))
+        .with_parts(|auth, _| block_on(crate_share::all_item_shares(auth, &store)))
         .map(|all| {
             all.into_iter()
                 .filter(|o| o.vault_id == vault && o.item_id == item)
+                .map(|mut o| {
+                    if let Some(email) = member_email(&o.recipient_id) {
+                        o.recipient_email = email;
+                    } else if o.recipient_email.is_empty() {
+                        o.recipient_email = pin_or_words(&o.recipient_id);
+                    }
+                    if !o.shared_by.is_empty() {
+                        let uid = o.shared_by.clone();
+                        o.shared_by = member_email(&uid).unwrap_or_else(|| pin_or_words(&uid));
+                    }
+                    o
+                })
                 .collect()
         })
         .map_err(|e| read_fail(&e))
@@ -306,6 +338,19 @@ pub fn revoke_item(
         .with_parts(|auth, _| gone(block_on(crate_share::revoke_item_share(auth, share_id))))
         .map_err(|e| revoke_fail(&e))?;
     Ok(item_people(s, vault, item).ok())
+}
+
+/// Cancels a pending invite of the vault (already gone counts as done), then reads the open invites again.
+pub fn cancel_invite(s: &Shared, vault: Uuid, invite_id: &str) -> Result<Vec<Waiting>, ShareFail> {
+    let gone = |r: Result<(), PassError>| match r {
+        Err(PassError::Transport(TransportError::Http { status: 404, .. })) => Ok(()),
+        Err(PassError::Format(m)) if m == "unknown invite" => Ok(()),
+        r => r,
+    };
+    lock(s)
+        .with_parts(|auth, _| gone(block_on(crate_share::cancel_invite(auth, &vault, invite_id))))
+        .map_err(|e| read_fail(&e))?;
+    Ok(pending(s, vault))
 }
 
 /// Invites a person to the vault. The server keeps no address, so the invite that is new afterwards is noted on this device

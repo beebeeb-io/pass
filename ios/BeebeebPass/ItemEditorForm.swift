@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 import UIKit
 import PhotosUI
@@ -177,19 +178,29 @@ struct EditorStoredCopy: @unchecked Sendable {
 enum EditorStored: Sendable { case copy(EditorStoredCopy), trashed(EditorStoredCopy), gone, unreadable }
 
 enum EditorStore {
-    /// Reads the stored item and its revision. Blocking: call it off the main actor. The item cache keeps no revision
-    /// per item, so this is the vault's pull; the editor runs it after it is on screen, never on the tap.
-    /// nil: deleted for good. A full pull names every deleted item as `deleted`; an item it does not name at all means the
-    /// answer came from core's own copy with no network (that copy can be older than the list), so that is a failed read.
+    /// Reads the stored item and its revision. Blocking: call it off the main actor; the editor runs it after it is on
+    /// screen, never on the tap. The item cache keeps every item's revision now: the copy becomes the session's
+    /// (`ItemCache.hold`) and one item is read with one listing from the copy's revision, never the whole vault. An
+    /// offline vault reads its pull. nil: deleted for good. A read that does not find the item means core's own copy has
+    /// no network (that copy can be older than the list), which throws; so does a network that gives no answer, and
+    /// `read` then says `.unreadable`.
     nonisolated static func storedCopy(session s: PassSession, vaultId: String, itemId: String) throws -> EditorStoredCopy? {
-        let json = try s.pullItems(vaultId: vaultId, since: 0)
-        guard let top = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
-              let entries = top["items"] as? [[String: Any]],
-              let e = entries.first(where: { ($0["id"] as? String) == itemId }) else {
-            throw FetchError.Network(message: "network: the item is not in the copy on this device")
+        if s.isLocal() {
+            let json = try s.pullItems(vaultId: vaultId, since: 0)
+            guard let top = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+                  let entries = top["items"] as? [[String: Any]],
+                  let e = entries.first(where: { ($0["id"] as? String) == itemId }) else {
+                throw FetchError.Network(message: "network: the item is not in the copy on this device")
+            }
+            guard (e["deleted"] as? Bool) != true, let raw = e["item"] as? [String: Any] else { return nil }
+            return EditorStoredCopy(raw: raw, revision: (e["revision"] as? NSNumber)?.uint64Value ?? 0)
         }
-        guard (e["deleted"] as? Bool) != true, let raw = e["item"] as? [String: Any] else { return nil }
-        return EditorStoredCopy(raw: raw, revision: (e["revision"] as? NSNumber)?.uint64Value ?? 0)
+        ItemCache.hold(session: s, vaultId: vaultId)
+        guard let now = try s.itemNow(vaultId: vaultId, itemId: itemId) else { return nil }
+        guard let raw = try JSONSerialization.jsonObject(with: Data(now.itemJson.utf8)) as? [String: Any] else {
+            throw PassFfiError.Failed(message: "bad format: item")
+        }
+        return EditorStoredCopy(raw: raw, revision: now.revision)
     }
 
     nonisolated static func read(session s: PassSession, vaultId: String, itemId: String) -> EditorStored {
@@ -250,7 +261,15 @@ struct DraftField: Identifiable, Equatable {
     var slot: String? = nil
     /// Added empty by a type's template, not stored: dropped again while it was never filled.
     var fromTemplate = false
-    var hidden: Bool { kind == "hidden" || kind == "pin" || kind == "otp" }
+    /// The id of the section (`DraftSection.id`) the field belongs to; nil for the item's own field.
+    var section: String? = nil
+    var hidden: Bool { kind == "hidden" || kind == "pin" || kind == "otp" || kind == "ssh_private" }
+}
+
+/// A named group of fields the editor keeps, as the item stores it.
+struct DraftSection: Equatable, Identifiable {
+    let id: String
+    let name: String
 }
 
 /// What the editor holds. `raw` is the stored item as JSON, so tags, sections, passkeys and attachments the
@@ -259,6 +278,8 @@ struct Draft {
     var type: String
     var title = ""
     var fields: [DraftField] = []
+    /// The item's named groups of fields (the editor shows their fields; the name and order stay).
+    var sections: [DraftSection] = []
     /// Every website, in order; a row being typed may be empty (stored: trimmed, empties dropped).
     var urls: [String] = [""]
     var totp = ""
@@ -308,6 +329,15 @@ enum EditorDraft {
             DraftField(id: $0["id"] as? String ?? newId(), name: $0["name"] as? String ?? "", kind: $0["kind"] as? String ?? "text",
                        value: $0["value"] as? String ?? "", standard: false)
         }
+        let rawSections = (raw["sections"] as? [[String: Any]] ?? []).filter { ($0["id"] as? String)?.isEmpty == false }
+        d.sections = rawSections.map { DraftSection(id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "") }
+        for s in rawSections {
+            let sid = s["id"] as? String ?? ""
+            d.fields += (s["fields"] as? [[String: Any]] ?? []).map {
+                DraftField(id: $0["id"] as? String ?? newId(), name: $0["name"] as? String ?? "", kind: $0["kind"] as? String ?? "text",
+                           value: $0["value"] as? String ?? "", standard: false, section: sid)
+            }
+        }
         layout(&d)
         return d
     }
@@ -323,6 +353,10 @@ enum EditorDraft {
         d.notes = it.notes
         d.hasPasskeys = !it.passkeys.isEmpty
         d.fields = it.fields.map { DraftField(id: $0.id, name: $0.name, kind: $0.kind, value: $0.value, standard: false) }
+        d.sections = it.sections.map { DraftSection(id: $0.id, name: $0.name) }
+        for s in it.sections {
+            d.fields += s.fields.map { DraftField(id: $0.id, name: $0.name, kind: $0.kind, value: $0.value, standard: false, section: s.id) }
+        }
         layout(&d)
         return d
     }
@@ -357,7 +391,7 @@ enum EditorDraft {
         let passwordRule = d.storedType.isEmpty ? d.type : d.storedType
         for (name, kind) in k.template {
             let key = name.lowercased()
-            let free = d.fields.indices.filter { d.fields[$0].slot == nil }
+            let free = d.fields.indices.filter { d.fields[$0].slot == nil && d.fields[$0].section == nil }
             let names = free.map { d.fields[$0].name }, kinds = free.map { d.fields[$0].kind }
             let hit: Int?
             if k == .login && key == "username" {
@@ -441,6 +475,9 @@ enum EditorDraft {
             // Each copy has its own empty template rows: without this a filled one stands behind an empty one of the same name.
             layout(&r)
         }
+        // A field whose section is not in the stored copy any more goes on as an own field.
+        let ids = Set(r.sections.map(\.id))
+        for i in r.fields.indices where r.fields[i].section.map({ !ids.contains($0) }) ?? false { r.fields[i].section = nil }
         return r
     }
 
@@ -469,7 +506,22 @@ enum EditorDraft {
         // The key entry goes back in its wire form (crate model.rs: "login" plus the bb_account marker).
         if d.type == "account" { raw["type"] = "login"; raw["bb_account"] = true } else { raw["type"] = d.type }
         raw["title"] = d.title.trimmingCharacters(in: .whitespaces)
-        raw["fields"] = kept(d).map { ["id": $0.id, "name": $0.name.trimmingCharacters(in: .whitespaces), "kind": $0.kind, "value": $0.value] }
+        let oldSections = raw["sections"] as? [[String: Any]] ?? []
+        let oldFields = (raw["fields"] as? [[String: Any]] ?? []) + oldSections.flatMap { $0["fields"] as? [[String: Any]] ?? [] }
+        let old = Dictionary(oldFields.compactMap { f in (f["id"] as? String).map { ($0, f) } }, uniquingKeysWith: { a, _ in a })
+        func wire(_ f: DraftField) -> [String: Any] {
+            var r = old[f.id] ?? [:]   // what this version does not show (requestable) stays
+            r["id"] = f.id; r["name"] = f.name.trimmingCharacters(in: .whitespaces); r["kind"] = f.kind; r["value"] = f.value
+            return r
+        }
+        let known = Set(oldSections.compactMap { $0["id"] as? String })
+        raw["fields"] = kept(d).filter { f in f.section.map { !known.contains($0) } ?? true }.map(wire)
+        raw["sections"] = oldSections.map { s in
+            var s = s
+            let id = s["id"] as? String
+            s["fields"] = kept(d).filter { $0.section != nil && $0.section == id }.map(wire)
+            return s
+        }
         raw["urls"] = storedUrls(d)
         let secret = d.totp.trimmingCharacters(in: .whitespaces)
         if secret.isEmpty { raw.removeValue(forKey: "totp") } else { raw["totp"] = secret }
@@ -643,7 +695,7 @@ struct EditorForm<B: EditorBackend>: View {
     private var titleError: String? { submitted && draft.title.trimmingCharacters(in: .whitespaces).isEmpty ? String(localized: "Give this item a name.") : nil }
     private var totpError: String? {
         let s = draft.totp.trimmingCharacters(in: .whitespaces)
-        return submitted && !s.isEmpty && app.editorTotp(s) == nil ? String(localized: "That isn't a valid authenticator secret.") : nil
+        return submitted && isLogin && !s.isEmpty && s != original.totp.trimmingCharacters(in: .whitespaces) && app.editorTotp(s) == nil ? String(localized: "That isn't a valid authenticator secret.") : nil
     }
     private var editorTitle: String {
         switch (draft.isNew, draft.type) {
@@ -661,7 +713,13 @@ struct EditorForm<B: EditorBackend>: View {
         case (false, _): return String(localized: "Edit item")
         }
     }
-    private var urlError: String? { submitted ? draft.urls.lazy.compactMap { Self.websiteError($0) }.first : nil }
+    private var urlError: String? { submitted && isLogin ? Self.badWebsite(draft.urls, stored: original.urls) : nil }
+
+    /// The first bad address among the ones that are new or were typed (not those already stored with the item).
+    static func badWebsite(_ urls: [String], stored: [String]) -> String? {
+        let old = Set(stored.map { $0.trimmingCharacters(in: .whitespaces) })
+        return urls.first { !old.contains($0.trimmingCharacters(in: .whitespaces)) && websiteError($0) != nil }.flatMap(websiteError)
+    }
 
     /// The Website rule. Valid: empty, http(s):// with a host, or a host / host+path without a scheme ("github.com",
     /// "login.github.com/orgs/x": logins saved from a prompt or a passkey store no scheme, SiteMatch adds https://).
@@ -685,14 +743,14 @@ struct EditorForm<B: EditorBackend>: View {
     }
     private var isLogin: Bool { draft.type == "login" }
     private var isNote: Bool { draft.type == "note" }
-    private var custom: [DraftField] { draft.fields.filter { $0.slot == nil } }
+    private var custom: [DraftField] { draft.fields.filter { $0.slot == nil && $0.section == nil } }
     private var slotKeys: [String] { (NewKind(rawValue: draft.type)?.template ?? []).map { $0.0.lowercased() } }
     private var password: String { draft.fields.first { $0.slot == "password" }?.value ?? "" }
     private var vaultName: String {
         guard let id = draft.vaultId ?? app.editorSelectedVaultId else { return String(localized: "Personal", comment: "Name of the default vault") }
         // Never another vault's name: the item stays with its own.
         return app.editorVaults.first { $0.id == id }?.name
-            ?? String(localized: "Not on this iPhone now", comment: "Editor, in place of a vault's name: travel mode hides the item's vault, or it is gone")
+            ?? String(localized: "Not on this \(BBDevice.word) now", comment: "Editor, in place of a vault's name: travel mode hides the item's vault, or it is gone")
     }
     /// The vault a new item goes into: the draft's own, else the host's default (the last one used).
     private var vaultBinding: Binding<String> {
@@ -709,6 +767,9 @@ struct EditorForm<B: EditorBackend>: View {
     }
     /// Files added or marked for removal and not stored yet.
     private var fileEdits: Bool { !addedFiles.isEmpty || !removedFiles.isEmpty }
+
+    /// Another sheet lies over the form: ⌘S there is not for this one.
+    private var covered: Bool { showGenerator || scanning || addingField || takingPhoto || pickingFile || pickingPhoto || confirmDiscard }
 
     var body: some View {
         Form {
@@ -733,6 +794,20 @@ struct EditorForm<B: EditorBackend>: View {
                     .accessibilityLabel(notes).accessibilityIdentifier("edit-notes")
             } header: { Text(notes) }
             customSection
+            ForEach(draft.sections) { s in
+                let fs = draft.fields.filter { $0.section == s.id }
+                if !fs.isEmpty {
+                    Section {
+                        ForEach(fs) { f in customRow(f) }
+                            .onDelete { offsets in
+                                let ids = Set(offsets.map { fs[$0].id })
+                                draft.fields.removeAll { ids.contains($0.id) }
+                            }
+                    } header: {
+                        Text(s.name.isEmpty ? String(localized: "More fields", comment: "Heading of a section of an item that has no name") : s.name)
+                    }
+                }
+            }
             Section {
                 if draft.isNew, app.editorChoosesVault, app.editorVaults.count > 1 {
                     Picker(selection: vaultBinding) {
@@ -749,7 +824,7 @@ struct EditorForm<B: EditorBackend>: View {
                     }
                 }
             } footer: {
-                Text(app.editorSyncs ? "Encrypted on this iPhone before it syncs." : "Encrypted on this iPhone.").frame(maxWidth: .infinity).accessibilityIdentifier("edit-encrypted")
+                Text(app.editorSyncs ? "Encrypted on this \(BBDevice.word) before it syncs." : "Encrypted on this \(BBDevice.word).").frame(maxWidth: .infinity).accessibilityIdentifier("edit-encrypted")
             }
             filesSection
         }
@@ -766,18 +841,20 @@ struct EditorForm<B: EditorBackend>: View {
         }
         #endif
         .listSectionSpacing(.compact)
+        .onChange(of: titleError ?? totpError ?? urlError) { old, now in if let old, app.error == old { app.error = now } }
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(editorTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { if dirty { confirmDiscard = true } else { close() } }.foregroundStyle(t.text).disabled(saving).accessibilityIdentifier("cancel")
+                Button("Cancel") { if dirty { confirmDiscard = true } else { close() } }.foregroundStyle(t.text).keyboardShortcut(.cancelAction).disabled(saving).accessibilityIdentifier("cancel")
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button { Task { await save() } } label: {
                     if saving { ProgressView() } else { Text("Save") }
                 }
                 .buttonStyle(.main(danger: false, wide: false))
+                .keyboardShortcut(covered ? nil : KeyboardShortcut("s"))
                 .disabled(saving).accessibilityLabel("Save").accessibilityIdentifier("save")
             }
             .sharedBackgroundVisibility(.hidden)   // the button has its own amber; the bar's glass would tint it
@@ -813,9 +890,15 @@ struct EditorForm<B: EditorBackend>: View {
                     draft.fields[i].value = pw; reveal.insert(draft.fields[i].id)
                 }
             }.presentationDetents([.fraction(0.75), .large])
+            .bbSheetSize()
         }
-        .sheet(isPresented: $scanning) { if let v = app.editorScanner({ draft.totp = $0 }) { v } }
-        .sheet(isPresented: $addingField) { AddFieldSheet { draft.fields.append($0); addingField = false } }
+        .sheet(isPresented: $scanning) {
+            Group {
+                if let v = app.editorScanner({ draft.totp = $0 }) { v }
+            }
+            .bbSheetSize()
+        }
+        .sheet(isPresented: $addingField) { AddFieldSheet { draft.fields.append($0); addingField = false }.bbSheetSize() }
         .confirmationDialog(String(localized: "Add attachment"), isPresented: $choosingSource, titleVisibility: .hidden) {
             Button(String(localized: "Choose file", comment: "Attachments: pick a file from Files")) { pickingFile = true }.accessibilityIdentifier("attach-file")
             Button(String(localized: "Choose photo", comment: "Attachments: pick a photo from the library")) { pickingPhoto = true }.accessibilityIdentifier("attach-photo")
@@ -834,10 +917,13 @@ struct EditorForm<B: EditorBackend>: View {
             Task { await addPhotos(items) }
         }
         .sheet(isPresented: $takingPhoto) {
-            if let v = app.editorCamera({ data in
-                takingPhoto = false
-                addPicked(PendingFile(name: EditorAttachments.photoName(ext: "jpg", at: Date()), mime: "image/jpeg", data: data))
-            }) { v }
+            Group {
+                if let v = app.editorCamera({ data in
+                    takingPhoto = false
+                    addPicked(PendingFile(name: EditorAttachments.photoName(ext: "jpg", at: Date()), mime: "image/jpeg", data: data))
+                }) { v }
+            }
+            .bbSheetSize()
         }
         .onAppear {
             if warmUp { return }
@@ -854,7 +940,10 @@ struct EditorForm<B: EditorBackend>: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in reveal = [] }
     }
 
-    private func close() { if let c = closeEditor { c() } else { dismiss() } }
+    private func close() {
+        if app.error != nil { app.error = nil }   // why Save stopped is said here and nowhere else
+        if let c = closeEditor { c() } else { dismiss() }
+    }
 
     @ViewBuilder private func errorFooter(_ text: String?) -> some View {
         if let text { Text(text).foregroundStyle(t.redText).accessibilityIdentifier("validation") }
@@ -875,7 +964,7 @@ struct EditorForm<B: EditorBackend>: View {
         switch l {
         case .account: return String(localized: "The Beebeeb account entry keeps its type.")
         case .passkeys: return String(localized: "An item with a passkey stays a login.")
-        case .otherType: return String(localized: "This item's type can't be changed on iPhone.")
+        case .otherType: return String(localized: "This item's type can't be changed on \(BBDevice.word).")
         }
     }
 
@@ -986,13 +1075,13 @@ struct EditorForm<B: EditorBackend>: View {
                         IconButton(systemName: shown ? "eye.slash" : "eye",
                                    label: key == "password" ? (shown ? Text("Hide password") : Text("Show password")) : (shown ? Text("Hide card number") : Text("Show card number")),
                                    id: "edit-reveal-\(key)") { toggleReveal(f.id) }
-                            .foregroundStyle(t.textSecondary)
+                            .hoverEffect(.highlight).foregroundStyle(t.textSecondary)
                     }
                     if isLogin && key == "password" {
                         Button { showGenerator = true } label: {
                             Label("Generate", systemImage: "arrow.triangle.2.circlepath").font(.footnote.weight(.medium))
                         }
-                        .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(t.textSecondary).foregroundStyle(t.text)
+                        .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(t.textSecondary).foregroundStyle(t.text).hoverEffect(.highlight)
                         .accessibilityIdentifier("generate")
                     }
                 }
@@ -1007,15 +1096,23 @@ struct EditorForm<B: EditorBackend>: View {
     /// The value of a field: masked (dots over a plain field, never a secure field, so iOS offers no "Save Password?",
     /// native-ui wave 7 decision 4) until its eye is on, else a system text field.
     @ViewBuilder private func valueField(_ f: DraftField, id: String, label: String, placeholder: String) -> some View {
-        let masked = f.hidden && !reveal.contains(f.id)
-        let mono = f.hidden || f.kind == "month"
+        let key = f.kind == "ssh_private" || f.kind == "ssh_public"
+        let vertical = f.kind == "multiline" || key
+        let masked = f.hidden && !reveal.contains(f.id) && !(f.kind == "ssh_private" && f.value.isEmpty)
+        let mono = f.hidden || f.kind == "month" || key
         let kb = Self.keyboard(f.kind)
         if masked {
-            MaskedField(id: id, label: label, placeholder: placeholder, text: fieldBinding(f.id), mono: mono,
-                        keyboard: kb == .default ? .asciiCapable : kb, tint: t.accent, dots: t.text)
+            if f.kind == "ssh_private" {
+                Text(verbatim: "••••••••").font(.bbMono).foregroundStyle(t.text)
+                    .accessibilityLabel(label).accessibilityValue(String(localized: "Hidden value", comment: "VoiceOver: a masked value"))
+                    .accessibilityIdentifier(id)
+            } else {
+                MaskedField(id: id, label: label, placeholder: placeholder, text: fieldBinding(f.id), mono: mono,
+                            keyboard: kb == .default ? .asciiCapable : kb, tint: t.accent, dots: t.text)
+            }
         } else {
             let prose = (f.kind == "text" && f.slot == nil) || f.kind == "multiline"
-            TextField(placeholder, text: fieldBinding(f.id), axis: f.kind == "multiline" ? .vertical : .horizontal)
+            TextField(placeholder, text: fieldBinding(f.id), axis: vertical ? .vertical : .horizontal)
                 .font(mono ? .bbMono : .body)
                 .textInputAutocapitalization(prose ? .sentences : .never)
                 .autocorrectionDisabled(!prose)
@@ -1080,7 +1177,7 @@ struct EditorForm<B: EditorBackend>: View {
                         Button { if i < draft.urls.count { draft.urls.remove(at: i) } } label: {
                             Image(systemName: "minus.circle.fill").foregroundStyle(t.redText)
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.borderless).hoverEffect(.highlight)
                         .accessibilityLabel(String(localized: "Remove website")).accessibilityIdentifier("remove-url-\(i)")
                     }
                 }
@@ -1109,7 +1206,7 @@ struct EditorForm<B: EditorBackend>: View {
                     Button { scanning = true } label: {
                         Label("Scan", systemImage: "qrcode.viewfinder").font(.footnote.weight(.medium))
                     }
-                    .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(t.textSecondary).foregroundStyle(t.text)
+                    .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(t.textSecondary).foregroundStyle(t.text).hoverEffect(.highlight)
                     .accessibilityIdentifier("scan")
                 }
             }
@@ -1151,7 +1248,7 @@ struct EditorForm<B: EditorBackend>: View {
                     IconButton(systemName: shown ? "eye.slash" : "eye",
                                label: shown ? Text("Hide \(f.name)", comment: "VoiceOver: mask a field again; the field's name") : Text("Show \(f.name)", comment: "VoiceOver: reveal a hidden field; the field's name"),
                                id: "edit-reveal-custom-\(f.name)") { toggleReveal(f.id) }
-                        .foregroundStyle(t.textSecondary)
+                        .hoverEffect(.highlight).foregroundStyle(t.textSecondary)
                 }
             }
         }
@@ -1194,7 +1291,7 @@ struct EditorForm<B: EditorBackend>: View {
         submitted = true
         let contentEdit = draft.isNew || restoring || EditorDraft.content(original) != EditorDraft.content(draft)
         if !contentEdit && !fileEdits { close(); return }
-        guard titleError == nil, totpError == nil, urlError == nil else { return }
+        if let e = titleError ?? totpError ?? urlError { app.error = e; return }
         if deleted != nil { sayDeleted(); return }
         saving = true
         defer { saving = false }
@@ -1353,7 +1450,7 @@ struct EditorForm<B: EditorBackend>: View {
                 } else if !removedFiles.isEmpty {
                     Text("Removed files are deleted when you save.", comment: "Attachments: files marked for removal in the editor")
                 } else {
-                    Text("Files are encrypted on this iPhone before they're stored. Up to 100 MB each.", comment: "Attachments: footer of the editor's files")
+                    Text("Files are encrypted on this \(BBDevice.word) before they're stored. Up to 100 MB each.", comment: "Attachments: footer of the editor's files")
                 }
             }
         }
@@ -1370,7 +1467,7 @@ struct EditorForm<B: EditorBackend>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
             Button(action: remove) { Image(systemName: "minus.circle.fill").foregroundStyle(t.redText).frame(minWidth: 44, minHeight: 44) }
-                .buttonStyle(.borderless)
+                .buttonStyle(.borderless).hoverEffect(.highlight)
                 .accessibilityLabel(Text("Remove \(name)", comment: "VoiceOver: remove an attached file in the editor; the file name"))
                 .accessibilityIdentifier("remove-\(id)")
         }
@@ -1576,12 +1673,12 @@ struct AddFieldSheet: View {
                                 Spacer()
                                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textTertiary).accessibilityHidden(true)
                             }
-                        }.accessibilityIdentifier("field-type-\(k.kind)")
+                        }.hoverEffect(.highlight).accessibilityIdentifier("field-type-\(k.kind)")
                     }
                 } footer: { Text("Pick a type. You can rename, reorder or remove fields later.") }
             }
             .navigationTitle("Add a field").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.foregroundStyle(t.text).accessibilityIdentifier("field-type-cancel") } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.foregroundStyle(t.text).keyboardShortcut(path.isEmpty ? .cancelAction : nil).accessibilityIdentifier("field-type-cancel") } }
             .navigationDestination(for: String.self) { kind in
                 NameFieldView(kind: kind) { onAdd($0); dismiss() }
             }
@@ -1612,7 +1709,7 @@ private struct NameFieldView: View {
                             .padding(.horizontal, 8).padding(.vertical, 4).background(t.badge, in: Capsule())
                         Text("Change type").font(.subheadline).foregroundStyle(t.textSecondary)
                     }
-                }.buttonStyle(.plain).foregroundStyle(t.text).accessibilityIdentifier("field-change-type").padding(.bottom, 8)
+                }.buttonStyle(.plain).foregroundStyle(t.text).hoverEffect(.highlight).accessibilityIdentifier("field-change-type").padding(.bottom, 8)
                 Text("Field name").font(.footnote.weight(.medium)).foregroundStyle(t.textSecondary).padding(.leading, 4).accessibilityHidden(true)
                 TextField("Field name", text: $name).focused($focus).padding(.horizontal, 14).frame(minHeight: 46)
                     .background(RoundedRectangle(cornerRadius: Radius.xl).fill(t.field)
@@ -1640,7 +1737,7 @@ private struct NameFieldView: View {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Add") {
                     onAdd(DraftField(name: name.trimmingCharacters(in: .whitespaces), kind: kind, value: value, standard: false))
-                }.tint(t.text).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty).accessibilityIdentifier("new-field-add")
+                }.tint(t.text).keyboardShortcut("s").disabled(name.trimmingCharacters(in: .whitespaces).isEmpty).accessibilityIdentifier("new-field-add")
             }
         }
         .onAppear { focus = true }
@@ -1658,7 +1755,7 @@ struct CustomFieldsView: View {
     @State private var adding = false
     @FocusState private var renaming: String?
 
-    private var custom: [DraftField] { fields.filter { !$0.standard } }
+    private var custom: [DraftField] { fields.filter { !$0.standard && $0.section == nil } }
 
     var body: some View {
         List {
@@ -1668,7 +1765,7 @@ struct CustomFieldsView: View {
             .onMove { from, to in
                 var c = custom
                 c.move(fromOffsets: from, toOffset: to)
-                fields = fields.filter { $0.standard } + c
+                fields = fields.filter { $0.standard || $0.section != nil } + c
             }
             Section {
                 EmptyView()
@@ -1678,7 +1775,7 @@ struct CustomFieldsView: View {
                         Button { adding = true } label: {
                             Label("Add field", systemImage: "plus").font(.footnote.weight(.medium)).foregroundStyle(t.text)
                                 .padding(.horizontal, 10).padding(.vertical, 6).background(t.badge, in: Capsule())
-                        }.buttonStyle(.plain).accessibilityIdentifier("reorder-add")
+                        }.buttonStyle(.plain).hoverEffect(.highlight).accessibilityIdentifier("reorder-add")
                         Text("Drag a handle to reorder. Tap a name to rename.").font(.footnote).foregroundStyle(t.textSecondary)
                     }
                     Text("Remove asks to confirm.")
@@ -1689,12 +1786,13 @@ struct CustomFieldsView: View {
         .scrollContentBackground(.hidden).background(t.bg)
         .environment(\.editMode, .constant(.active))
         .navigationTitle("Custom fields").navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.foregroundStyle(t.text).accessibilityIdentifier("reorder-done") } }
-        .sheet(isPresented: $adding) { AddFieldSheet { fields.append($0); adding = false } }
+        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.foregroundStyle(t.text).keyboardShortcut(.cancelAction).accessibilityIdentifier("reorder-done") } }
+        .sheet(isPresented: $adding) { AddFieldSheet { fields.append($0); adding = false }.bbSheetSize() }
         .sheet(item: $confirmRemove) { f in
             // The frame's sheet is 250 pt. At the accessibility text sizes it takes the full height and scrolls.
             ScrollView { removeSheet(f) }.scrollBounceBehavior(.basedOnSize)
                 .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(250)])
+            .bbSheetSize()
         }
     }
 
@@ -1719,11 +1817,14 @@ struct CustomFieldsView: View {
                 .padding(.horizontal, 8).padding(.vertical, 4).background(t.badge, in: Capsule())
                 IconButton(systemName: "minus.circle", label: Text("Remove \(f.name)", comment: "VoiceOver: remove a custom field; the field's name"),
                            id: "reorder-remove-\(f.name)") { confirmRemove = f }
-                    .foregroundStyle(t.red)
+                    .hoverEffect(.highlight).foregroundStyle(t.red)
             }
             Group {
                 // a hidden value stays masked here: four dots like the frame, never the value or its length
-                if f.hidden { Text("••••").accessibilityLabel("Hidden value") } else { TextField("Value", text: value(f.id)) }
+                if f.hidden { Text("••••").accessibilityLabel("Hidden value") } else {
+                    let vertical = f.kind == "multiline" || f.kind == "ssh_private" || f.kind == "ssh_public"
+                    TextField("Value", text: value(f.id), axis: vertical ? .vertical : .horizontal)
+                }
             }
             .font(.footnote.monospaced()).foregroundStyle(t.textSecondary).textInputAutocapitalization(.never).autocorrectionDisabled()
             .accessibilityIdentifier("reorder-value-\(f.id)")
@@ -1743,7 +1844,7 @@ struct CustomFieldsView: View {
                 Text("Keep field").font(.body.weight(.semibold)).foregroundStyle(t.text)
                     .frame(maxWidth: .infinity, minHeight: 50).background(t.card, in: RoundedRectangle(cornerRadius: Radius.main))
                     .overlay(RoundedRectangle(cornerRadius: Radius.main).strokeBorder(t.separatorStrong, lineWidth: 1))
-            }.buttonStyle(.plain).accessibilityIdentifier("remove-keep")
+            }.buttonStyle(.plain).hoverEffect(.highlight).accessibilityIdentifier("remove-keep")
         }
         .padding(.horizontal, 16).padding(.top, 24).frame(maxWidth: .infinity, alignment: .topLeading)
     }
@@ -1768,6 +1869,8 @@ struct CustomFieldsView: View {
         case "date": return String(localized: "Date", comment: "Kind of custom field")
         case "month": return String(localized: "Month", comment: "Kind of custom field")
         case "multiline": return String(localized: "Multiline", comment: "Kind of custom field: text of several lines")
+        case "ssh_private": return String(localized: "Private key", comment: "Kind of custom field: an SSH private key")
+        case "ssh_public": return String(localized: "Public key", comment: "Kind of custom field: an SSH public key")
         default: return k.capitalized
         }
     }
@@ -1779,6 +1882,7 @@ struct CustomFieldsView: View {
         case "phone": return "phone"
         case "date", "month": return "calendar"
         case "otp": return "clock"
+        case "ssh_private", "ssh_public": return "key"
         default: return "textformat"
         }
     }

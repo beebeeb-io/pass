@@ -81,6 +81,8 @@ impl ImportProgress for NoProgress {
 pub(crate) struct Pushed {
     /// The `is_update` flag of every job that reached the vault.
     pub done: Vec<bool>,
+    /// The items of the updates among them.
+    pub updated: Vec<Uuid>,
     /// Jobs the vault refused for good (too large, store write failed, ...): `label: reason`.
     pub failed: Vec<SkippedItem>,
     /// Jobs not sent because the server kept asking to wait, or Pass was locked. Not written; a re-import writes them.
@@ -91,6 +93,7 @@ pub(crate) struct Pushed {
 #[derive(Default)]
 pub(crate) struct ChunkResult {
     pub done: Vec<bool>,
+    pub updated: Vec<Uuid>,
     pub failed: Vec<SkippedItem>,
     /// The server asked to wait this many seconds: `retry` (the refused job and the rest of the chunk, in
     /// order) were not written and go back to the front of the queue.
@@ -178,7 +181,12 @@ fn push_bulk(client: &mut Client, vid: &Uuid, chunk: Vec<Job>) -> Result<ChunkRe
             Some(x) if matches!(x.status.as_str(), "created" | "updated" | "unchanged") => {
                 let rev = x.revision.unwrap_or(0);
                 match client.bulk_saved(vid, &id, item.clone(), rev) {
-                    Ok(()) => r.done.push(upd),
+                    Ok(()) => {
+                        r.done.push(upd);
+                        if upd {
+                            r.updated.push(id);
+                        }
+                    }
                     Err(e) => r.failed.push(SkippedItem {
                         label: item.title.clone(),
                         reason: e.to_string(),
@@ -189,7 +197,12 @@ fn push_bulk(client: &mut Client, vid: &Uuid, chunk: Vec<Job>) -> Result<ChunkRe
             // Changed elsewhere since the pull: the single write pulls, merges and retries.
             Some(x) if x.error.as_deref() == Some("revision_conflict") => {
                 match block_on(client.save_item(vid, &id, item.clone())) {
-                    Ok(_) => r.done.push(upd),
+                    Ok(_) => {
+                        r.done.push(upd);
+                        if upd {
+                            r.updated.push(id);
+                        }
+                    }
                     Err(e) => match rate_limited(&e) {
                         Some(secs) => {
                             r.wait = Some(secs);
@@ -268,6 +281,9 @@ pub(crate) fn push_chunk(
         match block_on(client.save_item(vid, &id, item.clone())) {
             Ok(_) => {
                 r.done.push(upd);
+                if upd {
+                    r.updated.push(id);
+                }
                 written.push(item.title.clone());
             }
             Err(e) => match rate_limited(&e) {
@@ -296,6 +312,7 @@ pub(crate) fn push_chunk(
         });
         // The chunk did not reach the disk: none of its items counts as written.
         r.done.clear();
+        r.updated.clear();
         r.failed
             .extend(written.into_iter().map(|label| SkippedItem {
                 label,
@@ -410,6 +427,7 @@ pub(crate) fn push_all(
         }
         pacer.bulk = bulk;
         out.done.append(&mut r.done);
+        out.updated.append(&mut r.updated);
         out.failed.append(&mut r.failed);
         for j in r.rest.into_iter().rev() {
             queue.push_front(j);

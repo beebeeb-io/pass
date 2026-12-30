@@ -14,10 +14,19 @@ fn fail_item(e: &PassError) -> Fail {
 }
 
 /// Save one item, then show the vault as the server now has it.
+#[cfg(test)]
 pub fn save(s: &Shared, dir: &Path, vault: Uuid, id: Uuid, item: Item) -> Result<OpenVault, Fail> {
     let mut sess = lock(s);
     sess.put(&vault, id, item).map_err(|e| fail_item(&e))?;
     persist(dir, sess.current_of(&vault, true))
+}
+
+/// Write one item to the server and return the vault as the session now holds it. The copy on disk and the shared
+/// copies come after, on the same worker (`app::item::after_save`), so the list shows the item after this one request.
+pub fn save_now(s: &Shared, _dir: &Path, vault: Uuid, id: Uuid, item: Item) -> Result<OpenVault, Fail> {
+    let mut sess = lock(s);
+    sess.put(&vault, id, item).map_err(|e| fail_item(&e))?;
+    sess.view_vault(&vault).map_err(|e| fail_item(&e))
 }
 
 /// Save a favourite, archive, trash or restore made from `base`. The flag is false when the item was deleted for good

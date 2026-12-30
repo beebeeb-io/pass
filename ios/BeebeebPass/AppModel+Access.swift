@@ -1,3 +1,4 @@
+import BeebeebWide
 import Combine
 import Foundation
 
@@ -101,7 +102,7 @@ extension AppModel {
     /// The sign-out text: in offline with a copy here it is another one than on a full account.
     func signOutText(_ today: String) -> String {
         if syncStopped && !access.noCopy {
-            return String(localized: "This copy goes from this iPhone. Your vaults stay in your account. To see them here again, choose a plan or get one copy.")
+            return String(localized: "This copy goes from this \(BBDevice.word). Your vaults stay in your account. To see them here again, choose a plan or get one copy.")
         }
         return today
     }

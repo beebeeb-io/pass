@@ -161,11 +161,52 @@ final class EditorTypeChangeTests: XCTestCase {
     /// The row on screen and the stored copy give the same editor content, so an open from the row keeps the edit
     /// when the copy arrives.
     func testRowDraftMatchesStoredCopy() throws {
-        let raw = item("login", fields: [field("u", "Username", "text", "imported.user"), field("p", "Password", "hidden", "pw")])
+        let raw = item("login", fields: [field("u", "Username", "text", "imported.user"), field("p", "Password", "hidden", "pw")],
+                       extra: ["sections": [["id": "s1", "name": "Support", "fields": [field("f1", "Ticket portal", "text", "https://tickets.northwind.example")]]]])
         let data = try JSONSerialization.data(withJSONObject: raw)
         let it = try JSONDecoder().decode(PassItem.self, from: data)
+        XCTAssertEqual(it.sections.count, 1)
         let fromRow = EditorDraft.make(item: it, itemId: "item-1", vaultId: "vault-1")
         XCTAssertFalse(fromRow.loaded)
         XCTAssertEqual(EditorDraft.content(fromRow), EditorDraft.content(draft(raw)))
+    }
+
+    /// A section's field is read, changed and written back in its section; its name, its place and the other section stay.
+    func testSectionsAreReadChangedAndKept() {
+        let sections: [[String: Any]] = [
+            ["id": "s1", "name": "Support", "fields": [field("f1", "Ticket portal", "text", "https://tickets.northwind.example")]],
+            ["id": "s2", "name": "Billing", "fields": [field("f2", "Customer id", "text", "NW-42")]]
+        ]
+        let raw = item("login", fields: [field("u", "Username", "text", "anna")], extra: ["sections": sections])
+        var d = draft(raw)
+        XCTAssertEqual(d.sections, [DraftSection(id: "s1", name: "Support"), DraftSection(id: "s2", name: "Billing")])
+        XCTAssertEqual(d.fields.filter { $0.section == "s1" }.map(\.value), ["https://tickets.northwind.example"])
+        XCTAssertEqual(d.fields.filter { $0.section == "s2" }.map(\.value), ["NW-42"])
+        if let i = d.fields.firstIndex(where: { $0.id == "f2" }) { d.fields[i].value = "NW-43" }
+        let out = saved(d)
+        let outSections = out["sections"] as? [[String: Any]] ?? []
+        XCTAssertEqual(outSections.compactMap { $0["id"] as? String }, ["s1", "s2"])
+        XCTAssertEqual(outSections.compactMap { $0["name"] as? String }, ["Support", "Billing"])
+        let outFields = outSections.map { ($0["fields"] as? [[String: Any]] ?? []).map { "\($0["id"] as? String ?? "")|\($0["value"] as? String ?? "")" } }
+        XCTAssertEqual(outFields, [["f1|https://tickets.northwind.example"], ["f2|NW-43"]])
+        XCTAssertEqual(fields(out), ["u|Username|text|anna"], "a section's field is not written among the item's own fields")
+    }
+
+    /// A key this version does not show (requestable) is still there after a save.
+    func testARequestableFieldKeepsItsMark() {
+        var req = field("f1", "Ticket portal", "text", "https://tickets.northwind.example")
+        req["requestable"] = true
+        var own = field("u", "Username", "text", "anna")
+        own["requestable"] = false
+        let raw = item("login", fields: [own], extra: ["sections": [["id": "s1", "name": "Support", "fields": [req]]]])
+        var d = draft(raw)
+        if let i = d.fields.firstIndex(where: { $0.id == "f1" }) { d.fields[i].value = "https://support.northwind.example" }
+        let out = saved(d)
+        let outSections = out["sections"] as? [[String: Any]] ?? []
+        let outReq = ((outSections.first?["fields"] as? [[String: Any]]) ?? []).first
+        XCTAssertEqual(outReq?["requestable"] as? Bool, true)
+        XCTAssertEqual(outReq?["value"] as? String, "https://support.northwind.example")
+        let outOwn = (out["fields"] as? [[String: Any]] ?? []).first
+        XCTAssertEqual(outOwn?["requestable"] as? Bool, false)
     }
 }

@@ -227,8 +227,10 @@ impl PassSession {
 
     /// Asks the server to email the deletion link, with the single-use token `stepUp` returned and, for an
     /// account with two-factor authentication, its authenticator or backup `code`. Nothing is deleted or signed
-    /// out until the link is opened. A refusal rejects with `auth: <code>` (see `account::request_delete_with`).
-    /// After `store_renewal_unconfirmed` and the person's go: the same token again with `storeRenewalKnown` true.
+    /// out until the link is opened. A refusal rejects with `auth: <code>` (see `account::request_delete_named`):
+    /// `store_renewal_unconfirmed` (Apple) or `store_renewal_unconfirmed_google` (Google Play) for a plan that may
+    /// still go on, `managed_by_apple` or `managed_by_google` for one that cannot be deleted here.
+    /// After a `store_renewal_unconfirmed*` and the person's go: the same token again with `storeRenewalKnown` true.
     #[wasm_bindgen(js_name = deleteAccount)]
     pub async fn delete_account(
         &self,
@@ -240,7 +242,7 @@ impl PassSession {
             code: code.as_deref(),
             store_renewal_known: store_renewal_known.unwrap_or(false),
         };
-        account::request_delete_with(&self.driver, confirm_token, options)
+        account::request_delete_named(&self.driver, confirm_token, options)
             .await
             .map_err(pe)?;
         Ok(())

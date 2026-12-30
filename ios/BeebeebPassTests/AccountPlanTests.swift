@@ -32,6 +32,21 @@ final class AccountPlanTests: XCTestCase {
         XCTAssertEqual(s?.detail(), "Managed on the web")
     }
 
+    func testGooglePlayPlanSaysWhereItIsPaid() {
+        let s = PlanState.parse(#"{"plan":"pro","billing_source":"google_play","renews":true,"expires_at":"2027-01-05T00:00:00Z"}"#)
+        XCTAssertEqual(s?.source, .google)
+        XCTAssertEqual(s?.planName, "Pro")
+        XCTAssertEqual(s?.detail(format: { _ in "5 Jan" }), "Renews 5 Jan")
+        let held = s?.held
+        XCTAssertEqual(held?.planID, "pro")
+        XCTAssertEqual(held?.name, "Pro")
+        XCTAssertEqual(held?.note, "This plan is paid through Google Play. Change or cancel it in your Google Play subscriptions.")
+        XCTAssertEqual(held?.manageURL, URL(string: "https://play.google.com/store/account/subscriptions"))
+        XCTAssertEqual(held?.hasSync, true)
+        XCTAssertEqual(s?.otherProductIDs(in: Self.offers), [])
+        XCTAssertEqual(s?.boughtInPass, false)
+    }
+
     func testNoPlanAndUnknownSource() {
         XCTAssertEqual(PlanState.parse(#"{"plan":"none","billing_source":"none"}"#)?.source, PlanState.Source.none)
         XCTAssertEqual(PlanState.parse(#"{"plan":"none","billing_source":"stripe"}"#)?.source, PlanState.Source.unknown)

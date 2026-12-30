@@ -266,7 +266,7 @@ fn items_an_older_build_wrote_without_ids_match_by_fingerprint_and_clean_up_find
         item.as_object_mut().unwrap().retain(|k, _| {
             !matches!(
                 k.as_str(),
-                "import_source_id" | "imported_from" | "import_tags"
+                "import_source_id" | "imported_from" | "import_tags" | "import_key"
             )
         });
         let id = r["id"].as_str().unwrap().to_string();

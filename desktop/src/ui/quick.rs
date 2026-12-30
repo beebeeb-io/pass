@@ -191,7 +191,7 @@ pub(super) fn quick(s: &State, t: &Theme) -> El {
                     }),
                 "quick-search",
                 "Search",
-                "Title or website",
+                "Title, user name or website",
                 t,
             )
             .autofocus(),

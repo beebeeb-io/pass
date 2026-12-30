@@ -4,6 +4,7 @@
 //! tests plug in an in-memory server through the same `Backend` seam, so no test touches the network.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use beebeeb_pass::access::{PassAccess, PassState, plan_refusal};
@@ -114,6 +115,8 @@ pub struct Net {
     /// The session token last set, so it can be sealed into the keybag (the driver keeps its own copy).
     token: Arc<Mutex<Option<String>>>,
     plan: Arc<Mutex<Plan>>,
+    /// When set and true, no request goes out any more: the session was locked.
+    over: Option<Arc<AtomicBool>>,
 }
 
 impl Net {
@@ -122,6 +125,7 @@ impl Net {
             backend: Arc::new(backend),
             token: Arc::new(Mutex::new(None)),
             plan: Arc::new(Mutex::new(Plan::default())),
+            over: None,
         }
     }
 
@@ -140,6 +144,38 @@ impl Net {
         let net = self.backend.apart()?;
         net.set_token(Some(token));
         Some(net)
+    }
+
+    /// A client of this one over the same backend, token and plan, that stops going out once `over` is true: each call
+    /// but a DELETE then answers `TransportError::Network("locked")` without a request.
+    pub fn until(&self, over: Arc<AtomicBool>) -> Net {
+        Net {
+            backend: self.backend.clone(),
+            token: self.token.clone(),
+            plan: self.plan.clone(),
+            over: Some(over),
+        }
+    }
+
+    /// As `until`, over a driver with its own copy of the token: a lock does not take that away, so an unfinished file
+    /// can still be taken back.
+    pub fn until_own(&self, over: Arc<AtomicBool>) -> Net {
+        match self.token().and_then(|t| self.apart(&t)) {
+            Some(own) => Net {
+                plan: self.plan.clone(),
+                over: Some(over),
+                ..own
+            },
+            None => self.until(over),
+        }
+    }
+
+    /// Refuses once `over` is true. A DELETE still goes out: it takes back what a stopped job left on the server.
+    fn closed(&self, method: &str) -> Result<(), TransportError> {
+        if method != "DELETE" && self.over.as_ref().is_some_and(|o| o.load(Ordering::SeqCst)) {
+            return Err(TransportError::Network("locked".into()));
+        }
+        Ok(())
     }
 
     pub fn set_token(&self, token: Option<&str>) {
@@ -211,6 +247,7 @@ impl HttpDriver for Net {
         path: &str,
         body: Option<String>,
     ) -> Result<(u16, String), TransportError> {
+        self.closed(method)?;
         let answer = self.backend.call(method, path, body)?;
         self.heard(answer.0, &answer.1);
         Ok(answer)
@@ -223,6 +260,7 @@ impl HttpDriver for Net {
         body: Option<String>,
         headers: &[(&str, &str)],
     ) -> Result<(u16, String), TransportError> {
+        self.closed(method)?;
         let answer = self
             .backend
             .call_with_headers(method, path, body, headers)?;
@@ -237,6 +275,7 @@ impl HttpDriver for Net {
         body: Option<Vec<u8>>,
         content_type: Option<&str>,
     ) -> Result<(u16, Vec<u8>), TransportError> {
+        self.closed(method)?;
         let answer = self.backend.call_bytes(method, path, body, content_type)?;
         if answer.0 == 403
             && let Ok(text) = String::from_utf8(answer.1.clone())

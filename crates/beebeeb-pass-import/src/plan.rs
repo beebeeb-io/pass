@@ -1,8 +1,9 @@
 //! Re-importing into a vault that already holds items: which imported item updates which existing one.
 //!
 //! Pure functions, no I/O. Matching, in order: the stored `import_source_id` (the source app's own item id,
-//! namespaced by exporter), else a fingerprint of (type, normalised title, normalised username, first url
-//! host + path). Each existing item is used at most once per import, so a vault holding two items with the
+//! namespaced by exporter), else the stored `import_key` (the line of the file the item came from, kept when the
+//! person renames it or changes its user name), else a fingerprint of (type, normalised title, normalised username,
+//! first url host + path). Each existing item is used at most once per import, so a vault holding two items with the
 //! same fingerprint pairs them with two imported ones, in order. A live imported item never matches a trashed
 //! one: a re-import after a clean-up brings the items back as new ones. [`Matcher`] matches across vaults.
 //!
@@ -15,9 +16,10 @@ use beebeeb_pass::duplicates::{OLD_PASSWORD, OLD_TOTP};
 use beebeeb_pass::model::{Field, FieldKind, Item};
 use beebeeb_pass::totp::Totp;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::{IMPORTED_FROM, Import, SOURCE_ID, SOURCE_TAGS};
+use crate::{IMPORTED_FROM, IMPORT_KEY, Import, SOURCE_ID, SOURCE_TAGS};
 
 /// `extra` key: the `updated` stamp an update import wrote, so a later import can tell an edit made in Pass.
 const IMPORT_STAMP: &str = "import_updated";
@@ -91,6 +93,20 @@ pub fn source_id(it: &Item) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
+/// The line of the file the item came from: the mark stored on it, else a hash of its fingerprint. A hash, so an
+/// older title does not travel in the item.
+fn import_key(it: &Item) -> String {
+    it.extra
+        .get(IMPORT_KEY)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let hex = format!("{:x}", Sha256::digest(fingerprint(it).as_bytes()));
+            hex[..32].to_string()
+        })
+}
+
 /// The format an import last brought the item in with, if any.
 fn imported_from(it: &Item) -> Option<&str> {
     it.extra.get(IMPORTED_FROM).and_then(Value::as_str)
@@ -109,6 +125,7 @@ fn content_key(it: &Item) -> String {
                 m.remove("id");
                 m.remove("created");
                 m.remove("updated");
+                m.remove(IMPORT_KEY);
                 for k in m.values_mut() {
                     strip(k);
                 }
@@ -406,6 +423,7 @@ pub struct Matcher {
     pool: Vec<Existing>,
     by_source: HashMap<String, Vec<usize>>,
     by_fp: HashMap<String, Vec<usize>>,
+    by_key: HashMap<String, Vec<usize>>,
     old_keys: Vec<String>,
     taken: Vec<bool>,
     matched: HashSet<usize>,
@@ -416,11 +434,17 @@ impl Matcher {
     pub fn new(pool: Vec<Existing>) -> Self {
         let mut by_source: HashMap<String, Vec<usize>> = HashMap::new();
         let mut by_fp: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
         for (n, (_, _, it)) in pool.iter().enumerate() {
             if let Some(s) = source_id(it) {
                 by_source.entry(s.to_string()).or_default().push(n);
             }
             by_fp.entry(fingerprint(it)).or_default().push(n);
+            if let Some(k) = it.extra.get(IMPORT_KEY).and_then(Value::as_str)
+                && !k.is_empty()
+            {
+                by_key.entry(k.to_string()).or_default().push(n);
+            }
         }
         let old_keys = pool.iter().map(|(_, _, i)| content_key(i)).collect();
         let taken = vec![false; pool.len()];
@@ -428,6 +452,7 @@ impl Matcher {
             pool,
             by_source,
             by_fp,
+            by_key,
             old_keys,
             taken,
             matched: HashSet::new(),
@@ -461,7 +486,12 @@ impl Matcher {
         let mut p = Plan::default();
         if !update {
             for it in items {
-                p.actions.push(Action::Add(it.clone()));
+                let mut it = it.clone();
+                if !it.extra.contains_key(IMPORT_KEY) {
+                    it.extra
+                        .insert(IMPORT_KEY.into(), import_key(&it).into());
+                }
+                p.actions.push(Action::Add(it));
             }
             p.added = p.actions.len();
             return p;
@@ -493,10 +523,25 @@ impl Matcher {
                 None => same_look.filter(fits).collect(),
             };
             self.matched.extend(bucket.iter().copied());
+            // A login renamed (or with another user name) since its import: found by the line of the file it came
+            // from. Only when the file has no source id of its own, and not counted as a double.
+            let renamed: Vec<usize> = if source_id(it).is_none() {
+                self.by_key
+                    .get(&import_key(it))
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|n| fits(n) && !bucket.contains(n))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let mut candidates = bucket.clone();
+            candidates.extend(renamed);
             let pick = {
                 let me: &Matcher = self;
                 let free = |here: bool| {
-                    bucket
+                    candidates
                         .iter()
                         .copied()
                         .filter(move |n| !me.taken[*n] && (me.pool[*n].0 == *target) == here)
@@ -514,7 +559,10 @@ impl Matcher {
                     .or_else(|| free(false).next())
             };
             let Some(n) = pick else {
-                p.actions.push(Action::Add(it.clone()));
+                let mut it = it.clone();
+                let key = import_key(&it);
+                it.extra.entry(IMPORT_KEY).or_insert_with(|| key.clone().into());
+                p.actions.push(Action::Add(it));
                 p.added += 1;
                 continue;
             };
@@ -530,6 +578,11 @@ impl Matcher {
                     next.extra.remove(IMPORT_STAMP);
                 } else {
                     next.extra.insert(IMPORT_STAMP.into(), now_ms.into());
+                }
+                if is_imported(&next) && imported_from(it) != Some("beebeeb") {
+                    next.extra
+                        .entry(IMPORT_KEY)
+                        .or_insert_with(|| import_key(it).into());
                 }
                 p.actions.push(Action::Update { id, item: next });
                 p.updated += 1;

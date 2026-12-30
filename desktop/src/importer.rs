@@ -94,61 +94,6 @@ pub fn detect(path: &str) -> Option<Format> {
     guess(path, &head)
 }
 
-/// The Windows file dialog (open or save), asked of PowerShell's .NET forms so no dependency is added. `None`
-/// when cancelled, or on a system without it (the path field still works).
-pub fn pick_file(save: bool, name: &str) -> Option<String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let kind = if save {
-            "SaveFileDialog"
-        } else {
-            "OpenFileDialog"
-        };
-        let script = format!(
-            "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.{kind}; \
-             $d.FileName = '{}'; if ($d.ShowDialog() -eq 'OK') {{ [Console]::Out.Write($d.FileName) }}",
-            name.replace('\'', "")
-        );
-        let out = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-STA", "-Command", &script])
-            .creation_flags(0x0800_0000)
-            .output()
-            .ok()?;
-        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        (!path.is_empty()).then_some(path)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        use objc2::MainThreadMarker;
-        use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSSavePanel};
-        use objc2_foundation::NSString;
-        let mtm = MainThreadMarker::new()?;
-        let url = if save {
-            let panel = NSSavePanel::savePanel(mtm);
-            panel.setNameFieldStringValue(&NSString::from_str(name));
-            panel.setCanCreateDirectories(true);
-            (panel.runModal() == NSModalResponseOK)
-                .then(|| panel.URL())
-                .flatten()
-        } else {
-            let panel = NSOpenPanel::openPanel(mtm);
-            panel.setCanChooseFiles(true);
-            panel.setCanChooseDirectories(false);
-            panel.setAllowsMultipleSelection(false);
-            (panel.runModal() == NSModalResponseOK)
-                .then(|| panel.URL())
-                .flatten()
-        }?;
-        url.path().map(|p| p.to_string())
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        let _ = (save, name);
-        None
-    }
-}
-
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

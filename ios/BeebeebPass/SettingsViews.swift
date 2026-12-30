@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 import LocalAuthentication
 
@@ -47,6 +48,8 @@ struct AutoLockWatcher: ViewModifier {
 /// PI-15: Settings tab, an inset-grouped list under the large title.
 struct SettingsView: View {
     @EnvironmentObject var app: AppModel
+    @EnvironmentObject private var router: PassRouter
+    @Environment(\.bbWidth) private var width
     @Environment(\.theme) private var t
     @ScaledMetric(relativeTo: .body) private var avatar: CGFloat = 34
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -75,7 +78,6 @@ struct SettingsView: View {
     @State private var exporting = false
     @ObservedObject private var backup = BackupEngine.shared
     @StateObject private var backupCopies = BackupCopies()
-    @State private var goOffline = false
     @State private var reads: ReadsRequest?
     @State private var keepAfter = false
     /// PI-O19 / PI-A57-words: the entry that holds the 12 words, when there is one; read off the main thread.
@@ -87,13 +89,11 @@ struct SettingsView: View {
     #endif
 
     var body: some View {
-        // The Go offline cover hangs on the container, not on accountBody: the hand-off to the local vault (right after
-        // the copy) swaps accountBody for localBody, and a cover on accountBody closed there, before the report, the
-        // new master key and Face ID steps (pass-apple-129f1).
+        // The Go offline cover hangs on MainTabs: here it would close with the list that slides over a page, or at the hand-off to the
+        // local vault, before the report, the new master key and Face ID steps (pass-apple-129f1).
         ZStack { if app.localUnlocked { localBody } else { accountBody } }
             .navigationTitle("Settings").navigationBarTitleDisplayMode(.large)
             .toolbarVisibility(.visible, for: .navigationBar)
-            .fullScreenCover(isPresented: $goOffline) { DowngradeFlow(session: app.session) }
             .readsGate($reads)
             // Turn on sync and Finish setup hang on MainTabs (`openSync`): the upload's end swaps localBody for accountBody, and
             // Open Pass closes Settings, each under the open sheet.
@@ -104,11 +104,11 @@ struct SettingsView: View {
             Section { SignInNewDeviceButton().listRowBackground(t.card) }
             Section {
                 Button { vaultsSheet = true } label: { row("lock", "Vaults", app.vaults.count.formatted(), chevron: true) }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain).hoverEffect(.highlight)
                     .accessibilityIdentifier("settings-vaults")
-                NavigationLink { SendLinksView() } label: { row("paperplane", "Send links", nil) }
+                PassLink("settings:send") { SendLinksView() } label: { row("paperplane", "Send links", nil) }
                     .accessibilityIdentifier("settings-send")
-                NavigationLink { EmergencyAccessView() } label: { row("person.badge.key", "Emergency access", nil) }
+                PassLink("settings:emergency") { EmergencyAccessView() } label: { row("person.badge.key", "Emergency access", nil) }
                     .accessibilityIdentifier("settings-emergency")
             } header: { head("Vaults and sharing") }
             Section {
@@ -116,20 +116,20 @@ struct SettingsView: View {
                 Toggle(isOn: Binding(get: { app.faceIdEnabled }, set: { on in
                     // The account password first (as the offline vault's switch asks its own): a passcode holder could
                     // otherwise enrol a face and bind a fresh Face ID secret to it.
-                    if on { faceGate = IdentityRequest(sheetId: "reauth-faceid", title: String(localized: "Face ID"),
-                                                       message: String(localized: "Enter your account password to turn on Face ID. AutoFill and passkeys then open this vault with a glance."),
-                                                       button: String(localized: "Turn on Face ID")) { _ in await app.enableFaceID(); await app.tell(app.faceIdEnabled) } }
+                    if on { faceGate = IdentityRequest(sheetId: "reauth-faceid", title: String(localized: "\(Biometry.word)"),
+                                                       message: String(localized: "Enter your account password to turn on \(Biometry.word). AutoFill and passkeys then open this vault with \(Biometry.move)."),
+                                                       button: String(localized: "Turn on \(Biometry.word)")) { _ in await app.enableFaceID(); await app.tell(app.faceIdEnabled) } }
                     else { syncedOffConfirm = true }
-                })) { iconLabel("faceid", "Unlock with Face ID") }
+                })) { iconLabel(Biometry.symbol, "Unlock with \(Biometry.word)") }
                     .disabled(!app.biometryAvailable && !app.faceIdEnabled).accessibilityIdentifier("faceid-switch")
-                    .confirmationDialog("Turn off Face ID?", isPresented: $syncedOffConfirm, titleVisibility: .visible) {
+                    .confirmationDialog("Turn off \(Biometry.word)?", isPresented: $syncedOffConfirm, titleVisibility: .visible) {
                         Button("Turn off", role: .destructive) { app.disableFaceID() }.accessibilityIdentifier("faceoff-confirm")
                         Button("Cancel", role: .cancel) {}
                     } message: { Text("AutoFill and passkeys will no longer open this vault until you turn it on again.") }
                 if !app.biometryAvailable && !app.faceIdEnabled {
-                    Text("Face ID is not set up on this iPhone.").font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("faceid-unavailable-reason")
+                    Text("\(Biometry.word) is not set up on this \(BBDevice.word).").font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("faceid-unavailable-reason")
                 }
-                Button { app.lock() } label: { row("lock", "Lock now", nil) }.buttonStyle(.plain).accessibilityIdentifier("lock")
+                Button { app.lock() } label: { row("lock", "Lock now", nil) }.buttonStyle(.plain).hoverEffect(.highlight).accessibilityIdentifier("lock")
                 Button {
                     masterGate = .destructive("reauth-master-key", title: String(localized: "Master key"),
                                               reason: String(localized: "Show your master key", comment: "Face ID prompt reason"), here: true) { _ in
@@ -137,13 +137,13 @@ struct SettingsView: View {
                         masterWords = MasterWords(words: found.words, locked: found.locked)
                     }
                 } label: { row("key", "Master key", String(localized: "Show", comment: "Settings, Master key row: opens the 12 words"), chevron: true) }
-                    .buttonStyle(.plain).accessibilityIdentifier("settings-master-key")
+                    .buttonStyle(.plain).hoverEffect(.highlight).accessibilityIdentifier("settings-master-key")
                 healthLink
                 if app.mayWrite || travel != false {
-                    NavigationLink { TravelView() } label: { row("airplane", "Travel mode", travel.map { $0 ? String(localized: "On") : String(localized: "Off") }) }
+                    PassLink("settings:travel") { TravelView { travel = $0 } } label: { row("airplane", "Travel mode", travel.map { $0 ? String(localized: "On") : String(localized: "Off") }) }
                         .accessibilityIdentifier("settings-travel")
                 }
-            } header: { head("Security") } footer: { Text("Face ID also lets AutoFill and passkeys unlock this vault.").sectionText() }
+            } header: { head("Security") } footer: { Text("\(Biometry.word) also lets AutoFill and passkeys unlock this vault.").sectionText() }
             autofillSection
             // PI-15f Data: Import and Export, each its own screen (pass-ios-launch 02).
             Section {
@@ -160,7 +160,7 @@ struct SettingsView: View {
             #endif
             // PI-O18: the Account row, Go offline and Sign out end the screen, in the Account section.
             Section {
-                NavigationLink { AccountView() } label: {
+                PassLink("settings:account") { AccountView() } label: {
                     HStack(spacing: 12) {
                         Text(verbatim: String(app.email.prefix(2)).uppercased()).font(.subheadline.weight(.semibold))
                             .frame(width: avatar, height: avatar).background(t.tile, in: Circle()).accessibilityHidden(true)
@@ -179,40 +179,45 @@ struct SettingsView: View {
                         Label {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Go offline")
-                                Text("Keep a copy on this iPhone only").font(.subheadline).foregroundStyle(t.textSecondary)
+                                Text("Keep a copy on this \(BBDevice.word) only").font(.subheadline).foregroundStyle(t.textSecondary)
                             }
                         } icon: { Image(systemName: "icloud.slash").foregroundStyle(Color.primary) }
                     }.foregroundStyle(.primary).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityIdentifier("settings-go-offline")
+                }.buttonStyle(.plain).hoverEffect(.highlight).accessibilityIdentifier("settings-go-offline")
                 Button { signOutAsk = SignOutAsk(keepCopy: app.syncStopped && !app.access.noCopy, entry: wordsEntry ?? SignOutWords.held(app)) } label: {
                     Label { Text("Sign out of Pass").foregroundStyle(t.redText) } icon: {
                         Image(systemName: "rectangle.portrait.and.arrow.right").foregroundStyle(Color.primary)
                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityIdentifier("sign-out")
-            } header: { head("Account") } footer: { Text("Go offline copies your own vaults to this iPhone, then stops syncing here.").sectionText() }
+                }.buttonStyle(.plain).hoverEffect(.highlight).accessibilityIdentifier("sign-out")
+            } header: { head("Account") } footer: { Text("Go offline copies your own vaults to this \(BBDevice.word), then stops syncing here.").sectionText() }
         }
-        .bbList(t)
+        .bbList(t).bbColumn(680)
+        .onReceive(HealthStore.shared.$summary.dropFirst()) { if let s = $0 { weak = s.count("weak") } }   // changed on the page beside it
         .identityGate($faceGate)
         .identityGate($masterGate)
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
-        .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
-        .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().bbList(t).presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.fraction(0.62), .large]).bbSheet(t) }
-        .sheet(item: $masterWords) { AccountMasterKeySheet(words: $0.words, locked: $0.locked) }
-        .sheet(item: $signOutAsk, onDismiss: { if keepAfter { keepAfter = false; goLocal() } }) { ask in
+        .bbSheet(isPresented: $vaultsSheet) { VaultsSheet().bbSheetSize() }
+        .bbSheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().bbList(t).presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.fraction(0.62), .large]).bbSheet(t).bbSheetSize() }
+        .bbSheet(item: $masterWords) { AccountMasterKeySheet(words: $0.words, locked: $0.locked).bbSheetSize() }
+        .bbSheet(item: $signOutAsk, onDismiss: { if keepAfter { keepAfter = false; goLocal() } }) { ask in
             SignOutSheet(ask: ask) { keep in
                 keepAfter = keep; signOutAsk = nil
                 if !keep { Task { await app.signOut() } }
             } seeWords: { seeWords($0) } cancel: { keepAfter = false; signOutAsk = nil }
+            .bbSheetSize()
         }
         .navigationDestination(item: $openEntry) { e in
             FocusedItemView(row: e).environmentObject(shares)
         }
         .task {
-            let s = app.session, ids = app.vaults.map(\.id)
+            let s = app.session
             travel = try? await Task.detached { try s.travelState() }.value
             if let travel, app.session === s, app.stage == .unlocked { UnsavedLogins.noteTravel(travel) }
             await autofill.refresh()
-            if let j = try? await Task.detached(operation: { try s.healthReport(vaultIds: ids) }).value { weak = HealthSummary(json: j).count("weak") }
+            // The report Home and Health share; when there is none yet, `onReceive` above takes it as it comes.
+            let index = VaultIndex.shared
+            if let sum = HealthStore.shared.summary { weak = sum.count("weak") }
+            else { Task { await HealthStore.shared.refreshIfNeeded(app: app, count: index.all.count, newest: index.all.lazy.map(\.item.updated).max() ?? 0) } }
             let entry = await SignOutWords.entry(app: app)
             wordsEntry = entry
         }
@@ -225,7 +230,7 @@ struct SettingsView: View {
     private var autofillSection: some View {
         Section {
             Button { autofillHowTo = true } label: { row("pencil", "Turn on AutoFill", autofill.isOn ? String(localized: "On") : String(localized: "Off"), chevron: true) }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).hoverEffect(.highlight)
                 .accessibilityIdentifier("autofill-setup")
         } header: { head("Autofill") }
     }
@@ -233,14 +238,14 @@ struct SettingsView: View {
     /// Data rows of both modes: Import and Export.
     @ViewBuilder private var dataRows: some View {
         if app.mayWrite {
-            NavigationLink { ImportView(entry: .settings) } label: { row("square.and.arrow.down", "Import", nil) }
+            PassLink("settings:import") { ImportView(entry: .settings, model: router.importModel) } label: { row("square.and.arrow.down", "Import", nil) }
                 .accessibilityIdentifier("settings-import")
-            NavigationLink { ImportCleanupView() } label: { row("trash", "Delete imported items…", nil) }
+            PassLink("settings:import-cleanup") { ImportCleanupView() } label: { row("trash", "Delete imported items…", nil) }
                 .accessibilityIdentifier("settings-import-cleanup")
-            NavigationLink { DuplicatesView() } label: { row("square.on.square", "Find duplicates", nil) }
+            PassLink("settings:duplicates") { DuplicatesView() } label: { row("square.on.square", "Find duplicates", nil) }
                 .accessibilityIdentifier("settings-duplicates")
         }
-        NavigationLink { ExportView() } label: { row("square.and.arrow.up", "Export", nil) }
+        PassLink("settings:export") { ExportView() } label: { row("square.and.arrow.up", "Export", nil) }
             .accessibilityIdentifier("settings-export")
     }
 
@@ -248,7 +253,7 @@ struct SettingsView: View {
     @ViewBuilder private var eraseSection: some View {
         if app.mayWrite {
             Section {
-                NavigationLink { EraseItemsView() } label: {
+                PassLink("settings:erase") { EraseItemsView() } label: {
                     Label { Text("Erase all items…").foregroundStyle(t.redText) } icon: {
                         Image(systemName: "trash.slash").foregroundStyle(Color.primary)
                     }
@@ -258,7 +263,7 @@ struct SettingsView: View {
     }
 
     private var healthLink: some View {
-        NavigationLink { HealthView() } label: { row("heart", "Health", weak.map {
+        PassLink("settings:health") { HealthView() } label: { row("heart", "Health", weak.map {
             $0 == 0 ? String(localized: "All good", comment: "Settings, Health row: no weak passwords")
                 : String(localized: "\($0) weak", comment: "Settings, Health row: the number of weak passwords")
         }) }
@@ -296,7 +301,7 @@ struct SettingsView: View {
                         Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                             .accessibilityHidden(true)
                     }.foregroundStyle(.primary).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityIdentifier("settings-turn-on-sync")
+                }.buttonStyle(.plain).hoverEffect(.highlight).accessibilityIdentifier("settings-turn-on-sync")
                 }
             } header: {
                 // Side by side as PI-O08 draws it; one under the other at the accessibility sizes, where the pair
@@ -312,15 +317,15 @@ struct SettingsView: View {
             }
             // PI-B03g: the offline vault's Backup section.
             Section {
-                NavigationLink { BackupSettingsView() } label: { row("cloud", "iCloud backup", backupValue) }
+                PassLink("settings:backup") { BackupSettingsView() } label: { row("cloud", "iCloud backup", backupValue) }
                     .accessibilityIdentifier("settings-icloud-backup")
                 Button { exportBackup() } label: { row("square.and.arrow.up", "Export a backup", nil, chevron: !exporting) }
-                    .buttonStyle(.plain).disabled(exporting)
+                    .buttonStyle(.plain).hoverEffect(.highlight).disabled(exporting)
                     .overlay(alignment: .trailing) { if exporting { ProgressView() } }
                     .accessibilityIdentifier("settings-export-backup")
                 if backupErr != nil { ErrorLine(text: backupErr) }
                 Button { OpenBackup.shared.pickFile() } label: { row("folder", "Open a backup", nil, chevron: true) }
-                    .buttonStyle(.plain).disabled(exporting)   // it can replace the vault that is being written
+                    .buttonStyle(.plain).hoverEffect(.highlight).disabled(exporting)   // it can replace the vault that is being written
                     .accessibilityIdentifier("settings-open-backup")
             } header: { head("Backup") }
             Section {
@@ -328,23 +333,23 @@ struct SettingsView: View {
                 // PI-S05: on asks for the password first (sheet), off asks to confirm, then removes the secret.
                 Toggle(isOn: Binding(get: { faceOn }, set: { on in
                     if on { faceSheet = true } else { faceOffConfirm = true }
-                })) { iconLabel("faceid", "Unlock with Face ID") }
+                })) { iconLabel(Biometry.symbol, "Unlock with \(Biometry.word)") }
                     .disabled(!app.biometryAvailable && !faceOn).accessibilityIdentifier("faceid-switch")
                     .onAppear { faceOn = app.localFaceIdOn() }
-                    .confirmationDialog("Turn off Face ID?", isPresented: $faceOffConfirm, titleVisibility: .visible) {
+                    .confirmationDialog("Turn off \(Biometry.word)?", isPresented: $faceOffConfirm, titleVisibility: .visible) {
                         Button("Turn off", role: .destructive) { Task { _ = await app.localSetFaceID(on: false, password: ""); faceOn = app.localFaceIdOn() } }
                             .accessibilityIdentifier("faceoff-confirm")
                         Button("Cancel", role: .cancel) { faceOn = app.localFaceIdOn() }
                     } message: { Text("AutoFill and passkeys will no longer open this vault until you turn it on again.") }
                 if !app.biometryAvailable && !faceOn {
-                    Text("Face ID is not set up on this iPhone.").font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("faceid-unavailable-reason")
+                    Text("\(Biometry.word) is not set up on this \(BBDevice.word).").font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("faceid-unavailable-reason")
                 }
-                Button { app.lock() } label: { row("lock", "Lock now", nil) }.buttonStyle(.plain).accessibilityIdentifier("lock")
+                Button { app.lock() } label: { row("lock", "Lock now", nil) }.buttonStyle(.plain).hoverEffect(.highlight).accessibilityIdentifier("lock")
                 Button { phraseGate = true } label: { row("key", "Master key", String(localized: "Show", comment: "Settings, Master key row: opens the 12 words"), chevron: true) }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain).hoverEffect(.highlight)
                     .accessibilityIdentifier("settings-recovery-phrase")
                 healthLink
-            } header: { head("Security").accessibilityIdentifier("settings-local-title") } footer: { Text("Face ID also lets AutoFill and passkeys unlock this vault.").sectionText() }
+            } header: { head("Security").accessibilityIdentifier("settings-local-title") } footer: { Text("\(Biometry.word) also lets AutoFill and passkeys unlock this vault.").sectionText() }
             autofillSection
             Section {
                 dataRows
@@ -352,35 +357,35 @@ struct SettingsView: View {
             eraseSection
             Section {
                 ForEach(Self.syncAreas, id: \.id) { a in
-                    NavigationLink {
+                    PassLink("settings:needs-\(a.id.lowercased())") {
                         NeedsSyncCard(area: a.title, title: a.card, icon: a.icon, message: a.message)
                     } label: { row(a.icon, a.title, String(localized: "Needs sync")) }
                         .accessibilityIdentifier(a.rowId)
                 }
             } header: { head("Sharing") }
             Section {
-                NavigationLink { RemoveVaultView() } label: {
-                    Label { Text("Remove this vault from this iPhone").foregroundStyle(t.redText) } icon: {
+                PassLink("settings:remove-vault", chevron: false) { RemoveVaultView() } label: {
+                    Label { Text("Remove this vault from this \(BBDevice.word)").foregroundStyle(t.redText) } icon: {
                         Image(systemName: "trash").foregroundStyle(Color.primary)
                     }
-                }.navigationLinkIndicatorVisibility(.hidden).accessibilityIdentifier("settings-remove-vault")
-            } footer: { Text("Asks for Face ID or your password first. Exported backups are not touched.").sectionText() }
+                }.accessibilityIdentifier("settings-remove-vault")
+            } footer: { Text("Asks for \(Biometry.word) or your password first. Exported backups are not touched.").sectionText() }
         }
-        .bbList(t)
+        .bbList(t).bbColumn(680)
         .task(id: backup.status.reloadKey) { await backupCopies.reload() }
         .onChange(of: autoLock) { _, v in Prefs.autoLockMin = v }
-        .sheet(isPresented: $vaultsSheet) { VaultsSheet() }
+        .bbSheet(isPresented: $vaultsSheet) { VaultsSheet().bbSheetSize() }
         #if DEBUG
         .defaultScrollAnchor(UserDefaults.standard.bool(forKey: "BBDebugScrollEnd") ? .bottom : .top)
         #endif
-        .sheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().bbList(t).presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.fraction(0.62), .large]).bbSheet(t) }
-        .sheet(isPresented: $phraseGate) { LocalPhraseSheet() }
-        .sheet(isPresented: $faceSheet, onDismiss: { faceOn = app.localFaceIdOn() }) { LocalFaceIdSheet() }
+        .bbSheet(isPresented: $autofillHowTo, onDismiss: { Task { await autofill.refresh() } }) { AutoFillSetupView().bbList(t).presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.fraction(0.62), .large]).bbSheet(t).bbSheetSize() }
+        .bbSheet(isPresented: $phraseGate) { LocalPhraseSheet().bbSheetSize() }
+        .bbSheet(isPresented: $faceSheet, onDismiss: { faceOn = app.localFaceIdOn() }) { LocalFaceIdSheet().bbSheetSize() }
         #if DEBUG
         .task { await app.debugSeedItems(); if UserDefaults.standard.string(forKey: "BBDebugRemove") != nil || UserDefaults.standard.bool(forKey: "BBDebugRemoveOpen") { debugRemoveOpen = true } }
         .navigationDestination(isPresented: $debugRemoveOpen) { RemoveVaultView() }
         #endif
-        .sheet(item: $backupFile, onDismiss: {   // also when the sheet is swiped away (F8)
+        .bbSheet(item: $backupFile, onDismiss: {   // also when the sheet is swiped away (F8)
             BackupExport.remove(exportedFile); exportedFile = nil
         }) { f in SettingsShareFile(url: f.url) { backupFile = nil } }
         .task {
@@ -425,7 +430,7 @@ struct SettingsView: View {
     }
 
     /// Go offline needs a fresh sign-in while the plan has ended: the reads open for an hour then.
-    private func goLocal() { reads = ReadsRequest(title: String(localized: "Go offline")) { goOffline = true } }
+    private func goLocal() { reads = ReadsRequest(title: String(localized: "Go offline")) { app.goingOffline = true } }
 
     /// PI-A57-words: close the sheet first, then open the entry, which asks who you are before it shows the words.
     private func seeWords(_ entry: VaultItem) {
@@ -433,7 +438,7 @@ struct SettingsView: View {
         keepAfter = false; signOutAsk = nil
         Task {
             try? await Task.sleep(nanoseconds: 350_000_000)
-            openEntry = entry
+            if width == .narrow { openEntry = entry } else { router.show(.item(entry, shares), in: router.tab) }
         }
     }
 
@@ -475,6 +480,7 @@ struct VaultsSheet: View {
     @State private var name = ""
     @State private var err: String?
     @State private var creating = false
+    @State private var making = false
     @AppStorage("vault-type-filter") private var typeFilter = ""
     /// PI-03h row heights: 60 for a vault row (name over its count), 44 for Create a vault and each TYPES row.
     @ScaledMetric(relativeTo: .body) private var vaultRow: CGFloat = 60
@@ -519,7 +525,7 @@ struct VaultsSheet: View {
                                 Spacer()
                                 if v.id == app.selected?.id { Image(systemName: "checkmark").foregroundStyle(.primary).accessibilityHidden(true) }
                             }.frame(minHeight: vaultRow).contentShape(Rectangle())
-                        }.foregroundStyle(.primary).listRowInsets(Self.rowInsets).accessibilityIdentifier("vault-\(v.name)")
+                        }.foregroundStyle(.primary).hoverEffect(.highlight).listRowInsets(Self.rowInsets).accessibilityIdentifier("vault-\(v.name)")
                             .accessibilityAddTraits(v.id == app.selected?.id ? .isSelected : [])
                     }
                     if app.mayWrite {
@@ -528,7 +534,7 @@ struct VaultsSheet: View {
                                 Image(systemName: "plus").frame(width: 28).accessibilityHidden(true)
                                 Text("Create a vault"); Spacer()
                             }.frame(minHeight: plainRow).contentShape(Rectangle())
-                        }.foregroundStyle(.primary).listRowInsets(Self.rowInsets).accessibilityIdentifier("create-a-vault")
+                        }.foregroundStyle(.primary).hoverEffect(.highlight).listRowInsets(Self.rowInsets).accessibilityIdentifier("create-a-vault")
                     }
                 } header: { Text("Vaults").font(.footnote).textCase(.uppercase).sectionText() }
                 Section {
@@ -540,24 +546,31 @@ struct VaultsSheet: View {
                                 Image(systemName: "checkmark").foregroundStyle(.primary).opacity(typeFilter == ty.key ? 1 : 0)
                                     .accessibilityHidden(true)
                             }.frame(minHeight: plainRow).contentShape(Rectangle())
-                        }.foregroundStyle(.primary).listRowInsets(Self.rowInsets).accessibilityIdentifier("type-filter-\(ty.key.isEmpty ? "all" : ty.key)")
+                        }.foregroundStyle(.primary).hoverEffect(.highlight).listRowInsets(Self.rowInsets).accessibilityIdentifier("type-filter-\(ty.key.isEmpty ? "all" : ty.key)")
                             .accessibilityAddTraits(typeFilter == ty.key ? .isSelected : [])
                     }
                 } header: { Text("Types").font(.footnote).textCase(.uppercase).sectionText() }
                 if creating {
                     Section {
                         TextField("Name", text: $name).accessibilityIdentifier("new-vault-name")
-                        Button("Create vault") {
+                        Button {
                             let s = app.session, n = name.trimmingCharacters(in: .whitespaces)
-                            guard !n.isEmpty else { return }
+                            guard !making, !n.isEmpty else { return }
+                            making = true
                             Task {
+                                defer { making = false }
                                 if let no = await Task.detached(operation: { s.newVaultRefusal() }).value { err = no; return }
                                 err = nil
                                 do { _ = try await Task.detached { try s.createVault(name: n, icon: "") }.value; name = ""; creating = false; await app.loadVaults(); app.saveWaitingAfterNewVault() }
                                 catch { err = AppModel.message(error) }
                             }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if making { ProgressView() }
+                                Text("Create vault")
+                            }
                         }
-                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty).accessibilityIdentifier("create-vault")
+                        .keyboardShortcut("s").disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || making).accessibilityIdentifier("create-vault")
                         ErrorLine(text: err)
                     }
                 }
@@ -573,7 +586,7 @@ struct VaultsSheet: View {
                 }.value
             }
             .navigationTitle("Vaults and types").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.accessibilityIdentifier("vaults-done") } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).accessibilityIdentifier("vaults-done") } }
         }.presentationDetents([.fraction(0.62), .large]).bbSheet(t)
     }
 }
@@ -608,22 +621,22 @@ private struct SignOutSheet: View {
             List {
                 Section {
                     Text(verbatim: keepCopy
-                         ? String(localized: "This iPhone keeps an offline vault with its own password. Your vaults stay in your account.")
-                         : app.signOutText(String(localized: "Your vault and keys are removed from this iPhone. Your data stays encrypted on Beebeeb. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device. Your other devices stay signed in.")))
+                         ? String(localized: "This \(BBDevice.word) keeps an offline vault with its own password. Your vaults stay in your account.")
+                         : app.signOutText(String(localized: "Your vault and keys are removed from this \(BBDevice.word). Your data stays encrypted on Beebeeb. To sign in again on this \(BBDevice.word) you need your password and either your 12 words or another signed-in device. Your other devices stay signed in.")))
                         .foregroundStyle(t.textSecondary)
                     if !keepCopy, let note = UnsavedLogins.signOutNote { Text(verbatim: note).accessibilityIdentifier("sign-out-unsaved") }
                     // PI-A57-words: the same line as the question, under the sentence. Nobody is signed out by it.
                     if let entry { SignOutWordsLink { seeWords(entry) } }
                 }
                 Section {
-                    Toggle("Keep a copy on this iPhone as an offline vault", isOn: $keepCopy).accessibilityIdentifier("keep-copy")
+                    Toggle("Keep a copy on this \(BBDevice.word) as an offline vault", isOn: $keepCopy).accessibilityIdentifier("keep-copy")
                 } footer: { Text("Vaults shared with you are not copied").sectionText() }
                 Section {
                     Button(role: .destructive) { confirm(keepCopy) } label: {
                         (keepCopy ? Text("Continue") : Text("Sign out")).foregroundStyle(t.redText).frame(maxWidth: .infinity)
                     }.accessibilityIdentifier("confirm-sign-out")
                     Button { cancel() } label: { Text("Cancel").frame(maxWidth: .infinity) }
-                        .accessibilityIdentifier("cancel-sign-out")
+                        .keyboardShortcut(.cancelAction).accessibilityIdentifier("cancel-sign-out")
                 }
             }
             .bbList(t)
@@ -645,11 +658,15 @@ struct TravelView: View {
     @State private var safe: Set<String> = []
     @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 30
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.closePage) private var closePage
     /// How many vaults went at the switch on this page. Nil: turned on earlier or elsewhere, so the number is not known.
     @State private var gone: Int?
     /// Turned off, but the list with the hidden vaults did not come from the server yet.
     @State private var backLater = false
     private var hidden: Int { gone ?? 0 }
+    /// For the row beside this page.
+    private let changed: (Bool) -> Void
+    init(changed: @escaping (Bool) -> Void = { _ in }) { self.changed = changed }
     var body: some View {
         List {
             if on || app.mayWrite || backLater {
@@ -700,8 +717,9 @@ struct TravelView: View {
             if fetching { Section { ProgressView().frame(maxWidth: .infinity) } }
             if err != nil { Section { ErrorLine(text: err) } }
         }
-        .bbList(t)
+        .bbList(t).bbColumn(680)
         .navigationTitle("Travel mode").navigationBarTitleDisplayMode(.inline)
+        .onChange(of: on) { changed(on) }
         .alert("Turn off travel mode", isPresented: $askPassword) {
             SecureField("Password", text: $password)
             Button("Turn off") {
@@ -719,9 +737,9 @@ struct TravelView: View {
                             PassAccessStore.openReads(); fetching = true
                             let e = await app.copyEverything()
                             fetching = false
-                            if let e { err = e } else { dismiss() }
+                            if let e { err = e } else { close() }
                         } else if !app.mayWrite, !backLater {
-                            dismiss()
+                            close()
                         }
                     } catch { err = AppModel.message(error) }
                 }
@@ -745,6 +763,8 @@ struct TravelView: View {
             Task { if await listIsLive(s) { backLater = false } }
         }
     }
+    /// Beside the list the router lets go of it, everywhere else it goes back.
+    private func close() { if !closePage("settings:travel") { dismiss() } }
     /// The vault list in this session came from the server.
     private func listIsLive(_ s: PassSession) async -> Bool {
         ((try? await Task.detached { try s.vaultRowsExport() }.value) ?? nil) != nil
@@ -848,7 +868,7 @@ struct NeverOfferView: View {
                                 .background(t.tile, in: Capsule())
                                 // The pill is drawn small; the tap area is the 44 pt the row leaves around it.
                                 .frame(minHeight: 44).contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityLabel("Remove \(h)").accessibilityIdentifier("never-offer-remove-\(h)")
+                        }.buttonStyle(.plain).hoverEffect(.highlight).accessibilityLabel("Remove \(h)").accessibilityIdentifier("never-offer-remove-\(h)")
                     }
                 }
             } header: { Text("Sites").font(.footnote).textCase(.uppercase).sectionText() }
@@ -866,11 +886,11 @@ struct NeverOfferView: View {
                 } else {
                     Button { adding = true } label: {
                         Label("Add a site", systemImage: "plus").font(.body.weight(.semibold)).frame(maxWidth: .infinity)
-                    }.foregroundStyle(.primary).accessibilityIdentifier("never-offer-add-site")
+                    }.foregroundStyle(.primary).hoverEffect(.highlight).accessibilityIdentifier("never-offer-add-site")
                 }
             } footer: { Text("Pass stays quiet on these sites. Items for them are still in your vault.").sectionText() }
         }
-        .bbList(t)
+        .bbList(t).bbColumn(680)
         .navigationTitle("Never offer on").navigationBarTitleDisplayMode(.inline)
     }
 }
@@ -913,6 +933,7 @@ struct NeedsSyncCard: View {
             ScrollView { card }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .bbReading()
         .accessibilityIdentifier("needs-sync-card")
         .navigationTitle(Text(area)).navigationBarTitleDisplayMode(largeTitle ? .large : .inline)
     }
@@ -963,21 +984,21 @@ struct LocalPhraseSheet: View {
                         if let locked {
                             Text(verbatim: locked).font(.subheadline).foregroundStyle(t.textSecondary).accessibilityIdentifier("phrase-locked")
                         }
-                        PrimaryButton(title: String(localized: "Done"), id: "phrase-done") { words = nil; dismiss() }.padding(.top, 8)
+                        PrimaryButton(title: String(localized: "Done"), id: "phrase-done") { words = nil; dismiss() }.keyboardShortcut("s").padding(.top, 8)
                     } else {
                         Text("Confirm it is you before the words are shown.").font(.subheadline).foregroundStyle(t.textSecondary)
                         if app.localFaceIdOn() {
-                            PrimaryButton(title: String(localized: "Use Face ID"), busy: working, id: "phrase-faceid") { Task { await faceId() } }
+                            PrimaryButton(title: String(localized: "Use \(Biometry.word)"), busy: working, id: "phrase-faceid") { Task { await faceId() } }
                         }
                         SecureField("Password", text: $password).textContentType(.password).padding(.horizontal, 12).padding(.vertical, 12)
                             .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl)).accessibilityIdentifier("phrase-password")
                         ErrorLine(text: err)
-                        PrimaryButton(title: String(localized: "Show the words"), busy: working, id: "phrase-show") { Task { await withPassword() } }.padding(.top, 8)
+                        PrimaryButton(title: String(localized: "Show the words"), busy: working, id: "phrase-show") { Task { await withPassword() } }.keyboardShortcut("s").padding(.top, 8)
                     }
                 }.padding(24)
             }
             .navigationTitle("Master key").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { words = nil; dismiss() }.accessibilityIdentifier("phrase-cancel") } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { words = nil; dismiss() }.keyboardShortcut(.cancelAction).accessibilityIdentifier("phrase-cancel") } }
         }.presentationDetents([.large]).bbSheet(t)
         .remaskOnBackground { words = nil }
         .task { locked = await app.lockedInCopyNote() }
@@ -990,7 +1011,7 @@ struct LocalPhraseSheet: View {
         working = true; defer { working = false }
         // Biometrics only (IdentityGate.biometrics): the passcode must not show the 12 words. reveal() needs only the open session.
         if await IdentityGate.biometrics(reason: String(localized: "Show your master key", comment: "Face ID prompt reason")) { reveal() }
-        else { err = String(localized: "Face ID did not match. Use your password.") }
+        else { err = String(localized: "\(Biometry.word) did not match. Use your password.") }
     }
     private func withPassword() async {
         let pw = password; guard !pw.isEmpty else { err = String(localized: "Enter your password."); return }
@@ -1032,7 +1053,7 @@ struct AccountMasterKeySheet: View {
                                 .font(.subheadline).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
                                 .accessibilityIdentifier("master-key-locked")
                         } else {
-                            Text("Your 12 words are not on this iPhone").font(.headline).accessibilityIdentifier("master-key-absent")
+                            Text("Your 12 words are not on this \(BBDevice.word)").font(.headline).accessibilityIdentifier("master-key-absent")
                             Text("The Beebeeb Pass entry in your vault has no master key.").font(.subheadline).foregroundStyle(t.textSecondary)
                         }
                         if app.mayWrite, !app.readOnly {
@@ -1041,18 +1062,18 @@ struct AccountMasterKeySheet: View {
                                 .accessibilityIdentifier("add-words-open")
                         }
                     }
-                    PrimaryButton(title: String(localized: "Done"), id: "phrase-done") { shown = nil; dismiss() }.padding(.top, 8)
+                    PrimaryButton(title: String(localized: "Done"), id: "phrase-done") { shown = nil; dismiss() }.keyboardShortcut(addWords ? nil : KeyboardShortcut("s")).padding(.top, 8)
                 }.padding(24)
             }
             .navigationTitle("Master key").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { shown = nil; dismiss() }.accessibilityIdentifier("phrase-cancel") } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { shown = nil; dismiss() }.keyboardShortcut(.cancelAction).accessibilityIdentifier("phrase-cancel") } }
         }.presentationDetents([.large]).bbSheet(t)
         .onAppear { shown = words }
         // Words that showed, or were about to: the sheet closes, and Settings asks who it is before it opens again.
         .remaskOnBackground { if shown != nil || added { shown = nil; added = false; dismiss() } }
         .onChange(of: index.all) { _, _ in if added { readAdded() } }
         .sheet(isPresented: $addWords) {
-            AddWordsSheet(onAdded: { readAdded() }).environmentObject(app)
+            AddWordsSheet(onAdded: { readAdded() }).environmentObject(app).bbSheetSize()
         }
     }
     /// The words that were just added. An entry in another vault than the selected one is there after the index's next pass.
@@ -1073,17 +1094,18 @@ struct LocalFaceIdSheet: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Enter your master password to turn on Face ID. AutoFill and passkeys then open this vault with a glance.")
+                Text("Enter your master password to turn on \(Biometry.word). AutoFill and passkeys then open this vault with \(Biometry.move).")
                     .font(.subheadline).foregroundStyle(t.textSecondary)
                 SecureField("Password", text: $password).textContentType(.password).padding(.horizontal, 12).padding(.vertical, 12)
                     .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl)).accessibilityIdentifier("faceon-password")
                 ErrorLine(text: err)
-                PrimaryButton(title: String(localized: "Turn on Face ID"), systemImage: "faceid", busy: working, id: "faceon-confirm") { Task { await go() } }
+                PrimaryButton(title: String(localized: "Turn on \(Biometry.word)"), systemImage: Biometry.symbol, busy: working, id: "faceon-confirm") { Task { await go() } }
+                    .keyboardShortcut("s")
                     .padding(.top, 8)
                 Spacer(minLength: 0)
             }.padding(24)
-            .navigationTitle("Face ID").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("faceon-cancel") } }
+            .navigationTitle("\(Biometry.word)").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).accessibilityIdentifier("faceon-cancel") } }
         }.presentationDetents([.medium, .large]).bbSheet(t)
     }
     private func go() async {
@@ -1091,6 +1113,6 @@ struct LocalFaceIdSheet: View {
         working = true; defer { working = false }
         let ok = await app.localSetFaceID(on: true, password: password)
         password = ""
-        if ok { dismiss() } else { err = app.error ?? String(localized: "Face ID could not be turned on."); app.error = nil }
+        if ok { dismiss() } else { err = app.error ?? String(localized: "\(Biometry.word) could not be turned on."); app.error = nil }
     }
 }

@@ -149,7 +149,29 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
     // The question lies over the page: it is pinned to the edges of this one, which is the whole window.
     match incoming::question(s, t) {
         Some(question) if s.share.mode == Mode::Incoming => page.child(question),
-        _ => page,
+        _ => match &s.share.cancelling_invite {
+            Some(id) if s.share.mode == Mode::People => {
+                let address = s
+                    .share
+                    .pending
+                    .iter()
+                    .find(|w| &w.invite.id == id)
+                    .and_then(|w| w.email.clone())
+                    .unwrap_or_else(|| "They".to_string());
+                page.child(ask_dialog(
+                    "Cancel the invite?".to_string(),
+                    &format!(
+                        "{address} can't accept it any more. Nothing was shared, so nothing is removed."
+                    ),
+                    "Cancel the invite",
+                    "Keep it",
+                    State::keep_invite,
+                    State::confirm_cancel_invite,
+                    t,
+                ))
+            }
+            _ => page,
+        },
     }
 }
 
@@ -396,6 +418,55 @@ fn people(s: &State, t: &Theme) -> El {
                 ),
         );
     }
+    let invited: Vec<_> = sh
+        .pending
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| w.invite.status == "pending")
+        .collect();
+    if !invited.is_empty() {
+        c = c.child(label(
+            "share-invited-head",
+            "Invited",
+            type_::SECTION_LABEL,
+            t.text_secondary,
+        ));
+        let mut il = col().fill(t.paper).border(1.0, t.card_border).radius(8.0);
+        for (n, (i, w)) in invited.into_iter().enumerate() {
+            let inv = &w.invite;
+            let key = format!("invited-{i}");
+            let who = w.who();
+            let id = inv.id.clone();
+            if n > 0 {
+                il = il.child(el().h(1.0).fill(t.card_border));
+            }
+            il = il.child(
+                row()
+                    .key(key.clone())
+                    .items_center()
+                    .gap(8.0)
+                    .px(10.0)
+                    .py(8.0)
+                    .child(avatar(&format!("{key}-avatar"), &who, 28.0, t))
+                    .child(person(
+                        &key,
+                        &who,
+                        w.email
+                            .is_none()
+                            .then_some("Invited by another manager, or from another device."),
+                        t,
+                    ))
+                    .child(pill(&format!("{key}-role"), role_words(inv.role), t))
+                    .child(pill(&format!("{key}-pending"), "Pending", t))
+                    .child(step_button(
+                        outline(&format!("{key}-cancel"), "Cancel the invite", t),
+                        s,
+                        move |s: &mut State| s.ask_cancel_invite(id.clone()),
+                    )),
+            );
+        }
+        c = c.child(il);
+    }
     let waiting: Vec<_> = sh
         .pending
         .iter()
@@ -478,6 +549,8 @@ fn people(s: &State, t: &Theme) -> El {
                 let who = outgoing_who(o);
                 let id = o.share_id.clone();
                 let id2 = who.clone();
+                let shared_by = (!o.shared_by.is_empty())
+                    .then(|| format!("Shared by {}", o.shared_by));
                 only = only.child(
                     row()
                         .key(format!("item-share-{i}"))
@@ -486,7 +559,12 @@ fn people(s: &State, t: &Theme) -> El {
                         .px(10.0)
                         .py(8.0)
                         .child(avatar(&format!("item-share-{i}-avatar"), &who, 28.0, t))
-                        .child(person(&format!("item-share-{i}"), &who, None, t))
+                        .child(person(
+                            &format!("item-share-{i}"),
+                            &who,
+                            shared_by.as_deref(),
+                            t,
+                        ))
                         .child(pill(
                             &format!("item-share-{i}-role"),
                             // The key was not handed over: they can't open it yet.

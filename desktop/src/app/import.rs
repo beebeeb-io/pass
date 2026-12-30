@@ -88,16 +88,6 @@ impl State {
         self.pane = Pane::Import;
     }
 
-    /// The file dialog; a recognised file also picks its format.
-    pub fn browse_import(&mut self) {
-        self.touch();
-        let Some(path) = importer::pick_file(false, "") else {
-            return;
-        };
-        self.import_path.replace_text(path);
-        self.detect_import();
-    }
-
     pub fn detect_import(&mut self) {
         if let Some(f) = importer::detect(&self.import_path.text) {
             self.import_format = f;
@@ -106,13 +96,9 @@ impl State {
         self.import_note = None;
     }
 
-    pub fn preview_import(&mut self) {
-        self.touch();
-        match importer::read_and_parse(
-            self.import_format,
-            &self.import_path.text,
-            Some(&self.data.import_password.text),
-        ) {
+    /// What reading the file came to: the preview, or the words that say why it could not be read.
+    fn land_preview(&mut self, result: Result<Import, &'static str>) {
+        match result {
             Ok(i) => {
                 self.import_note = None;
                 self.import_preview = Some(i);
@@ -122,6 +108,47 @@ impl State {
                 self.import_preview = None;
             }
         }
+    }
+
+    /// Read the file on the drawing thread. Tests only: the buttons call `preview_start`.
+    #[cfg(test)]
+    pub fn preview_import(&mut self) {
+        self.touch();
+        let result = importer::read_and_parse(
+            self.import_format,
+            &self.import_path.text,
+            Some(&self.data.import_password.text),
+        );
+        self.land_preview(result);
+    }
+
+    /// Read the file on a worker, so the window keeps answering; leaving the page drops the answer.
+    pub fn preview_start(&mut self) {
+        self.touch();
+        if self.busy {
+            return;
+        }
+        let (format, path, password) = (
+            self.import_format,
+            self.import_path.text.clone(),
+            self.data.import_password.text.clone(),
+        );
+        self.import_note = None;
+        let generation = self.live_gen;
+        self.spawn(move || {
+            let result = importer::read_and_parse(format, &path, Some(&password));
+            Done::Apply(Box::new(move |s: &mut State| {
+                if s.pane != Pane::Import
+                    || s.locked_since(generation)
+                    || s.import_format != format
+                    || s.import_path.text != path
+                    || s.data.import_password.text != password
+                {
+                    return;
+                }
+                s.land_preview(result);
+            }))
+        });
     }
 
     pub fn confirm_import(&mut self) {
@@ -146,8 +173,39 @@ impl State {
             format!("Importing {total} items…")
         });
         let generation = self.live_gen;
+        let (inbox, wake) = (self.inbox.clone(), self.wake.clone());
         self.spawn(move || {
-            let done = flow::import(&session, &dir, vault, import.items, import.item_files);
+            let inbox2 = inbox.clone();
+            let wake2 = wake.clone();
+            let progress = move |done: usize, total: usize, waiting: bool| {
+                let words = if waiting {
+                    format!(
+                        "The server asked Pass to wait a moment. {done} of {total} items are in."
+                    )
+                } else {
+                    format!("Importing {done} of {total} items…")
+                };
+                inbox2
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(Done::Quiet(Box::new(move |s: &mut State| {
+                        if s.pane == Pane::Import && !s.locked_since(generation) {
+                            s.import_note = Some(words.clone());
+                        }
+                    })));
+                if let Some(w) = wake2.get() {
+                    w();
+                }
+            };
+            let done = flow::import_counted(
+                &session,
+                &dir,
+                vault,
+                import.items,
+                import.item_files,
+                &|ms| std::thread::sleep(std::time::Duration::from_millis(ms)),
+                &progress,
+            );
             let mut note = result_words(
                 done.added,
                 done.here,

@@ -234,7 +234,7 @@ impl State {
     /// "Install": the store page opens in that browser, and the offer is done.
     pub fn ext_install(&mut self) {
         if let Some(b) = self.ext_browser {
-            crate::browsers::open_store(b);
+            crate::ext_links::open_store(b);
         }
         self.finish_ext_offer();
     }
@@ -245,9 +245,9 @@ impl State {
     }
 
     /// The Settings link: open the store page in `b`.
-    pub fn ext_open_store(&mut self, b: crate::browsers::Browser) {
+    pub fn ext_open_store(&mut self, b: crate::ext_links::Browser) {
         self.touch();
-        crate::browsers::open_store(b);
+        crate::ext_links::open_store(b);
     }
 
     /// Data > "Remove this vault from this device": only a local vault has it.

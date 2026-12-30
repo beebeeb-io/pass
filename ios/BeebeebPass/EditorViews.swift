@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 import UIKit
 import os
@@ -21,8 +22,15 @@ extension AppModel {
 
     static func newDraft(_ k: NewKind) -> Draft { EditorDraft.new(k) }
 
+    /// `draft(for:)` gave nothing: a read that failed has its reason in `error`; else the item is not in the vault any more.
+    func sayGone() -> Bool {
+        if error == nil { error = String(localized: "This item was deleted on another device", comment: "Editor: title of the question when Save finds the item gone") }
+        return false
+    }
+
     /// Seals and saves through the session into the draft's vault, then reloads the list. True on success.
-    func save(_ d: Draft) async -> Bool {
+    /// `was`: the stored item before the change, when the change was made in `d.raw` itself: what a merge compares with.
+    func save(_ d: Draft, base was: [String: Any]? = nil) async -> Bool {
         // A failed save always says why (91): these two used to return false with no message.
         guard let vault = d.vaultId ?? ownVaultId else {
             error = String(localized: "Couldn't save: no vault is open. Your edit is kept here; open a vault and try again.")
@@ -30,7 +38,7 @@ extension AppModel {
         }
         // Hidden by travel mode or gone since the form opened: it never goes into another vault instead.
         if d.isNew, !vaults.contains(where: { $0.id == vault }) {
-            error = String(localized: "Couldn't save: the vault for this item is not on this iPhone now. Your edit is kept here.")
+            error = String(localized: "Couldn't save: the vault for this item is not on this \(BBDevice.word) now. Your edit is kept here.")
             return false
         }
         Signpost.begin("edit-save")
@@ -47,14 +55,28 @@ extension AppModel {
         // The base the user started from (the stored copy the editor opened) is the merge base: a stale revision pulls and
         // merges field by field (other fields on another device: both kept, no prompt); the same field on both sides is
         // `Conflict` and the draft stays in the editor. A plain `saveItem` refused every concurrent edit.
-        let base = d.isNew ? nil : (try? JSONSerialization.data(withJSONObject: d.raw)).flatMap { String(data: $0, encoding: .utf8) }
-        guard await runDetached({
-            if let base { _ = try s.saveItemEdit(vaultId: vault, itemId: id, itemJson: json, baseJson: base, baseRevision: rev) }
-            else { _ = try s.saveItemMerged(vaultId: vault, itemId: id, itemJson: json) }
-        }) != nil else { return false }
-        await loadItems()
+        let base = d.isNew ? nil : (try? JSONSerialization.data(withJSONObject: was ?? d.raw)).flatMap { String(data: $0, encoding: .utf8) }
+        let saved: (json: String, revision: UInt64)? = await runDetached({
+            let made = if let base { try s.saveItemEdit(vaultId: vault, itemId: id, itemJson: json, baseJson: base, baseRevision: rev) }
+                       else { try s.saveItemMerged(vaultId: vault, itemId: id, itemJson: json) }
+            return (json: made.itemJson, revision: made.revision)
+        })
+        guard let saved else { return false }
+        // A write that ends after a lock leaves nothing readable in memory.
+        if session === s, stage == .unlocked, let row = Self.writtenRow(itemJson: saved.json, id: id, vault: vault) {
+            wrote(vault: vault, id: id, row: row, revision: saved.revision)
+        }
+        Task { await loadItems(quiet: true) }
         if base != nil, !localUnlocked { pushSharesLater(s, vault: vault, item: id) }
         return true
+    }
+
+    /// The row of a write as a pull would give it: the stored item JSON inside a one-row pull reply through `Decode.items`.
+    static func writtenRow(itemJson: String, id: String, vault: String) -> VaultItem? {
+        guard let obj = (try? JSONSerialization.jsonObject(with: Data(itemJson.utf8))) as? [String: Any],
+              let wrapped = try? JSONSerialization.data(withJSONObject: ["revision": 0, "items": [["id": id, "deleted": false, "item": obj]]]),
+              let json = String(data: wrapped, encoding: .utf8) else { return nil }
+        return (try? Decode.items(json, vault: vault))?.first
     }
 
     /// After a save of an item: whoever it was shared with one by one gets the new version. Best effort, nobody waits for it:
@@ -62,7 +84,7 @@ extension AppModel {
     private func pushSharesLater(_ s: PassSession, vault: String, item: String) {
         let bg = BackgroundWork.begin("pass-share-copies")
         Task {
-            await Task.detached(priority: .utility) { _ = try? s.pushItemShares(vaultId: vault, itemId: item) }.value
+            await Task.detached(priority: .utility) { _ = try? URLSessionFetch.sharing { try s.pushItemShares(vaultId: vault, itemId: item) } }.value
             BackgroundWork.end(bg)
         }
     }
@@ -72,11 +94,14 @@ extension AppModel {
     func trash(_ row: VaultItem) async -> Bool {
         guard row.item.type != "account" else { return false }
         let s = session, vault = row.vaultId, id = row.id
-        guard let d = await draft(for: row) else { return false }
+        guard let d = await draft(for: row) else { return sayGone() }
         let rev = d.revision
         guard let newRev = await runDetached({ try s.trashItem(vaultId: vault, itemId: id, baseRevision: rev) }) else { return false }
-        await loadItems()
-        UndoToast.shared.show(.init(vaultId: vault, itemId: id, revision: newRev, title: row.item.title))
+        if session === s, stage == .unlocked {
+            wrote(vault: vault, id: id, row: nil, revision: newRev)
+            UndoToast.shared.show(.init(vaultId: vault, itemId: id, revision: newRev, title: row.item.title))
+        }
+        Task { await loadItems(quiet: true) }
         return true
     }
 
@@ -91,13 +116,14 @@ extension AppModel {
     func undoTrash(_ p: UndoToast.Pending) async {
         UndoToast.shared.clear()
         let s = session
-        guard await runDetached({ try s.restoreItem(vaultId: p.vaultId, itemId: p.itemId, baseRevision: p.revision) }) != nil else { return }
+        guard await runDetached({ try s.restoreItem(vaultId: p.vaultId, itemId: p.itemId, baseRevision: p.revision) }) != nil else { await tell(false); return }
         await loadItems()
     }
 
     func runDetached<T>(_ work: @escaping @Sendable () throws -> T) async -> T? {
+        let n = lockCount
         busy = true; error = nil
-        defer { busy = false }
+        defer { if n == lockCount { busy = false } }
         do { return try await Task.detached(priority: .userInitiated, operation: work).value }
         catch { failed(error); return nil }
     }
@@ -129,6 +155,9 @@ struct NewItemFlow: View {
     @State private var path: [NewKind] = []
     @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 36
 
+    /// The vault the new item goes to: the opened one when this person may write to it; nil: one of their own.
+    private var target: String? { vault.flatMap { id in (app.vaults.first { $0.id == id }?.canWrite ?? true) ? id : nil } }
+
     private static func blurb(_ k: NewKind) -> LocalizedStringKey {
         switch k {
         case .login: return "Username, password, one-time code"
@@ -151,15 +180,15 @@ struct NewItemFlow: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                if vault == nil, app.ownVaultId == nil, !app.busy {
+                if target == nil, app.ownVaultId == nil, !app.busy {
                     Section {
-                        Text("None of your own vaults is on this iPhone now. To add an item to a shared vault, open that vault in Vaults first.")
+                        Text("None of your own vaults is on this \(BBDevice.word) now. To add an item to a shared vault, open that vault in Vaults first.")
                             .font(.subheadline).foregroundStyle(t.textSecondary).accessibilityIdentifier("new-no-vault")
                     }
                 } else {
                 Section {
                     ForEach(NewKind.allCases) { k in
-                        Button { into = vault ?? app.ownVaultId; path = [k] } label: {
+                        Button { into = target ?? app.ownVaultId; path = [k] } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: k.icon).rotationEffect(.degrees(k.icon == "key" ? -45 : 0))
                                     .foregroundStyle(t.textSecondary).frame(width: tile, height: tile)
@@ -171,16 +200,16 @@ struct NewItemFlow: View {
                                 Spacer()
                                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textTertiary).accessibilityHidden(true)
                             }
-                        }.accessibilityIdentifier("new-\(k.rawValue)")
+                        }.hoverEffect(.highlight).accessibilityIdentifier("new-\(k.rawValue)")
                     }
                 } footer: {
-                    Text(app.localUnlocked ? "Anything you add is encrypted on this iPhone. Passkeys are saved by the sites that ask for them."
-                                           : "Anything you add is encrypted on this iPhone before it syncs. Passkeys are saved by the sites that ask for them.")
+                    Text(app.localUnlocked ? "Anything you add is encrypted on this \(BBDevice.word). Passkeys are saved by the sites that ask for them."
+                                           : "Anything you add is encrypted on this \(BBDevice.word) before it syncs. Passkeys are saved by the sites that ask for them.")
                 }
                 }
             }
             .navigationTitle("New item").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.foregroundStyle(t.text).accessibilityIdentifier("new-cancel") } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.foregroundStyle(t.text).keyboardShortcut(.cancelAction).accessibilityIdentifier("new-cancel") } }
             .navigationDestination(for: NewKind.self) { [into] in NewEditor(initial: $0, vault: into) }
         }
         .environment(\.closeEditor) { dismiss() }

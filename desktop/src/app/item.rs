@@ -115,19 +115,58 @@ impl State {
         }
         let id = self.draft.id.unwrap_or_else(Uuid::new_v4);
         let base = self.draft.base.clone();
+        let edited = base.is_some();
         self.problem = None;
-        let (session, dir) = (self.session.clone(), self.dir.clone());
+        let (session, dir, generation) = (self.session.clone(), self.dir.clone(), self.live_gen);
+        let (inbox, waker) = (self.inbox.clone(), self.waker.clone());
         self.spawn(move || {
-            let saved = match &base {
-                Some(base) => flow::update_item(&session, &dir, vault, id, item, base),
-                None => flow::save(&session, &dir, vault, id, item).map(|v| (v, false)),
+            let result = match &base {
+                Some(base) => flow::update_now(&session, &dir, vault, id, item, base),
+                None => flow::save_now(&session, &dir, vault, id, item),
             };
-            let behind = matches!(saved, Ok((_, true)));
-            Done::Changed {
-                result: saved.map(|(v, _)| v),
-                note: behind.then(|| flow::SHARES_BEHIND.to_string()),
-                select: Some(id),
-                saved: true,
+            // The saved item goes to the list at once, after this one request; the shared copies and the copy on disk
+            // come after, on this same worker.
+            let post = |done: Done| {
+                inbox
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(done);
+                if let Some(w) = waker.clone() {
+                    w();
+                }
+            };
+            match result {
+                Err(f) => {
+                    post(Done::Changed {
+                        result: Err(f),
+                        note: None,
+                        select: Some(id),
+                        saved: true,
+                    });
+                    Done::Link
+                }
+                Ok(view) => {
+                    post(Done::Changed {
+                        result: Ok(view),
+                        note: None,
+                        select: Some(id),
+                        saved: true,
+                    });
+                    let after = after_save(&session, &dir, vault, id, edited);
+                    Done::Quiet(Box::new(move |s: &mut State| {
+                        // The item itself was saved, also when Pass locked since.
+                        if s.live_gen != generation {
+                            if edited && after.is_some() {
+                                s.cut_off(flow::SHARES_BEHIND);
+                            }
+                            s.left_behind();
+                            return;
+                        }
+                        if after == Some(Fail::Unfinished) {
+                            s.note = Some(flow::SHARES_BEHIND.to_string());
+                        }
+                    }))
+                }
             }
         });
     }
@@ -174,13 +213,15 @@ impl State {
         (on_screen && same).then_some(ask)
     }
 
-    /// Every frame: forget a question whose item is no longer the one on screen. True when something changed.
+    /// Every frame: forget a question whose item is no longer the one on screen, and close a browser sign-out question
+    /// that no longer applies (a lock signs out right then). True when something changed.
     pub(super) fn delete_sweep(&mut self) -> bool {
+        let cut = self.browser_sign_out_sweep();
         let stale = self.confirm_delete.is_some() && self.delete_question().is_none();
         if stale {
             self.confirm_delete = None;
         }
-        stale
+        stale || cut
     }
 
     /// "Keep it", or Escape.
@@ -316,5 +357,147 @@ impl State {
     /// The item on screen is in Trash: it is not edited, shared or sent.
     pub fn shown_in_trash(&self) -> bool {
         self.shown_item().is_some_and(|i| i.trashed.is_some())
+    }
+}
+
+/// After the saved item is on screen: bring the shared copies up (an edit) and write the copy on disk, while the
+/// session is held. None when all is done; `Some(Fail::Unfinished)` when the shared copies could not follow; any other
+/// `Some` when the session was locked under the worker or the copy could not be read (the save is cut off then).
+pub(super) fn after_save(
+    session: &Shared,
+    dir: &std::path::Path,
+    vault: Uuid,
+    id: Uuid,
+    edited: bool,
+) -> Option<Fail> {
+    let mut sess = session
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !sess.is_local() && !sess.auth().is_unlocked() {
+        return Some(Fail::Expired);
+    }
+    let behind = edited && flow::refresh_shares(&mut sess, &vault, &id);
+    let snap = match sess.current_of(&vault, true) {
+        Ok((_, snap)) => snap,
+        Err(_) => return Some(Fail::Expired),
+    };
+    if !snap.is_empty() {
+        let _ = snap.save(dir);
+    }
+    behind.then_some(Fail::Unfinished)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::fake::Server;
+    use beebeeb_core::recovery::generate_recovery_phrase;
+    use std::sync::Condvar;
+
+    /// Wait for the worker thread, as the frame loop would.
+    fn settle(s: &mut State) {
+        for _ in 0..1200 {
+            if !s.busy {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            s.drain();
+        }
+        panic!("the worker never finished");
+    }
+
+    /// A backend that holds the "shared copies" request until the test lets it go: the worker is then between the
+    /// saving request and the copy on disk.
+    #[derive(Clone)]
+    struct Gate(Server, Arc<(Mutex<bool>, Condvar)>);
+
+    impl crate::net::Backend for Gate {
+        fn call(
+            &self,
+            method: &str,
+            path: &str,
+            body: Option<String>,
+        ) -> Result<(u16, String), beebeeb_pass::error::TransportError> {
+            if method == "GET" && path.contains("/v1/pass/shared-items") {
+                let (open, cv) = &*self.1;
+                let go = open.lock().unwrap();
+                let _go = cv.wait_while(go, |go| !*go).unwrap();
+            }
+            self.0.call(method, path, body)
+        }
+        fn set_token(&self, t: Option<&str>) {
+            self.0.set_token(t)
+        }
+    }
+
+    #[test]
+    fn the_list_has_the_item_before_the_copy_is_written() {
+        let dir = std::env::temp_dir().join(format!("bbpass-item-{}", Uuid::new_v4()));
+        let server = Server::default();
+        let (phrase, _) = generate_recovery_phrase().unwrap();
+        server.seed_phrase(&phrase);
+        let gate = Arc::new((Mutex::new(true), Condvar::new()));
+        let mut s = State::with(
+            dir.clone(),
+            Net::new(Gate(server.clone(), gate.clone())),
+            "http://test/api".into(),
+            false,
+        );
+        s.session.lock().unwrap().adopt_session("tok-1");
+        s.email.text = "guus@beebeeb.io".into();
+        s.signin_password = Some(Zeroizing::new("hunter2".into()));
+        s.screen = Screen::Recovery;
+        s.phrase.text = phrase;
+        s.submit_recovery();
+        settle(&mut s);
+        assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
+        let vault = s.open.as_ref().unwrap().vault_id;
+        let item = Item::new(ItemType::Login, "First", 1);
+        s.open = Some(flow::save(&s.session, &s.dir, vault, Uuid::new_v4(), item).unwrap());
+        let old = std::fs::read(dir.join("cache.json")).ok();
+        s.selected = Some(0);
+        s.edit_item();
+        assert_eq!(s.pane, Pane::Edit);
+        s.draft.title.replace_text("Edited");
+        *gate.0.lock().unwrap() = false;
+        s.save_item();
+        // After the one request that saves it, the item stands in the list; the copy on disk is still the old one.
+        for _ in 0..1200 {
+            s.drain();
+            let shown = s
+                .open
+                .as_ref()
+                .is_some_and(|o| o.items.iter().any(|(_, it)| it.title == "Edited"));
+            if shown && !s.busy {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            s.open
+                .as_ref()
+                .is_some_and(|o| o.items.iter().any(|(_, it)| it.title == "Edited")),
+            "the saved item is not in the list"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("cache.json")).ok(),
+            old,
+            "the copy on disk was written before the list showed the item"
+        );
+        // Let the worker go on: the copy is written then.
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        for _ in 0..1200 {
+            if std::fs::read(dir.join("cache.json")).ok() != old {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_ne!(
+            std::fs::read(dir.join("cache.json")).ok(),
+            old,
+            "the copy was never written"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

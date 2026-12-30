@@ -40,6 +40,19 @@ pub struct HealthReport {
     pub breach_unavailable: bool,
 }
 
+/// An item's breach answer from an earlier report, kept by the host so a new start does not ask the same lists again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checked {
+    pub item: Uuid,
+    pub updated: i64,
+    /// When the lookup was answered (ms since the epoch).
+    pub at: i64,
+    pub breached: bool,
+}
+
+/// How long an answer is used, kept by the host or in the breach cache, before the lookup is made again: 7 days.
+const KNOWN_FRESH_MS: i64 = 7 * 24 * 3600 * 1000;
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Strength {
     /// zxcvbn score 0..=4.
@@ -254,9 +267,13 @@ pub fn lookups_again() {
 type Plan = BTreeMap<String, Vec<(String, Vec<usize>)>>;
 
 fn breach_plan(items: &[(Uuid, Uuid, Item)]) -> Plan {
+    breach_plan_except(items, &HashSet::new())
+}
+
+fn breach_plan_except(items: &[(Uuid, Uuid, Item)], except: &HashSet<usize>) -> Plan {
     let mut prefixes = Plan::new();
     for (i, (_, _, item)) in items.iter().enumerate() {
-        if skipped(item) {
+        if except.contains(&i) || skipped(item) {
             continue;
         }
         let Some(pw) = password_of(item) else {
@@ -272,19 +289,21 @@ fn breach_plan(items: &[(Uuid, Uuid, Item)]) -> Plan {
     prefixes
 }
 
-fn cached_range(prefix: &str) -> Option<Range> {
+/// The answer in the breach cache with the time it was given, while it is younger than [`KNOWN_FRESH_MS`].
+fn cached_range(prefix: &str, now_ms: i64) -> Option<(Range, i64)> {
     breach_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(prefix)
+        .filter(|(_, at)| now_ms.saturating_sub(*at) < KNOWN_FRESH_MS)
         .cloned()
 }
 
-fn cache_range(prefix: &str, range: &Range) {
+fn cache_range(prefix: &str, range: &Range, now_ms: i64) {
     breach_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(prefix.to_string(), range.clone());
+        .insert(prefix.to_string(), (range.clone(), now_ms));
 }
 
 fn add_hits(group: &[(String, Vec<usize>)], found: &Range, hits: &mut Vec<usize>) {
@@ -323,25 +342,26 @@ pub async fn health_report_for_items_until<D: HttpDriver>(
         return None;
     }
     let mut report = classify(items, now_ms);
-    // A failed lookup ends the breach check (no loop of retries); the other lists stay.
+    // A failed lookup ends the lookups (no loop of retries); answers held already still count, and the other lists stay.
     let prefixes = breach_plan(items);
     let mut hits: Vec<usize> = Vec::new();
     let mut fresh = 0usize;
+    let mut failed = false;
     for (prefix, group) in &prefixes {
         if locked() {
             return None;
         }
-        let found = match cached_range(prefix) {
-            Some(f) => f,
+        let found = match cached_range(prefix, now_ms) {
+            Some((f, _)) => f,
             None => {
-                if fresh >= MAX_LOOKUPS || now_ms < COOLDOWN_UNTIL.load(Ordering::Relaxed) {
+                if failed || fresh >= MAX_LOOKUPS || now_ms < COOLDOWN_UNTIL.load(Ordering::Relaxed) {
                     report.breach_unavailable = true;
-                    break;
+                    continue;
                 }
                 fresh += 1;
                 match fetch_range(driver, prefix).await {
                     Ok(f) => {
-                        cache_range(prefix, &f);
+                        cache_range(prefix, &f, now_ms);
                         f
                     }
                     // A lock stops the lookup that runs: that says nothing about the server, so no wait starts.
@@ -357,7 +377,8 @@ pub async fn health_report_for_items_until<D: HttpDriver>(
                         COOLDOWN_UNTIL
                             .store(now_ms.saturating_add(cooldown_ms(&e)), Ordering::Relaxed);
                         report.breach_unavailable = true;
-                        break;
+                        failed = true;
+                        continue;
                     }
                 }
             }
@@ -387,17 +408,55 @@ pub fn health_report_for_items_parallel<D: HttpDriver + Clone + Send>(
     epoch: u64,
     in_flight: usize,
 ) -> Option<HealthReport> {
+    health_report_with(driver, items, now_ms, epoch, in_flight, &[]).map(|(r, _)| r)
+}
+
+/// As [`health_report_for_items_parallel`], told what was looked up before (`known`, from an earlier report). An
+/// item whose `updated` is the same as in `known` and whose `at` is less than 7 days ago is not looked up again and
+/// counts as `breached` says. Returns the report and the next `known`: the entries still present, plus one for each
+/// item whose lookup was answered now (an item whose lookup failed gets none).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn health_report_with<D: HttpDriver + Clone + Send>(
+    driver: &D,
+    items: &[(Uuid, Uuid, Item)],
+    now_ms: i64,
+    epoch: u64,
+    in_flight: usize,
+    known: &[Checked],
+) -> Option<(HealthReport, Vec<Checked>)> {
     use std::sync::atomic::AtomicUsize;
     let locked = || lock_epoch() != epoch;
     if locked() {
         return None;
     }
     let mut report = classify(items, now_ms);
-    let prefixes = breach_plan(items);
-    let mut found: HashMap<&str, Range> = HashMap::new();
+    let present: HashSet<Uuid> = items.iter().map(|(_, id, _)| *id).collect();
+    let mut by_item: HashMap<Uuid, &Checked> = HashMap::new();
+    for k in known {
+        by_item.entry(k.item).or_insert(k);
+    }
+    let mut fresh_idx: HashSet<usize> = HashSet::new();
+    let mut fresh_hits: Vec<usize> = Vec::new();
+    for (i, (_, id, item)) in items.iter().enumerate() {
+        if skipped(item) {
+            continue;
+        }
+        let Some(k) = by_item.get(id) else {
+            continue;
+        };
+        if k.updated == item.updated && now_ms.saturating_sub(k.at) < KNOWN_FRESH_MS {
+            fresh_idx.insert(i);
+            if k.breached {
+                fresh_hits.push(i);
+            }
+        }
+    }
+    push_hits(&mut report, items, fresh_hits);
+    let prefixes = breach_plan_except(items, &fresh_idx);
+    let mut found: HashMap<&str, (Range, i64)> = HashMap::new();
     let mut todo: Vec<&str> = Vec::new();
     for prefix in prefixes.keys() {
-        match cached_range(prefix) {
+        match cached_range(prefix, now_ms) {
             Some(r) => {
                 found.insert(prefix, r);
             }
@@ -414,7 +473,7 @@ pub fn health_report_for_items_parallel<D: HttpDriver + Clone + Send>(
     }
     let next = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
-    let got: Mutex<Vec<(&str, Range)>> = Mutex::new(Vec::new());
+    let got: Mutex<Vec<(&str, (Range, i64))>> = Mutex::new(Vec::new());
     std::thread::scope(|s| {
         for _ in 0..in_flight.max(1).min(todo.len()) {
             let d = driver.clone();
@@ -429,10 +488,10 @@ pub fn health_report_for_items_parallel<D: HttpDriver + Clone + Send>(
                     };
                     match block_on(fetch_range(&d, prefix)) {
                         Ok(r) => {
-                            cache_range(prefix, &r);
+                            cache_range(prefix, &r, now_ms);
                             got.lock()
                                 .unwrap_or_else(|e| e.into_inner())
-                                .push((prefix, r));
+                                .push((prefix, (r, now_ms)));
                         }
                         Err(e) => {
                             WAIT_ASKED.store(
@@ -460,12 +519,49 @@ pub fn health_report_for_items_parallel<D: HttpDriver + Clone + Send>(
     found.extend(got.into_inner().unwrap_or_else(|e| e.into_inner()));
     let mut hits = Vec::new();
     for (prefix, group) in &prefixes {
-        if let Some(r) = found.get(prefix.as_str()) {
+        if let Some((r, _)) = found.get(prefix.as_str()) {
             add_hits(group, r, &mut hits);
         }
     }
+    let hit_set: HashSet<usize> = hits.iter().copied().collect();
+    let mut newly: HashMap<Uuid, Checked> = HashMap::new();
+    for (i, (_, id, item)) in items.iter().enumerate() {
+        if fresh_idx.contains(&i) || skipped(item) {
+            continue;
+        }
+        let Some(pw) = password_of(item) else {
+            continue;
+        };
+        let (prefix, _) = sha1_split(pw);
+        let Some((_, at)) = found.get(prefix.as_str()) else {
+            continue;
+        };
+        newly.insert(
+            *id,
+            Checked {
+                item: *id,
+                updated: item.updated,
+                at: *at,
+                breached: hit_set.contains(&i),
+            },
+        );
+    }
     push_hits(&mut report, items, hits);
-    Some(report)
+    let mut out: Vec<Checked> = Vec::new();
+    let mut seen: HashSet<Uuid> = HashSet::new();
+    for k in known {
+        if present.contains(&k.item) && !newly.contains_key(&k.item) && seen.insert(k.item) {
+            out.push(k.clone());
+        }
+    }
+    for (_, id, _) in items {
+        if let Some(k) = newly.get(id)
+            && seen.insert(*id)
+        {
+            out.push(k.clone());
+        }
+    }
+    Some((report, out))
 }
 
 /// Polls a future that completes without waiting (the native drivers answer synchronously).
@@ -490,8 +586,11 @@ static WAIT_ASKED: AtomicBool = AtomicBool::new(false);
 
 type Range = Vec<(String, u32)>;
 
-fn breach_cache() -> &'static Mutex<HashMap<String, Range>> {
-    static C: OnceLock<Mutex<HashMap<String, Range>>> = OnceLock::new();
+/// Each prefix's range with the time it was answered (ms since the epoch).
+type Ranges = HashMap<String, (Range, i64)>;
+
+fn breach_cache() -> &'static Mutex<Ranges> {
+    static C: OnceLock<Mutex<Ranges>> = OnceLock::new();
     C.get_or_init(Default::default)
 }
 

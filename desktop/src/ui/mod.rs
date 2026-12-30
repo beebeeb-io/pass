@@ -106,6 +106,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if !quick_on && let Some(question) = account::sign_out_dialog(s, &t) {
         page = page.child(question);
     }
+    if !quick_on && let Some(question) = browser::sign_out_question(s, &t) {
+        page = page.child(question);
+    }
     if !quick_on && let Some(question) = emergency_contact::question(s, &t) {
         page = page.child(question);
     }

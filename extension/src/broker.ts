@@ -560,7 +560,9 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts:
           if (!file) { send({ ok: false, error: PARTS_GONE } satisfies PopupReply); return true }
           m = { ...(m as PopupMsg), args: args.map((a, i) => (i === n ? file : a)) }
         }
-        const direct = (DESKTOP_OPS as readonly string[]).includes(op) || op === 'lock' || op === 'signOut' || op === 'leave'
+        // state, email and plan (without `true`, which asks the server) read only stored values: answer beside the queue.
+        const stored = (op === 'state' || op === 'email' || op === 'plan') && args[0] !== true
+        const direct = (DESKTOP_OPS as readonly string[]).includes(op) || op === 'lock' || op === 'signOut' || op === 'leave' || stored
         const todo: Array<() => Promise<unknown>> = []
         // The shell's and lock screen's watchers poll read-only ops every 1-1.5 s: those are not user requests and must not keep postponing the health report.
         const now = () => handlePopup(pass, host, m as PopupMsg, parts, page, desktop, hc, deferTo(todo))

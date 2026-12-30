@@ -1,3 +1,4 @@
+import BeebeebWide
 import Foundation
 import LocalAuthentication
 import Security
@@ -114,7 +115,7 @@ enum DriveKeychain {
     private static func unwrapBlocking(reason: String) -> DriveKeyResult {
         let ctx = LAContext()
         ctx.localizedReason = reason
-        ctx.localizedFallbackTitle = "Use iPhone passcode"
+        ctx.localizedFallbackTitle = "Use \(BBDevice.word) passcode"
         #if DEBUG && targetEnvironment(simulator)
         guard var raw = blob(service: simulatorRawService, ctx: nil) else { return .unavailable }
         defer { raw.resetBytes(in: raw.startIndex..<raw.endIndex) }

@@ -24,10 +24,8 @@ pub async fn item_history<T: PassTransport, C: PassCache>(
     let rows = client.fetch_history(vault_id, item_id).await?;
     let mut out = Vec::with_capacity(rows.len());
     for (revision, sealed, created_at) in rows {
-        let (item, ik) = client.open_item_keyed(vault_id, item_id, &sealed)?;
-        if let (Some(ik), None) = (ik, client.item_key(vault_id, item_id)) {
-            client.set_item_key(*vault_id, *item_id, ik);
-        }
+        // An old version can have another key than the item has now, so its key is not kept.
+        let (item, _) = client.open_item_keyed(vault_id, item_id, &sealed)?;
         out.push(Revision {
             revision,
             created_at,

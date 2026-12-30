@@ -41,14 +41,14 @@ struct GeneratorSheet: View {
                 HStack(spacing: Space.md) {
                     Button { copy() } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
                         .foregroundStyle(t.textSecondary).padding(.horizontal, -12)   // 44 pt to tap, the frame's width to lay out
-                        .accessibilityLabel("Copy password").accessibilityIdentifier("copy-field")
+                        .hoverEffect(.highlight).accessibilityLabel("Copy password").accessibilityIdentifier("copy-field")
                     Button { regenerate() } label: {
                         Label("New", systemImage: "arrow.triangle.2.circlepath").font(.footnote.weight(.medium))
                             .padding(.horizontal, 10).padding(.vertical, 6)
                             .background(t.badge, in: Capsule())
                             .frame(minHeight: 44).contentShape(Rectangle())
                     }
-                    .foregroundStyle(t.text).accessibilityLabel("New password").accessibilityIdentifier("regenerate")
+                    .foregroundStyle(t.text).hoverEffect(.highlight).accessibilityLabel("New password").accessibilityIdentifier("regenerate")
                 }
             }
             .padding(.horizontal, 14).frame(minHeight: 46)
@@ -71,7 +71,7 @@ struct GeneratorSheet: View {
                 .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
                 .overlay(RoundedRectangle(cornerRadius: Radius.xl).strokeBorder(t.separatorStrong, lineWidth: 1))
         }
-        .buttonStyle(.plain).accessibilityIdentifier(id)
+        .buttonStyle(.plain).hoverEffect(.highlight).accessibilityIdentifier(id)
     }
 
     private func toggleRow(_ title: LocalizedStringKey, _ sample: String, _ on: Binding<Bool>, _ id: String) -> some View {
@@ -129,10 +129,10 @@ struct GeneratorSheet: View {
             .background(t.bg)
             .animation(.default, value: copied)
             .navigationTitle("Generate password").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.foregroundStyle(t.text).accessibilityIdentifier("close-generator") } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.foregroundStyle(t.text).keyboardShortcut(.cancelAction).accessibilityIdentifier("close-generator") } }
             .safeAreaInset(edge: .bottom) {
                 PrimaryButton(title: String(localized: "Use this password"), id: "use-password") { onUse(password); dismiss() }
-                    .padding(.horizontal, 16).padding(.vertical, 8).background(t.bg)
+                    .keyboardShortcut("s").padding(.horizontal, 16).padding(.vertical, 8).background(t.bg)
             }
         }
         .tint(t.accent).toggleStyle(BBSwitchStyle())

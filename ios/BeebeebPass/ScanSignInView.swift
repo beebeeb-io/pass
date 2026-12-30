@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 
 /// "Sign in a new device": the entry at the top of Settings and in Devices and sessions. It opens the approve flow
@@ -22,7 +23,7 @@ struct SignInNewDeviceButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("signin-new-device")
-        .sheet(isPresented: $open) { ScanSignInView() }
+        .sheet(isPresented: $open) { ScanSignInView().bbSheetSize() }
         #if DEBUG
         // Drivable without a tap: launch with -bb-open-scan-signin YES (and -bb-scan-signin-code XXXXX-XXXXX to look it up).
         .task { if UserDefaults.standard.bool(forKey: "bb-open-scan-signin") { open = true } }

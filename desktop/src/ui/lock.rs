@@ -2,7 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
-use crate::app::Step;
+use crate::app::{Press, Step};
 
 /// The lock screen: one centred column with the lockup above the form. What doesn't fit scrolls from the top: the
 /// spacers only take room that is left.
@@ -107,6 +107,17 @@ fn missed_line(s: &State, t: &Theme) -> Option<El> {
     )
 }
 
+/// Under a button whose press waits for an older job to end.
+fn waiting_line(t: &Theme) -> El {
+    label(
+        "lock-waiting",
+        "Pass is finishing your last change. It unlocks right after.",
+        type_::STATUS,
+        t.text_secondary,
+    )
+    .wrap()
+}
+
 /// The lock screen: password, the platform unlock and PIN where this device and account have them.
 pub(super) fn locked(s: &State, t: &Theme) -> El {
     let u = &s.lock_ui;
@@ -175,6 +186,8 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
                 "Enter the code from your authenticator app (or a backup code) to open the vault with the new password.".to_string(),
             )
         };
+        let opening = s.busy && s.lock_ui.opening;
+        let waiting = s.lock_ui.then.is_some();
         c = c
             .child(notice("code-needed", title, &body, false, t))
             .child(input_submit(
@@ -190,11 +203,18 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
             .child(
                 primary(
                     "unlock-code-submit",
-                    if s.busy { "Unlocking…" } else { "Unlock" },
+                    if opening {
+                        "Unlocking…"
+                    } else if waiting {
+                        "One moment…"
+                    } else {
+                        "Unlock"
+                    },
                     t,
                 )
                 .on_press(|s: &mut State| s.submit_lock_code()),
             )
+            .children(waiting.then(|| waiting_line(t)))
             .child(
                 outline("unlock-code-back", "Back", t)
                     .on_press(|s: &mut State| s.leave_lock_code()),
@@ -202,6 +222,8 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
         return lock_card(t, c);
     }
     if pin {
+        let opening = s.busy && s.lock_ui.opening;
+        let waiting = u.then == Some(Press::Pin);
         c = c
             .child(input_submit(
                 "unlock-pin",
@@ -217,17 +239,26 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
             .child(
                 primary(
                     "unlock-pin-submit",
-                    if s.busy { "Unlocking…" } else { "Unlock" },
+                    if opening {
+                        "Unlocking…"
+                    } else if waiting {
+                        "One moment…"
+                    } else {
+                        "Unlock"
+                    },
                     t,
                 )
                 .on_press(|s: &mut State| s.submit_pin()),
             )
+            .children(waiting.then(|| waiting_line(t)))
             .child(
                 outline("unlock-use-password", "Use password instead", t)
                     .on_press(|s: &mut State| s.toggle_pin_mode()),
             );
     } else {
         let go = if u.ended { "Sign in" } else { "Unlock" };
+        let opening = s.busy && s.lock_ui.opening;
+        let waiting = u.then == Some(Press::Password);
         c = c
             .child(super::local::icon_field(
                 (
@@ -248,18 +279,32 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
             .child(forgot_password(t))
             .child(problem(s, t))
             .child(
-                primary("unlock-submit", if s.busy { "Unlocking…" } else { go }, t)
-                    .on_press(|s: &mut State| s.submit_unlock()),
-            );
-        if hello_on {
-            c = c.child(
-                outline(
-                    "unlock-hello",
-                    &format!("Unlock with {}", crate::platform::unlock_name()),
+                primary(
+                    "unlock-submit",
+                    if opening {
+                        "Unlocking…"
+                    } else if waiting {
+                        "One moment…"
+                    } else {
+                        go
+                    },
                     t,
                 )
-                .on_press(|s: &mut State| s.unlock_hello()),
-            );
+                .on_press(|s: &mut State| s.submit_unlock()),
+            )
+            .children(waiting.then(|| waiting_line(t)));
+        if hello_on {
+            let waits = u.then == Some(Press::Hello);
+            let words = if waits {
+                "One moment…".to_string()
+            } else {
+                format!("Unlock with {}", crate::platform::unlock_name())
+            };
+            c = c
+                .child(
+                    outline("unlock-hello", &words, t).on_press(|s: &mut State| s.unlock_hello()),
+                )
+                .children(waits.then(|| waiting_line(t)));
         }
         if u.has_pin && !u.ended {
             c = c.child(
@@ -326,8 +371,10 @@ fn local_locked(s: &State, t: &Theme) -> El {
             .child(
                 primary(
                     "recover-submit",
-                    if s.busy {
+                    if s.busy && s.lock_ui.opening {
                         "Unlocking…"
+                    } else if s.lock_ui.then.is_some() {
+                        "One moment…"
                     } else {
                         "Set password and unlock"
                     },
@@ -335,6 +382,7 @@ fn local_locked(s: &State, t: &Theme) -> El {
                 )
                 .on_press(|s: &mut State| s.submit_recover()),
             )
+            .children((s.lock_ui.then.is_some()).then(|| waiting_line(t)))
             .child(
                 outline("recover-back", "Back to password", t)
                     .on_press(|s: &mut State| s.toggle_forgot()),
@@ -354,16 +402,28 @@ fn local_locked(s: &State, t: &Theme) -> El {
         .child(
             primary(
                 "unlock-submit",
-                if s.busy { "Unlocking…" } else { "Unlock" },
+                if s.busy && s.lock_ui.opening {
+                    "Unlocking…"
+                } else if u.then == Some(Press::Password) {
+                    "One moment…"
+                } else {
+                    "Unlock"
+                },
                 t,
             )
             .on_press(|s: &mut State| s.submit_unlock()),
-        );
+        )
+        .children((u.then == Some(Press::Password)).then(|| waiting_line(t)));
     if s.local_hello_on() {
-        c = c.child(
-            outline("unlock-hello", &format!("Unlock with {name}"), t)
-                .on_press(|s: &mut State| s.unlock_hello()),
-        );
+        let waits = u.then == Some(Press::Hello);
+        let words = if waits {
+            "One moment…".to_string()
+        } else {
+            format!("Unlock with {name}")
+        };
+        c = c
+            .child(outline("unlock-hello", &words, t).on_press(|s: &mut State| s.unlock_hello()))
+            .children(waits.then(|| waiting_line(t)));
     } else if s.hello_ok {
         c = c.child(
             outline("unlock-hello-offer", &format!("Turn on {name}"), t)
@@ -412,7 +472,7 @@ fn hello_offer(s: &State, t: &Theme) -> El {
                 input_submit("hello-password", "Password", hint, &s.password, t, |s: &mut State| &mut s.password, |s: &mut State, _| s.turn_on_hello()),
             )
             .child(problem(s, t))
-            .child(primary("hello-on", &if s.busy { "Turning on…".to_string() } else { format!("Turn on {}", crate::platform::unlock_name()) }, t).on_press(|s: &mut State| s.turn_on_hello()))
+            .child(primary("hello-on", &if s.busy && s.lock_ui.opening { "Turning on…".to_string() } else { format!("Turn on {}", crate::platform::unlock_name()) }, t).on_press(|s: &mut State| s.turn_on_hello()))
             .child(outline("hello-not-now", "Not now, I'll use my password", t).on_press(|s: &mut State| s.show_hello_step(false))),
     )
 }

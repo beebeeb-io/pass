@@ -15,7 +15,7 @@ if [ "$(printf '%s\n%s\n' "$prev" "$ver" | sort -V | tail -1)" != "$ver" ] || [ 
   echo "refused: version $ver is not higher than $prev" >&2; exit 1
 fi
 [ -f ../crates/beebeeb-pass-wasm/pkg/beebeeb_pass_wasm_bg.wasm ] || \
-  (cd .. && wasm-pack build crates/beebeeb-pass-wasm --target web --release)
+  (cd .. && CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 wasm-pack build crates/beebeeb-pass-wasm --target web --release)
 env -u BB_E2E BB_RELEASE=1 BB_API_URL=https://api.beebeeb.io/api bun run build
 bun -e '
 const fs = require("fs")

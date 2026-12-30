@@ -176,6 +176,30 @@ pub async fn request_delete_with<D: HttpDriver>(
         })
 }
 
+/// As [`request_delete_with`], and says which store bills the plan when a plan may still go on: a Google Play plan
+/// gives `PassError::Auth("store_renewal_unconfirmed_google")`, an Apple plan `store_renewal_unconfirmed`. The
+/// same token works again with `store_renewal_known`.
+pub async fn request_delete_named<D: HttpDriver>(
+    driver: &D,
+    confirm_token: &str,
+    options: DeleteOptions<'_>,
+) -> Result<DeleteRequested, PassError> {
+    delete::request_delete(&CoreHttp(driver), confirm_token, options)
+        .await
+        .map_err(|refused| {
+            if refused.can_continue {
+                match &refused.error {
+                    beebeeb_account::AccountError::Auth(code) if code == "managed_by_google" => {
+                        PassError::Auth("store_renewal_unconfirmed_google".into())
+                    }
+                    _ => PassError::Auth("store_renewal_unconfirmed".into()),
+                }
+            } else {
+                refused.error.into()
+            }
+        })
+}
+
 /// Asks for the emailed delete link with the confirm token from [`step_up`].
 pub async fn delete_account<D: HttpDriver>(
     auth: &mut AuthSession<D>,

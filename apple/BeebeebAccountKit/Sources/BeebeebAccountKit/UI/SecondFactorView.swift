@@ -49,6 +49,84 @@ public struct SecondFactorView: View {
     }
 
     public var body: some View {
+        #if os(iOS)
+        ByWindow { blockPage } phone: { phonePage }
+        #else
+        phonePage
+        #endif
+    }
+
+    #if os(iOS)
+    /// The same parts in a large window, as one block.
+    private var blockPage: some View {
+        NavigationStack {
+            ScrollViewReader { scroll in
+                BlockPage(ground: t.bg, back: onBack, backLabel: String(localized: "Sign in")) {
+                    title.blockPart(.head)
+                    lead.blockPart(.head)
+                    entry
+                    line
+                    toggle
+                    verify
+                }
+                // The keyboard is up, or a code failed: bring the boxes or the error into sight, a turn later so the new layout is there.
+                .onGeometryChange(for: CGFloat.self) { $0.size.height - $0.safeAreaInsets.bottom } action: { _ in
+                    Task { @MainActor in scroll.scrollTo("entry") }
+                }
+                .onChange(of: errorText) { _, e in
+                    guard let e else { return }
+                    UIAccessibility.post(notification: .announcement, argument: e)
+                    Task { @MainActor in scroll.scrollTo("line") }
+                }
+            }
+        }
+    }
+    #endif
+
+    private var title: some View {
+        Text(backup ? "Use a backup code" : "Two-factor authentication").font(.largeTitle.bold())
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var lead: some View {
+        Text(backup ? "Enter one of the 8-digit backup codes you saved when you turned on two-factor."
+                    : "Your account is protected with two-factor. Enter the \(length)-digit code from your authenticator app.")
+            .font(.body).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var entry: some View {
+        Group {
+            if backup {
+                AccField(label: "Backup code", icon: "key", text: $code, flagged: issue != nil, id: "code", onSubmit: { submit(code) })
+            } else {
+                CodeBoxes(code: $code, length: length, failed: issue != nil, autoFocus: autoFocus, onComplete: submit)
+            }
+        }.id("entry")
+    }
+
+    /// The error takes the place of the line.
+    @ViewBuilder private var line: some View {
+        Group {
+            if let errorText {
+                Text(verbatim: errorText).font(.footnote).foregroundStyle(t.redText).accessibilityIdentifier("error")
+            } else {
+                Text(backup ? "Each backup code works once." : "The code is checked as soon as you type the sixth digit.")
+                    .font(.caption.weight(.medium)).foregroundStyle(t.textTertiary)
+            }
+        }.fixedSize(horizontal: false, vertical: true).id("line")
+    }
+
+    private var toggle: some View {
+        Button(backup ? "Use the authenticator code" : "Use a backup code") { code = ""; backup.toggle(); issue = nil }
+            .underline().font(.subheadline).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity)
+            .accessibilityIdentifier("toggle-backup")
+    }
+
+    private var verify: some View {
+        AccPrimaryButton(title: backup ? "Verify backup code" : "Verify", busy: busy, id: "verify") { submit(code) }.disabled(!ready || busy)
+    }
+
+    private var phonePage: some View {
         // The button stays above the keyboard; what is over it scrolls once it does not fit (large text, a small iPhone).
         VStack(spacing: 0) {
             ScrollViewReader { scroll in
@@ -67,7 +145,7 @@ public struct SecondFactorView: View {
                     Task { @MainActor in scroll.scrollTo("line") }
                 }
             }
-            AccPrimaryButton(title: backup ? "Verify backup code" : "Verify", busy: busy, id: "verify") { submit(code) }.disabled(!ready || busy)
+            verify
                 .padding(.horizontal, 20).padding(.bottom, 12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -77,32 +155,13 @@ public struct SecondFactorView: View {
     private var content: some View {
         VStack(alignment: .leading, spacing: Space.lg) {
             if let onBack { AccBack(label: "Sign in", id: "second-factor-back", action: onBack) }
-            Text(backup ? "Use a backup code" : "Two-factor authentication").font(.largeTitle.bold())
-                .fixedSize(horizontal: false, vertical: true)
-            Text(backup ? "Enter one of the 8-digit backup codes you saved when you turned on two-factor."
-                        : "Your account is protected with two-factor. Enter the \(length)-digit code from your authenticator app.")
-                .font(.body).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
+            title
+            lead
             VStack(alignment: .leading, spacing: Space.md) {
-                Group {
-                    if backup {
-                        AccField(label: "Backup code", icon: "key", text: $code, flagged: issue != nil, id: "code", onSubmit: { submit(code) })
-                    } else {
-                        CodeBoxes(code: $code, length: length, failed: issue != nil, autoFocus: autoFocus, onComplete: submit)
-                    }
-                }.id("entry")
-                // The error takes the place of the line.
-                Group {
-                    if let errorText {
-                        Text(verbatim: errorText).font(.footnote).foregroundStyle(t.redText).accessibilityIdentifier("error")
-                    } else {
-                        Text(backup ? "Each backup code works once." : "The code is checked as soon as you type the sixth digit.")
-                            .font(.caption.weight(.medium)).foregroundStyle(t.textTertiary)
-                    }
-                }.fixedSize(horizontal: false, vertical: true).id("line")
+                entry
+                line
             }
-            Button(backup ? "Use the authenticator code" : "Use a backup code") { code = ""; backup.toggle(); issue = nil }
-                .underline().font(.subheadline).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity)
-                .accessibilityIdentifier("toggle-backup")
+            toggle
         }
     }
 }

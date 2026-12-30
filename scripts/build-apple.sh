@@ -20,6 +20,12 @@ TARGETS=(aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-
 cd "$ROOT"
 rustup target add "${TARGETS[@]}"
 
+# .cargo/config.toml gives the 64-bit ARM builds the processor's own encryption; cargo skips it when RUSTFLAGS is set.
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=3
+# The C code in the crates is built for the oldest iOS the app runs on (ios/project.yml), not for the SDK's newest.
+export IPHONEOS_DEPLOYMENT_TARGET=26.2
+
 for t in "${TARGETS[@]}"; do
   cargo build --locked --release -p "$CRATE" --target "$t"
 done

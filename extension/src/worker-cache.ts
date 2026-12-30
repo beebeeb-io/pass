@@ -9,7 +9,7 @@ export const CACHED_OPS: ReadonlySet<string> = new Set(['email', 'vaults', 'item
 /** Reads whose only argument is `quiet` (PassApi). */
 const QUIET_OPS: ReadonlySet<string> = new Set(['sharedItems', 'emergencyList'])
 /** Popup ops that can change what a cached read returns (items, vaults and roles, last uses, the account): writes, lock, sign-in and sign-out, vault and member changes. Any other op (polls, settings, generators, health) leaves the cache alone. */
-const CHANGING = /^(save|create|delete|move|import|restore|purge|emptyOld|attach|update|accept|decline|forget|leaveVault|remove|transfer|rename|lock$|signOut|signIn|signUp|unlock|openCopy|openExport|recover|link|record|markCompared|setRole|travelSet|invite|share|revoke|stepUp|setPin|enroll|emergency(Invite|Accept|Confirm|Request|Decide|Codes|Remove))/
+const CHANGING = /^(save|create|delete|move|import|restore|purge|emptyOld|attach|update|accept|decline|forget|leaveVault|remove|transfer|rename|lock$|signOut|signIn|signUp|unlock|openCopy|openExport|recover|link|markCompared|setRole|travelSet|invite|share|revoke|stepUp|setPin|enroll|emergency(Invite|Accept|Confirm|Request|Decide|Codes|Remove))/
 export const REFRESH_QUIET_MS = 1500
 /** A reply younger than this is served as it is; an older one is served and then refreshed (so a popup that reopens within seconds never triggers a pull). */
 export const STALE_MS = 20_000
@@ -62,7 +62,11 @@ export function createReadCache(inner: OnMessage, isPopup: (s: Sender) => boolea
           if (hit) { send(hit.reply); if (Date.now() - hit.at >= staleMs) refreshLater(key); return true }
           return inner(m, sender, stores(key, m, sender, send))
         }
-        if (CHANGING.test(m.op)) clear()
+        if (/^record/.test(m.op)) {
+          // A copy or a fill only changes the last uses: drop those, keep the vaults and items lists.
+          epoch++
+          for (const [k, e] of entries) if (k.startsWith('lastUsed[')) { clearTimeout(e.timer); entries.delete(k) }
+        } else if (CHANGING.test(m.op)) clear()
       } else if (m && typeof m.t === 'string' && (m.t === 'save' || m.t === 'submitted' || m.t.toLowerCase().includes('card'))) clear()
       return inner(m, sender, send)
     },

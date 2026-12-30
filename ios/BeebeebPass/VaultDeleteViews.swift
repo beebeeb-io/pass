@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 
 /// Delete a vault (Guus on TestFlight 2069): from the Vaults row (swipe and context menu) and the bottom of the vault
@@ -26,8 +27,8 @@ enum VaultDeletion {
 
     /// Where the delete reaches, for the confirmation.
     static func reach(local: Bool) -> String {
-        local ? String(localized: "It is deleted on this iPhone.")
-              : String(localized: "It is deleted on this iPhone and on Beebeeb, so on every device signed in to your account.")
+        local ? String(localized: "It is deleted on this \(BBDevice.word).")
+              : String(localized: "It is deleted on this \(BBDevice.word) and on Beebeeb, so on every device signed in to your account.")
     }
 
     static var keyEntryCopy: String { String(localized: "This vault holds your Beebeeb Pass entry with your 12 words, so it can't be deleted.") }
@@ -50,6 +51,7 @@ enum VaultDeletion {
 extension AppModel {
     /// Deletes `v` with all its items. Returns nil when it is gone, else why nothing was deleted.
     func deleteVault(_ v: VaultInfo) async -> String? {
+        let job = LongJob.begin("pass-delete-vault"); defer { LongJob.end(job) }
         let s = session, id = v.id
         let err: String? = await Task.detached(priority: .userInitiated) {
             do { try s.deleteOwnedVault(vaultId: id); return nil } catch { return VaultDeletion.message(error) }
@@ -120,7 +122,7 @@ struct VaultDeleteFlow: ViewModifier {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: { v in Text(dialogMessage(v)) }
-            .sheet(item: $typing) { v in typedConfirm(v) }
+            .sheet(item: $typing) { v in typedConfirm(v).bbSheetSize() }
             .identityGate($gate)
             .alert(failedLeave ? "Could not leave the vault" : "Could not delete the vault", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
                 Button("OK", role: .cancel) {}
@@ -141,11 +143,11 @@ struct VaultDeleteFlow: ViewModifier {
 
     private func dialogMessage(_ v: VaultInfo) -> String {
         guard VaultDeletion.owned(v) else {
-            return String(localized: "Its items leave this iPhone and your other devices. The owner keeps the vault and can invite you again.")
+            return String(localized: "Its items leave this \(BBDevice.word) and your other devices. The owner keeps the vault and can invite you again.")
         }
         let n = count(v)
         let what = n == 0 ? String(localized: "The vault is empty.")
-                          : String(localized: "The vault and all \(n) items in it, also those in Trash, are deleted.")
+                          : bbPlural("The vault and all ^[\(n) item](inflect: true) in it, also those in Trash, are deleted.")
         return "\(what) \(VaultDeletion.reach(local: app.localUnlocked)) " + String(localized: "This cannot be undone.")
     }
 
@@ -156,7 +158,7 @@ struct VaultDeleteFlow: ViewModifier {
         return NavigationStack {
             Form {
                 Section {
-                    Text("This deletes the vault \u{201C}\(v.name)\u{201D} and all \(count(v)) items in it. \(VaultDeletion.reach(local: app.localUnlocked)) This cannot be undone.")
+                    Text(bbPlural("This deletes the vault \u{201C}\(v.name)\u{201D} and all ^[\(count(v)) item](inflect: true) in it. \(VaultDeletion.reach(local: app.localUnlocked)) This cannot be undone."))
                 }
                 Section {
                     TextField(v.name, text: $typed).autocorrectionDisabled().textInputAutocapitalization(.never)
@@ -164,7 +166,7 @@ struct VaultDeleteFlow: ViewModifier {
                 } header: { Text("Type \u{201C}\(v.name)\u{201D} or DELETE to confirm") }
                 Section {
                     Button(role: .destructive) { typedGate = deleteGate(v) { typing = nil; await run(v) } } label: {
-                        Text("Delete Vault and \(count(v)) Items").frame(maxWidth: .infinity).redWords()
+                        Text(bbPlural("Delete Vault and ^[\(count(v)) Item](inflect: true)")).frame(maxWidth: .infinity).redWords()
                     }
                     .disabled(!matches).accessibilityIdentifier("vault-delete-typed-confirm")
                 }

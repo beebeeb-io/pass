@@ -23,7 +23,7 @@ final class ImportExportRoundTripTests: XCTestCase {
         let list = try XCTUnwrap(root["items"] as? [[String: Any]])
         return list.compactMap { $0["item"] as? [String: Any] }.map { i in
             var i = i
-            for k in ["created", "updated", "tags", "imported_from", "import_tags", "import_source_id"] { i.removeValue(forKey: k) }
+            for k in ["created", "updated", "tags", "imported_from", "import_tags", "import_source_id", "import_key"] { i.removeValue(forKey: k) }
             return i
         }.sorted { ($0["title"] as? String ?? "") < ($1["title"] as? String ?? "") }
     }

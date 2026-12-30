@@ -56,16 +56,19 @@ export function windowedList<T>(o: WindowedOpts<T>): WindowedList<T> {
   let offsets = offsetsOf(rows.map(o.height))
   let live = new Map<number, HTMLElement>()
   let scroller: HTMLElement | undefined
+  let onScroll: EventTarget | undefined
   let queued = false
   let tries = 0
+  let seen = false
 
   const viewport = (): [number, number] | undefined => {
     if (!el.isConnected || typeof el.getBoundingClientRect !== 'function') return undefined
+    seen = true
     if (!scroller) {
       scroller = scrollParent(el)
       if (scroller) {
-        const on = scroller === document.scrollingElement ? window : scroller
-        on.addEventListener('scroll', schedule, { passive: true })
+        onScroll = scroller === document.scrollingElement ? window : scroller
+        onScroll.addEventListener('scroll', schedule, { passive: true })
         window.addEventListener('resize', schedule)
       }
     }
@@ -78,7 +81,10 @@ export function windowedList<T>(o: WindowedOpts<T>): WindowedList<T> {
   function layout() {
     queued = false
     const vp = viewport()
-    if (!vp && !el.isConnected && tries++ < 30) schedule() // not attached yet: look again next frame
+    if (!vp && !el.isConnected) {
+      if (tries++ < 30) schedule() // not attached yet: look again next frame
+      else seen = true // it is not coming: the next scroll or resize takes the listeners off
+    }
     const [from, to] = vp ? visibleRange(offsets, vp[0], vp[1], overscan) : visibleRange(offsets, 0, FIRST_PAINT_PX, 0)
     for (const [i, node] of live) if (i < from || i >= to) { node.remove(); live.delete(i) }
     const add: HTMLElement[] = []
@@ -98,6 +104,12 @@ export function windowedList<T>(o: WindowedOpts<T>): WindowedList<T> {
     if (add.length) el.append(...add)
   }
   function schedule() {
+    if (seen && !el.isConnected) { // the list left the page: it listens to nothing until it is back
+      onScroll?.removeEventListener('scroll', schedule)
+      window.removeEventListener('resize', schedule)
+      onScroll = undefined; scroller = undefined
+      return
+    }
     if (queued) return
     queued = true
     const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (f: () => void) => setTimeout(f, 16)
@@ -117,6 +129,8 @@ export function windowedList<T>(o: WindowedOpts<T>): WindowedList<T> {
     update(next) {
       rows = next
       offsets = offsetsOf(rows.map(o.height))
+      tries = 0
+      seen = false // it may be on its way back to the page: look again next frame
       reset()
     },
     scrollTo(index) {

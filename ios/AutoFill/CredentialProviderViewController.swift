@@ -1,3 +1,4 @@
+import BeebeebWide
 import os
 import CryptoKit
 import AuthenticationServices
@@ -162,7 +163,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         if let old = hosted {
             old.willMove(toParent: nil); old.view.removeFromSuperview(); old.removeFromParent()
         }
-        let hosting = UIHostingController(rootView: root)
+        let hosting = UIHostingController(rootView: root.environment(\.bbWidth, .narrow).bbColumn(560).bbWideRoot())   // on an iPad a column in the middle
         addChild(hosting)
         hosting.view.frame = view.bounds
         hosting.view.backgroundColor = .systemBackground   // 89: never a transparent (blank) sheet while the first frame renders
@@ -750,6 +751,8 @@ final class AutoFillModel: ObservableObject {
     private let session: PassSession
     /// The unlocked session, held from unlock until a pick or Cancel so the use can be written (then locked).
     private var openSession: PassSession?
+    /// The vault list the save decision was made on (`saveList`), so a new login asks for it no more.
+    private var savingVaults: [VaultInfo] = []
     private var finishing = false
     /// The request ended, by Cancel or as saved: iOS is told once.
     private var ended = false
@@ -912,6 +915,7 @@ final class AutoFillModel: ObservableObject {
             let changed = refreshed.contains("\(r.vaultId)/\(r.id)")
             let read = await Task.detached(priority: .userInitiated) { Self.readLogin(s, r, cache: cache, changed: changed) }.value
             picking = false
+            guard !ended else { return }   // cancelled while it was read
             switch read {
             case .found(let user, let password, let totp):
                 fillTotp = Self.codeSecret(totp: totp, urls: r.urls, host: page.host)
@@ -946,14 +950,14 @@ final class AutoFillModel: ObservableObject {
     /// Writes `app` into the login's `apps` (`AppLinks.linked`, one merged save; the offline vault's session writes its
     /// local store). A read-only vault, a login gone or no network only means it is not linked.
     nonisolated static func writeAppLink(_ s: PassSession, target: AFItem, app: AppPage) throws {
-        guard let json = try ItemCache.current(session: s, vaultId: target.vaultId, itemId: target.id),
+        guard let row = try ItemCache.row(session: s, vaultId: target.vaultId, itemId: target.id), let json = row.json,
               let item = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else {
             throw PassFfiError.Failed(message: String(localized: "This login is no longer in your vault."))
         }
         let next = AppLinks.linked(item, app: app, now: Int64(Date().timeIntervalSince1970 * 1000))
         guard (next["apps"] as? [Any])?.count != (item["apps"] as? [Any])?.count else { return }   // already linked
         guard let j = PasskeyModel.json(next) else { throw PassFfiError.Failed(message: String(localized: "Something went wrong.")) }
-        try AFWrite(vault: target.vaultId, id: target.id, title: target.title, json: j, base: json).save(s)
+        try AFWrite(vault: target.vaultId, id: target.id, title: target.title, json: j, base: json, revision: row.revision).save(s)
     }
 
     /// The answer to the prompt: "Add and fill" writes the page's website into the login first (a failure still fills),
@@ -976,6 +980,7 @@ final class AutoFillModel: ObservableObject {
                 }
             }.value
             addingSite = false
+            guard !ended else { return }   // cancelled while it was written
             if case .failure = result { addSiteFailed = p; return }
             // 114: a short checkmark says the site was added, then the user name and the password fill.
             addedSite = pg.savedHost
@@ -1061,7 +1066,7 @@ final class AutoFillModel: ObservableObject {
     /// the codes' order, the last use, the app link, the changes the server named, the lock. `reply`: the pull a direct fill
     /// (`fillNamed`) started, with the copy it was made against.
     private func finish(_ r: AFItem, reply: (OneItem.Reply, ItemCache.Sealed)? = nil, deliver: @escaping @MainActor () -> Void) {
-        guard !finishing else { return }
+        guard !finishing, !ended else { return }
         finishing = true
         let s = openSession; openSession = nil
         let here = !host.isEmpty || app != nil
@@ -1123,7 +1128,7 @@ final class AutoFillModel: ObservableObject {
     }
 
     func fill(_ u: UnsavedLogins.Entry) {
-        guard !finishing, !picking else { return }
+        guard !finishing, !picking, !ended else { return }
         finishing = true
         let s = openSession; openSession = nil
         pick(u.item.username ?? "", u.item.password ?? "")
@@ -1149,6 +1154,7 @@ final class AutoFillModel: ObservableObject {
                 Self.readItem(s, r, cache: cache, changed: changed).map { AFTextOption.options($0) }
             }.value
             picking = false
+            guard !ended else { return }   // cancelled while it was read
             guard let options else {
                 s.lock(); openSession = nil
                 phase = .error(String(localized: "This item is no longer in your vault."))
@@ -1502,13 +1508,14 @@ final class AutoFillModel: ObservableObject {
         guard let req = saveRequest, let target = saveTarget, let s = openSession, !saving else { return }
         saving = true
         let pg = page, temporary = temporary, app = pg.host.isEmpty ? app : nil
+        let vaults = savingVaults.isEmpty ? nil : savingVaults
         // The question can be about a login that has no user name yet: it gets the form's.
         let user = target.user.isEmpty ? req.user : target.user
         let result: Result<String, Error> = await Task.detached(priority: .userInitiated) {
             Result {
                 // The login was deleted meanwhile, or got another user name: the password is a new login then.
                 let w = try Self.change(s, target, password: req.password, website: pg, username: target.user.isEmpty && !user.isEmpty ? user : nil)
-                    ?? Self.newLogin(s, req: req, page: pg, app: app)
+                    ?? Self.newLogin(s, req: req, page: pg, app: app, vaults: vaults)
                 let id = try w.saveOrKeep(s)
                 if let temporary { Self.dropTemporary(s, temporary) }
                 return id
@@ -1528,8 +1535,12 @@ final class AutoFillModel: ObservableObject {
     /// The password is in the login it belongs to now: the nameless one it was first saved as goes to the trash, unless it
     /// got a user name or a passkey meanwhile. A failure only leaves it there.
     nonisolated private static func dropTemporary(_ s: PassSession, _ t: AFItem) {
-        guard let row = try? PasskeyModel.rows(s).first(where: { $0.vault == t.vaultId && $0.id == t.id }), row.userName.isEmpty, row.passkeys.isEmpty,
-              (try? s.trashItem(vaultId: t.vaultId, itemId: t.id, baseRevision: row.revision)) != nil else { return }
+        guard let c = try? EditorStore.storedCopy(session: s, vaultId: t.vaultId, itemId: t.id),
+              !(c.raw["trashed"] is NSNumber), (c.raw["passkeys"] as? [Any] ?? []).isEmpty else { return }
+        let fields = c.raw["fields"] as? [[String: Any]] ?? []
+        let names = fields.map { $0["name"] as? String ?? "" }, kinds = fields.map { $0["kind"] as? String ?? "" }
+        if let i = CredentialFields.userIndex(names: names, kinds: kinds), !((fields[i]["value"] as? String) ?? "").isEmpty { return }
+        guard (try? s.trashItem(vaultId: t.vaultId, itemId: t.id, baseRevision: c.revision)) != nil else { return }
         ItemCache.drop(vaultId: t.vaultId, itemId: t.id)
     }
 
@@ -1611,12 +1622,19 @@ final class AutoFillModel: ObservableObject {
     private func startNew(_ req: AFSaveRequest) {
         guard req.interactive else { saveNew(req); return }
         guard let s = openSession else { return }
+        let known = savingVaults
         phase = .loading
         let pg = page, app = pg.host.isEmpty ? app : nil
         Task {
-            let listed: Result<[VaultInfo], Error> = await Task.detached(priority: .userInitiated) {
-                Result { LastSaveVault.writable(try Decode.vaults(try s.listVaults())) }
-            }.value
+            let listed: Result<[VaultInfo], Error>
+            if !known.isEmpty {
+                listed = .success(LastSaveVault.writable(known))
+            } else {
+                listed = await Task.detached(priority: .userInitiated) {
+                    Result { LastSaveVault.writable(try Decode.vaults(try s.listVaults())) }
+                }.value
+            }
+            guard !ended else { return }   // cancelled while the vaults were read
             switch listed {
             case .failure(let e): failSave(e)
             case .success(let vaults):
@@ -1671,12 +1689,13 @@ final class AutoFillModel: ObservableObject {
 
     private func saveNew(_ req: AFSaveRequest) {
         guard let s = openSession else { return }
+        let vaults = savingVaults.isEmpty ? nil : savingVaults
         phase = .loading
         let pg = page, app = pg.host.isEmpty ? app : nil
         Task {
             let result: Result<AFWritten, Error> = await Task.detached(priority: .userInitiated) {
                 Result {
-                    let w = try Self.newLogin(s, req: req, page: pg, app: app)
+                    let w = try Self.newLogin(s, req: req, page: pg, app: app, vaults: vaults)
                     return AFWritten(vault: w.vault, id: try w.saveOrKeep(s, asked: req.interactive), title: w.title, user: req.user)
                 }
             }.value
@@ -1724,7 +1743,7 @@ final class AutoFillModel: ObservableObject {
                 finishing = true
                 openSession = nil
                 let after = AfterFill()
-                pick("", password)
+                if !ended { pick("", password) }   // cancelled while it was saved: iOS was told already
                 after.run { await PasskeyIdentities.sync(session: s); s.lock() }   // no use yet: the submit records it
             case .failure(let e):
                 s.lock(); openSession = nil
@@ -1758,24 +1777,24 @@ final class AutoFillModel: ObservableObject {
             let own = UnsavedLogins.needsOwnVault
             let what: String, why: String
             if isLocal {
-                what = String(localized: "Your password is kept on this iPhone. When you open Pass, it tries again to save the password to your vault.")
+                what = String(localized: "Your password is kept on this \(BBDevice.word). When you open Pass, it tries again to save the password to your vault.")
                 why = String(localized: "Something went wrong this time.")
             } else {
                 switch cause {
                 case .signedOut:
-                    what = own ? String(localized: "Your password is kept on this iPhone. Open Pass and sign in again with the same account. It then tries again to save the password to your vault.")
-                               : String(localized: "Your password is kept on this iPhone. Open Pass and sign in again with the same account. It then saves the password to your vault by itself.")
+                    what = own ? String(localized: "Your password is kept on this \(BBDevice.word). Open Pass and sign in again with the same account. It then tries again to save the password to your vault.")
+                               : String(localized: "Your password is kept on this \(BBDevice.word). Open Pass and sign in again with the same account. It then saves the password to your vault by itself.")
                     why = String(localized: "You were signed out.")
                 case .plan:
-                    what = own ? String(localized: "Your password is kept on this iPhone. AutoFill can still fill it here. To save it to your vault, choose a plan in Pass. The next time you open Pass, it tries again to save the password.")
-                               : String(localized: "Your password is kept on this iPhone. AutoFill can still fill it here. To save it to your vault, choose a plan in Pass. The next time you open Pass, it saves the password by itself.")
+                    what = own ? String(localized: "Your password is kept on this \(BBDevice.word). AutoFill can still fill it here. To save it to your vault, choose a plan in Pass. The next time you open Pass, it tries again to save the password.")
+                               : String(localized: "Your password is kept on this \(BBDevice.word). AutoFill can still fill it here. To save it to your vault, choose a plan in Pass. The next time you open Pass, it saves the password by itself.")
                     why = String(localized: "Your account has no active Beebeeb plan.")
                 case .offline:
-                    what = own ? String(localized: "Your password is kept on this iPhone. When you have internet again, open Pass. It then tries again to save the password to your vault.")
-                               : String(localized: "Your password is kept on this iPhone. When you have internet again, open Pass. It then saves the password to your vault by itself.")
+                    what = own ? String(localized: "Your password is kept on this \(BBDevice.word). When you have internet again, open Pass. It then tries again to save the password to your vault.")
+                               : String(localized: "Your password is kept on this \(BBDevice.word). When you have internet again, open Pass. It then saves the password to your vault by itself.")
                     why = String(localized: "Pass can't reach your vault right now.")
                 case .other:
-                    what = String(localized: "Your password is kept on this iPhone. When you open Pass with internet, it tries again to save the password to your vault.")
+                    what = String(localized: "Your password is kept on this \(BBDevice.word). When you open Pass with internet, it tries again to save the password to your vault.")
                     why = String(localized: "Something went wrong this time.")
                 }
             }
@@ -1800,7 +1819,7 @@ final class AutoFillModel: ObservableObject {
     /// The login as the vault has it with its new password (nil: as it is), user name (nil: as it is) and `website` added when it has
     /// none for that host. nil: the login is gone, or it has another user name by now (never overwritten).
     nonisolated private static func change(_ s: PassSession, _ target: AFItem, password: String? = nil, website: SitePage, username: String? = nil) throws -> AFWrite? {
-        guard let stored = try ItemCache.current(session: s, vaultId: target.vaultId, itemId: target.id),
+        guard let row = try ItemCache.row(session: s, vaultId: target.vaultId, itemId: target.id), let stored = row.json,
               var item = try JSONSerialization.jsonObject(with: Data(stored.utf8)) as? [String: Any] else { return nil }
         if let username {
             let has = userName(of: item)
@@ -1825,13 +1844,16 @@ final class AutoFillModel: ObservableObject {
         // Always newer than the form it replaces, also when the other device's clock is ahead: the newest one wins a merge.
         item["updated"] = max(Int64(Date().timeIntervalSince1970 * 1000), ((item["updated"] as? NSNumber)?.int64Value ?? 0) + 1)
         guard let j = PasskeyModel.json(item) else { throw PassFfiError.Failed(message: String(localized: "Something went wrong.")) }
-        return AFWrite(vault: target.vaultId, id: target.id, title: item["title"] as? String ?? "", json: j, base: stored)
+        return AFWrite(vault: target.vaultId, id: target.id, title: item["title"] as? String ?? "", json: j, base: stored, revision: row.revision)
     }
 
     /// Title: the request's own, else the registrable domain. Website: the page (host and path; scheme and port too when
     /// they are not https on 443, so a plain-http LAN login stays exact for its page). No page (an untrusted identifier): none.
-    nonisolated private static func newLogin(_ s: PassSession, req: AFSaveRequest, page: SitePage, app: AppPage? = nil) throws -> AFWrite {
-        guard let vault = try Decode.ownedVault(try s.listVaults()) else {
+    nonisolated private static func newLogin(_ s: PassSession, req: AFSaveRequest, page: SitePage, app: AppPage? = nil, vaults: [VaultInfo]? = nil) throws -> AFWrite {
+        let owned: VaultInfo?
+        if let vaults { owned = vaults.first { $0.role == "owner" } }
+        else { owned = try Decode.ownedVault(try s.listVaults()) }
+        guard let vault = owned else {
             throw PassFfiError.Failed(message: String(localized: "No vault of your own to save the login in."))
         }
         let item = newLoginItem(req: req, page: page, app: app, now: Int64(Date().timeIntervalSince1970 * 1000))
@@ -1871,6 +1893,9 @@ final class AutoFillModel: ObservableObject {
         guard !ended else { return }
         ended = true
         dropAhead()
+        let open = openSession; openSession = nil
+        // A read or a save may still hold the session: Cancel does not wait for it, and iOS lets the extension run until it is locked.
+        if let open { AfterFill().run { open.lock() } }
         dropUnlocked()
         cancel()
     }
@@ -1900,7 +1925,7 @@ final class AutoFillModel: ObservableObject {
         if !all.isEmpty { all = [] }
         if !usages.isEmpty { usages = [] }
         saveCandidates = []; saveTarget = nil; saveForm = nil; saveDraft = nil; temporary = nil; unsaved = []
-        fillTotp = nil; addSitePrompt = nil
+        fillTotp = nil; addSitePrompt = nil; addSiteFailed = nil
         textItem = nil; textOptions = []
     }
 
@@ -1957,7 +1982,7 @@ final class AutoFillModel: ObservableObject {
 
     private func markLinkedGone() {
         linkedGone = true
-        phase = .error(String(localized: "Pass couldn't read the vault on this iPhone, so nothing was filled. Open Pass to check it, then try again."))
+        phase = .error(String(localized: "Pass couldn't read the vault on this \(BBDevice.word), so nothing was filled. Open Pass to check it, then try again."))
     }
 
     // MARK: offline vault (no network, no account)
@@ -2022,6 +2047,7 @@ final class AutoFillModel: ObservableObject {
     #endif
 
     private func openLocal(secret: Data) async {
+        guard !ended else { return }   // cancelled while Face ID was asked
         let f = fetch, keep = keep, named = named, code = mode == .codes
         let since = unlockGuard.begin()
         phase = .loading
@@ -2060,7 +2086,10 @@ final class AutoFillModel: ObservableObject {
         phase = .loading
         let result: Result<Loaded, Error> = await Task.detached(priority: .userInitiated) {
             do {
-                if saving, cached { return .success(Loaded(items: try Self.saveList(s, fetch: f, keep: keep), usages: [], session: s, cached: true)) }
+                if saving, cached {
+                    let l = try Self.saveList(s, fetch: f, keep: keep)
+                    return .success(Loaded(items: l.items, usages: [], session: s, cached: true, vaults: l.vaults))
+                }
                 let copies = VaultRowsCache.mine(ItemCache.vaults())
                 if copies.isEmpty { f.askIfEnded(s) }
                 let l = try Self.logins(s, keep: keep, cached: cached)
@@ -2088,6 +2117,7 @@ final class AutoFillModel: ObservableObject {
 
     private func load(_ l: Loaded) {
         usesKnown = l.whole; unsaved = l.unsaved; canWrite = isLocal || PassKnown.canWrite
+        savingVaults = l.vaults
         all = l.items; usages = l.usages; rebuildIfStale(); openSession = l.session; readsCache = l.cached; refreshed = []
         phase = .ready
         if let t = faceIdMatchedAt { faceIdMatchedAt = nil; 
@@ -2148,6 +2178,8 @@ final class AutoFillModel: ObservableObject {
         var one: VaultItem?; var reply: (OneItem.Reply, ItemCache.Sealed)?; var news: OneItem.Answer<News>?; var fresh: News?
         var unsaved: [UnsavedLogins.Entry] = []
         var usesKnown = true
+        /// The vault list read for a save, when the list was made for one.
+        var vaults: [VaultInfo] = []
         var whole: Bool { news == nil && usesKnown }
     }
 
@@ -2230,38 +2262,49 @@ final class AutoFillModel: ObservableObject {
     }
 
     /// What a save is decided on: every vault as the server has it now (its changes go into the copies first), or with no network
-    /// the copies. Logins that are still waiting to be saved go in before that, so a second try finds them.
-    nonisolated private static func saveList(_ s: PassSession, fetch f: FillFetch, keep: AFKeep) throws -> [AFItem] {
+    /// the copies. Logins that are still waiting to be saved go in before that, so a second try finds them. The vault list
+    /// read here goes back with the items, so a save does not ask for it again.
+    nonisolated private static func saveList(_ s: PassSession, fetch f: FillFetch, keep: AFKeep) throws -> (items: [AFItem], vaults: [VaultInfo]) {
         UnsavedLogins.flush(session: s)
         let vaults = try Decode.vaults(try s.listVaults())
         if VaultRowsCache.save(from: s) { UnsavedLogins.learnTravel(vaults, fetch: f, token: f.currentToken) }
-        var out: [AFItem] = []
-        var failure: Error?, read = 0
-        for v in vaults {
+        // The question shows sooner: the vaults are pulled side by side, and the answers are put in the list's order after.
+        let lock = NSLock()
+        var reads: [Int: [AFItem]] = [:]
+        var failure: Error?
+        DispatchQueue.concurrentPerform(iterations: vaults.count) { i in
+            let v = vaults[i]
+            var items: [VaultItem]?
+            var failed: Error?
             autoreleasepool {
-                var items: [VaultItem]?
                 do {
                     let p = try ItemCache.pull(session: s, vaultId: v.id, shown: nil)
                     p.persist()
                     items = p.items
-                } catch { failure = error; items = ItemCache.load(session: s, vaultId: v.id)?.items }
-                guard let items else { return }
-                read += 1
-                out += afItems(items, keep: keep, sorted: false, readOnly: !LastSaveVault.canChange(v))
+                } catch { failed = error; items = ItemCache.load(session: s, vaultId: v.id)?.items }
+            }
+            let list = items.map { afItems($0, keep: keep, sorted: false, readOnly: !LastSaveVault.canChange(v)) }
+            lock.withLock {
+                if let list { reads[i] = list }
+                if let failed, failure == nil { failure = failed }
             }
         }
-        if let failure, read == 0 { throw failure }
-        return out
+        if let failure, reads.isEmpty { throw failure }
+        let out = (0..<vaults.count).flatMap { reads[$0] ?? [] }
+        return (out, vaults)
     }
 
     /// The same list from the copies alone, no request; nil when one of them does not open on its own.
     nonisolated private static func copied(_ s: PassSession, _ vaults: [String], keep: AFKeep) -> (items: [AFItem], since: [String: UInt64])? {
         var out: [AFItem] = []
         var since: [String: UInt64] = [:]
+        let roles = Dictionary((VaultRowsCache.rows() ?? []).map { ($0.id, $0.role) }, uniquingKeysWith: { a, _ in a })
         for v in vaults {
             let ok = autoreleasepool { () -> Bool in
                 guard let c = ItemCache.loadAlone(session: s, vaultId: v) else { return false }
-                out += afItems(c.items, keep: keep, sorted: false); since[v] = c.revision
+                // A role the rows do not know is not marked read-only; one known and not owner, manager or editor is.
+                let readOnly = roles[v].map { !["owner", "manager", "editor"].contains($0) } ?? false
+                out += afItems(c.items, keep: keep, sorted: false, readOnly: readOnly); since[v] = c.revision
                 return true
             }
             if !ok { return nil }
@@ -2286,11 +2329,11 @@ final class AutoFillModel: ObservableObject {
                 if let json = try? s.pullItems(vaultId: v.id, since: rev), let d = try? ItemCache.rows(json), !d.rows.isEmpty,
                    let live = try? Decode.items(json, vault: v.id) {
                     let kept = ItemCache.apply(session: s, vaultId: v.id, from: rev, reply: json)
-                    out.changes.append(.init(vault: v.id, ids: Set(d.rows.map(\.id)), live: afItems(live, keep: keep, sorted: false), kept: kept))
+                    out.changes.append(.init(vault: v.id, ids: Set(d.rows.map(\.id)), live: afItems(live, keep: keep, sorted: false, readOnly: !LastSaveVault.canChange(v)), kept: kept))
                 }
             } else if let p = try? ItemCache.pull(session: s, vaultId: v.id, shown: nil) {   // a vault this iPhone has no copy of yet
                 p.persist()
-                out.changes.append(.init(vault: v.id, ids: Set(p.items.map(\.id)), live: afItems(p.items, keep: keep, sorted: false), kept: ItemCache.revision(vaultId: v.id) != nil))
+                out.changes.append(.init(vault: v.id, ids: Set(p.items.map(\.id)), live: afItems(p.items, keep: keep, sorted: false, readOnly: !LastSaveVault.canChange(v)), kept: ItemCache.revision(vaultId: v.id) != nil))
             }
             out.usages.append(LoginUsage.load(session: s, vaultId: v.id))
         }
@@ -2368,6 +2411,7 @@ final class AutoFillModel: ObservableObject {
     /// `secret`: the Face ID or linked secret, opened without Argon2id. A blob in the old (password) format does not open
     /// here (no fallback): the extension hands over to the app, which opens it with the password and reseals.
     private func open(sealed: Data, secret: Data, slot: KeyStore.SecretSlot = .bio, sealedSession: Data) async {
+        guard !ended else { return }   // cancelled while Face ID was asked
         let s = session, device = store.deviceId, keep = keep, ks = store, f = fetch
         let named = named, prefetched = copyAhead, code = mode == .codes, saving = mode == .save
         let req = saving ? saveRequest : nil, pg = page, link = pg.host.isEmpty ? app : nil, sealed1 = OneItem.Answer<UnsavedLogins.Ahead>()
@@ -2381,7 +2425,8 @@ final class AutoFillModel: ObservableObject {
                 if saving {
                     if let req, let a = Self.sealAhead(s, req, page: pg, app: link) { sealed1.set(.success(a)) }
                     f.askIfEnded(s)   // somebody may have paid since the refusal
-                    return .success(Loaded(items: try Self.saveList(s, fetch: f, keep: keep), usages: [], session: s, cached: true))
+                    let l = try Self.saveList(s, fetch: f, keep: keep)
+                    return .success(Loaded(items: l.items, usages: [], session: s, cached: true, vaults: l.vaults))
                 }
                 var gone = false
                 if let named, let copy = await prefetched?.value {
@@ -2711,14 +2756,14 @@ struct AutoFillSheet: View {
                       : m.mode == .codes
                       ? String(localized: "Unlock to see the one-time codes saved for this site. Nothing is filled until you pick one.")
                       : m.isLocal
-                      ? String(localized: "Use Face ID, or open Pass to unlock it. Nothing is filled until you pick a login.")
+                      ? String(localized: "Use \(Biometry.word), or open Pass to unlock it. Nothing is filled until you pick a login.")
                       : String(localized: "Unlock to see the logins saved for this site. Nothing is filled until you pick one."),
                   titleId: "af-locked", offlineBadge: m.isLocal)
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
                     // A generated password the form already has, and the vault was not opened: this is the only place it is shown.
                     if m.faceIdFailed, m.saveRequest?.interactive == false { AFUnsavedPassword(password: m.unsavedPassword) }
-                    PrimaryButton(title: m.isLocal ? String(localized: "Use Face ID") : String(localized: "Unlock with Face ID"), systemImage: "faceid",
+                    PrimaryButton(title: m.isLocal ? String(localized: "Use \(Biometry.word)") : String(localized: "Unlock with \(Biometry.word)"), systemImage: Biometry.symbol,
                                   busy: m.phase == .loading, id: "af-face-id") {
                         Task { await m.unlockWithFaceId() }
                     }
@@ -2732,12 +2777,12 @@ struct AutoFillSheet: View {
     /// cannot open here (an old-format seal) asks for one unlock in Pass.
     private var handOver: some View {
         AFMessage(symbol: "lock",
-                  title: m.noSecret || m.isLocal ? String(localized: "Turn on Face ID in Pass") : String(localized: "Open Pass to unlock"),
+                  title: m.noSecret || m.isLocal ? String(localized: "Turn on \(Biometry.word) in Pass") : String(localized: "Open Pass to unlock"),
                   text: m.noSecret
-                    ? String(localized: "Turn on Face ID or passcode unlock in Pass to use AutoFill: open Pass, go to Settings, and switch on Unlock with Face ID. Nothing is filled until you pick a login.")
+                    ? String(localized: "Turn on \(Biometry.word) or passcode unlock in Pass to use AutoFill: open Pass, go to Settings, and switch on Unlock with \(Biometry.word). Nothing is filled until you pick a login.")
                     : m.isLocal
-                    ? String(localized: "Turn on Face ID in Pass to use AutoFill. Open Pass, go to Settings, and switch on Unlock with Face ID. Nothing is filled until you pick a login.")
-                    : String(localized: "Open Pass and unlock it once. Then Face ID works here. Nothing is filled until you pick a login."),
+                    ? String(localized: "Turn on \(Biometry.word) in Pass to use AutoFill. Open Pass, go to Settings, and switch on Unlock with \(Biometry.word). Nothing is filled until you pick a login.")
+                    : String(localized: "Open Pass and unlock it once. Then \(Biometry.word) works here. Nothing is filled until you pick a login."),
                   titleId: "af-hand-over", textId: "af-hand-over-text")
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
@@ -2759,9 +2804,9 @@ struct AutoFillSheet: View {
                 } header: {
                     AFHeader("\(r.count) results")
                 } footer: {
-                    if let app = m.app { Text("Picking one fills it into \(app.label). Search runs on this iPhone.") }
-                    else if m.host.isEmpty { Text("Picking one fills it into this site. Search runs on this iPhone.") }
-                    else { Text("Picking one fills it into \(m.host). Search runs on this iPhone.") }
+                    if let app = m.app { Text("Picking one fills it into \(app.label). Search runs on this \(BBDevice.word).") }
+                    else if m.host.isEmpty { Text("Picking one fills it into this site. Search runs on this \(BBDevice.word).") }
+                    else { Text("Picking one fills it into \(m.host). Search runs on this \(BBDevice.word).") }
                 }
             } else {
                 #if DEBUG
@@ -2777,12 +2822,12 @@ struct AutoFillSheet: View {
                         VStack(alignment: .leading, spacing: 4) {
                             if waiting.count == 1 {
                                 Text(m.isLocal
-                                     ? String(localized: "Your password is kept on this iPhone. When you open Pass, it tries again to save it to your vault. For now it's only on this iPhone.")
-                                     : String(localized: "Your password is kept on this iPhone. When you open Pass with internet, it tries again to save it to your vault. For now it's only on this iPhone."))
+                                     ? String(localized: "Your password is kept on this \(BBDevice.word). When you open Pass, it tries again to save it to your vault. For now it's only on this \(BBDevice.word).")
+                                     : String(localized: "Your password is kept on this \(BBDevice.word). When you open Pass with internet, it tries again to save it to your vault. For now it's only on this \(BBDevice.word)."))
                             } else {
                                 Text(m.isLocal
-                                     ? String(localized: "Your passwords are kept on this iPhone. When you open Pass, it tries again to save them to your vault. For now they're only on this iPhone.")
-                                     : String(localized: "Your passwords are kept on this iPhone. When you open Pass with internet, it tries again to save them to your vault. For now they're only on this iPhone."))
+                                     ? String(localized: "Your passwords are kept on this \(BBDevice.word). When you open Pass, it tries again to save them to your vault. For now they're only on this \(BBDevice.word).")
+                                     : String(localized: "Your passwords are kept on this \(BBDevice.word). When you open Pass with internet, it tries again to save them to your vault. For now they're only on this \(BBDevice.word)."))
                             }
                             if UnsavedLogins.needsOwnVault {
                                 Text(waiting.count == 1
@@ -2839,7 +2884,8 @@ struct AutoFillSheet: View {
                             AFTile(side: 52, radius: Radius.xl) { Image(systemName: "magnifyingglass").font(.title3) }
                             Text("No login for \(app.label)").font(.title3.weight(.semibold)).multilineTextAlignment(.center)
                                 .accessibilityIdentifier("af-empty")
-                            Text("Pass can't save a new login from here. Add it in the Pass app, then come back.")
+                            Text(m.canWrite ? "Pass can't save a new login from here. Add it in the Pass app, then come back."
+                                 : "Saving a new login needs a Beebeeb plan. You can still fill the ones you have.")
                                 .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
                         }
                         .frame(maxWidth: .infinity).padding(.vertical, 12)
@@ -2866,8 +2912,8 @@ struct AutoFillSheet: View {
                 // PI-S08: the search field sits under the list, the footer line under it.
                 Section { AFSearchField(prompt: "Search all logins", active: false) } footer: {
                     Label {
-                        if let app = m.app { Text("Unlocked with Face ID. Pass only sees \(app.label).") }
-                        else { Text("Unlocked with Face ID. Pass only sees this site.") }
+                        if let app = m.app { Text("Unlocked with \(Biometry.word). Pass only sees \(app.label).") }
+                        else { Text("Unlocked with \(Biometry.word). Pass only sees this site.") }
                     } icon: { Image(systemName: "checkmark").foregroundStyle(t.green).accessibilityHidden(true) }.font(.footnote).foregroundStyle(t.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 }
@@ -2939,7 +2985,7 @@ struct AutoFillSheet: View {
             Button { m.choose(r) } label: { AFLoginRow(item: r, used: used, chip: chip, match: match) }
                 .buttonStyle(.plain).accessibilityIdentifier("af-row-\(r.title)")
             // A login that does not match the page fills at once; the site can be added once, here.
-            if m.canWrite, m.mode == .passwords, m.app == nil, !m.host.isEmpty, Site.needsWebsite(urls: r.urls, page: m.page) {
+            if m.canWrite, !r.readOnly, m.mode == .passwords, m.app == nil, !m.host.isEmpty, Site.needsWebsite(urls: r.urls, page: m.page) {
                 Button { m.choose(r, addSite: true) } label: {
                     Label("Add \(m.hostLabel) to this login", systemImage: "plus.circle").font(.caption.weight(.medium))
                 }
@@ -2972,7 +3018,7 @@ struct AutoFillSheet: View {
                             .listRowBackground(t.card)
                         }
                     } header: { AFHeader("\(r.count) items") } footer: {
-                        Text("Pick an item, then the field to insert. Search runs on this iPhone.")
+                        Text("Pick an item, then the field to insert. Search runs on this \(BBDevice.word).")
                     }
                 }
             }
@@ -2990,7 +3036,7 @@ struct AutoFillSheet: View {
                 }
                 ForEach(m.textOptions) { o in AFFieldRow(option: o) }
             } header: { AFHeader("\(item.title)") } footer: {
-                Text("Tap a field to insert it where you were typing. The copy icon copies it for 60 seconds, on this iPhone only.")
+                Text("Tap a field to insert it where you were typing. The copy icon copies it for 60 seconds, on this \(BBDevice.word) only.")
             }
             Section {
                 Button("Choose another item") { m.backToItems() }.accessibilityIdentifier("af-text-back")
@@ -3069,7 +3115,7 @@ struct AutoFillSheet: View {
         return AFMessage(symbol: kept ? "iphone" : "info.circle",
                          title: kept ? String(localized: "Not in your vault yet")
                               : m.saveFailed ? String(localized: "Couldn't save the password")
-                              : m.nothingHere ? String(localized: "Nothing on this iPhone yet")
+                              : m.nothingHere ? String(localized: "Nothing on this \(BBDevice.word) yet")
                               : m.itemError ? String(localized: "Couldn't fill this item") : String(localized: "Couldn't open your vault"),
                          text: msg, textId: "af-error", danger: !kept)
             .safeAreaInset(edge: .bottom) {
@@ -3517,12 +3563,12 @@ struct AutoFillConfigView: View {
                 VStack(spacing: 0) {
                     if !hasVault {
                         configRow("key", "Set up Pass first",
-                                  "Open Pass to sign in, or to make a vault on this iPhone. Your logins show up here after that.",
+                                  "Open Pass to sign in, or to make a vault on this \(BBDevice.word). Your logins show up here after that.",
                                   id: "af-config-setup")
                         Divider().padding(.leading, 56)
                     }
-                    configRow("faceid", faceId ? "Unlock with Face ID" : "Unlock with your password",
-                              faceId ? "Pass asks for Face ID before it shows your logins. Your vault stays encrypted until then."
+                    configRow(Biometry.symbol, faceId ? "Unlock with \(Biometry.word)" : "Unlock with your password",
+                              faceId ? "Pass asks for \(Biometry.word) before it shows your logins. Your vault stays encrypted until then."
                                      : "Pass asks for your password before it shows your logins. Your vault stays encrypted until then.",
                               id: "af-config-unlock")
                 }

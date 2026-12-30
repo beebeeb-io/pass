@@ -10,7 +10,7 @@ import { copyText } from './clipboard.ts'
 import type { Ctx, ListFilter, Panel } from './ctx.ts'
 import { h, ICONS, icon, toast } from './dom.ts'
 import { iconDomain, iconFor } from './icons.ts'
-import { listMetrics, windowedList } from './vlist.ts'
+import { listMetrics, windowedList, type WindowedList } from './vlist.ts'
 import { callout, confirmDialog, emptyState, favTile, menu as popMenu } from './ui.ts'
 import type { MenuItem } from './ui.ts'
 import { writable } from './plan.ts'
@@ -47,13 +47,15 @@ export function rankedForSearch(rows: ItemRow[], q: string): ItemRow[] {
     .sort((a, b) => a.t - b.t || searchCollator.compare(a.r.item.title, b.r.item.title)).map((x) => x.r)
 }
 
-export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
-  let f: ListFilter = { ...(panel?.k === 'list' ? panel.filter : ctx.filter ?? {}) }
+/** One list panel that stays: `update` takes a new filter, `select` moves the mark, `dispose` lets go of everything off the page. */
+export function itemList(ctx: Ctx, filter: ListFilter): { el: HTMLElement; readonly vault: string; update(f: ListFilter): void; select(): void; dispose(): void } {
+  let f: ListFilter = { ...filter }
   let rows: ItemRow[] = ctx.rows
   let vid = ctx.vault.id
   let loading = false
   let shared = new Map<string, string>() // itemId -> who shared it
   let menu: { close(): void } | undefined
+  let wl: WindowedList<Entry> | undefined
   const root = h('div', { class: 'listcol il' }) // shell owns the Items landmark
   const body = h('div', { class: 'il-body' })
   const sync = () => { ctx.filter = f; ctx.setFilter?.(f) }
@@ -212,16 +214,17 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
       if (s.pinned.length) section({ k: 'h', label: t('itemlist.pinned'), id: 'il-L-pin' }, s.pinned)
       for (const [l, rs] of s.letters) section({ k: 'h', label: l, letter: l }, rs)
       if (searching) rankedForSearch(shown, f.q!).forEach((r, i, a) => entries.push({ k: 'r', row: r, first: i === 0, last: i === a.length - 1 }))
-      // Only the rows near the viewport are in the page, however long the list is.
-      const wl = windowedList<Entry>({ rows: entries, height: entryHeightOf(metricsNow()),
+      // Only the rows near the viewport are in the page, however long the list is. One windowed list for the life of the panel.
+      if (!wl) wl = windowedList<Entry>({ rows: entries, height: entryHeightOf(metricsNow()),
         render: (e) => e.k === 'h'
           ? h('div', { class: 'letter', ...(e.id ? { id: e.id } : {}), ...(e.letter ? { 'data-letter': e.letter } : {}) }, e.label)
           : rowEl(e.row, e.first, e.last) })
+      else wl.update(entries)
       list = [wl.el]
       queueMicrotask(markListReady)
       const rail = railLetters(s.letters)
       if (rail.length > 1 && !f.trash) list.push(h('nav', { class: 'il-rail', 'aria-label': t('itemlist.index') }, ...rail.map((l) =>
-        h('button', { type: 'button', tabindex: '-1', onclick: () => wl.scrollTo(entries.findIndex((e) => e.k === 'h' && e.letter === l)) }, l))))
+        h('button', { type: 'button', tabindex: '-1', onclick: () => wl!.scrollTo(entries.findIndex((e) => e.k === 'h' && e.letter === l)) }, l))))
     }
     body.replaceChildren(...list)
     const trashed = rows.filter((r) => r.item.trashed && !isKeyEntry(r.item))
@@ -237,7 +240,27 @@ export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   draw()
   void (async () => {
     if (f.vaultId && f.vaultId !== ctx.vault.id) await reload()
-    try { const s = await ctx.pass.sharedItems(); shared = new Map(s.filter((x) => x.vaultId === vid && x.from).map((x) => [x.itemId, x.from!])); if (shared.size) draw() } catch { /* sharing not available */ }
+    try { const s = await ctx.pass.sharedItems(true); shared = new Map(s.filter((x) => x.vaultId === vid && x.from).map((x) => [x.itemId, x.from!])); if (shared.size) draw() } catch { /* sharing not available */ }
   })()
-  return root
+  return {
+    el: root,
+    get vault() { return vid },
+    update(next: ListFilter) {
+      f = { ...next }
+      if (!f.vaultId) { rows = ctx.rows; vid = ctx.vault.id }
+      draw()
+    },
+    select() {
+      root.querySelectorAll<HTMLElement>('.il-row').forEach((el) => el.classList.toggle('sel', el.dataset.id === ctx.sel))
+    },
+    dispose() {
+      unsub()
+      if (burst) { clearTimeout(burst); burst = undefined }
+      closeMenu(false)
+    },
+  }
+}
+
+export function itemlistPanel(ctx: Ctx, panel?: Panel): HTMLElement {
+  return itemList(ctx, panel?.k === 'list' ? panel.filter : ctx.filter ?? {}).el
 }

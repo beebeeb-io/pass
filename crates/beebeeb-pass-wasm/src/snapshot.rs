@@ -20,7 +20,12 @@ impl PassSession {
     #[wasm_bindgen(js_name = snapshotLoad)]
     pub fn snapshot_load(&mut self, bytes: &[u8]) -> Result<(), JsError> {
         let root = self.auth.pass_root().map_err(pe)?;
-        snapshot::snapshot_load(&mut self.client, root, bytes).map_err(pe)
+        snapshot::snapshot_load(&mut self.client, root, bytes).map_err(pe)?;
+        // A copy that does not say which rows hold their own key: learn the keys again from the server.
+        if !snapshot::snapshot_marked(bytes) {
+            self.client.drop_item_keys();
+        }
+        Ok(())
     }
 
     /// Unix ms of the last sync recorded in the loaded snapshot; 0 = never.

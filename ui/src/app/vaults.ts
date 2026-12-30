@@ -24,6 +24,39 @@ const liveN = (rs: { item: { trashed?: number; archived?: boolean | number } }[]
 
 const stale = new Set<string>()
 const inflight = new Set<string>()
+const STALE_MS = 3000
+let staleTimer: ReturnType<typeof setTimeout> | undefined
+
+function putCount(id: string, n: number) {
+  counts.set(id, n)
+  document.querySelectorAll('.cnt[data-vault]').forEach((e) => { if (e.getAttribute('data-vault') === id) e.textContent = String(n) })
+}
+/** Asks one vault's count now and puts the number in the sidebar when it lands. */
+function askCount(ctx: Ctx, id: string) {
+  if (inflight.has(id)) return
+  inflight.add(id); stale.delete(id)
+  void ctx.pass.items(id).then((r) => putCount(id, liveN(r)), () => { stale.add(id) }).finally(() => { inflight.delete(id) })
+}
+/** Old numbers wait for a still sidebar, then are asked one after another. */
+function armStale(ctx: Ctx) {
+  if (staleTimer) clearTimeout(staleTimer)
+  staleTimer = setTimeout(() => {
+    staleTimer = undefined
+    if (!document.querySelector('.cnt[data-vault]')) return // the page is gone: nothing to show, nothing asked
+    void (async () => {
+      for (const id of [...stale]) {
+        if (!counts.has(id) || !ctx.vaults.some((v) => v.id === id)) continue
+        if (inflight.has(id)) continue
+        inflight.add(id); stale.delete(id)
+        try {
+          const r = await ctx.pass.items(id)
+          putCount(id, liveN(r))
+          if (!document.querySelector('.cnt[data-vault]')) return
+        } catch { stale.add(id); return } finally { inflight.delete(id) }
+      }
+    })()
+  }, STALE_MS)
+}
 
 /** Mark vault counts stale (all, or just `ids`): the cached number stays shown until a fresh fetch lands. */
 export function invalidateCounts(ids?: string[]) {
@@ -32,16 +65,12 @@ export function invalidateCounts(ids?: string[]) {
 
 /** The sidebar's vault list. */
 export function vaultNav(ctx: Ctx): Node[] {
+  let old = false
   const row = (v: Vault) => {
     const cnt = h('span', { class: 'cnt', 'data-vault': v.id }, counts.has(v.id) ? String(counts.get(v.id)) : '')
     if (v.id === ctx.vault.id) { counts.set(v.id, liveN(ctx.rows)); stale.delete(v.id); cnt.textContent = String(liveN(ctx.rows)) }
-    else if (ctx.listed && (!counts.has(v.id) || stale.has(v.id)) && !inflight.has(v.id)) {
-      inflight.add(v.id); stale.delete(v.id)
-      void ctx.pass.items(v.id).then((r) => {
-        counts.set(v.id, liveN(r))
-        document.querySelectorAll('.cnt[data-vault]').forEach((e) => { if (e.getAttribute('data-vault') === v.id) e.textContent = String(liveN(r)) })
-      }, () => { stale.add(v.id) }).finally(() => { inflight.delete(v.id) })
-    }
+    else if (ctx.listed && !counts.has(v.id)) askCount(ctx, v.id)
+    else if (ctx.listed && stale.has(v.id)) old = true
     const on = v.id === ctx.vault.id
     return h('div', { class: 'vrow' },
       h('button', { class: 'nav', type: 'button', 'aria-current': on ? 'page' : false, title: shared(v) ? t('vaults.role', { role: v.role }) : false, onclick: () => void ctx.setVault(v) },
@@ -50,10 +79,12 @@ export function vaultNav(ctx: Ctx): Node[] {
         ...(shared(v) ? [h('span', { class: 'shared' }, t('vaults.shared'))] : []), cnt),
       ...(mayWrite(ctx.plan) && !shared(v) ? [h('button', { class: 'vedit', type: 'button', title: t('vaults.edit'), 'aria-label': t('vaults.edit') + ': ' + (v.name || t('vaults.default')), onclick: () => vaultDialog(ctx, v) }, icon('edit', 14))] : []))
   }
+  const rows = ctx.vaults.map(row)
+  if (old) armStale(ctx)
   return [
     h('div', { class: 'sec' }, t('vaults.section')),
     h('button', { class: 'nav vmenu-btn', type: 'button', 'aria-haspopup': 'menu', onclick: () => vaultMenu(ctx) }, icon('vault', 17), h('span', { class: 'nl' }, t('vaults.menu'))),
-    ...ctx.vaults.map(row),
+    ...rows,
     ...(mayWrite(ctx.plan) ? [h('button', { class: 'nav', type: 'button', onclick: () => vaultDialog(ctx) }, icon('plus', 17), h('span', { class: 'nl' }, t('vaults.new')))] : []),
   ]
 }

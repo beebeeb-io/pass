@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 
 extension AppModel {
@@ -5,9 +6,10 @@ extension AppModel {
     /// with its revision like the favorite toggle; `save` reloads the list and rewrites the QuickType identities.
     @discardableResult func unlinkApp(_ row: VaultItem, appId: String) async -> Bool {
         await focus(vaultOf: row)
-        guard var d = await draft(for: row) else { return false }
+        guard var d = await draft(for: row) else { return sayGone() }
+        let was = d.raw
         d.raw = AppLinks.unlinked(d.raw, appId: appId)
-        guard await save(d) else { return false }
+        guard await save(d, base: was) else { return false }
         await VaultIndex.shared.refresh(app: self)
         return true
     }
@@ -16,6 +18,7 @@ extension AppModel {
 /// The "Linked apps" section of a login's item view: one row per app (name, App ID in mono) and, in a vault the user can
 /// write, an Unlink action. Draws nothing when `apps` is empty.
 struct LinkedAppsSection: View {
+    @Environment(\.bbWidth) private var width
     @Environment(\.theme) private var t
     let apps: [LinkedApp]
     let canUnlink: Bool
@@ -43,7 +46,7 @@ struct LinkedAppsSection: View {
                                 .accessibilityIdentifier("unlink-app-\(a.id)")
                         }
                     }
-                    .listRowBackground(t.field).listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                    .listRowBackground(width == .upright ? t.card : t.field).listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                 }
             } header: {
                 Text("Linked apps", comment: "Item view: heading of the apps whose sign-in this login fills")
