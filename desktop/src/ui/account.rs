@@ -500,6 +500,14 @@ fn delete_warn(_s: &State, t: &Theme) -> El {
                     t,
                 ),
                 item_row(
+                    "del-shared",
+                    "Vaults you own",
+                    Some("Also deleted for the people you share them with."),
+                    el().h(0.0),
+                    false,
+                    t,
+                ),
+                item_row(
                     "del-2",
                     "Your account",
                     Some("Your plan and your settings."),

@@ -39,17 +39,19 @@ export function ensureCopy(core: PassCore, password: string): void {
   })()
 }
 
-/** Changes the account password here. Core's codes pass through unchanged and a failed change leaves `sealed` as it was. The
+/** Changes the account password here. Core's codes pass through unchanged and a failed change leaves `sealed` as it was.
+ *  Resolves whether the other sessions ended (undefined: the server did not say). The
  *  new blob becomes `sealed`, the device is registered on the new session (the server keeps its PIN only when the device is
  *  bound to it) and `session` is re-sealed. A registration failure afterwards is a notice in `core.deviceError`, never an error. */
-export async function changePassword(core: PassCore, current: string, next: string, signOutOthers: boolean): Promise<void> {
+export async function changePassword(core: PassCore, current: string, next: string, signOutOthers: boolean): Promise<boolean | undefined> {
   const s = core.s()
   if (!s.changePassword) throw new Error('change password unavailable')
-  const blob = await s.changePassword(current, next, signOutOthers)
-  try { await keepSealed(core, blob) } catch (e) { core.deviceError = 'seal: ' + (e instanceof Error ? e.message : String(e)); return }
+  const { sealed, othersEnded } = await s.changePassword(current, next, signOutOthers)
+  try { await keepSealed(core, sealed) } catch (e) { core.deviceError = 'seal: ' + (e instanceof Error ? e.message : String(e)); return othersEnded }
   try {
     forgetRegistered(s)
     await registerDevice(core)
   } catch (e) { core.deviceError = 'register: ' + (e instanceof Error ? e.message : String(e)) }
   core.touch() // 44: the worker makes its resume record again from the touch
+  return othersEnded
 }

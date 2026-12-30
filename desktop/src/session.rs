@@ -147,6 +147,8 @@ pub struct Session {
     pub(crate) auth: AuthSession<Net>,
     pub(crate) sync: Client,
     rows: Vec<VaultRow>,
+    /// How many vaults of others the last load could not read and left out.
+    unread: usize,
     local: Option<LocalRoot>,
     /// The root file of `local`, with this vault's own 12 words sealed in it.
     local_file: Option<LocalRootFile>,
@@ -235,6 +237,7 @@ impl Session {
             auth,
             net,
             rows: Vec::new(),
+            unread: 0,
             local: None,
             local_file: None,
             online: std::cell::Cell::new(true),
@@ -263,6 +266,18 @@ impl Session {
     /// The current session token, to seal into the keybag.
     pub fn token(&self) -> Option<String> {
         self.net.token()
+    }
+
+    /// This sign-in over a client of its own, to read who is signed in without keeping the session from other jobs. It
+    /// has the token and no key. `None` in a local vault and without a token.
+    pub fn reader(&self) -> Option<AuthSession<Net>> {
+        if self.is_local() {
+            return None;
+        }
+        let token = zeroize::Zeroizing::new(self.token()?);
+        let mut auth = AuthSession::new(self.net.apart(&token)?);
+        auth.adopt_session(&token);
+        Some(auth)
     }
 
     /// The account's plan state. None in a local vault, and on an older server until it refuses (`Full`).
@@ -308,6 +323,7 @@ impl Session {
         self.sync.lock();
         self.sync = new_client(&self.net, self.auth.entry_key());
         self.rows.clear();
+        self.unread = 0;
         self.local = None;
         self.local_file = None;
     }
@@ -474,11 +490,7 @@ impl Session {
             .iter()
             .filter_map(|r| {
                 let meta = self.sync.open_vault_meta(&r.id, &r.encrypted_meta).ok()?;
-                let items = self.sync.cache().list_items(&r.id).ok()?;
-                let n = items
-                    .iter()
-                    .filter(|(_, c)| c.item.trashed.is_none())
-                    .count();
+                let n = self.sync.cache().count_live(&r.id).ok()?;
                 Some((r.id, meta.name, n, r.role))
             })
             .collect();
@@ -539,11 +551,13 @@ impl Session {
             std::mem::replace(&mut self.sync, new_client(&self.net, self.auth.entry_key()));
         let old_local = self.local.take();
         let old_rows = std::mem::take(&mut self.rows);
+        let old_unread = self.unread;
         let r = self.load_online();
         if r.is_err() {
             self.sync = old_sync;
             self.local = old_local;
             self.rows = old_rows;
+            self.unread = old_unread;
         } else {
             self.local_file = None;
         }
@@ -631,6 +645,12 @@ impl Session {
         let mut unread = Vec::new();
         for row in rows.iter() {
             let key = unwrap_vault_key(self.root()?, &row.id, &unb64(&row.wrapped_key)?)?;
+            // Another key under the same id: the vault was deleted and made again ("Go offline", then "Turn on sync"), and
+            // counts its changes from the start. What is held is of the old one: read all of it.
+            let held = self.sync.vault_key(&row.id);
+            if held.is_some_and(|k| k.as_bytes() != key.as_bytes()) {
+                self.sync.drop_vault(&row.id)?;
+            }
             self.sync.add_vault_key(row.id, key);
             let pulled = block_on(self.sync.pull(&row.id)).map(|_| ());
             if row.role == Role::Owner {
@@ -652,7 +672,13 @@ impl Session {
             let _ = self.sync.drop_vault(id);
         }
         rows.retain(|r| !unread.contains(&r.id));
+        self.unread = unread.len();
         Ok(())
+    }
+
+    /// How many vaults of others the last load left out because they could not be read.
+    pub fn unread_shared(&self) -> usize {
+        self.unread
     }
 
     /// Load from nothing, as a first load: drops what is held in memory first, and puts it back when the server
@@ -661,10 +687,12 @@ impl Session {
         let old_sync =
             std::mem::replace(&mut self.sync, new_client(&self.net, self.auth.entry_key()));
         let old_rows = std::mem::take(&mut self.rows);
+        let old_unread = self.unread;
         let r = self.load_online();
         if r.is_err() {
             self.sync = old_sync;
             self.rows = old_rows;
+            self.unread = old_unread;
         }
         r
     }
@@ -680,6 +708,8 @@ impl Session {
         self.rows = rows;
         self.sync.set_vault_rows(self.rows.clone());
         self.sync.set_last_synced(now_ms());
+        // These came from the server, also when the load began with the copy.
+        self.online.set(true);
         let snap = if self.rows.is_empty()
             && matches!(
                 self.pass_state(),
@@ -720,6 +750,7 @@ impl Session {
         self.sync.lock();
         self.sync = new_client(&self.net, self.auth.entry_key());
         self.rows.clear();
+        self.unread = 0;
     }
 
     /// Rebuild from the offline copy: nothing goes over the network. The client is built around a cache filled
@@ -728,6 +759,7 @@ impl Session {
         let mut client = new_client(&self.net, self.auth.entry_key());
         snapshot_load(&mut client, self.root()?, &snap.0)?;
         self.rows = client.vault_rows().to_vec();
+        self.unread = 0;
         self.sync = client;
         self.tell_client();
         self.current(false)

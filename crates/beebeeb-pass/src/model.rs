@@ -254,7 +254,7 @@ impl From<ItemWire> for Item {
             }
             Ok(t) => t,
         };
-        Item {
+        let mut item = Item {
             v: w.v,
             item_type,
             title: w.title,
@@ -274,7 +274,9 @@ impl From<ItemWire> for Item {
             created: w.created,
             updated: w.updated,
             extra,
-        }
+        };
+        item.distinct_ids();
+        item
     }
 }
 
@@ -360,6 +362,37 @@ impl Item {
             .map(|s| Field::new(s.name, s.kind, ""))
             .collect();
         it
+    }
+
+    /// No two fields of one list, and no two sections, share an id: a later one that repeats an id gets "<id>-2", "<id>-3" and so on,
+    /// the same on every device. Editors and the merge go by the id.
+    pub fn distinct_ids(&mut self) {
+        distinct_in(&mut self.fields, |f| f.id.as_str(), |f, id| f.id = id);
+        distinct_in(&mut self.sections, |s| s.id.as_str(), |s, id| s.id = id);
+        for s in &mut self.sections {
+            distinct_in(&mut s.fields, |f| f.id.as_str(), |f, id| f.id = id);
+        }
+    }
+}
+
+/// Gives a later entry of `list` that repeats an id "<id>-2", "<id>-3" and so on: the first keeps it and a new id stands
+/// nowhere else in the list. Compares in the list, so nothing is allocated when all ids differ.
+fn distinct_in<T>(list: &mut [T], id: impl Fn(&T) -> &str, set: impl Fn(&mut T, String)) {
+    let mut next: std::collections::HashMap<String, u32> = Default::default();
+    for i in 1..list.len() {
+        if !(0..i).any(|j| id(&list[j]) == id(&list[i])) {
+            continue;
+        }
+        let mut n = next.get(id(&list[i])).copied().unwrap_or(2);
+        let fresh = loop {
+            let c = format!("{}-{n}", id(&list[i]));
+            if !list.iter().any(|x| id(x) == c.as_str()) {
+                break c;
+            }
+            n += 1;
+        };
+        next.insert(id(&list[i]).to_string(), n + 1);
+        set(&mut list[i], fresh);
     }
 }
 
@@ -796,4 +829,74 @@ pub struct VaultMeta {
     /// One of the 8 vault colour tokens (empty = default).
     #[serde(default)]
     pub color: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fields_with_one_id_open_apart() {
+        let json = r#"{
+            "v": 2,
+            "type": "login",
+            "title": "Site",
+            "fields": [
+                {"id": "f1", "name": "Member no", "kind": "text", "value": "12"},
+                {"id": "f1", "name": "Member number", "kind": "text", "value": "13"},
+                {"id": "f1", "name": "Old membership", "kind": "text", "value": "11"},
+                {"id": "f1-2", "name": "Since", "kind": "text", "value": "2020"}
+            ],
+            "created": 1,
+            "updated": 2
+        }"#;
+        let item: Item = serde_json::from_str(json).unwrap();
+        let ids: Vec<&str> = item.fields.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, ["f1", "f1-3", "f1-4", "f1-2"]);
+        assert_eq!(item.fields[0].value, "12");
+        assert_eq!(item.fields[1].value, "13");
+        // Written and read again: the same item.
+        let written = serde_json::to_string(&item).unwrap();
+        let again: Item = serde_json::from_str(&written).unwrap();
+        assert_eq!(again, item);
+        // The same JSON twice gives equal items.
+        let twice: Item = serde_json::from_str(json).unwrap();
+        assert_eq!(twice, item);
+    }
+
+    #[test]
+    fn sections_with_one_id_open_apart_and_their_fields_too() {
+        let json = r#"{
+            "v": 2,
+            "type": "note",
+            "title": "Note",
+            "sections": [
+                {"id": "s1", "name": "Work", "fields": [
+                    {"id": "f1", "name": "A", "kind": "text", "value": "1"},
+                    {"id": "f1", "name": "B", "kind": "text", "value": "2"}
+                ]},
+                {"id": "s1", "name": "Home", "fields": [
+                    {"id": "f1", "name": "C", "kind": "text", "value": "3"},
+                    {"id": "f1", "name": "D", "kind": "text", "value": "4"}
+                ]}
+            ],
+            "fields": [
+                {"id": "f1", "name": "E", "kind": "text", "value": "5"}
+            ],
+            "created": 1,
+            "updated": 2
+        }"#;
+        let item: Item = serde_json::from_str(json).unwrap();
+        assert_eq!(item.fields[0].id, "f1");
+        assert_eq!(item.sections[0].id, "s1");
+        assert_eq!(item.sections[1].id, "s1-2");
+        let ids = |s: &Section| -> Vec<String> {
+            s.fields.iter().map(|f| f.id.clone()).collect()
+        };
+        assert_eq!(ids(&item.sections[0]), ["f1", "f1-2"]);
+        assert_eq!(ids(&item.sections[1]), ["f1", "f1-2"]);
+        let again: Item =
+            serde_json::from_str(&serde_json::to_string(&item).unwrap()).unwrap();
+        assert_eq!(again, item);
+    }
 }

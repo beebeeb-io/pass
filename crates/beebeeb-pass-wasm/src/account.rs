@@ -10,7 +10,7 @@ use beebeeb_pass::auth::AuthSession;
 use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::password_copy;
 use beebeeb_pass::{PassError, TransportError};
-use js_sys::Function;
+use js_sys::{Function, Object, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 
 use crate::driver::FetchDriver;
@@ -199,18 +199,30 @@ impl PassSession {
         password_copy::seal_unlocked(&self.auth, password).map_err(pe)
     }
 
-    /// Changes the account password (core's flow, with the new copy in the same request). Resolves this
-    /// device's own `sealed` blob (`unlockSealed` opens it) under the new password; the new session token stays inside.
+    /// Changes the account password (core's flow, with the new copy in the same request). Resolves
+    /// `{sealed, othersEnded?}`: this device's own blob (`unlockSealed` opens it) under the new password, and whether the
+    /// other sessions ended (absent when the server does not say). The new session token stays inside.
     #[wasm_bindgen(js_name = changePassword)]
     pub async fn change_password(
         &mut self,
         current: &str,
         next: &str,
         sign_out_others: bool,
-    ) -> Result<Vec<u8>, JsError> {
-        password_copy::change_password(&mut self.auth, current, next, sign_out_others)
-            .await
-            .map_err(pe)
+    ) -> Result<Object, JsError> {
+        let (sealed, others_ended) =
+            password_copy::change_password(&mut self.auth, current, next, sign_out_others)
+                .await
+                .map_err(pe)?;
+        let out = Object::new();
+        let set = |key: &str, value: JsValue| {
+            Reflect::set(&out, &key.into(), &value)
+                .map_err(|_| JsError::new("change password failed"))
+        };
+        set("sealed", Uint8Array::from(sealed.as_slice()).into())?;
+        if let Some(ended) = others_ended {
+            set("othersEnded", ended.into())?;
+        }
+        Ok(out)
     }
 
     /// Asks the server to email the deletion link, with the single-use token `stepUp` returned and, for an

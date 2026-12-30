@@ -129,6 +129,18 @@ final class KeyEntryPasswordTests: XCTestCase {
         XCTAssertEqual(e["Master key"], phrase, "the words are still written")
     }
 
+    /// Back while the words are still checked: nothing of the account stays on this iPhone.
+    func testBackWhileTheTwelveWordsAreCheckedKeepsNothing() async throws {
+        app.email = "anna@beebeeb.io"; app.password = typed; app.stage = .recovery
+        let check = Task { await app.finishWithPhrase(phrase) }
+        while !app.busy { await Task.yield() }
+        app.dropRunningSignIn()
+        await check.value
+        XCTAssertFalse(store.hasAccount)
+        XCTAssertNil(app.error)
+        XCTAssertEqual(app.stage, .recovery)
+    }
+
     func testPasswordUnlock() async throws {
         keepAccount()
         app.stage = .locked
@@ -150,6 +162,20 @@ final class KeyEntryPasswordTests: XCTestCase {
         await m.finalize()
         XCTAssertEqual(m.step, .done)
         try await assertNoTypedPassword()
+    }
+
+    /// Back while the sign-in of Turn on sync still runs: its answer moves no page. From then on only Cancel closes the page.
+    func testBackDuringTheSignInOfTurnOnSyncStaysBack() async throws {
+        app.localUnlocked = true
+        let m = UpgradeModel(app: app)
+        XCTAssertTrue(m.swipeCloses)
+        m.start()
+        let answer = Task { await m.signIn(email: "anna@beebeeb.io", password: typed) }
+        while !m.busy { await Task.yield() }
+        m.step = .intro
+        await answer.value
+        XCTAssertEqual(m.step, .intro)
+        XCTAssertFalse(m.swipeCloses)
     }
 
     func testTurnOnSyncWithANewAccountAndATypedPassword() async throws {

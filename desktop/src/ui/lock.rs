@@ -28,6 +28,18 @@ const SIGNED_OUT: &str = crate::platform::by_device(
 
 /// A notice card on the lock screen: a bold line and a plain one. `bad` paints it as a failure.
 fn notice(key: &str, title: &str, body: &str, bad: bool, t: &Theme) -> El {
+    notice_card(key, title, body, bad, bad, t)
+}
+
+/// The same card; `ring` puts an "i" in front, red when `bad`.
+pub(super) fn notice_card(
+    key: &str,
+    title: &str,
+    body: &str,
+    bad: bool,
+    ring: bool,
+    t: &Theme,
+) -> El {
     let fill = if bad {
         crate::tokens::red_fill().alpha(0.12)
     } else {
@@ -54,26 +66,26 @@ fn notice(key: &str, title: &str, body: &str, bad: bool, t: &Theme) -> El {
         .py(10.0)
         .radius(8.0)
         .fill(fill)
-        .children(bad.then(|| failed_ring(key, t)))
+        .children(ring.then(|| info_ring(key, bad, t)))
         .child(words)
 }
 
-/// The red ring with an "i" before a failure (PM-02b).
-fn failed_ring(key: &str, t: &Theme) -> El {
+/// The ring with an "i" before a notice, red for a failure (PM-02b).
+fn info_ring(key: &str, bad: bool, t: &Theme) -> El {
     const I: TextStyle = TextStyle::new(10.0, 600.0).lh(12.0);
+    let (line, ink) = if bad {
+        (t.red, crate::tokens::red_text(t.dark))
+    } else {
+        (t.text_secondary, t.text_secondary)
+    };
     col()
         .w(15.0)
         .h(15.0)
         .mt(1.0)
         .radius(7.5)
-        .border(1.2, t.red)
+        .border(1.2, line)
         .center()
-        .child(label(
-            &format!("{key}-i"),
-            "i",
-            I,
-            crate::tokens::red_text(t.dark),
-        ))
+        .child(label(&format!("{key}-i"), "i", I, ink))
 }
 
 /// What a job could not finish because Pass locked meanwhile.
@@ -150,6 +162,12 @@ pub(super) fn locked(s: &State, t: &Theme) -> El {
                 format!(
                     "{SIGNED_OUT} Enter the code from your authenticator app (or a backup code). Back opens your last synced copy."
                 ),
+            )
+        } else if s.keybag.as_ref().is_some_and(|k| !k.has_password()) {
+            // After "Continue as" no password was typed on this computer yet: nothing was changed elsewhere.
+            (
+                "Two-factor authentication",
+                "Enter the code from your authenticator app (or a backup code).".to_string(),
             )
         } else {
             (

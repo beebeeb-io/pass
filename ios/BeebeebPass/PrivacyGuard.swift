@@ -34,6 +34,11 @@ enum PrivacyCover {
         holding = true
         let open = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
             .filter { w in !windows.contains { $0 === w } }.compactMap { $0.rootViewController?.presentedViewController }
+        // Their keyboard would stay under the cover for some seconds. Only these pages: the lock screen may have its own cursor.
+        for top in open {
+            var c: UIViewController? = top
+            while let v = c { v.view.endEditing(true); c = v.presentedViewController }
+        }
         Task { @MainActor in
             for _ in 0..<40 where app.stage == .unlocked { try? await Task.sleep(nanoseconds: 50_000_000) }
             if app.stage != .unlocked {
@@ -187,7 +192,7 @@ private struct PasswordConfirmSheet: View {
             }.padding(24)
             .accessibilityElement(children: .contain).accessibilityIdentifier(request.sheetId)
             .navigationTitle(request.title).navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { password = ""; dismiss() }.accessibilityIdentifier("reauth-cancel") } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { password = ""; dismiss() }.disabled(working).accessibilityIdentifier("reauth-cancel") } }
         }
         .presentationDetents([.medium, .large]).bbSheet(t)
         .interactiveDismissDisabled(working)

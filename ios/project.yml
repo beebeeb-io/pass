@@ -7,7 +7,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.1.1"
+    MARKETING_VERSION: "1.1.2"
     CURRENT_PROJECT_VERSION: "1"
     # Variant: `prod` (the App Store app) or `test` (installs beside it: own bundle ids, app group and keychain group).
     # Pick on the command line: xcodebuild ... PASS_VARIANT=test. Every id below is looked up by $(PASS_VARIANT);
@@ -67,6 +67,10 @@ targets:
         group: Generated
     dependencies:
       - package: BeebeebAccountKit
+        product: BeebeebAccountKit
+      # The card for our other apps ("Continue as"). The app only, never AutoFill.
+      - package: BeebeebAccountKit
+        product: BeebeebContinue
       - framework: ../target/apple/BeebeebPassFFI.xcframework
         embed: false
         link: true

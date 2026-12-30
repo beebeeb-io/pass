@@ -80,7 +80,7 @@ pub(super) fn card(t: &Theme) -> El {
     col().fill(t.paper).border(1.0, t.card_border).radius(10.0)
 }
 
-/// A switch: amber with a dark dot when on.
+/// A switch: Beebeeb yellow with a dark dot when on, grey with a white dot when off.
 pub(super) fn toggle(key: &str, words: &str, on: bool, t: &Theme) -> El {
     let knob = el()
         .w(14.0)
@@ -93,7 +93,7 @@ pub(super) fn toggle(key: &str, words: &str, on: bool, t: &Theme) -> El {
         .px(3.0)
         .items_center()
         .radius(10.0)
-        .fill(if on { t.accent } else { t.field });
+        .fill(if on { t.accent } else { t.separator_strong });
     row()
         .key(key.to_string())
         .role("switch")
@@ -119,6 +119,7 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
                 .py(10.0)
                 .child(
                     col()
+                        .w(0.0)
                         .grow(1.0)
                         .child(label(
                             "travel-mode-name",
@@ -126,12 +127,15 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
                             type_::LIST_ITEM,
                             t.text,
                         ))
-                        .child(label(
-                            "travel-mode-sub",
-                            "Hide vaults you don't need while you cross a border",
-                            type_::BODY,
-                            t.text_secondary,
-                        )),
+                        .child(
+                            label(
+                                "travel-mode-sub",
+                                "Hide vaults you don't need while you cross a border",
+                                type_::BODY,
+                                t.text_secondary,
+                            )
+                            .wrap(),
+                        ),
                 )
                 .children((tv.on || !s.plan_ended()).then(|| {
                     toggle("travel-switch", "Travel mode", tv.on, t)
@@ -221,23 +225,30 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
                     .child(avatar(&format!("travel-vault-{i}-icon"), name, 28.0, t))
                     .child(
                         col()
+                            .w(0.0)
                             .grow(1.0)
-                            .child(label(
-                                &format!("travel-vault-{i}-name"),
-                                name,
-                                type_::LIST_ITEM,
-                                t.text,
-                            ))
-                            .child(label(
-                                &format!("travel-vault-{i}-sub"),
-                                &if own {
-                                    safe_words(safe).to_string()
-                                } else {
-                                    format!("{}. The owner decides this.", safe_words(safe))
-                                },
-                                type_::BODY,
-                                t.text_secondary,
-                            )),
+                            .child(
+                                label(
+                                    &format!("travel-vault-{i}-name"),
+                                    name,
+                                    type_::LIST_ITEM,
+                                    t.text,
+                                )
+                                .truncate(),
+                            )
+                            .child(
+                                label(
+                                    &format!("travel-vault-{i}-sub"),
+                                    &if own {
+                                        safe_words(safe).to_string()
+                                    } else {
+                                        format!("{}. The owner decides this.", safe_words(safe))
+                                    },
+                                    type_::BODY,
+                                    t.text_secondary,
+                                )
+                                .wrap(),
+                            ),
                     )
                     .children((own && !s.plan_ended()).then(|| {
                         toggle(

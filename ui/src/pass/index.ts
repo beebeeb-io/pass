@@ -110,6 +110,8 @@ export class Pass implements PassApi {
   entropy(...a: Parameters<PassApi['entropy']>): ReturnType<PassApi['entropy']> { return items.entropy(this.core, ...a) }
   importPreview(...a: Parameters<PassApi['importPreview']>): ReturnType<PassApi['importPreview']> { return importA.importPreview(this.core, ...a) }
   importCommit(...a: Parameters<PassApi['importCommit']>): ReturnType<PassApi['importCommit']> { return importA.importCommit(this.core, ...a) }
+  importContinue(...a: Parameters<PassApi['importContinue']>): ReturnType<PassApi['importContinue']> { return importA.importContinue(this.core, ...a) }
+  importCancel(...a: Parameters<PassApi['importCancel']>): ReturnType<PassApi['importCancel']> { return importA.importCancel(this.core, ...a) }
   autoLockMinutes(...a: Parameters<PassApi['autoLockMinutes']>): ReturnType<PassApi['autoLockMinutes']> { return settings.autoLockMinutes(this.core, ...a) }
   setAutoLockMinutes(...a: Parameters<PassApi['setAutoLockMinutes']>): ReturnType<PassApi['setAutoLockMinutes']> { return settings.setAutoLockMinutes(this.core, ...a) }
   neverOfferList(...a: Parameters<PassApi['neverOfferList']>): ReturnType<PassApi['neverOfferList']> { return settings.neverOfferList(this.core, ...a) }
@@ -190,6 +192,7 @@ export class Pass implements PassApi {
   sendList(...a: Parameters<PassApi['sendList']>): ReturnType<PassApi['sendList']> { return send.sendList(this.core, ...a) }
   sendRevoke(...a: Parameters<PassApi['sendRevoke']>): ReturnType<PassApi['sendRevoke']> { return send.sendRevoke(this.core, ...a) }
   healthReport(...a: Parameters<PassApi['healthReport']>): ReturnType<PassApi['healthReport']> { return health.healthReport(this.core, ...a) }
+  healthLocal(...a: Parameters<PassApi['healthLocal']>): ReturnType<PassApi['healthLocal']> { return health.healthLocal(this.core, ...a) }
   breachCheck(...a: Parameters<PassApi['breachCheck']>): ReturnType<PassApi['breachCheck']> { return health.breachCheck(this.core, ...a) }
   exportEncrypted(...a: Parameters<PassApi['exportEncrypted']>): ReturnType<PassApi['exportEncrypted']> { return exportA.exportEncrypted(this.core, ...a) }
   exportCsv(...a: Parameters<PassApi['exportCsv']>): ReturnType<PassApi['exportCsv']> { return exportA.exportCsv(this.core, ...a) }

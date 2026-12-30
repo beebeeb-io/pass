@@ -15,6 +15,43 @@ pub use incoming::{Leave, Page};
 /// It went through at the server, but what is left could not be read.
 const TAKEN_BACK: &str = "Taken back. The list could not be loaded.";
 
+// What the lock screen says of a job that Pass locked under. Anyone can read it there: no name of a person, an item or
+// a vault.
+const CUT_ITEM: &str =
+    "The item was shared before Pass locked. You can take it back under Who has access.";
+const NO_ITEM: &str = "Nothing was shared: Pass locked first.";
+const MAYBE_ITEM: &str =
+    "The item may not be shared: Pass locked first. Look under Who has access.";
+const CUT_INVITE: &str = "The invite was sent before Pass locked.";
+const NO_INVITE: &str = "No invite was sent: Pass locked first.";
+const MAYBE_INVITE: &str =
+    "The invite may not be sent: Pass locked first. Look under Who has access.";
+const CUT_APPROVE: &str = "The person was approved before Pass locked.";
+const NO_APPROVE: &str = "Nobody was approved: Pass locked first.";
+const MAYBE_APPROVE: &str =
+    "The approval may not be finished: Pass locked first. Look under Who has access.";
+const CUT_TAKEN: &str = "Access was taken back before Pass locked.";
+const NO_TAKEN: &str = "Access was not taken back: Pass locked first.";
+const MAYBE_TAKEN: &str =
+    "Access may not be taken back: Pass locked first. Look under Who has access.";
+
+/// All of them, for the test that reads them.
+#[cfg(test)]
+pub(super) const CUT_WORDS: &[&str] = &[
+    CUT_ITEM,
+    NO_ITEM,
+    MAYBE_ITEM,
+    CUT_INVITE,
+    NO_INVITE,
+    MAYBE_INVITE,
+    CUT_APPROVE,
+    NO_APPROVE,
+    MAYBE_APPROVE,
+    CUT_TAKEN,
+    NO_TAKEN,
+    MAYBE_TAKEN,
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// The form: this item or the whole vault, an address, can view or can edit (PM-21, PM-21b).
@@ -124,7 +161,14 @@ impl ShareState {
         self.revoking = None;
         self.revoking_item = None;
         self.fingerprint = None;
-        self.mode = Mode::People;
+        self.open_people();
+    }
+
+    /// The answer of a job goes to Who has access; one that lands after the person opened Shared with me leaves that page.
+    fn open_people(&mut self) {
+        if self.mode != Mode::Incoming {
+            self.mode = Mode::People;
+        }
     }
 
     /// Whether the person who loses one item also has the whole vault, and with it still that item.
@@ -141,6 +185,14 @@ type Apply = Box<dyn FnOnce(&mut State) + Send>;
 impl State {
     /// Run `work` off the UI thread; what it returns is applied to the state when it is done.
     fn share_job(&mut self, work: impl FnOnce(&Shared) -> Apply + Send + 'static) {
+        self.share_job_cut(move |s| (work(s), None));
+    }
+
+    /// `share_job` with what to say when Pass locked meanwhile: nothing else of the answer stays then.
+    fn share_job_cut(
+        &mut self,
+        work: impl FnOnce(&Shared) -> (Apply, Option<&'static str>) + Send + 'static,
+    ) {
         if self.busy || self.is_local() {
             return;
         }
@@ -148,11 +200,12 @@ impl State {
         self.share.page.said = None;
         let (session, generation) = (self.session.clone(), self.live_gen);
         self.spawn(move || {
-            let apply = work(&session);
+            let (apply, cut) = work(&session);
             Done::Share(Box::new(move |s: &mut State| {
-                // Locked meanwhile: nothing of the answer stays.
                 if !s.locked_since(generation) {
                     apply(s);
+                } else if let Some(words) = cut {
+                    s.cut_off(words);
                 }
             }))
         });
@@ -202,7 +255,6 @@ impl State {
             .filter(|_| !not_this)
             .and_then(|i| open.items.get(i))
             .map(|(id, it)| (open.vault_id, *id, it.title.clone()));
-        let vault = open.vault_id;
         self.share.vault_name = open.name.clone();
         self.share.whole_vault = target.is_none();
         self.share.target = target;
@@ -222,7 +274,15 @@ impl State {
         self.share.mode = if ended { Mode::People } else { Mode::Compose };
         self.screen = Screen::Share;
         // Show who already has access, so the list is there if the person goes straight to it.
-        // A page opened on one item also reads that item's single-item shares, in the same job.
+        self.read_people();
+    }
+
+    /// Read who has access. What is on screen stays until the answer is there.
+    /// A page opened on one item also reads that item's single-item shares, in the same job.
+    fn read_people(&mut self) {
+        let Some(vault) = self.open.as_ref().map(|o| o.vault_id) else {
+            return;
+        };
         let item = self.share.target.as_ref().map(|(_, i, _)| *i);
         self.share_job(move |s| {
             let read = fs::members(s, vault).map(|m| (m, fs::pending(s, vault)));
@@ -281,6 +341,7 @@ impl State {
         self.share.fingerprint = None;
         self.share.problem = None;
         self.share.mode = Mode::People;
+        self.read_people();
     }
 
     /// The Share button: one item to one person, or the vault with a role.
@@ -319,14 +380,14 @@ impl State {
             user_id: c.user_id,
             repin: c.old_digits.is_some(),
         });
-        self.share_job(move |s| match (whole, target) {
+        self.share_job_cut(move |s| match (whole, target) {
             (false, Some((v, i, _))) => {
                 match fs::share_one_item(s, v, i, &email, role, cmp.as_ref()) {
                     Ok(()) => {
                         let members = fs::members(s, v);
                         let p = fs::pending(s, v);
                         let people = fs::item_people(s, v, i);
-                        Box::new(move |st| {
+                        let show: Apply = Box::new(move |st| {
                             match members {
                                 Ok(m) => {
                                     st.share.pending = p;
@@ -352,26 +413,35 @@ impl State {
                             st.share.shared_with = Some(email);
                             st.share.email.clear();
                             st.share.compare = None;
-                            st.share.mode = Mode::People;
-                        })
+                            st.share.open_people();
+                        });
+                        (show, Some(CUT_ITEM))
                     }
-                    Err(ShareFail::CompareRequired(Safety { digits, key_fp })) => {
-                        Self::compare_card(email, digits, key_fp, None, String::new())
-                    }
+                    Err(ShareFail::CompareRequired(Safety { digits, key_fp })) => (
+                        Self::compare_card(email, digits, key_fp, None, String::new()),
+                        Some(NO_ITEM),
+                    ),
                     Err(ShareFail::PeerChanged {
                         user_id,
                         old_digits,
                         new,
-                    }) => {
-                        Self::compare_card(email, new.digits, new.key_fp, Some(old_digits), user_id)
-                    }
-                    Err(f) => Self::share_error(&f),
+                    }) => (
+                        Self::compare_card(
+                            email,
+                            new.digits,
+                            new.key_fp,
+                            Some(old_digits),
+                            user_id,
+                        ),
+                        Some(NO_ITEM),
+                    ),
+                    Err(f) => (Self::share_error(&f), Some(MAYBE_ITEM)),
                 }
             }
             _ => match fs::share_vault(s, vault, &email, role) {
                 Ok(m) => {
                     let read = m.map(|m| (m, fs::pending(s, vault)));
-                    Box::new(move |st| {
+                    let show: Apply = Box::new(move |st| {
                         // Sent, also when the list could not be read after it: no second invite.
                         st.share.members_unread = read.is_none();
                         if let Some((m, p)) = read {
@@ -382,18 +452,23 @@ impl State {
                         st.share.shared_with = None;
                         st.share.email.clear();
                         st.share.compare = None;
-                        st.share.mode = Mode::People;
-                    })
+                        st.share.open_people();
+                    });
+                    (show, Some(CUT_INVITE))
                 }
-                Err(ShareFail::CompareRequired(Safety { digits, key_fp })) => {
-                    Self::compare_card(email, digits, key_fp, None, String::new())
-                }
+                Err(ShareFail::CompareRequired(Safety { digits, key_fp })) => (
+                    Self::compare_card(email, digits, key_fp, None, String::new()),
+                    Some(NO_INVITE),
+                ),
                 Err(ShareFail::PeerChanged {
                     user_id,
                     old_digits,
                     new,
-                }) => Self::compare_card(email, new.digits, new.key_fp, Some(old_digits), user_id),
-                Err(f) => Self::share_error(&f),
+                }) => (
+                    Self::compare_card(email, new.digits, new.key_fp, Some(old_digits), user_id),
+                    Some(NO_INVITE),
+                ),
+                Err(f) => (Self::share_error(&f), Some(MAYBE_INVITE)),
             },
         });
     }
@@ -448,7 +523,7 @@ impl State {
             user_id: c.user_id,
             repin: c.old_digits.is_some(),
         });
-        self.share_job(move |s| {
+        self.share_job_cut(move |s| {
             let done = fs::approve(s, vault, &inv.id, &email, cmp.as_ref())
                 .map(|()| fs::members(s, vault).ok());
             let for_ = CompareFor::Approve {
@@ -457,7 +532,7 @@ impl State {
             match done {
                 Ok(m) => {
                     let read = m.map(|m| (m, fs::pending(s, vault)));
-                    Box::new(move |st| {
+                    let show: Apply = Box::new(move |st| {
                         st.share.members_unread = read.is_none();
                         if let Some((m, p)) = read {
                             st.share.members = m;
@@ -470,37 +545,44 @@ impl State {
                         }
                         st.share.compare = None;
                         st.share.waiting_for = None;
-                    })
-                }
-                Err(ShareFail::CompareRequired(Safety { digits, key_fp })) => Box::new(move |st| {
-                    st.share.problem = None;
-                    st.share.compare = Some(CompareCard {
-                        for_,
-                        who,
-                        digits,
-                        key_fp,
-                        old_digits: None,
-                        user_id: String::new(),
-                        matched: false,
                     });
-                }),
+                    (show, Some(CUT_APPROVE))
+                }
+                Err(ShareFail::CompareRequired(Safety { digits, key_fp })) => {
+                    let ask: Apply = Box::new(move |st| {
+                        st.share.problem = None;
+                        st.share.compare = Some(CompareCard {
+                            for_,
+                            who,
+                            digits,
+                            key_fp,
+                            old_digits: None,
+                            user_id: String::new(),
+                            matched: false,
+                        });
+                    });
+                    (ask, Some(NO_APPROVE))
+                }
                 Err(ShareFail::PeerChanged {
                     user_id,
                     old_digits,
                     new,
-                }) => Box::new(move |st| {
-                    st.share.problem = None;
-                    st.share.compare = Some(CompareCard {
-                        for_,
-                        who,
-                        digits: new.digits,
-                        key_fp: new.key_fp,
-                        old_digits: Some(old_digits),
-                        user_id,
-                        matched: false,
+                }) => {
+                    let ask: Apply = Box::new(move |st| {
+                        st.share.problem = None;
+                        st.share.compare = Some(CompareCard {
+                            for_,
+                            who,
+                            digits: new.digits,
+                            key_fp: new.key_fp,
+                            old_digits: Some(old_digits),
+                            user_id,
+                            matched: false,
+                        });
                     });
-                }),
-                Err(f) => Self::share_error(&f),
+                    (ask, Some(NO_APPROVE))
+                }
+                Err(f) => (Self::share_error(&f), Some(MAYBE_APPROVE)),
             }
         });
     }
@@ -599,6 +681,10 @@ impl State {
     }
 
     pub fn cancel_revoke(&mut self) {
+        // It is under way: whoever wants to stop it cancels the question of the computer.
+        if self.busy {
+            return;
+        }
         self.share.revoking = None;
         self.share.revoking_item = None;
         self.share.password.clear();
@@ -606,7 +692,8 @@ impl State {
         self.share.mode = Mode::People;
     }
 
-    /// Revoke once the password matches the keybag (Argon2: on the worker).
+    /// Revoke once the password matches the keybag (Argon2: on the worker). After "Continue as" the keybag has no
+    /// password to compare with: there Touch ID is the proof, and nothing has to be typed.
     pub fn confirm_revoke(&mut self) {
         self.touch();
         // The password stays in its field while another job runs.
@@ -629,40 +716,57 @@ impl State {
             return;
         }
         let password = Zeroizing::new(std::mem::take(&mut self.share.password.text));
-        if password.is_empty() {
+        let typed = bag.has_password();
+        if typed && password.is_empty() {
             self.share.problem = Some("Type your password to revoke access.".into());
             return;
         }
         let share_id = self.share.revoking_item.clone();
-        self.share_job(move |s| {
-            if bag.open_password(&password).is_err() {
-                return Box::new(|st| {
-                    st.share.problem = Some(Fail::WrongPassword.words().to_string())
-                });
+        self.share_job_cut(move |s| {
+            let proven = if typed {
+                bag.open_password(&password).is_ok()
+            } else {
+                crate::hello::secret_for("take back access")
+                    .is_ok_and(|secret| bag.open_hello(&secret).is_ok())
+            };
+            if !proven {
+                let words = if typed {
+                    Fail::WrongPassword.words().to_string()
+                } else {
+                    format!(
+                        "{} didn't confirm that it's you. Access was not taken back.",
+                        crate::platform::unlock_name()
+                    )
+                };
+                let wrong: Apply = Box::new(move |st| st.share.problem = Some(words));
+                return (wrong, Some(NO_TAKEN));
             }
             if let Some(id) = share_id {
                 let item = item_target.expect("checked before the job");
                 match fs::revoke_item(s, vault, item, &id) {
-                    Ok(list) => Box::new(move |st| {
-                        match list {
-                            Some(list) => {
-                                st.share.item_people = list;
-                                st.share.item_unread = false;
+                    Ok(list) => {
+                        let show: Apply = Box::new(move |st| {
+                            match list {
+                                Some(list) => {
+                                    st.share.item_people = list;
+                                    st.share.item_unread = false;
+                                }
+                                None => {
+                                    st.share.item_people.retain(|o| o.share_id != id);
+                                    st.share.problem = Some(TAKEN_BACK.into());
+                                }
                             }
-                            None => {
-                                st.share.item_people.retain(|o| o.share_id != id);
-                                st.share.problem = Some(TAKEN_BACK.into());
-                            }
-                        }
-                        st.share.revoked();
-                    }),
-                    Err(f) => Self::share_error(&f),
+                            st.share.revoked();
+                        });
+                        (show, Some(CUT_TAKEN))
+                    }
+                    Err(f) => (Self::share_error(&f), Some(MAYBE_TAKEN)),
                 }
             } else {
                 match fs::revoke(s, vault, &user) {
                     Ok(m) => {
                         let read = m.map(|m| (m, fs::pending(s, vault)));
-                        Box::new(move |st| {
+                        let show: Apply = Box::new(move |st| {
                             match read {
                                 Some((m, p)) => {
                                     st.share.members = m;
@@ -677,9 +781,10 @@ impl State {
                             // The items shared one by one with this person went along.
                             st.share.item_people.retain(|o| o.recipient_id != user);
                             st.share.revoked();
-                        })
+                        });
+                        (show, Some(CUT_TAKEN))
                     }
-                    Err(f) => Self::share_error(&f),
+                    Err(f) => (Self::share_error(&f), Some(MAYBE_TAKEN)),
                 }
             }
         });

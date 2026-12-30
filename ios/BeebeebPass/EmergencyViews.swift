@@ -314,7 +314,9 @@ private struct GrantRow: View {
 
     var body: some View {
         let texts = VStack(alignment: .leading, spacing: 2) {
-            Text(who).font(.body.weight(.medium)).lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
+            // The whole address, broken after the @ when it needs a second line; VoiceOver reads it without the mark.
+            Text(verbatim: who.replacingOccurrences(of: "@", with: "@\u{200B}")).font(.body.weight(.medium))
+                .fixedSize(horizontal: false, vertical: true).accessibilityLabel(Text(verbatim: who))
             Text(line).font(.subheadline).foregroundStyle(t.textSecondary)
         }
         Group {

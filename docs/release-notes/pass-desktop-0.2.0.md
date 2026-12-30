@@ -6,7 +6,6 @@ What's new:
 - You can remove a trusted contact, decline an invite to be one, and stop being one.
 - An import of a Beebeeb Pass export brings the files of your items along.
 - Notes can have several lines.
-- A list with more items than fit in the window scrolls.
 - Auto-lock counts the time your computer sleeps, and Pass keeps the auto-lock time you choose.
 - When your plan has ended, you can still read, copy and export everything, and nothing on your device goes away. New items wait until you have a plan again.
 - You can delete your account from the app. We email you a link. Nothing is deleted until you open it and confirm.

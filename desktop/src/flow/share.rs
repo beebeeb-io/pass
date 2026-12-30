@@ -16,6 +16,9 @@ pub use incoming::*;
 pub const UNREACHABLE: &str = "Pass couldn't reach Beebeeb. Try again when you're online.";
 /// The server refused to take something back because of the plan.
 pub const NEEDS_PLAN: &str = "Taking this back needs a Beebeeb plan right now.";
+/// The server does not take the address that was typed.
+pub(crate) const ADDRESS_REFUSED: &str =
+    "Beebeeb can't use that address. Check it for a typing mistake.";
 
 /// The pin store, opened from `peers.json` with the session's master key (empty when there is none yet). The clock is set.
 pub(crate) fn peers_copy(s: &Shared) -> PeerStore {
@@ -26,9 +29,15 @@ pub(crate) fn peers_copy(s: &Shared) -> PeerStore {
 
 /// Writes the store back when a call changed it (a pin, an accepted invite, a compare).
 pub(crate) fn peers_put(s: &Shared, mut p: PeerStore) {
-    lock(s).with_parts(|auth, _| {
+    peers_keep(&mut lock(s), &mut p);
+}
+
+/// `peers_put` while the session is still held after the call: a lock that waits for it takes the key of the store out, and
+/// what the call changed would be lost.
+pub(crate) fn peers_keep(sess: &mut Session, p: &mut PeerStore) {
+    sess.with_parts(|auth, _| {
         if let Some(m) = auth.master_key() {
-            crate::pins::save(m, &mut p);
+            crate::pins::save(m, p);
         }
     });
 }
@@ -54,6 +63,8 @@ pub struct Compared {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ShareFail {
     NotFound,
+    /// The server does not take the address.
+    BadAddress,
     /// First contact: the safety number must be compared before a key is sealed.
     CompareRequired(Safety),
     /// The server named a different key or account than the one pinned: compare the new number, then trust it.
@@ -85,6 +96,7 @@ impl ShareFail {
             ShareFail::NotFound => {
                 "No Beebeeb account uses that address. Ask them to sign up first."
             }
+            ShareFail::BadAddress => ADDRESS_REFUSED,
             ShareFail::CompareRequired(_) => "Compare the safety number with them before sharing.",
             ShareFail::PeerChanged { .. } => {
                 "Their key changed. Compare the new safety number with them before sharing."
@@ -120,6 +132,11 @@ fn text(v: &serde_json::Value, k: &str) -> String {
         .to_string()
 }
 
+/// Whether the server refused the address itself. It answers other faults in a request with the same status.
+pub(crate) fn address_refused(e: &PassError) -> bool {
+    matches!(e, PassError::Transport(TransportError::Http { status: 400, body }) if body.contains("invalid email"))
+}
+
 fn share_fail(e: &PassError) -> ShareFail {
     match e {
         // Of the vault, the item or the invite: an address nobody has comes with its own code.
@@ -153,6 +170,7 @@ fn share_fail(e: &PassError) -> ShareFail {
         PassError::Auth(c) if c == beebeeb_pass::model::KEY_ENTRY_PROTECTED => {
             ShareFail::HoldsKeyEntry
         }
+        e if address_refused(e) => ShareFail::BadAddress,
         _ => ShareFail::Other(fail_write(e)),
     }
 }
@@ -342,7 +360,8 @@ pub fn share_one_item(
     cmp: Option<&Compared>,
 ) -> Result<(), ShareFail> {
     let mut store = peers_copy(s);
-    let r = lock(s)
+    let mut sess = lock(s);
+    let r = sess
         .with_parts(|auth, client| {
             block_on(async {
                 if let Some(c) = cmp.filter(|c| c.repin) {
@@ -357,7 +376,7 @@ pub fn share_one_item(
             })
         })
         .map_err(|e| share_fail(&e));
-    peers_put(s, store);
+    peers_keep(&mut sess, &mut store);
     r
 }
 
@@ -387,7 +406,8 @@ pub fn approve(
     cmp: Option<&Compared>,
 ) -> Result<(), ShareFail> {
     let mut store = peers_copy(s);
-    let r = lock(s)
+    let mut sess = lock(s);
+    let r = sess
         .with_parts(|auth, client| {
             block_on(async {
                 if let Some(c) = cmp.filter(|c| c.repin) {
@@ -402,7 +422,7 @@ pub fn approve(
             })
         })
         .map_err(|e| share_fail(&e));
-    peers_put(s, store);
+    peers_keep(&mut sess, &mut store);
     r
 }
 

@@ -313,6 +313,9 @@ impl Recovery {
 
     /// Signs in with the new password. `Code` leaves the half-done sign-in in `step`.
     fn settle(&mut self, password: &str) -> Settled {
+        // Core keeps its half (the master key) after a lost answer or a 5xx. From here a sign-in decides, and a new try
+        // starts from the words again (`prove_again`), so that half is never used any more.
+        forget_in_core();
         let mut auth = AuthSession::new(self.driver.clone());
         match block_on(auth.sign_in(&self.email, password)) {
             Ok(SignInOutcome::SignedIn) => Settled::Open(self.open(auth)),
@@ -407,10 +410,8 @@ pub fn recover_second_factor(code: String) -> R<Arc<PassSession>> {
     })
 }
 
-/// The person left the recovery: forgets the words, here and in core.
-#[uniffi::export]
-pub fn recover_cancel() {
-    /// Core has no cancel call; a start drops the flow it holds before its first request.
+/// Core has no cancel call; a start drops the flow it holds before its first request. On the worker thread only.
+fn forget_in_core() {
     struct Nowhere;
     impl HttpDriver for Nowhere {
         async fn request(
@@ -422,9 +423,15 @@ pub fn recover_cancel() {
             Err(TransportError::Network("cancelled".into()))
         }
     }
+    let _ = block_on(account::recover_start(&Nowhere, "", ""));
+}
+
+/// The person left the recovery: forgets the words, here and in core.
+#[uniffi::export]
+pub fn recover_cancel() {
     on_worker(|| {
         *recovering() = None;
-        let _ = block_on(account::recover_start(&Nowhere, "", ""));
+        forget_in_core();
     })
 }
 
@@ -496,12 +503,13 @@ impl PassSession {
         sign_out_others: bool,
     ) -> R<Vec<u8>> {
         let mut g = self.ga()?;
-        Ok(block_on(password_copy::change_password(
+        let (sealed, _) = block_on(password_copy::change_password(
             &mut g.auth,
             &current,
             &next,
             sign_out_others,
-        ))?)
+        ))?;
+        Ok(sealed)
     }
 
     /// Requests account deletion with the token `step_up` returned.

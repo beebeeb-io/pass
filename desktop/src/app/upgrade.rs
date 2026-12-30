@@ -558,6 +558,10 @@ impl State {
     }
 
     pub fn up_pick(&mut self, pick: Pick) {
+        // The choice that is being checked is the one that is copied.
+        if self.busy {
+            return;
+        }
         self.upgrade.pick = Some(pick);
         // One vault in the account: the card names it, and choosing the card is choosing it.
         if pick == Pick::Merge
@@ -570,6 +574,10 @@ impl State {
     }
 
     pub fn up_pick_vault(&mut self, id: Uuid) {
+        // The choice that is being checked is the one that is copied.
+        if self.busy {
+            return;
+        }
         self.upgrade.pick = Some(Pick::Merge);
         self.upgrade.merge_into = Some(id);
     }
@@ -684,6 +692,8 @@ impl State {
             Done::Apply(Box::new(move |s: &mut State| match result {
                 Ok(o) => {
                     s.upgrade.reset();
+                    // The next unlock opens this vault too, not one that was chosen before.
+                    s.list.vault = Some(o.vault.vault_id).filter(|id| !id.is_nil());
                     if !crate::local::has_local(&s.dir) {
                         s.local.file = None;
                     }

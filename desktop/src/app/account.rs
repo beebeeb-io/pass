@@ -239,11 +239,6 @@ impl State {
         };
     }
 
-    pub fn data_go(&mut self, to: Screen) {
-        self.touch();
-        self.screen = to;
-    }
-
     pub fn load_sessions(&mut self) {
         if self.busy {
             return;

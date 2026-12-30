@@ -100,6 +100,69 @@ final class ImportUpdateTests: XCTestCase {
         XCTAssertEqual(try liveCount(s, vault), 9)
     }
 
+    /// A lock stopped an import: the tabs say it once they are there again, and only once. A sign-out ends it.
+    @MainActor
+    func testAnImportStoppedByALockIsToldAfterTheUnlock() {
+        let m = AppModel()
+        m.localUnlocked = true   // the offline vault: opening it starts no sync
+        defer { m.stage = .signedOut; m.localUnlocked = false }
+        m.stage = .localLocked
+        m.importStopped()
+        XCTAssertNil(m.actionFailed)
+        m.stage = .unlocked
+        XCTAssertNotNil(m.actionFailed)
+        m.actionFailed = nil
+        m.stage = .localLocked
+        m.stage = .unlocked
+        XCTAssertNil(m.actionFailed)
+        m.stage = .localLocked
+        m.importStopped()
+        m.stage = .signedOut
+        m.stage = .unlocked
+        XCTAssertNil(m.actionFailed)
+    }
+
+    /// The first vault is empty, so the switch goes off; the vault picked then has the same items. It is looked at first, and the
+    /// switch is on again, so they do not come in twice. A choice made by hand stays.
+    @MainActor
+    func testAnotherVaultIsLookedAtBeforeTheImport() async throws {
+        let (s, vault, cxf, dir) = try session()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = ImportModel()
+        model.session = s
+        model.targetVaultId = vault
+        func preview() throws -> ImportPending {
+            guard case .preview(let p) = model.screen else { throw XCTSkip("no preview: \(model.screen)") }
+            return p
+        }
+        func checked() async throws -> ImportPending {
+            for _ in 0..<100 {
+                let p = try preview()
+                if !p.checking { return p }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            throw XCTSkip("no plan")
+        }
+        await model.loadCXF(cxf, exporter: "Proton Pass")
+        var p = try await checked()
+        XCTAssertFalse(p.updateMatching, "nothing is there yet")
+
+        let second = try s.createVault(name: "Second", icon: "").id
+        XCTAssertEqual(try s.importCommitMode(vaultId: second, format: "cxf", data: cxf, password: nil, updateMatching: false).imported, 4)
+        model.targetVaultId = second
+        p = try preview()
+        XCTAssertTrue(p.checking, "the import waits for the new counts")
+        XCTAssertTrue(p.updateMatching)
+        p = try await checked()
+        XCTAssertTrue(p.updateMatching)
+        XCTAssertEqual([p.plan?.added, p.plan?.unchanged], [0, 4])
+
+        model.setUpdateMatching(false)
+        model.targetVaultId = vault
+        p = try await checked()
+        XCTAssertFalse(p.updateMatching, "the person's own choice")
+    }
+
     /// An item that came in without a file is one item, and the Beebeeb Pass entry the vault has already is no failure.
     func testAPartIsNoItemAndAnEntryThatWasThereIsUnchanged() {
         let lines = [SkippedItem(label: "Contract", reason: "1 file was not imported. Add it to the item again.", kept: true),
@@ -114,5 +177,27 @@ final class ImportUpdateTests: XCTestCase {
         XCTAssertFalse(d.partial)
         XCTAssertEqual(d.reasons, [ImportReason(reason: "empty entry", count: 1)])
         XCTAssertEqual(d.report.map(\.kind), ["skipped", "came in without a part"])
+    }
+
+    /// What the vault refused reads as one plain line, not as the words of each error.
+    func testAFailedSaveIsSaidInPlainWords() {
+        let p = ImportPending(source: .beebeeb, fileName: "backup.beebeeb", size: 1, data: Data(),
+                              preview: ImportPreview(total: 2, logins: 2, notes: 0, cards: 0, identities: 0, other: 0, skipped: [], collections: [], vaults: []))
+        let d = ImportDone(p, imported: 0, updated: 0, unchanged: 0, duplicates: 0, identical: 0,
+                           failed: [SkippedItem(label: "One", reason: "http 500: x"), SkippedItem(label: "Two", reason: "rejected: y")], pending: [])
+        XCTAssertEqual(d.reasons, [ImportReason(reason: "It could not be saved. Import the same file again", count: 2)])
+        XCTAssertEqual(d.report.map(\.item.label), ["One", "Two"])
+        XCTAssertEqual(ImportReason.saving(SkippedItem(label: "Three", reason: "limit exceeded: vault has 10000 items, max 10000")).reason,
+                       "This vault is full. Use another vault")
+        XCTAssertEqual(d.accounted, d.found)
+        XCTAssertTrue(d.partial)
+    }
+
+    /// A quick press on Import adds nothing double: until the vault is read, matching items are updated.
+    func testUpdateMatchingIsOnUntilTheVaultIsRead() {
+        let p = ImportPending(source: .beebeeb, fileName: "backup.beebeeb", size: 1, data: Data(),
+                              preview: ImportPreview(total: 1, logins: 1, notes: 0, cards: 0, identities: 0, other: 0, skipped: [], collections: [], vaults: []))
+        XCTAssertTrue(p.updateMatching)
+        XCTAssertTrue(p.checking)
     }
 }

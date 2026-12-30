@@ -11,7 +11,7 @@ use beebeeb_pass::auth::{AuthSession, KEY_BINDING_MISSING, SignInOutcome, prove_
 use beebeeb_pass::cache::{MemoryCache, PassCache};
 use beebeeb_pass::entry_seal::EntryKeySlot;
 use beebeeb_pass::envelope::unwrap_vault_key;
-use beebeeb_pass::http::HttpTransport;
+use beebeeb_pass::http::{HttpDriver, HttpTransport};
 use beebeeb_pass::local::LocalRoot;
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Item, VaultMeta};
@@ -131,6 +131,8 @@ pub(crate) struct Inner {
     pub(crate) storage: Option<Arc<dyn LocalStorage>>,
     /// The pin store of this session, see `share.rs`.
     pub(crate) peers: Arc<Mutex<PeerStore>>,
+    /// How many times this session was locked: writes that were planned before a lock stop there (`PassSession::push`).
+    pub(crate) locks: u64,
 }
 
 impl Inner {
@@ -142,6 +144,7 @@ impl Inner {
             local: None,
             storage: None,
             peers: Arc::default(),
+            locks: 0,
         }
     }
 
@@ -175,6 +178,7 @@ impl Inner {
     }
 
     pub(crate) fn lock(&mut self) {
+        self.locks += 1;
         self.peers.lock().unwrap_or_else(|e| e.into_inner()).clear();
         beebeeb_pass::lock::lock(&mut self.auth);
         self.client.lock();
@@ -247,15 +251,22 @@ impl PassSession {
         *self.clock.lock().unwrap_or_else(|e| e.into_inner()) = clock;
     }
 
-    /// Runs the push queue on this session's client; the lock is taken per chunk, never across a wait.
+    /// Runs the push queue on this session's client; the lock is taken per chunk, never across a wait. `planned` is
+    /// `Inner::locks` when the jobs were made: once Pass was locked since, the rest is not written, also when it is open again.
     pub(crate) fn push(
         &self,
         vid: &Uuid,
         jobs: Vec<Job>,
+        planned: u64,
         progress: &Arc<dyn ImportProgress>,
     ) -> Pushed {
         let clock = self.clock.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let with = |f: &mut dyn FnMut(&mut Client)| f(&mut self.g().client);
+        let with = |f: &mut dyn FnMut(&mut Client)| {
+            let mut g = self.g();
+            if g.locks == planned {
+                f(&mut g.client);
+            }
+        };
         let mut pacer = self.pacer.lock().unwrap_or_else(|e| e.into_inner());
         push_all(&with, vid, jobs, &*clock, &mut pacer, progress)
     }
@@ -382,6 +393,22 @@ impl PassSession {
         g.lock();
         g.client.set_pass_state(None);
         g.auth.sign_out();
+    }
+
+    /// `sign_out` that also ends the session at the server, when there is one. It waits for a call that still runs, so a
+    /// sign-in that ends late is ended with it. The local sign-out happens whatever the server answers.
+    pub fn sign_out_remote(&self) {
+        let mut g = self.g();
+        // The lock takes the token out of the driver: the last call has a driver of its own, as in `upgrade_leave`.
+        let last = g.auth.is_signed_in().then(|| g.driver.apart());
+        g.lock();
+        g.client.set_pass_state(None);
+        g.auth.sign_out();
+        drop(g);
+        if let Some(d) = last {
+            // Best effort: signed out here, whatever the server answers.
+            let _ = block_on(d.request("POST", "/v1/auth/logout", None));
+        }
     }
 
     pub fn is_signed_in(&self) -> bool {
@@ -711,6 +738,7 @@ impl PassSession {
 
     /// What an import into `vault_id` would do with "Update matching items" on: counts of items updated,
     /// added and unchanged, existing duplicates found, and how many live items the vault holds. Writes nothing.
+    /// `other_vault_unread` when another vault of this account gave no answer.
     pub fn import_plan(
         &self,
         vault_id: String,
@@ -738,6 +766,8 @@ impl PassSession {
     /// the vault (its stored source id, else type + title + username + first url) updates it in place;
     /// the rest are added and items the import does not contain are left alone. Without it every item is
     /// added. One failing item does not stop the rest; failures are in `failed` as `label: reason`.
+    /// With `update_matching` it fails with `other_vault_unread`, nothing written, when another vault of this
+    /// account gave no answer: what is in there would be added again.
     pub fn import_commit_mode(
         &self,
         vault_id: String,
@@ -771,6 +801,7 @@ impl PassSession {
         let vid = uuid(&vault_id)?;
         let stamp = now_ms();
         let mut import = parse_import(&format, &data, stamp, password)?;
+        let planned = self.g().locks;
         let left = crate::import_vaults::leave_key_entry(&mut self.g(), &vid, &mut import)?;
         let mut m = single_vault_matcher(&mut self.g(), &vid, update_matching)?;
         let mut plan = m.plan(&vid, &import.items, update_matching, stamp);
@@ -792,7 +823,7 @@ impl PassSession {
                 base,
                 total,
             });
-            let p = self.push(&v, jobs, &step);
+            let p = self.push(&v, jobs, planned, &step);
             base += n;
             pushed.done.extend(p.done);
             pushed.failed.extend(p.failed);
@@ -829,6 +860,7 @@ impl PassSession {
     pub fn import_cleanup_run(&self, vault_id: String, scope: String) -> R<CleanupOutcome> {
         let vid = uuid(&vault_id)?;
         let stamp = now_ms();
+        let planned = self.g().locks;
         let items = live_items(&mut self.g().client, &vid)?;
         let (marked, legacy) = beebeeb_pass_import::cleanup_candidates(&items, LEGACY_BATCH);
         let pick: std::collections::HashSet<Uuid> = match scope.as_str() {
@@ -853,6 +885,7 @@ impl PassSession {
         let pushed = self.push(
             &vid,
             jobs,
+            planned,
             &(Arc::new(NoProgress) as Arc<dyn ImportProgress>),
         );
         let mut failed = pushed.failed;
@@ -1012,7 +1045,8 @@ const LEGACY_BATCH: usize = 10;
 
 /// The matcher of a single-vault import into `vid`: that vault's items (its read error is returned) and,
 /// with `everywhere`, those of every other vault this account owns, so an item an earlier import put in
-/// another vault is updated where it sits instead of being added again.
+/// another vault is updated where it sits instead of being added again. `other_vault_unread` when one of those
+/// gave no answer.
 fn single_vault_matcher(
     g: &mut Inner,
     vid: &Uuid,
@@ -1023,11 +1057,13 @@ fn single_vault_matcher(
         .map(|(id, i)| (*vid, id, i))
         .collect();
     if everywhere {
-        let others: Vec<Uuid> = crate::import_vaults::owned_vaults(g)
+        let others: Vec<Uuid> = crate::import_vaults::owned_vaults(g)?
             .into_iter()
             .filter(|v| v != vid)
             .collect();
-        pool.extend(crate::import_vaults::pool_of(&mut g.client, &others).0);
+        let (more, bad) = crate::import_vaults::pool_of(&mut g.client, &others);
+        crate::import_vaults::all_read(&bad)?;
+        pool.extend(more);
     }
     Ok(beebeeb_pass_import::Matcher::new(pool))
 }

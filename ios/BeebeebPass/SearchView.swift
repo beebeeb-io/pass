@@ -20,12 +20,15 @@ struct SearchView: View {
     @Environment(\.appHandle) private var handle
     private var app: AppModel { handle.model! }
     @ObservedObject private var index = VaultIndex.shared
+    @ObservedObject private var sharedItems = SharedItems.shared
     @StateObject private var shares = ShareModel()
     @ObservedObject private var access = PassAccessStore.shared
     @FocusState private var focused: Bool
     @State private var query = ""
     @State private var tokens: [SearchToken] = []
     @State private var results: [VaultItem] = []
+    /// Found items that other people shared one by one, under the person's own.
+    @State private var sharedHits: [SharedItems.Entry] = []
     /// Item id -> the field a tier-2 result matched in (notes, a tag, a custom field).
     @State private var via: [String: String] = [:]
     @State private var pause: Task<Void, Never>?
@@ -76,7 +79,7 @@ struct SearchView: View {
             .searchFocused($focused)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
-            .overlay { if typed && results.isEmpty && index.loaded { none } }
+            .overlay { if typed && results.isEmpty && sharedHits.isEmpty && index.loaded { none } }
             .scrollDismissesKeyboard(.interactively)
             .environmentObject(shares)
             // No manual focus: `.tabViewSearchActivation(.searchTabSelection)` (MainTabs) activates the field itself (about 200 ms
@@ -97,6 +100,10 @@ struct SearchView: View {
             .onChange(of: tokens) { _, _ in recompute(timed: false) }
             .onChange(of: index.scope) { _, _ in recompute(timed: false) }
             .onChange(of: index.all.count) { _, _ in recompute(timed: false) }
+            .onChange(of: sharedItems.entries) { _, _ in recompute(timed: false) }
+            // Also when a search begins: the tabs can be built behind the lock screen, where nothing is read. At most once a minute.
+            // And when a vault goes or comes during one: the shared items were dropped then.
+            .task(id: typed ? index.vaults.count : -1) { await sharedItems.refresh(app: app) }
             #if DEBUG
             .overlay(alignment: .bottomTrailing) {
                 Text(verbatim: lastMs).font(.caption2).opacity(0.02).frame(width: 40, height: 10).accessibilityIdentifier("search-ms")
@@ -110,6 +117,7 @@ struct SearchView: View {
         defer { if timed { Signpost.end("search-key") } }
         let hits = typed ? index.hits(query, types: types, hasCode: hasCode).filter { !tokens.contains(.favorite) || $0.row.item.favorite } : []
         results = hits.map(\.row)
+        sharedHits = typed && !tokens.contains(.favorite) ? sharedItems.hits(query, types: types, hasCode: hasCode, scope: index.listedScope) : []
         via = Dictionary(hits.compactMap { h in h.via.map { (h.row.id, $0) } }, uniquingKeysWith: { a, _ in a })
         if timed {
             let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
@@ -123,7 +131,7 @@ struct SearchView: View {
     /// The vault filter: a toolbar menu with an inline picker on the scope (shared with Home and the account menu).
     private var vaultMenu: some View {
         Menu {
-            Picker("Search in", selection: $index.scope) {
+            Picker("Search in", selection: Binding(get: { index.listedScope }, set: { index.scope = $0 })) {
                 Text("All vaults").tag(VaultScope.all).accessibilityIdentifier("search-scope-all")
                 ForEach(index.vaults) { v in Text(verbatim: v.name).tag(VaultScope.vault(v.id)).accessibilityIdentifier("search-scope-\(v.name)") }
             }
@@ -146,15 +154,31 @@ struct SearchView: View {
             if !recent.isEmpty {
                 Section("Recently added") { ForEach(recent) { resultRow($0) } }
             }
-        } else if !results.isEmpty {
-            // No header: a section header under the system search field showed through the field text (TF 2409, 12-17).
-            Section {
-                ForEach(results) { resultRow($0) }
-            } footer: {
-                Text("^[\(results.count) result](inflect: true) · Search runs on this iPhone, over titles, usernames, websites, tags and notes.")
-                    .accessibilityIdentifier("search-count")
+        } else {
+            if !results.isEmpty {
+                // No header: a section header under the system search field showed through the field text (TF 2409, 12-17).
+                Section {
+                    ForEach(results) { resultRow($0) }
+                } footer: {
+                    countFooter
+                }
+            }
+            if !sharedHits.isEmpty {
+                Section {
+                    ForEach(sharedHits) { SharedHitRow(entry: $0) }
+                } header: {
+                    Text("Shared with me")
+                } footer: {
+                    if results.isEmpty { countFooter }
+                }
+                .environmentObject(shares)
             }
         }
+    }
+
+    private var countFooter: some View {
+        Text("^[\(results.count + sharedHits.count) result](inflect: true) · Search runs on this iPhone, over titles, usernames, websites, tags and notes.")
+            .accessibilityIdentifier("search-count")
     }
 
     /// Interfaces "Rows": monogram, title, "<host, username or type> · <vault>", the system chevron; copy and favorite in
@@ -186,18 +210,18 @@ struct SearchView: View {
             else if let username { Button("Copy username", systemImage: "person") { copy(username) }.tint(.blue) }
         }
         .swipeActions(edge: .leading) {
-            if app.mayWrite, !row.isOthersEntry(app.vaults) { favoriteButton(row).tint(.yellow) }
+            if app.mayWrite, row.canFavorite(app.vaults) { favoriteButton(row).tint(.yellow) }
         }
         .contextMenu {
             if let username { Button("Copy username", systemImage: "person") { copy(username) } }
             if let password { Button("Copy password", systemImage: "key") { copy(password) } }
-            if app.mayWrite, !row.isOthersEntry(app.vaults) { favoriteButton(row) }
+            if app.mayWrite, row.canFavorite(app.vaults) { favoriteButton(row) }
         }
     }
 
     private func favoriteButton(_ row: VaultItem) -> some View {
         Button(row.item.favorite ? "Remove from favorites" : "Add to favorites", systemImage: row.item.favorite ? "star.slash" : "star") {
-            Task { _ = await app.setFavorite(row, on: !row.item.favorite) }
+            Task { await app.tell(await app.setFavorite(row, on: !row.item.favorite)) }
         }
     }
 

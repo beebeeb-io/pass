@@ -4,8 +4,9 @@ import type { PassApi } from './pass/types.ts'
 /** The server or core turned the code itself down: a wrong one, or one of the wrong length. */
 export const isWrongCode = (e: unknown): boolean => /wrong[_ ]code|invalid[_ ](input|code|totp)|code must be/i.test((e as Error)?.message ?? '')
 
-/** A password that was accepted and waits for its code. The server keeps it 5 minutes and 10 tries, and then answers "wrong code"
- *  to every code; the limit here is a little shorter, because the server's clock started first. */
+/** A password that was accepted and waits for its code. The server keeps it 5 minutes and 10 tries. After the time it says so
+ *  (`partial_token_expired`); after the tries, and on an older server, it answers "wrong code" to every code. The limit here is a
+ *  little shorter, because the server's clock started first. */
 const HALF_MS = 4.5 * 60_000
 const HALF_TRIES = 10
 export interface HalfSignIn { at: number; wrong: number }
@@ -20,7 +21,7 @@ export async function verifyCode(pass: Pick<PassApi, 'signIn' | 'verifySecondFac
   }
   const spent = Date.now() - half.at >= HALF_MS || half.wrong >= HALF_TRIES
   try { await verify() } catch (e) {
-    const gone = isWrongCode(e) ? spent : /not[_ ]signed[_ ]in|wrong_state/i.test((e as Error)?.message ?? '')
+    const gone = isWrongCode(e) ? spent : /not[_ ]signed[_ ]in|wrong_state|partial_token_expired/i.test((e as Error)?.message ?? '')
     if (!again || !gone) throw e
     const out = await pass.signIn(again.email, again.password)
     Object.assign(half, halfSignIn())

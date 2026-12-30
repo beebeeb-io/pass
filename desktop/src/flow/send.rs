@@ -141,11 +141,12 @@ pub fn list(s: &Shared) -> Result<Vec<SendInfo>, Fail> {
         .map_err(|e| fail(&e))
 }
 
-pub fn revoke(s: &Shared, id: &str) -> Result<Vec<SendInfo>, Fail> {
+/// `None`: the link is revoked, but the list could not be read after it.
+pub fn revoke(s: &Shared, id: &str) -> Result<Option<Vec<SendInfo>>, Fail> {
     lock(s)
         .with_parts(|auth, _| block_on(crate_send::send_revoke(auth, id)))
         .map_err(|e| fail_write(&e))?;
-    list(s)
+    Ok(list(s).ok())
 }
 
 #[cfg(test)]

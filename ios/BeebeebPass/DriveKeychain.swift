@@ -100,8 +100,11 @@ enum DriveKeychain {
               let userId = string(userIdAccount), let owner = string(ownerAccount),
               owner == userId, let apiBase = URL(string: base), sameOrigin(apiBase, passApiBase),
               keyMaterialPresent() else { return nil }
-        return DriveAccount(token: token, apiBase: apiBase, userId: userId)
+        return DriveAccount(token: token, apiBase: apiRoot(apiBase), userId: userId)
     }
+
+    /// The address as `URLSessionFetch` needs it. The one Drive leaves has no path; the API is under `/api`.
+    static func apiRoot(_ u: URL) -> URL { u.path.isEmpty || u.path == "/" ? u.appending(path: "api") : u }
 
     /// The one system prompt comes from the Secure Enclave key's own access control.
     static func unwrapMasterKey(reason: String) async -> DriveKeyResult {

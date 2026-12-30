@@ -9,7 +9,7 @@ import { recoverScreen } from './recover.ts'
 import { h, icon } from './dom.ts'
 import { logoMark } from '../logo.ts'
 import { callout, dialog, field } from './ui.ts'
-import { askSignOut } from './signout.ts'
+import { askSignOut, signingOut } from './signout.ts'
 import { clearSiteIcons } from './icons.ts'
 import { OFFER_SNOOZE, OFFER_SNOOZE_MS } from '../pass/settings.ts'
 import type { SettingKey } from '../pass/types.ts'
@@ -209,9 +209,9 @@ interface Flash { kind?: 'passkey' | 'wrong' | 'pin-gone' | 'ended'; pinLeft?: n
 
 async function draw(root: HTMLElement, pass: PassApi, opts: AppOptions, done: Done, flash: Flash): Promise<void> {
   const info = await pass.lockInfo().catch((): LockInfo => ({ pin: false, passkey: false, passkeyAvailable: false, attempts: 0, waitUntilMs: 0, sessionEnded: false }))
-  const why = info.cut ? t('lockscreen.cut') : info.cutExport ? t('lockscreen.cutExport') : reasonText(info.lockReason)
+  const why = info.cutImport ? t('lockscreen.cutImport') : info.cut ? t('lockscreen.cut') : info.cutExport ? t('lockscreen.cutExport') : reasonText(info.lockReason)
   const ended = info.sessionEnded || flash.kind === 'pin-gone' || flash.kind === 'ended' // a browser signed in by QR has no sealed key, so lockInfo cannot tell
-  const signOut = h('button', { class: 'link', type: 'button', onclick: async () => { if (!(await askSignOut(pass))) return; await pass.signOut(); await done() } }, t('lockscreen.signOut'))
+  const signOut = h('button', { class: 'link', type: 'button', onclick: async () => { if (!(await askSignOut(pass, undefined, opts.typingElsewhere?.()))) return; await signingOut(() => pass.signOut()); await done() } }, t('lockscreen.signOut'))
   const forgot = (email: string) => h('button', { class: 'link', type: 'button', onclick: () => recoverScreen(root, pass, opts, done, { email }) }, t('auth.signin.forgot'))
   const finish = async (fromPassword: boolean) => {
     await done()

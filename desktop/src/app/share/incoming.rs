@@ -15,6 +15,8 @@ pub enum Leave {
     },
     /// An accepted invite (its id). The server gives an invite no name.
     Invite(String),
+    /// An invite that was not accepted (its id).
+    Decline(String),
 }
 
 impl Leave {
@@ -22,11 +24,13 @@ impl Leave {
         match self {
             Leave::Vault { name, .. } => format!("You left {name}."),
             Leave::Invite(_) => "You left the vault.".into(),
+            Leave::Decline(_) => "Invite declined.".into(),
         }
     }
 
     fn failed(&self, why: LeaveFail) -> String {
         match (why, self) {
+            (LeaveFail::Lost, Leave::Decline(_)) => "The connection was lost. We don't know yet whether the invite was declined. Open this page again to see.".into(),
             (LeaveFail::Lost, _) => "The connection was lost. We don't know yet whether you left. Open this page again to see.".into(),
             (LeaveFail::Travelling, _) => Fail::TravelMode.words().into(),
             (LeaveFail::NeedsPlan, Leave::Vault { name, .. }) => {
@@ -35,11 +39,17 @@ impl Leave {
             (LeaveFail::NeedsPlan, Leave::Invite(_)) => {
                 format!("Couldn't leave the vault. {}", Fail::NoPlan.words())
             }
+            (LeaveFail::NeedsPlan, Leave::Decline(_)) => {
+                format!("Couldn't decline the invite. {}", Fail::NoPlan.words())
+            }
             (LeaveFail::Refused, Leave::Vault { name, .. }) => {
                 format!("Couldn't leave {name}. You still have access.")
             }
             (LeaveFail::Refused, Leave::Invite(_)) => {
                 "Couldn't leave the vault. The invite is still here. Try again.".into()
+            }
+            (LeaveFail::Refused, Leave::Decline(_)) => {
+                "Couldn't decline the invite. It is still here. Try again.".into()
             }
         }
     }
@@ -304,7 +314,7 @@ impl State {
         self.share_job(move |s| {
             let left = match &what {
                 Leave::Vault { id, .. } => fs::leave_vault(s, &dir, *id),
-                Leave::Invite(id) => fs::leave_invite(s, id),
+                Leave::Invite(id) | Leave::Decline(id) => fs::leave_invite(s, id),
             };
             let read = left.map(|()| landing(s, open_id, fs::incoming(s, &dir), true));
             Box::new(move |st| {
@@ -328,17 +338,38 @@ impl State {
 
     /// You left, whatever the lists say that were read after it.
     fn left(&mut self, what: &Leave, read: Result<Incoming, ShareFail>, here: bool) {
+        // The vault of the invite, as the page knew it before it is read again.
+        let vault = match what {
+            Leave::Invite(id) | Leave::Decline(id) => self
+                .share
+                .incoming
+                .as_ref()
+                .and_then(|i| i.invites.iter().find(|v| v.id == *id))
+                .map(|v| v.vault_id),
+            Leave::Vault { .. } => None,
+        };
         if let Ok(i) = read {
             self.share.incoming = Some(i);
         }
+        // Finished on another device meanwhile: the invite is gone, but this person is in the vault.
+        let joined = vault.is_some_and(|id| {
+            self.share
+                .incoming
+                .as_ref()
+                .is_some_and(|i| i.vaults.iter().any(|v| v.id == id))
+        });
         if let Some(i) = &mut self.share.incoming {
             match what {
                 Leave::Vault { id, .. } => i.vaults.retain(|v| v.id != *id),
-                Leave::Invite(id) => i.invites.retain(|v| v.id != *id),
+                Leave::Invite(id) | Leave::Decline(id) => i.invites.retain(|v| v.id != *id),
             }
         }
         if here {
-            self.share.page.said = Some(what.done());
+            self.share.page.said = Some(if joined {
+                "You are in this vault already: the invite was finished on another device. To leave it, press Leave at the vault below.".to_string()
+            } else {
+                what.done()
+            });
         } else {
             self.read_if_waiting();
         }
@@ -377,5 +408,18 @@ mod tests {
             vault.failed(LeaveFail::Lost),
             invite.failed(LeaveFail::Lost)
         );
+    }
+
+    #[test]
+    fn declining_never_says_that_you_left() {
+        let decline = Leave::Decline("i".into());
+        assert_eq!(decline.done(), "Invite declined.");
+        for why in [LeaveFail::Lost, LeaveFail::NeedsPlan, LeaveFail::Refused] {
+            let words = decline.failed(why);
+            assert!(
+                !words.contains("leave") && !words.contains("left"),
+                "{words}"
+            );
+        }
     }
 }

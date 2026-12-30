@@ -20,12 +20,15 @@ export function importErrorKind(msg: string): 'encrypted' | 'wrongpw' | 'format'
 
 const COUNT_KEYS = ['login', 'card', 'identity', 'note', 'password', 'custom', 'wifi', 'ssh', 'passport', 'driver_licence', 'api_credential', 'document', 'passkey']
 
+/** A name in the middle of a line: small letters, but SSH, API and Wi-Fi keep their capitals. */
+const low = (s: string): string => (/^(SSH|API|Wi-Fi)/.test(s) ? s : s.toLowerCase())
+
 /** "3 logins, 2 notes, 1 other": every created item is counted, so the parts add up to p.total. */
 export function importCounts(p: ImportPreview): string {
   const c = p.counts as Record<string, number | undefined>
-  const parts = COUNT_KEYS.filter((k) => (c[k] ?? 0) > 0).map((k) => `${c[k]} ${t(`import.count.${k}`).toLowerCase()}`)
+  const parts = COUNT_KEYS.filter((k) => (c[k] ?? 0) > 0).map((k) => `${c[k]} ${low(t(c[k] === 1 ? `import.count.${k}.one` : `import.count.${k}`))}`)
   const other = Object.entries(c).filter(([k, n]) => !COUNT_KEYS.includes(k) && (n ?? 0) > 0).reduce((a, [, n]) => a + (n ?? 0), 0)
-  if (other) parts.push(`${other} ${t('import.count.other').toLowerCase()}`)
+  if (other) parts.push(`${other} ${low(t('import.count.other'))}`)
   return parts.join(', ')
 }
 

@@ -459,7 +459,7 @@ struct SecurityView: View {
                 Button { confirm = .pass } label: { AcctRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out of Pass", red: true) }
                     .accessibilityIdentifier("security-sign-out").listRowBackground(t.card)
                 Button { confirm = .all } label: {
-                    AcctRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out of all Beebeeb apps", sub: "On this iPhone", red: true)
+                    AcctRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out of all Beebeeb apps", sub: "On this iPhone, with this account", red: true)
                 }.accessibilityIdentifier("security-sign-out-all").listRowBackground(t.card)
             } header: { head("Sign out") } footer: {
                 VStack(alignment: .leading, spacing: 6) {
@@ -517,15 +517,15 @@ struct SecurityView: View {
     private func signOutSentence(_ c: Confirm) -> String {
         c == .pass
             ? app.signOutText(String(localized: "This signs out Pass on this iPhone only. Drive, VPN, Chat and Mail stay signed in. Pass removes its copy of your vaults from this iPhone; they stay in your account. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device."))
-            : String(localized: "Drive, Pass, VPN, Chat and Mail on this iPhone are signed out. Pass removes its copy of your vaults from this iPhone; they stay in your account. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device. Your other devices stay signed in.")
+            : String(localized: "This signs out Pass and the Beebeeb apps it finds on this iPhone with the same account. Check your other apps after this: one it doesn't find stays signed in. Pass removes its copy of your vaults from this iPhone; they stay in your account. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device. Your other devices stay signed in.")
     }
 
     private func runSignOut(_ c: Confirm) {
-        confirm = nil
+        confirm = nil; err = nil
         Task {
             if c == .all {
-                do { try await DeviceSignOut.endDrive() }
-                catch { err = AppModel.message(error); return }
+                do { try await DeviceSignOut.endOthers(session: app.session) }
+                catch { err = (error as? DeviceSignOut.Stopped)?.text ?? AppModel.message(error); return }
             }
             await app.signOut()
         }
@@ -539,28 +539,6 @@ struct SecurityView: View {
             try? await Task.sleep(nanoseconds: 350_000_000)
             openEntry = entry
         }
-    }
-}
-
-/// "Sign out of all Beebeeb apps" (PI-A57a; Signout-all scope 2026-11-29 (b)): this iPhone only, never logout-all.
-/// Pass's own session ends in `app.signOut()`. Drive's ends here: its token from the shared keychain group is
-/// logged out on the server (the same POST /v1/auth/logout Pass uses for itself) and then removed from the group,
-/// so no app offers "Continue as" until someone signs in again. Drive's keys and data are not touched.
-private enum DeviceSignOut {
-    /// Throws when the server could not be asked: nothing is signed out then. No Drive account here: nothing to do.
-    static func endDrive() async throws {
-        guard let base = URL(string: AppModel.apiBase), let acct = DriveKeychain.detect(passApiBase: base) else { return }
-        let f = URLSessionFetch(base: acct.apiBase.absoluteString), token = acct.token
-        let status = try await Task.detached {
-            try f.request(method: "POST", path: "/v1/auth/logout", body: nil, token: token).status
-        }.value
-        // 401: that session was already ended.
-        guard (200...299).contains(status) || status == 401 else { throw FetchError.Network(message: "sign out: http \(status)") }
-        let q: [CFString: Any] = [
-            kSecClass: kSecClassGenericPassword, kSecAttrService: DriveKeychain.stringsService,
-            kSecAttrAccount: DriveKeychain.tokenAccount, kSecAttrAccessGroup: DriveKeychain.group,
-        ]
-        SecItemDelete(q as CFDictionary)
     }
 }
 
@@ -666,7 +644,8 @@ struct DevicesView: View {
     }
     private func load() async {
         let s = app.session
-        if let j = try? await Task.detached(operation: { try s.sessions() }).value { rows = SessionRow.parse(j) }
+        do { rows = SessionRow.parse(try await Task.detached { try s.sessions() }.value); err = nil }
+        catch { err = AppModel.message(error) }
         loaded = true
     }
     /// The client the session reports, in words.
@@ -736,6 +715,7 @@ struct DeleteInfoView: View {
             }
             Section {
                 AcctRow(icon: "folder", title: "Every product's data", sub: "Drive, Pass, VPN, Chat and Mail").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                AcctRow(icon: "lock.rectangle.stack", title: "Vaults you own", sub: "Also deleted for the people you share them with").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                 AcctRow(icon: "link", title: "Shared links", sub: "Stop working").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                 AcctRow(icon: "person.2", title: "Team access", sub: "Memberships end").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
                 AcctRow(icon: "iphone", title: "Every device", sub: "Signed out").listRowBackground(t.card).listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))

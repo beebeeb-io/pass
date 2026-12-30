@@ -11,7 +11,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 beebeeb-pass = { path = "../beebeeb-pass" }
 beebeeb-pass-import = { path = "../beebeeb-pass-import" }
-beebeeb-core = { git = "https://github.com/beebeeb-io/core", rev = "235bb58911a5c5988ef68f701ab8bc823863e74a", default-features = false }
+beebeeb-core = { git = "https://github.com/beebeeb-io/core", rev = "63bd90ea2c75f9bfbaf2bc4ef0008f942f1f88fe", default-features = false }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"

@@ -47,7 +47,7 @@ fn appendix_a_imports() {
     // The passkey imports; its hmac-secret extension block is reported, not carried.
     assert_eq!(
         skipped(&r, "WebAuthn.io"),
-        ["passkey extensions not imported: hmacSecret"]
+        ["The passkey came in without its extra data"]
     );
 
     let by = |t: &str| r.items.iter().find(|i| i.title == t).unwrap();

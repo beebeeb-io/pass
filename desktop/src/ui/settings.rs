@@ -513,7 +513,7 @@ fn data(s: &State, t: &Theme) -> El {
         .child(group(
             {
                 let mut rows = Vec::new();
-                if !s.plan_ended() {
+                if !s.plan_ended() && !s.only_look() {
                     rows.push(
                         go("data-import", "Import from another manager", Ic::Export)
                             .on_press(|s: &mut State| s.data_import()),
@@ -532,13 +532,13 @@ fn data(s: &State, t: &Theme) -> El {
             {
                 let mut rows = vec![
                     go("data-health", "Health", Ic::Health)
-                        .on_press(|s: &mut State| s.data_go(Screen::Health)),
+                        .on_press(|s: &mut State| s.open_health()),
                 ];
                 // Travel mode needs an account: a local vault (PW-O70) shows Health only.
                 if !s.is_local() {
                     rows.push(
                         go("data-travel", "Travel mode", Ic::Travel)
-                            .on_press(|s: &mut State| s.data_go(Screen::Travel)),
+                            .on_press(|s: &mut State| s.open_travel()),
                     );
                 }
                 rows
@@ -983,6 +983,17 @@ fn remove_view(s: &State, t: &Theme) -> El {
         );
     }
     c = c.child(remove_boxes(s, wrong, t));
+    if let Some(words) = s.acct.problem {
+        c = c.child(
+            label(
+                "remove-problem",
+                words,
+                type_::BUTTON,
+                crate::tokens::red_text(t.dark),
+            )
+            .wrap(),
+        );
+    }
     let go = row()
         .key("remove-go")
         .role("button")

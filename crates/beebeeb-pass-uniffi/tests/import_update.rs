@@ -2,19 +2,26 @@
 //! on an offline vault with the 974-item, 7-collection fixture. All data here is synthetic.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use beebeeb_pass_uniffi::*;
 use serde_json::{Value, json};
 
+/// The files, and whether the disk is full.
 #[derive(Default)]
-struct Mem(Mutex<BTreeMap<String, Vec<u8>>>);
+struct Mem(Mutex<BTreeMap<String, Vec<u8>>>, AtomicBool);
 
 impl LocalStorage for Mem {
     fn read(&self, n: String) -> Result<Option<Vec<u8>>, PassFfiError> {
         Ok(self.0.lock().unwrap().get(&n).cloned())
     }
     fn write(&self, n: String, b: Vec<u8>) -> Result<(), PassFfiError> {
+        if self.1.load(Ordering::SeqCst) {
+            return Err(PassFfiError::Failed {
+                message: "no space left".into(),
+            });
+        }
         self.0.lock().unwrap().insert(n, b);
         Ok(())
     }
@@ -319,4 +326,44 @@ fn clean_up_all_trashes_everything_and_a_reimport_after_it_brings_items_back() {
         .unwrap();
     assert_eq!((out.imported, out.updated), (974, 0));
     assert_eq!(live(&s, &vid).len(), 974);
+}
+
+struct Quiet;
+
+impl ImportProgress for Quiet {
+    fn on_progress(&self, _: u64, _: u64, _: u64) {}
+}
+
+#[test]
+fn after_a_failed_write_the_same_import_and_the_same_erase_do_all_of_it() {
+    let mem = Arc::new(Mem::default());
+    let s = PassSession::local_create(
+        mem.clone(),
+        Arc::new(NoNet),
+        "correct horse battery staple".into(),
+        1,
+    )
+    .unwrap();
+    let vaults: Value = serde_json::from_str(&s.list_vaults().unwrap()).unwrap();
+    let vid = vaults[0]["id"].as_str().unwrap().to_string();
+    let data = document((0..3).map(login).collect());
+    let import = || {
+        s.import_commit_mode(vid.clone(), "cxf".into(), data.clone(), None, true)
+            .unwrap()
+    };
+    let full = |yes: bool| mem.1.store(yes, Ordering::SeqCst);
+
+    full(true);
+    let out = import();
+    assert_eq!((out.imported, out.failed.len()), (0, 3));
+    full(false);
+    assert_eq!(import().imported, 3);
+
+    full(true);
+    let out = s.erase_items(None, Arc::new(Quiet)).unwrap();
+    assert_eq!((out.deleted, out.failed.len()), (0, 3));
+    full(false);
+    assert_eq!(s.erase_scan(None).unwrap().items, 3);
+    let out = s.erase_items(None, Arc::new(Quiet)).unwrap();
+    assert_eq!((out.deleted, out.failed.len()), (3, 0));
 }

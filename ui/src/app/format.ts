@@ -58,6 +58,7 @@ const CODE_COPY: [RegExp, string][] = [
   [/\bkey_entry_open\b/, UNFINISHED],
   [/^(auth:\s*)?travel_mode\b/, 'Travel mode is on in your account. Turn it off, then try again.'],
   [/\bkey_entry_check\b/, GENERIC],
+  [/\bpartial_token_expired\b/, 'That took too long. Go back and enter your password again.'],
 ]
 /** The crate's own errors by how their text starts. Asked after the browser's words for no connection, which arrive inside `network: ...`. */
 const CRATE_COPY: [RegExp, string][] = [

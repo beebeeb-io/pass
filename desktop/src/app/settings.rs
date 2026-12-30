@@ -257,6 +257,7 @@ impl State {
         }
         self.touch();
         self.phrase.clear();
+        self.acct.problem = None;
         REMOVE_OPEN.with(|c| c.set(true));
     }
 
@@ -266,6 +267,7 @@ impl State {
 
     pub fn remove_back(&mut self) {
         self.phrase.clear();
+        self.acct.problem = None;
         REMOVE_OPEN.with(|c| c.set(false));
     }
 
@@ -290,7 +292,11 @@ impl State {
             return;
         }
         let words = remove_words(&self.phrase.text).join(" ");
+        self.acct.problem = None;
         if self.remove_local_files(&words).is_err() {
+            if self.remove_key_ok() {
+                self.acct.problem = Some("Pass could not remove the vault. Try again.");
+            }
             return;
         }
         crate::session::forget_trash_watch(&self.dir);

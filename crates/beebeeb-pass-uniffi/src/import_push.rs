@@ -83,7 +83,7 @@ pub(crate) struct Pushed {
     pub done: Vec<bool>,
     /// Jobs the vault refused for good (too large, store write failed, ...): `label: reason`.
     pub failed: Vec<SkippedItem>,
-    /// Jobs not sent because the server kept asking to wait. Not written; a re-import writes them.
+    /// Jobs not sent because the server kept asking to wait, or Pass was locked. Not written; a re-import writes them.
     pub pending: Vec<SkippedItem>,
 }
 
@@ -289,6 +289,11 @@ pub(crate) fn push_chunk(
         _ => Ok(()),
     };
     if let Err(why) = flushed {
+        // The cache goes back to what is on disk, or the next import would find these items "here" and write none of them.
+        let _ = block_on(async {
+            let (revision, rows) = client.fetch_live(vid, 0).await?;
+            client.record_full_fetch(vid, revision, &rows)
+        });
         // The chunk did not reach the disk: none of its items counts as written.
         r.done.clear();
         r.failed
@@ -344,7 +349,8 @@ fn jitter(max_ms: u64) -> Duration {
     Duration::from_millis(r % (max_ms + 1))
 }
 
-/// Gives the session's client to the closure, under the session lock.
+/// Gives the session's client to the closure, under the session lock. The one of [`push_all`] does not call it any
+/// more once Pass was locked since its jobs were made.
 pub(crate) type WithClient<'a> = dyn Fn(&mut dyn FnMut(&mut Client)) + 'a;
 
 /// Runs the queue. `with_client` gives the session's client for one chunk; the session lock is held only
@@ -388,6 +394,20 @@ pub(crate) fn push_all(
                 r = push_chunk(c, vid, ch, &mut bulk);
             }
         });
+        if let Some(ch) = chunk {
+            // Pass was locked. It can be open again by now, and the same file imported again: that import wrote what was missing
+            // then, so going on here would add it twice.
+            out.pending = ch
+                .into_iter()
+                .chain(queue.drain(..))
+                .map(|(_, item, _)| SkippedItem {
+                    label: item.title,
+                    reason: "not saved yet: Pass was locked, import the same file again".into(),
+                    kept: false,
+                })
+                .collect();
+            break;
+        }
         pacer.bulk = bulk;
         out.done.append(&mut r.done);
         out.failed.append(&mut r.failed);

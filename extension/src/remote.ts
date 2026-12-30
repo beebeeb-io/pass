@@ -125,6 +125,8 @@ export function remotePass(wa: Webauthn = browserWebauthn): PassApi {
     // The file password (KeePass, a Beebeeb export) goes along when there is one.
     importPreview: async (f: ImportFormat, d: Uint8Array | string, password?: string) => call('importPreview', f, await fileArg(d), ...(password ? [password] : [])),
     importCommit: async (v: string, f: ImportFormat, d: Uint8Array | string, password?: string) => call('importCommit', v, f, await fileArg(d), ...(password ? [password] : [])),
+    importContinue: (job) => call('importContinue', job),
+    importCancel: (job) => call('importCancel', job),
     autoLockMinutes: () => call('autoLockMinutes'),
     setAutoLockMinutes: (m) => call('setAutoLockMinutes', m),
     neverOfferList: () => call('neverOfferList'),
@@ -209,7 +211,8 @@ export function remotePass(wa: Webauthn = browserWebauthn): PassApi {
     sendList: () => call('sendList'),
     sendRevoke: (id) => call('sendRevoke', id),
     sendOpen: (id, keyB64url, password) => call('sendOpen', id, keyB64url, password),
-    healthReport: (vaultIds) => call('healthReport', vaultIds),
+    healthReport: (vaultIds, again) => call('healthReport', vaultIds, ...(again ? [true] : [])),
+    healthLocal: (vaultIds) => call('healthLocal', vaultIds),
     breachCheck: (password) => call('breachCheck', password),
     strength: (password) => call('strength', password),
     exportEncrypted: (vaultIds, filePassword, accountPassword) => call('exportEncrypted', vaultIds, filePassword, ...(accountPassword === undefined ? [] : [accountPassword])).then(fromB64),

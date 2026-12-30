@@ -25,6 +25,7 @@ mod onepassword;
 mod plan;
 mod proton_csv;
 mod proton_json;
+mod reasons;
 mod safari;
 mod time;
 
@@ -469,6 +470,9 @@ pub fn import(
     password: Option<&str>,
 ) -> Result<Import, ImportError> {
     let mut r = dispatch(format, bytes, now_ms, password).map_err(ImportError::typed)?;
+    for line in &mut r.preview.skipped {
+        line.reason = reasons::plain(&line.reason);
+    }
     for it in &mut r.items {
         it.extra.insert(
             IMPORTED_FROM.to_string(),

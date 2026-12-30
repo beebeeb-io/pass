@@ -87,6 +87,8 @@ button.primary.newbtn { min-height: 26px; height: 26px; padding: 0 10px; font-si
 .bar .hb:hover, .bar .sq:hover { background: var(--sel); }
 .bar .plus-btn { background: var(--amber); color: var(--on-amber); }
 .bar .plus-btn:hover { background: var(--amber-hover); } .bar .plus-btn:active { background: var(--amber-press); }
+/* While the list loads they are spans, which do not centre by themselves. */
+.bar span.plus-btn, .bar span.sq, .bar span.hb { display: inline-grid; place-items: center; }
 .hb .dot-red { position: absolute; top: 5px; right: 5px; width: 8px; height: 8px; border-radius: 50%; background: var(--red); box-shadow: 0 0 0 2px var(--ground); }
 .hb .dot-red[hidden] { display: none; }
 .bar .vault-btn { flex: 1 1 0; min-width: 0; justify-content: flex-start; gap: 6px; height: 36px; padding: 0 4px; border: 0; background: none; font-size: 16px; font-weight: 600; color: var(--ink); display: inline-flex; align-items: center; }
@@ -174,6 +176,12 @@ button.ed-vault { width: 100%; border: 0; text-align: left; white-space: normal;
 .no-copy .empty-state p { font-size: 13.5px; line-height: 20px; margin-bottom: 10px; }
 .no-copy .empty-state button.alt { min-height: 44px; height: 44px; }
 .no-copy .empty-state button.link { margin-top: 16px; font-size: 13.5px; }
+.no-copy .empty-state button.link { color: var(--ink-2); font-weight: 500; text-decoration: underline; text-underline-offset: 2px; }
 .no-copy .travel-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; margin: 0 0 10px; padding: 10px 12px; border-radius: 12px; background: var(--cp-bg); font-size: 12.5px; line-height: 17px; text-align: left; }
 .no-copy .travel-row span { flex: 1; }
-.no-copy .travel-row button.link { color: var(--ink); font-weight: 550; text-decoration: underline; text-underline-offset: 2px; flex: none; }
+.no-copy .travel-row button.link { color: var(--ink); font-weight: 550; text-decoration: underline; text-underline-offset: 2px; flex: none; margin-top: 0; }
+/* No vault yet (PE-27): in the middle of the window. */
+.no-vault { display: flex; flex-direction: column; justify-content: center; }
+.no-vault .empty-state { padding: 0 28px; } /* 40 from the edge of the window, with the 12 of .screen */
+.no-vault .empty-state p { text-wrap: balance; }
+.no-vault button.primary.big { height: 48px; box-shadow: var(--cp-sh); }

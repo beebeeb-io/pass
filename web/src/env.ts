@@ -19,7 +19,7 @@ export type WebEnv = Env & LiveEnv & {
   broadcast(msg: { t: 'signed-out' }): void
   /** Pushes the idle timer out (call on pointer / key activity). */
   activity(): void
-  /** Cross-tab messages: lock, signed-out and unlocked. */
+  /** Cross-tab messages: lock, signed-out, unlocked, and whether an item is being typed. */
   tabs: ReturnType<typeof tabSync>
 }
 
@@ -45,9 +45,9 @@ const tools: Tools = {
 export function signOutClears(kv: KV, clear: () => void): KV {
   return { ...kv, remove: async (keys) => { if (keys.includes('email')) clear(); return kv.remove(keys) } }
 }
-export function webEnv(onLock: () => void = () => {}, onSignedOut: () => void = onLock, onUnlocked?: () => void): WebEnv {
+export function webEnv(onLock: () => void = () => {}, onSignedOut: () => void = onLock, onUnlocked?: () => void, isTyping?: () => boolean): WebEnv {
   const timer = autoLock({ onLock })
-  const tabs = tabSync({ onLock, onSignedOut, onUnlocked })
+  const tabs = tabSync({ onLock, onSignedOut, onUnlocked, isTyping })
   const fetchOmit: Env['fetch'] = (u, i) => fetch(u, { ...i, credentials: 'omit' })
   // (method, path, body, token, contentType?, headers?). A contentType means a binary call: the body is a
   // Uint8Array and the answer comes back as `bytes`. `headers` are extra request headers (X-Confirm-Token).

@@ -2,7 +2,8 @@ import type { PassApi } from '../pass.ts'
 import { errMessage } from '../pass.ts'
 import { t } from '../i18n.ts'
 import { isWrongPassword, rateLimitedUntil, tooManyUntil } from '../rate-limit.ts'
-import { halfSignIn, verifyCode } from '../second-factor.ts'
+import { halfSignIn, isWrongCode, verifyCode } from '../second-factor.ts'
+import { plainError } from './format.ts'
 import type { AppOptions } from './ctx.ts'
 import { h, icon } from './dom.ts'
 import { callout, field } from './ui.ts'
@@ -10,7 +11,7 @@ import { offerAfterSignIn } from './lockscreen.ts'
 import { clearSiteIcons } from './icons.ts'
 import { linkScreen } from './link.ts'
 import { authShell } from './authshell.ts'
-import { askSignOut } from './signout.ts'
+import { askSignOut, signingOut } from './signout.ts'
 import { recoverScreen } from './recover.ts'
 import { signupScreen } from './signup.ts'
 
@@ -29,7 +30,7 @@ export function classify(e: unknown, online = true): AuthError {
   const kind: AuthError['kind'] =
     !online || /offline|network|failed to fetch|fetch failed|load failed|timed? ?out|econn/.test(m) ? 'offline'
     : /rate[_ -]?limit|429|too many/.test(m) ? 'rate'
-    : /account[_ -]?locked|locked[_ -]?out|\b423\b/.test(m) ? 'locked'
+    : /(account|password)[_ -]?locked|locked[_ -]?out|\b423\b/.test(m) ? 'locked'
     : /deleted|\b410\b|account[_ -]?gone/.test(m) ? 'deleted'
     : /invalid|credential|wrong[_ -]?password|unauthori[sz]ed|\b401\b|not[_ -]?found/.test(m) ? 'wrong'
     : 'other'
@@ -167,13 +168,20 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
     if (!unlocking) void askEnded().catch(() => undefined) // not known: the plain sign-in
     let timer: ReturnType<typeof setInterval> | undefined
     const setOffline = (on: boolean) => { off.toggleAttribute('hidden', !on); go.toggleAttribute('disabled', on) }
-    setOffline(typeof navigator !== 'undefined' && navigator.onLine === false)
+    /** Without a network the button waits for it. A server that did not answer gives no such signal: then it stays, to try again. */
+    const offline = () => {
+      const away = typeof navigator !== 'undefined' && navigator.onLine === false
+      setOffline(true)
+      if (away) addEventListener('online', () => setOffline(false), { once: true })
+      else go.removeAttribute('disabled')
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) offline(); else setOffline(false)
     const idle = () => { go.textContent = t(unlocking ? 'auth.unlock.submit' : 'auth.signin.submit'); go.removeAttribute('disabled') }
     const clear = () => { clearInterval(timer); emailF.setError(); pwF.setError(); info.hidden = true; gone.hidden = true }
     const showErr = (e: unknown) => {
       const c = classify(e, typeof navigator === 'undefined' || navigator.onLine !== false)
       clear()
-      if (c.kind === 'offline') { setOffline(true); idle(); go.setAttribute('disabled', ''); addEventListener('online', () => setOffline(false), { once: true }); return }
+      if (c.kind === 'offline') { idle(); offline(); return }
       if (c.kind === 'rate') {
         // One timer drives both the message and the button, so the two never disagree.
         // Without a known time the sentence stays until the person types or tries again: nothing may count down to a guess.
@@ -194,7 +202,7 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
       if (c.kind === 'wrong') pwF.setError(t(unlocking ? 'auth.err.wrong.unlock' : 'auth.err.wrong'))
       else if (c.kind === 'locked') { pwF.setError(t('auth.err.locked')); info.hidden = false }
       else if (c.kind === 'deleted') gone.hidden = false
-      else pwF.setError(c.text)
+      else pwF.setError(plainError(e))
     }
     const needEmail = () => { if (emailIn.value.trim()) return false; emailF.setError(t('auth.err.email')); emailIn.focus(); return true }
     const needPw = (key = 'auth.err.password') => { if (pw.value) return false; pwF.setError(t(key)); if (!emailF.el.querySelector('[aria-invalid]')) pw.focus(); return true }
@@ -212,6 +220,7 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
       ev.preventDefault()
       if (go.hasAttribute('disabled')) return
       clear()
+      setOffline(false)
       timer = undefined
       const noEmail = !unlocking && needEmail()
       if (noEmail || needPw()) return
@@ -233,7 +242,7 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
       ended,
       off,
       form,
-      ...(unlocking ? [h('button', { class: 'link', type: 'button', onclick: async () => { if (!(await askSignOut(pass))) return; carry = undefined; await pass.signOut(); await done() } }, t('auth.unlock.other'))] : [])],
+      ...(unlocking ? [h('button', { class: 'link', type: 'button', onclick: async () => { if (!(await askSignOut(pass, undefined, opts.typingElsewhere?.()))) return; carry = undefined; await signingOut(() => pass.signOut()); await done() } }, t('auth.unlock.other'))] : [])],
       undefined, true)
     ;(unlocking ? pw : em ? pw : emailIn).focus()
   }
@@ -264,6 +273,7 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
         setInvalid(true)
         err.replaceChildren(c.kind === 'offline' || c.kind === 'rate'
           ? callout({ tone: 'bad', icon: 'info', body: c.kind === 'rate' ? tooManyUntil(c.until) : t('auth.err.offline.body') })
+          : !isWrongCode(e) ? callout({ tone: 'bad', icon: 'info', body: plainError((e as Error)?.message ?? '') || c.text })
           : callout({ tone: 'bad', icon: 'info', title: t('auth.twofa.wrong.title'), body: t('auth.twofa.wrong.body') }))
         err.removeAttribute('hidden')
         sync();
@@ -416,7 +426,7 @@ export function authScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, k
         go.removeAttribute('disabled')
         const c = classify(e)
         err.removeAttribute('hidden')
-        err.textContent = c.kind === 'wrong' ? t('auth.err.wrong.unlock') : c.kind === 'offline' ? t('auth.err.offline.body') : c.text
+        err.textContent = c.kind === 'wrong' ? t('auth.err.wrong.unlock') : c.kind === 'offline' ? t('auth.err.offline.body') : c.kind === 'locked' ? t('auth.err.locked') : c.kind === 'deleted' ? t('auth.err.deleted') : plainError(e)
       }
     })
     frame([h('h1', {}, t('auth.passkey.title')), h('p', { class: 'sub' }, t('auth.passkey.sub')), form],

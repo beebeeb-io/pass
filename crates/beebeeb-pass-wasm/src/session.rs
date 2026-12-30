@@ -78,7 +78,7 @@ pub(crate) fn now_ms() -> i64 {
 
 pub(crate) type Client = SyncClient<HttpTransport<FetchDriver>, MemoryCache>;
 
-fn new_client(driver: &FetchDriver, slot: EntryKeySlot) -> Client {
+pub(crate) fn new_client(driver: &FetchDriver, slot: EntryKeySlot) -> Client {
     SyncClient::new(
         HttpTransport(driver.clone()),
         MemoryCache::new(),
@@ -95,6 +95,8 @@ pub struct PassSession {
     pub(crate) entries: Entries,
     /// The pin store of this session, see `share.rs`.
     pub(crate) peers: RefCell<PeerStore>,
+    /// An import that waits for the server's write limit (`importContinue`). Items in the clear: a lock drops it.
+    pub(crate) import_job: Option<crate::items::ImportJob>,
 }
 
 impl PassSession {
@@ -105,15 +107,17 @@ impl PassSession {
             driver,
             entries: Entries::default(),
             peers: Default::default(),
+            import_job: None,
         }
     }
 
-    /// Drops the vault keys, the decrypted cache and the full key entries.
+    /// Drops the vault keys, the decrypted cache, the full key entries and a waiting import.
     pub(crate) fn reset_client(&mut self) {
         let st = self.client.pass_state();
         self.client = new_client(&self.driver, self.auth.entry_key());
         self.client.set_pass_state(st);
         self.entries = Entries::default();
+        self.import_job = None;
     }
 }
 

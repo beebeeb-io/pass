@@ -35,6 +35,7 @@ mod prove;
 mod send;
 mod session;
 mod share;
+mod shared_card;
 mod tools;
 mod trash;
 mod travel;

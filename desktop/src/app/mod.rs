@@ -34,6 +34,7 @@ use crate::store::OpenVault;
 
 mod auth;
 mod browser;
+mod continue_as;
 mod lock;
 pub use downgrade::{DELETE_WORD, DownStep};
 pub use local::LocalStep;
@@ -100,12 +101,26 @@ pub const AUTO_LOCK: [Option<f64>; 6] = [
 ];
 const QUICK_SIZE: (f32, f32) = (520.0, 440.0);
 const MAIN_SIZE: (f32, f32) = (960.0, 640.0);
+/// Under this the item pane beside the sidebar (232) and the list (330) has no room left.
+const MIN_SIZE: (f32, f32) = (860.0, 480.0);
+
+thread_local! {
+    /// The size of the window as the person left it, without quick access (the UI thread only).
+    static MAIN_NOW: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new(MAIN_SIZE) };
+}
+
+/// The size of the window as the person left it, without quick access.
+fn main_size() -> (f32, f32) {
+    MAIN_NOW.get()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)] // wave 2 constructs the new area screens
 pub enum Screen {
     Welcome,
     SignIn,
+    /// Continue with the account of another Beebeeb app on this Mac.
+    ContinueAs,
     /// The account has two-factor authentication: the code.
     SecondFactor,
     /// The master key (12 words), once per PC.
@@ -257,6 +272,8 @@ pub struct State {
     pub import_path: TextEdit,
     pub import_preview: Option<Import>,
     pub import_note: Option<String>,
+    /// "Continue as": the card of another app here, and what Pass leaves for the others.
+    pub cont: continue_as::ContinueUi,
     pub link: link::LinkState,
     pub share: share::ShareState,
     pub send: send::SendState,
@@ -287,6 +304,8 @@ pub struct State {
     pub unix: u64,
     /// A secret copy may still be on the clipboard: clear it at the next frame.
     pub clear_clip: bool,
+    /// The window has the size of quick access and must get its own back.
+    pub(crate) quick_sized: bool,
     print: u64,
     /// The lock screen's own state: notice, Hello tries, PIN.
     pub lock_ui: LockUi,
@@ -322,13 +341,17 @@ pub fn now_ms() -> i64 {
 impl State {
     pub fn new() -> Self {
         let api = net::api_base();
-        #[allow(unused_mut)] // only the debug demo hook below mutates it
         let mut s = Self::with(
             keybag::data_dir(),
             Net::live(&api),
             api,
             hello::availability() == hello::Availability::Available,
         );
+        s.cont = continue_as::ContinueUi::new(flow::continue_as::door());
+        if s.keybag.is_none() {
+            // No account here, so nothing of Pass stands ready for the other apps either.
+            s.withdraw_account();
+        }
         #[cfg(debug_assertions)]
         if let Ok(name) = std::env::var("BEEBEEB_PASS_DEMO") {
             crate::demo::apply(&mut s, &name);
@@ -419,6 +442,8 @@ impl State {
             import_path: TextEdit::default(),
             import_preview: None,
             import_note: None,
+            // The keychain only comes with `new`: a test never touches it.
+            cont: continue_as::ContinueUi::new(Arc::new(flow::continue_as::NoDoor)),
             link: link::LinkState::new(),
             share: share::ShareState::new(),
             send: send::SendState::new(),
@@ -440,6 +465,7 @@ impl State {
             files: attachments::Files::default(),
             hist: history::Hist::default(),
             clear_clip: false,
+            quick_sized: false,
             print: 0,
             lock_ui,
             local: local::LocalUi {
@@ -470,6 +496,7 @@ impl State {
     pub fn go_sign_in(&mut self) {
         self.problem = None;
         self.screen = Screen::SignIn;
+        self.look_for_account();
     }
 
     // -- sign-in and unlock, off the UI thread --------------------------------------------------------------
@@ -518,6 +545,7 @@ impl State {
                     Keybag::erase(&self.dir);
                     crate::pins::erase_in(&self.dir);
                     Snapshot::erase(&self.dir);
+                    self.withdraw_account();
                 }
             }
             match d {
@@ -567,6 +595,26 @@ impl State {
             match self.screen {
                 Screen::Emergency if self.emergency.owed => self.load_emergency(),
                 Screen::Share => self.read_if_waiting(),
+                Screen::Travel
+                    if !self.travel.loaded
+                        && self.travel.problem.is_none()
+                        && !self.is_local() =>
+                {
+                    self.load_travel()
+                }
+                Screen::Health
+                    if self.health.report.is_none() && self.health.problem.is_none() =>
+                {
+                    self.health_run()
+                }
+                Screen::Send
+                    if self.send.mode == send::Mode::List
+                        && self.send.list.is_none()
+                        && self.send.problem.is_none()
+                        && !self.is_local() =>
+                {
+                    self.open_send()
+                }
                 Screen::Account
                     if self.acct.section == account::Section::Devices
                         && self.acct.sessions.is_none()
@@ -576,6 +624,9 @@ impl State {
                 }
                 _ => {}
             }
+        }
+        if changed && self.session_is_over() {
+            self.withdraw_account();
         }
         if changed && let Some(said) = self.wire.take_refusal() {
             self.plan_refused(said);
@@ -681,6 +732,7 @@ impl State {
             self.quick_query.clear();
         }
         self.plan_opened();
+        self.leave_account();
     }
 
     /// A write or sync came back. Dropped when the vault locked meanwhile: nothing to show it in. A save that failed is
@@ -829,7 +881,11 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     sync_frame(s);
     if std::mem::take(&mut s.clear_clip) {
         tx.clear_secret_clipboard();
-        tx.resize_window(MAIN_SIZE);
+    }
+    // A lock or a sign-out closed quick access.
+    if s.quick_sized && !s.quick {
+        s.quick_sized = false;
+        tx.resize_window(main_size());
     }
     if let Some(secs) = s.next_due() {
         tx.wake_after(Duration::from_secs_f64(secs));
@@ -842,9 +898,15 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 fn sync_panel(s: &State, tx: &mut Tx) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static PANEL: AtomicBool = AtomicBool::new(false);
+    /// The window has its smallest size; false: not set yet.
+    static FLOOR: AtomicBool = AtomicBool::new(false);
     let want = window::panel_wanted(s);
+    if !FLOOR.load(Ordering::Relaxed) {
+        FLOOR.store(window::set_floor(want), Ordering::Relaxed);
+    }
     if PANEL.swap(want, Ordering::Relaxed) != want {
-        tx.resize_window(if want { QUICK_SIZE } else { MAIN_SIZE });
+        window::set_floor(want);
+        tx.resize_window(if want { QUICK_SIZE } else { main_size() });
         window::set_panel(want);
     }
 }
@@ -932,21 +994,36 @@ fn window_view(s: &State, cx: &mut rune::Cx<State>) -> rune::El {
     {
         wake();
     }
+    // The size of the last frame, for after a lock or quick access.
+    if !s.quick
+        && !s.quick_pending
+        && !s.quick_sized
+        && let Some([w, h]) = cx.layout_size("window-root")
+        && w >= MIN_SIZE.0
+        && h >= MIN_SIZE.1
+    {
+        MAIN_NOW.set((w, h));
+    }
     #[cfg(target_os = "macos")]
-    return window::view(s, cx);
+    let page = window::view(s, cx);
     #[cfg(not(target_os = "macos"))]
-    crate::ui::view(s, cx)
+    let page = crate::ui::view(s, cx);
+    rune::col()
+        .key("window-root")
+        .w_full()
+        .h_full()
+        .child(page.grow(1.0))
 }
 
 pub fn run() {
     let spec = AppSpec::<State> {
         fonts: FONTS,
         families: FAMILIES,
-        // Sidebar 200 + list 300 + a pane of 220 on Windows; macOS keeps its smaller floor.
+        // macOS: quick access is smaller than the app window, so the floor of the app window is set by window::set_floor.
         min_size: Some(if cfg!(target_os = "macos") {
             (480.0, 400.0)
         } else {
-            (720.0, 480.0)
+            MIN_SIZE
         }),
         setup: Some(setup),
         poll: Some(poll),
@@ -1594,6 +1671,19 @@ mod tests {
     }
 
     #[test]
+    fn a_lock_leaves_the_window_its_size() {
+        MAIN_NOW.set((1200.0, 800.0));
+        assert_eq!(main_size(), (1200.0, 800.0));
+        assert_ne!(main_size(), MAIN_SIZE);
+        let (mut s, _server, dir, _) = signed_in();
+        s.lock();
+        assert!(!s.quick_sized && !s.quick);
+        assert_eq!(main_size(), (1200.0, 800.0));
+        MAIN_NOW.set(MAIN_SIZE);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn quick_search_and_pending_open_after_unlock() {
         let (mut s, _server, dir, _) = signed_in();
         s.quick_query.text = "hetz".into();
@@ -1744,6 +1834,7 @@ mod tests {
         for (screen, pane, quick) in [
             (Screen::Welcome, Pane::Detail, false),
             (Screen::SignIn, Pane::Detail, false),
+            (Screen::ContinueAs, Pane::Detail, false),
             (Screen::SecondFactor, Pane::Detail, false),
             (Screen::Recovery, Pane::Detail, false),
             (Screen::NotEnabled, Pane::Detail, false),

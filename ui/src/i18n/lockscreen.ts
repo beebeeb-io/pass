@@ -25,6 +25,7 @@ export const en: Record<string, string> = {
   'lockscreen.lost': 'Your last change was not saved.',
   'lockscreen.cut': 'Your last change may not be saved. Check it after you unlock.',
   'lockscreen.cutExport': 'Your export was stopped and there is no file. Unlock, then export again.',
+  'lockscreen.cutImport': 'Your import was stopped before everything was in. Unlock, then import the file again: nothing comes in twice.',
   'lockscreen.pinGoneTitle': 'PIN removed after 3 wrong tries',
   'lockscreen.pinGoneBody': 'You were signed out. The vault is still encrypted here. Sign in to open it.',
   'lockscreen.signIn': 'Sign in',

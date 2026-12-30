@@ -61,13 +61,17 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
                 .child(
                     outline("history-back", "Back", t).on_press(|s: &mut State| s.close_history()),
                 )
-                .child(label(
-                    "history-title",
-                    &format!("History: {title}"),
-                    type_::TITLE,
-                    t.text,
-                ))
-                .child(spacer()),
+                .child(
+                    label(
+                        "history-title",
+                        &format!("History: {title}"),
+                        type_::TITLE,
+                        t.text,
+                    )
+                    .truncate()
+                    .w(0.0)
+                    .grow(1.0),
+                ),
         );
     let kept = if s.is_local() {
         format!(
@@ -78,15 +82,13 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
     } else {
         "Beebeeb keeps the last 30 versions for a year.".to_string()
     };
-    pane = pane.child(
-        label(
-            "history-note",
-            &format!("{kept} Restoring saves an old version as a new one; nothing is lost."),
-            type_::CAPTION,
-            t.text_secondary,
-        )
-        .wrap(),
-    );
+    // In a vault you may only look at there is no Restore, so there is no word about it either.
+    let words = if s.only_look() {
+        kept
+    } else {
+        format!("{kept} Restoring saves an old version as a new one; nothing is lost.")
+    };
+    pane = pane.child(label("history-note", &words, type_::CAPTION, t.text_secondary).wrap());
     if let Some(words) = &s.hist.failed {
         pane = pane.child(
             label(
@@ -117,10 +119,8 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
             t.text_secondary,
         ));
     }
-    let can_restore = s.open.as_ref().is_some_and(|o| o.online)
-        && !s.busy
-        && !s.plan_ended()
-        && !s.only_look();
+    let can_restore =
+        s.open.as_ref().is_some_and(|o| o.online) && !s.busy && !s.plan_ended() && !s.only_look();
     let mut list = col().radius(8.0).fill(t.paper).border(1.0, t.card_border);
     for (n, r) in revs.iter().enumerate() {
         let parts = crate::flow::changed_parts(&r.item, live);

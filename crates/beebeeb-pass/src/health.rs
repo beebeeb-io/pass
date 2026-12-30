@@ -1,7 +1,7 @@
 //! Password health: weak (zxcvbn), reused, http, missing 2FA, old and breached (k-anonymity via our own
 //! `GET /v1/pass/breach/{prefix}`; the password never leaves the device).
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -241,6 +241,14 @@ pub fn clear_breach_cache() {
         .clear();
 }
 
+/// The person asked for a new check: what is left of the wait after a failed lookup goes, unless the server itself
+/// asked to wait (429).
+pub fn lookups_again() {
+    if !WAIT_ASKED.load(Ordering::Relaxed) {
+        COOLDOWN_UNTIL.store(0, Ordering::Relaxed);
+    }
+}
+
 /// Distinct 5-hex prefixes of the items' passwords, each with its distinct suffixes and the items behind them. One
 /// lookup per prefix, never per item: the server allows 600 a hour per user, and each answer is padded to 64 KiB.
 type Plan = BTreeMap<String, Vec<(String, Vec<usize>)>>;
@@ -336,7 +344,16 @@ pub async fn health_report_for_items_until<D: HttpDriver>(
                         cache_range(prefix, &f);
                         f
                     }
+                    // A lock stops the lookup that runs: that says nothing about the server, so no wait starts.
+                    Err(_) if locked() => return None,
                     Err(e) => {
+                        WAIT_ASKED.store(
+                            matches!(
+                                &e,
+                                PassError::Transport(TransportError::Http { status: 429, .. })
+                            ),
+                            Ordering::Relaxed,
+                        );
                         COOLDOWN_UNTIL
                             .store(now_ms.saturating_add(cooldown_ms(&e)), Ordering::Relaxed);
                         report.breach_unavailable = true;
@@ -370,7 +387,7 @@ pub fn health_report_for_items_parallel<D: HttpDriver + Clone + Send>(
     epoch: u64,
     in_flight: usize,
 ) -> Option<HealthReport> {
-    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::atomic::AtomicUsize;
     let locked = || lock_epoch() != epoch;
     if locked() {
         return None;
@@ -418,6 +435,13 @@ pub fn health_report_for_items_parallel<D: HttpDriver + Clone + Send>(
                                 .push((prefix, r));
                         }
                         Err(e) => {
+                            WAIT_ASKED.store(
+                                matches!(
+                                    &e,
+                                    PassError::Transport(TransportError::Http { status: 429, .. })
+                                ),
+                                Ordering::Relaxed,
+                            );
                             COOLDOWN_UNTIL
                                 .store(now_ms.saturating_add(cooldown_ms(&e)), Ordering::Relaxed);
                             failed.store(true, Ordering::SeqCst);
@@ -461,6 +485,8 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
 const MAX_LOOKUPS: usize = 250;
 /// No lookups before this time (ms) after a failed one.
 static COOLDOWN_UNTIL: AtomicI64 = AtomicI64::new(0);
+/// The last failed lookup was a 429: the server asked for that wait.
+static WAIT_ASKED: AtomicBool = AtomicBool::new(false);
 
 type Range = Vec<(String, u32)>;
 
@@ -553,5 +579,64 @@ pub fn strength(password: &str) -> Strength {
     Strength {
         score: u8::from(e.score()),
         bits: e.guesses_log10() * std::f64::consts::LOG2_10,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    /// Answers every lookup with `status` and counts them.
+    struct Fails {
+        status: u16,
+        calls: Cell<usize>,
+    }
+
+    impl HttpDriver for Fails {
+        async fn request(
+            &self,
+            _: &str,
+            _: &str,
+            _: Option<String>,
+        ) -> Result<(u16, String), TransportError> {
+            self.calls.set(self.calls.get() + 1);
+            Ok((self.status, "{}".into()))
+        }
+    }
+
+    #[test]
+    fn a_new_check_asks_again_after_a_503_and_waits_after_a_429() {
+        let mut item = Item::new(ItemType::Login, "Mail", 1_000_000);
+        item.fields.push(crate::model::Field::new(
+            "Password",
+            FieldKind::Hidden,
+            "k9#Vq!2mZr$Lw8@xPt5&Nb",
+        ));
+        let items = [(Uuid::new_v4(), Uuid::new_v4(), item)];
+        let driver = |status| Fails {
+            status,
+            calls: Cell::new(0),
+        };
+        // A test beside this one may lock a session, which ends a report: then it runs once more.
+        let check = |d: &Fails| loop {
+            let run = health_report_for_items_until(d, &items, 1_000_000, lock_epoch());
+            if let Some(r) = block_on(run) {
+                assert!(r.breach_unavailable);
+                break;
+            }
+        };
+
+        let down = driver(503);
+        check(&down);
+        check(&down);
+        assert_eq!(down.calls.get(), 1, "the wait after a 503 holds by itself");
+        lookups_again();
+        let busy = driver(429);
+        check(&busy);
+        assert_eq!(busy.calls.get(), 1, "a new check asks again after a 503");
+        lookups_again();
+        check(&busy);
+        assert_eq!(busy.calls.get(), 1, "the wait after a 429 stays");
     }
 }

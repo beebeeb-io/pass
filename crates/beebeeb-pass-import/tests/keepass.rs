@@ -79,11 +79,14 @@ fn xml_fixture() {
         .map(|s| (s.label.as_str(), s.reason.as_str()))
         .collect();
     assert!(
-        reasons.contains(&("Root login", "attachment \"scan.pdf\" not imported")),
+        reasons.contains(&(
+            "Root login",
+            "The file \"scan.pdf\" did not come in. Add it again"
+        )),
         "{reasons:?}"
     );
     assert!(
-        reasons.contains(&("(untitled)", "empty entry")),
+        reasons.contains(&("(untitled)", "Nothing in it to import")),
         "{reasons:?}"
     );
     assert_eq!(r.preview.login, 3);
@@ -129,7 +132,7 @@ fn csv_keepass2() {
     assert_eq!(bank.urls, ["https://bank.example.test"]);
     assert_eq!(r.preview.skipped.len(), 1);
     assert_eq!(r.preview.skipped[0].label, "row 2");
-    assert_eq!(r.preview.skipped[0].reason, "empty entry");
+    assert_eq!(r.preview.skipped[0].reason, "Nothing in it to import");
 }
 
 #[test]

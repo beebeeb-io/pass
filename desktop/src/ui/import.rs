@@ -145,20 +145,25 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
         let pv = &p.preview;
         // A line with `kept` is no item: that item comes in, only a part of it does not.
         let (parts, out): (Vec<&Skipped>, Vec<&Skipped>) = pv.skipped.iter().partition(|k| k.kept);
+        let count =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
         body = body
-            .child(label(
-                "imp-counts",
-                &format!(
-                    "{} to import: {} logins, {} notes, {} cards, {} identities",
-                    pv.total(),
-                    pv.login,
-                    pv.note,
-                    pv.card,
-                    pv.identity
-                ),
-                type_::LIST_ITEM,
-                t.text,
-            ))
+            .child(
+                label(
+                    "imp-counts",
+                    &format!(
+                        "{} to import: {}, {}, {}, {}",
+                        pv.total(),
+                        count(pv.login, "login", "logins"),
+                        count(pv.note, "note", "notes"),
+                        count(pv.card, "card", "cards"),
+                        count(pv.identity, "identity", "identities")
+                    ),
+                    type_::LIST_ITEM,
+                    t.text,
+                )
+                .wrap(),
+            )
             .child(label(
                 "imp-skipped",
                 &format!("{} skipped", out.len()),
@@ -176,8 +181,12 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
             body = lines(body, "part", &parts, t);
         }
         if pv.total() > 0 {
+            let words = match pv.total() {
+                1 => "Import 1 item".to_string(),
+                n => format!("Import {n} items"),
+            };
             body = body.child(super::emergency_contact::step_button(
-                primary("imp-confirm", &format!("Import {} items", pv.total()), t),
+                primary("imp-confirm", &words, t),
                 s,
                 |s: &mut State| s.confirm_import(),
             ));

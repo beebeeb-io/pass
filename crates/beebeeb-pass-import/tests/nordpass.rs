@@ -20,7 +20,10 @@ fn nordpass() {
     let p = &r.preview;
     assert_eq!((p.login, p.note, p.card, p.identity), (2, 1, 1, 1));
     assert_eq!(p.skipped.len(), 1);
-    assert_eq!(p.skipped[0].reason, "unsupported type passkey_thing");
+    assert_eq!(
+        p.skipped[0].reason,
+        "Pass can't import this kind of item: passkey thing"
+    );
     let l = &r.items[0];
     assert_eq!(
         l.urls,

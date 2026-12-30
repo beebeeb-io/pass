@@ -248,7 +248,7 @@ export function emergencyPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
         let seen = false
         let keyFp = ''
         let repin: string | undefined
-        const fp = h('div', { class: 'em-info' }, h('small', {}, t('emergency.safety.loading')))
+        const fp = h('div', { class: 'em-info em-num' }, h('small', {}, t('emergency.safety.loading')))
         const ok = h('input', { type: 'checkbox', disabled: true, 'aria-label': t('emergency.safety.matches') })
         const go = h('button', { class: 'primary', type: 'button', disabled: true }, t('emergency.confirm'))
         const sync = () => { go.disabled = !(seen && ok.checked) }
@@ -278,8 +278,8 @@ export function emergencyPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
         void (async () => {
           try { const sf = await ctx.pass.emergencySafety(g.id); show(sf.digits, sf.key_fp) } catch (e) { fp.replaceChildren(); fail(e) }
         })()
-        parts.push(who, h('div', { class: 'em-info' }, h('b', {}, t('emergency.confirm.title', { email: g.email })), h('p', {}, t('emergency.confirm.body'))),
-          fp, h('label', {}, ok, t('emergency.safety.matches')), go)
+        parts.push(who, h('div', { class: 'em-info' }, h('div', {}, h('b', {}, t('emergency.confirm.title', { email: g.email })), h('p', {}, t('emergency.confirm.body')))),
+          fp, h('label', { class: 'shr-match' }, ok, t('emergency.safety.matches')), go)
       } else if (s === 'requested') {
         const n = daysLeft(g)
         const title = g.mailPending ? t('emergency.mailPending') : n === 0 ? t('emergency.opensSoon') : n === 1 ? t('emergency.opensIn1') : t('emergency.opensIn', { n })
@@ -319,7 +319,7 @@ export function emergencyPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
           : h('button', { type: 'button', disabled: true }, g.mailPending ? t('emergency.open') : t('emergency.opensOnDay', { date: fmtDay(opensAt(g)) }))
         parts.push(h('div', { class: 'em-info' }, icon('clock', 18), h('div', {}, h('p', {}, wait), h('small', {}, requestLine(g)))), open)
       } else if (s === 'accepted') {
-        const box = h('div', { class: 'em-info' }, h('small', {}, t('emergency.safety.loading')))
+        const box = h('div', { class: 'em-info em-num' }, h('small', {}, t('emergency.safety.loading')))
         void ctx.pass.emergencySafety(g.id).then((sf) => {
           const grp = fpGroups(sf.digits)
           box.replaceChildren(h('b', {}, t('emergency.safety.theirs', { email: g.email })),

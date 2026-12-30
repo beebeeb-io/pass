@@ -30,6 +30,8 @@ pub struct SharedEntry {
 pub struct Incoming {
     pub invites: Vec<Invite>,
     pub vaults: Vec<SharedVault>,
+    /// How many vaults of others could not be read, and are not in `vaults`.
+    pub vaults_unread: usize,
     pub items: Vec<SharedEntry>,
     /// The server gives no items while the plan has ended: an empty list then does not mean that there are none.
     pub items_unread: bool,
@@ -122,9 +124,11 @@ pub fn incoming(s: &Shared, dir: &Path) -> Result<Incoming, ShareFail> {
             }
         })
         .collect();
+    let vaults_unread = lock(s).unread_shared();
     Ok(Incoming {
         invites,
         vaults,
+        vaults_unread,
         items,
         items_unread,
         loaded,
@@ -160,8 +164,8 @@ pub fn accept(s: &Shared, invite: &Invite) -> Result<(), ShareFail> {
             .map_err(|e| share_fail(&e)),
         _ => Ok(()),
     };
-    drop(sess);
-    peers_put(s, store);
+    // Before the session is let go: only a device that knows it accepted can finish the invite.
+    peers_keep(&mut sess, &mut store);
     r
 }
 
@@ -210,9 +214,10 @@ pub fn leave_vault(s: &Shared, dir: &Path, vault: Uuid) -> Result<(), LeaveFail>
 /// Leave a vault whose invite is accepted but not finished. This person is no member yet, so the invite itself goes.
 pub fn leave_invite(s: &Shared, invite_id: &str) -> Result<(), LeaveFail> {
     let mut store = peers_copy(s);
-    let r = lock(s)
+    let mut sess = lock(s);
+    let r = sess
         .with_parts(|auth, _| block_on(crate_share::decline_invite(auth, &mut store, invite_id)));
-    peers_put(s, store);
+    peers_keep(&mut sess, &mut store);
     left(r)
 }
 

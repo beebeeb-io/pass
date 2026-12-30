@@ -12,7 +12,9 @@ beebeeb-pass = { path = "../crates/beebeeb-pass", features = ["native-http"] }
 beebeeb-pass-import = { path = "../crates/beebeeb-pass-import" }
 beebeeb-pass-nm = { path = "../crates/beebeeb-pass-nm" }
 bip39 = "2"
-beebeeb-core = { git = "https://github.com/beebeeb-io/core", rev = "235bb58911a5c5988ef68f701ab8bc823863e74a", default-features = false }
+beebeeb-core = { git = "https://github.com/beebeeb-io/core", rev = "63bd90ea2c75f9bfbaf2bc4ef0008f942f1f88fe", default-features = false }
+# "Continue as": the card our apps on the same Mac leave for each other. Its keychain part is only there on macOS.
+beebeeb-continue = { git = "https://github.com/beebeeb-io/core", rev = "63bd90ea2c75f9bfbaf2bc4ef0008f942f1f88fe" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "c92e462e", default-features = false, features = ["accessibility"] }
 uuid = { version = "1", features = ["v4"] }
 # Live sync socket: blocking WebSocket client, rustls with the same bundled roots as ureq.

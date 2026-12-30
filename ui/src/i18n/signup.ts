@@ -81,4 +81,10 @@ export const en: Record<string, string> = {
   'signup.done.note.title': 'Encrypted in this browser',
   'signup.done.note.body': "Your master key was shown once and can't be shown again. Without it, a forgotten password means the data is gone.",
   'signup.error': 'Something went wrong. Try again.',
+  'signup.no.region_unavailable': "Beebeeb isn't available in your region. No account was made.",
+  'signup.no.disposable_email': "Beebeeb doesn't take temporary email addresses. Use an address that you keep.",
+  'signup.no.account_exists': 'There is already an account with this email address. Sign in with it.',
+  'signup.no.signup_web_only': "You can't make an account here right now. Make one at app.beebeeb.io/signup, then sign in here.",
+  'signup.no.terms_version_stale': 'Our terms changed while you signed up. No account was made.',
+  'signup.no.invalid_email': 'Enter a valid email address.',
 }

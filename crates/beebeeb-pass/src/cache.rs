@@ -28,6 +28,14 @@ pub trait PassCache {
     ) -> Result<(), PassError>;
     fn remove_item(&mut self, vault_id: &Uuid, item_id: &Uuid) -> Result<(), PassError>;
     fn list_items(&self, vault_id: &Uuid) -> Result<Vec<(Uuid, CachedItem)>, PassError>;
+    /// How many items of a vault are not in Trash.
+    fn count_live(&self, vault_id: &Uuid) -> Result<usize, PassError> {
+        Ok(self
+            .list_items(vault_id)?
+            .iter()
+            .filter(|(_, c)| c.item.trashed.is_none())
+            .count())
+    }
 }
 
 #[derive(Debug, Default)]
@@ -68,5 +76,44 @@ impl PassCache for MemoryCache {
             .filter(|((vid, _), _)| vid == v)
             .map(|((_, id), c)| (*id, c.clone()))
             .collect())
+    }
+    fn count_live(&self, vault_id: &Uuid) -> Result<usize, PassError> {
+        Ok(self
+            .items
+            .iter()
+            .filter(|((v, _), c)| v == vault_id && c.item.trashed.is_none())
+            .count())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::ItemType;
+
+    #[test]
+    fn counting_leaves_out_the_trash_and_other_vaults() {
+        let (one, two) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let mut cache = MemoryCache::new();
+        for (n, vault, trashed) in [
+            (1, one, None),
+            (2, one, None),
+            (3, one, Some(1)),
+            (4, two, None),
+        ] {
+            let mut item = Item::new(ItemType::Login, format!("Item {n}"), 1);
+            item.trashed = trashed;
+            let cached = CachedItem { revision: 1, item };
+            cache.put_item(&vault, &Uuid::from_u128(n), cached).unwrap();
+        }
+        for (vault, live) in [(one, 2), (two, 1)] {
+            let listed = cache.list_items(&vault).unwrap();
+            let by_list = listed
+                .iter()
+                .filter(|(_, c)| c.item.trashed.is_none())
+                .count();
+            assert_eq!(cache.count_live(&vault).unwrap(), by_list);
+            assert_eq!(by_list, live);
+        }
     }
 }

@@ -5,7 +5,7 @@ import type { Ctx, Panel } from './ctx.ts'
 import { h, icon } from './dom.ts'
 import { settingsRail } from './settings.ts'
 import { callout, confirmDialog, pill } from './ui.ts'
-import { askSignOut } from './signout.ts'
+import { askSignOut, signingOut } from './signout.ts'
 import { openKeyEntry } from './key-entry.ts'
 import { fmtDate } from './format.ts'
 import { t } from '../i18n.ts'
@@ -76,13 +76,13 @@ function viewAccount(ctx: Ctx, body: HTMLElement) {
       h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'settings', tab: 'autolock' }) }, icon('clock', 18), txt(t('account.autolock')), icon('chevron-right', 16))),
     // Frame 55 ends the pane with Sign out; it asks first, as on the Sign-in and security page.
     h('div', { class: 'acc-actions start' }, h('button', { class: 'acc-signout', type: 'button', onclick: () => {
-      void askSignOut(ctx.pass, (vaultId, itemId) => openKeyEntry(ctx, itemId, vaultId)).then((ok) => { if (ok) void (async () => { try { await ctx.pass.signOut() } catch { /* wiped locally either way */ } await ctx.render() })() })
+      void askSignOut(ctx.pass, (vaultId, itemId) => openKeyEntry(ctx, itemId, vaultId), ctx.opts.typingElsewhere?.()).then((ok) => { if (ok) void (async () => { try { await signingOut(() => ctx.pass.signOut()) } catch { /* wiped locally either way */ } await ctx.render() })() })
     } }, icon('log-out', 16), ' ', t('account.security.signoutPass'))))
 }
 
 function viewSecurity(ctx: Ctx, body: HTMLElement) {
   const signOut = async () => {
-    try { await ctx.pass.signOut() } catch { /* wiped locally either way */ }
+    try { await signingOut(() => ctx.pass.signOut()) } catch { /* wiped locally either way */ }
     await ctx.render()
   }
   body.replaceChildren(
@@ -97,7 +97,7 @@ function viewSecurity(ctx: Ctx, body: HTMLElement) {
       h('button', { class: 'row', type: 'button', onclick: () => ctx.go({ k: 'approve' }) }, txt(t('account.security.approve')), icon('chevron-right', 16))),
     ...grp(t('account.security.signout'),
       redRow(t('account.security.signoutPass'), () => {
-        void askSignOut(ctx.pass, (vaultId, itemId) => openKeyEntry(ctx, itemId, vaultId)).then((ok) => { if (ok) void signOut() })
+        void askSignOut(ctx.pass, (vaultId, itemId) => openKeyEntry(ctx, itemId, vaultId), ctx.opts.typingElsewhere?.()).then((ok) => { if (ok) void signOut() })
       })),
     h('p', { class: 'note' }, t('account.security.signoutNote')),
     ...grp(t('account.security.delete'), redRow(t('account.delete.title'), () => ctx.go({ k: 'account', tab: 'delete' }))),
@@ -221,7 +221,7 @@ export function deleteWhy(e: unknown): DeleteWhy {
 
 /** The server only emails a link: nothing is deleted and nobody is signed out here. */
 function viewDelete(ctx: Ctx, body: HTMLElement) {
-  const goes = [['shield', 1], ['file', 2], ['users', 3], ['laptop', 4]] as const
+  const goes = [['shield', 1], ['users', 5], ['file', 2], ['users', 3], ['laptop', 4]] as const
   const toSecurity = () => ctx.go({ k: 'account', tab: 'security' })
 
   // The confirm token works once, so every try needs a new one, made from the password. It is kept here only while a try or

@@ -416,18 +416,32 @@ impl State {
             self.emergency.problem = Some("Type the Beebeeb address of the person.".into());
             return;
         };
+        // The server takes it and stores nothing.
+        if email.eq_ignore_ascii_case(self.account_email().trim()) {
+            self.emergency.problem =
+                Some("That is your own address. Type the address of someone you trust.".into());
+            return;
+        }
         if self.busy {
             return;
         }
         self.emergency.problem = None;
+        self.emergency.notice = None;
         let days = self.emergency.wait_days;
         self.tools_job(move |s| match fe::invite(s, &email, days) {
-            Ok(grants) => Box::new(move |st| {
+            Ok(Some(grants)) => Box::new(move |st| {
                 st.emergency.grants = grants;
                 st.emergency.email.clear();
                 st.emergency.mode = Mode::List;
+                st.emergency.notice = Some(format!("The invite was sent to {email}."));
             }),
-            Err(f) => error(&f),
+            Ok(None) => Box::new(move |st| {
+                st.emergency.email.clear();
+                st.emergency.mode = Mode::List;
+                st.emergency.notice =
+                    Some("The invite was sent. Open this page again to see it.".into());
+            }),
+            Err(words) => Box::new(move |st| st.emergency.problem = Some(words.to_string())),
         });
     }
 

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { TILES, chooseFormat, summaryRows, tileFormats } from '../src/wizard/import.ts'
 import { ROWS, summaryLine, withSwitch } from '../src/wizard/autofill.ts'
-import { importSentences, importTally, importTitle } from '../../ui/src/app/import.ts'
+import { importSentences, importTally, importTitle, importWaiting } from '../../ui/src/app/import.ts'
 import { en } from '../../ui/src/i18n/import.ts'
 import { AUTOFILL_DEFAULT } from '../../ui/src/pass/settings.ts'
 
@@ -47,6 +47,38 @@ test('an import counts what came in, what stayed out and what came in without a 
   expect(importTitle(parts)).toBe('Import finished')
   expect(importSentences(parts)[0]).toBe('Imported 1 item.')
   expect(importSentences(importTally(2, [], []))).toEqual(['Imported 2 items.'])
+})
+
+test('an import waits when the server asks for it, and goes on or is stopped', async () => {
+  const done = { imported: 2, failed: [], preview: { total: 2, counts: {}, skipped: [] } }
+  const asks = { ...done, imported: 1, wait: 1, job: 'j' }
+  const calls: string[] = []
+  const pass = { state: async () => 'unlocked', importContinue: async (j: string) => { calls.push('continue ' + j); return done },
+    importCancel: async (j: string) => { calls.push('cancel ' + j); return done } } as unknown as Parameters<typeof importWaiting>[0]
+  const heard: number[] = []
+  expect(await importWaiting(pass, async () => asks, (n) => heard.push(n), new AbortController().signal)).toEqual(done)
+  expect(heard).toEqual([1, 0])
+  const stop = new AbortController()
+  await importWaiting(pass, async () => asks, () => stop.abort(), stop.signal)
+  expect(calls).toEqual(['continue j', 'cancel j'])
+})
+
+test('a lock ends a waiting import, and one that is not there any more says so', async () => {
+  const asks = { imported: 1, failed: [], preview: { total: 2, counts: {}, skipped: [] }, wait: 1, job: 'j' }
+  let now = 'locked', went = 0
+  const pass = { state: async () => now, importContinue: async () => { went++; throw new Error('import_gone') } } as unknown as Parameters<typeof importWaiting>[0]
+  const run = () => importWaiting(pass, async () => asks, () => {}, new AbortController().signal)
+  await expect(run()).rejects.toThrow('locked')
+  expect(went).toBe(0)
+  now = 'unlocked'
+  await expect(run()).rejects.toThrow(en['import.err.gone']!)
+  expect(went).toBe(1)
+})
+
+test('a second import says what was there', () => {
+  expect(importSentences(importTally(0, [], [], { here: 16 }))).toEqual(['16 items were already in this vault.'])
+  expect(importSentences(importTally(2, [], [], { here: 1, updated: 1 }))).toEqual(['Imported 2 items.', '1 item was already in this vault.',
+    '1 item that was already here got what is new in the file.'])
 })
 
 test('every import format has a text that says where its file comes from', async () => {

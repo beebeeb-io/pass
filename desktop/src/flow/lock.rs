@@ -14,7 +14,7 @@ pub enum How {
 const PIN_FILE: &str = "pin.json";
 
 /// The note of a copy opened after the session ended on the server: only a new sign-in syncs again.
-const ENDED: &str = "Your session ended. This is your last synced copy; lock Pass and unlock it with your password to sync.";
+pub const ENDED: &str = "Your session ended. This is your last synced copy; lock Pass and unlock it with your password to sync.";
 
 /// The local half of a PIN: the device id the server knows it by, and the record that is useless alone.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -67,7 +67,7 @@ pub fn unlock_local(s: &Shared, dir: &Path, how: How) -> Result<Opened, Fail> {
         How::Hello => {
             let secret = hello::secret(false).map_err(Fail::Hello)?;
             LocalRoot::open_secret(&file, crate::flow::local::LOCAL_PLATFORM, &secret)
-                .map_err(wrong)?
+                .map_err(|_| Fail::Hello(HelloError::Failed))?
         }
     };
     let store = block_on(LocalTransport::open(FsBackend::new(dir))).map_err(|_| Fail::Disk)?;
@@ -88,7 +88,8 @@ pub fn unlock(s: &Shared, dir: &Path, bag: &Keybag, how: How) -> Result<Opened, 
     let (master, token) = match &how {
         How::Password(pw) | How::PasswordTurnOnHello(pw) => match bag.open_password(pw) {
             Ok(v) => v,
-            // The keybag does not open: the password may have been changed elsewhere. Only the server knows.
+            // The keybag does not open: the password may have been changed elsewhere, or it was never typed here ("Continue
+            // as"). Only the server knows.
             Err(KeyError::Wrong) => {
                 return reopen_through_copy(
                     s,
@@ -112,7 +113,9 @@ pub fn unlock(s: &Shared, dir: &Path, bag: &Keybag, how: How) -> Result<Opened, 
         }
         How::Hello => {
             let secret = hello::secret(false).map_err(Fail::Hello)?;
-            bag.open_hello(&secret).map_err(key_fail)?
+            // Nothing was typed, so no password is wrong.
+            bag.open_hello(&secret)
+                .map_err(|_| Fail::Hello(HelloError::Failed))?
         }
     };
     // The Hello opt-in: bind the key first, so an unavailable Hello shows its own step and nothing else moves.
@@ -185,10 +188,23 @@ pub fn unlock_with_code(
     turn_on_hello: bool,
 ) -> Result<Opened, Fail> {
     let mut sess = lock(s);
-    if let Err(e) = sess.second_factor(code.trim()) {
+    // The step after an accepted code failed (no connection) and that sign-in was ended: the password, still at hand,
+    // starts a new one for this code.
+    if !sess.auth().has_sign_in()
+        && let Err(e) = sess.sign_in(&bag.email, pw)
+    {
+        return Err(match sign_in_fail(&e) {
+            f @ (Fail::NoNetwork | Fail::RateLimited) => f,
+            _ => Fail::CodeTooLate,
+        });
+    }
+    if !sess.auth().is_signed_in()
+        && let Err(e) = sess.second_factor(code.trim())
+    {
         return Err(match sign_in_fail(&e) {
             Fail::NoNetwork => Fail::NoNetwork,
             Fail::RateLimited => Fail::RateLimited,
+            Fail::CodeTooLate => Fail::CodeTooLate,
             _ => Fail::WrongCode,
         });
     }

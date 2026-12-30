@@ -18,7 +18,8 @@ const TERMS_URL = 'https://beebeeb.io/terms'
 const PRIVACY_URL = 'https://beebeeb.io/privacy'
 /** Fallback only: the real minimum is core's `minLength()` via PassApi.signUpMinLength. */
 const MIN_PASSWORD = 12
-const RESEND_SECONDS = 42
+/** The server mails no second code within a minute and does not say so (core: `resend_after_secs`). */
+const RESEND_SECONDS = 60
 
 const raw = (e: unknown): string => {
   const m = (e as Error)?.message ?? String(e)
@@ -27,8 +28,14 @@ const raw = (e: unknown): string => {
 /** The sign-up in progress is gone (the browser stopped the extension's idle worker): no step can go on, only a new start. */
 const isGone = (e: unknown): boolean => /sign-up not (started|complete)|wrong_state/.test(raw(e))
 /** The last step was refused before an account was made. Any other failure there leaves that open: the answer may have been lost. */
-const notCreated = (e: unknown): boolean => tooMany(e) !== undefined || /sign-up not (started|complete)|ticket_expired/.test(raw(e))
-const why = (e: unknown): string => tooMany(e) ?? (errMessage((e as Error).message) || t('signup.error'))
+const notCreated = (e: unknown): boolean => tooMany(e) !== undefined || refused(e) !== undefined || /sign-up not (started|complete)|ticket_expired/.test(raw(e))
+/** Core's codes for "no account can be made like this", each with a sentence of its own (`signup.no.*`). */
+const REFUSED = /\b(region_unavailable|disposable_email|account_exists|signup_web_only|terms_version_stale|invalid_email)\b/
+const refused = (e: unknown): string | undefined => {
+  const code = REFUSED.exec(raw(e))?.[1]
+  return code && t('signup.no.' + code)
+}
+const why = (e: unknown): string => tooMany(e) ?? refused(e) ?? (errMessage((e as Error).message) || t('signup.error'))
 
 export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions, done: () => Promise<void>): void {
   void opts
@@ -243,7 +250,7 @@ export function signupScreen(root: HTMLElement, pass: PassApi, opts: AppOptions,
       try { await pass.signUpFinish(n); stepDone() } catch (e) {
         // Core uses the sign-up up with this call, so the same button cannot work twice.
         if (!notCreated(e)) return stepUnsure()
-        restart(tooMany(e) ?? (/ticket_expired/.test(raw(e)) ? t('signup.expired') : undefined))
+        restart(tooMany(e) ?? refused(e) ?? (/ticket_expired/.test(raw(e)) ? t('signup.expired') : undefined))
       }
     }
     draw(back(stepPassword, t('signup.name.password')), ...head('device', t('signup.device.title'), t('signup.device.sub')),

@@ -8,7 +8,7 @@ import { logoMark } from '../logo.ts'
 import type { Ctx, Panel } from './ctx.ts'
 import { h, icon, toast } from './dom.ts'
 import { callout, confirmDialog, dialog, field, menu, pill, segmented, toggleSwitch } from './ui.ts'
-import { askSignOut } from './signout.ts'
+import { askSignOut, signingOut } from './signout.ts'
 import { openKeyEntry } from './key-entry.ts'
 import { writable } from './plan.ts'
 
@@ -269,7 +269,7 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
       ...(may ? [h('div', { class: 'set-src' }, ...SOURCES.map(([n, ic]) => h('button', { type: 'button', class: 'set-srcb', onclick: toImport }, icon(ic, 16), h('span', {}, n)))),
         drop] : []), h2(t('set2.ie.export')),
       card(row('lock', t('set2.ie.enc'), t('set2.ie.enc.sub'), h('button', { type: 'button', onclick: () => ctx.go({ k: 'export' }) }, t('set2.ie.enc.btn'))),
-        row('file', t('set2.ie.csv'), t('set2.ie.csv.sub'), h('button', { type: 'button', onclick: () => ctx.go({ k: 'export' }) }, t('set2.ie.csv.btn')))),
+        row('file', t('set2.ie.csv'), t('set2.ie.csv.sub'), h('button', { type: 'button', onclick: () => ctx.go({ k: 'export', format: 'csv' }) }, t('set2.ie.csv.btn')))),
       callout({ tone: 'warn', icon: 'info', body: t('set2.ie.warn' ) })]
   }
 
@@ -289,7 +289,7 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
       const d = dialog({ title: t('set2.ab.licences'), body: [h('p', {}, t('set2.ab.lic.body')), h('a', { href: 'https://beebeeb.io/licenses', target: '_blank', rel: 'noopener noreferrer' }, t('set2.ab.lic.link'))],
         actions: [h('button', { type: 'button', class: 'primary', onclick: () => d.close() }, t('set2.ab.close')) as HTMLButtonElement] })
     }
-    const signOut = h('button', { type: 'button', class: 'set-signout', onclick: async () => { if (!(await askSignOut(pass, (vaultId, itemId) => openKeyEntry(ctx, itemId, vaultId)))) return; try { await pass.signOut() } catch { /* wiped locally either way */ } await ctx.render() } }, icon('x', 14), t('set2.ab.signout'))
+    const signOut = h('button', { type: 'button', class: 'set-signout', onclick: async () => { if (!(await askSignOut(pass, (vaultId, itemId) => openKeyEntry(ctx, itemId, vaultId), ctx.opts.typingElsewhere?.()))) return; try { await signingOut(() => pass.signOut()) } catch { /* wiped locally either way */ } await ctx.render() } }, icon('x', 14), t('set2.ab.signout'))
     return [h('div', { class: 'set-about' }, h('span', { class: 'set-logo' }, logoMark(56)),
         h('div', {}, h('h1', {}, t('set2.ab.name')), h('div', { class: 'ver' }, t('set2.ab.version', { v: version, browser: browserName() })))),
       card(h('div', { class: 'set-row' }, h('div', { class: 'txt' }, h('span', { class: 't' }, t('set2.ab.account'))), h('div', { class: 'ctl set-mail' }, email)),

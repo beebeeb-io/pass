@@ -10,6 +10,7 @@ import { recoverScreen } from '../../ui/src/app/recover.ts'
 import { typing } from '../../ui/src/app/editor.ts'
 import { emitVaultChanged } from '../../ui/src/pass/live.ts'
 import { VAULT_CHANGED } from './live-bg.ts'
+import { typingInTab } from './typing.ts'
 
 const root = document.getElementById('app')!
 /** "Lock immediately" on the sign-in and recovery pages, which end with a reload into the vault: that reload is not leaving. */
@@ -47,9 +48,9 @@ else if (location.hash === '#signin-device') {
     if (sender.id !== chrome.runtime.id) return false
     // Another device changed a vault: the worker's socket hears it, this page's list and vault names follow.
     if (m?.t === VAULT_CHANGED && typeof m.vaultId === 'string') emitVaultChanged(m.vaultId)
-    // The popup asks before a sign-out. Only a page that is typing answers: another open page must not be faster with "no".
+    // The popup or another vault tab asks before a sign-out. Only a page that is typing answers: another open page must not be faster with "no".
     if (m?.t === 'bb-typing' && sender.url?.startsWith(chrome.runtime.getURL('')) && typing()) send(true)
     return false
   })
-  mountApp(root, pass, { host: 'extension', accountUrl: 'https://app.beebeeb.io' })
+  mountApp(root, pass, { host: 'extension', accountUrl: 'https://app.beebeeb.io', typingElsewhere: typingInTab })
 }

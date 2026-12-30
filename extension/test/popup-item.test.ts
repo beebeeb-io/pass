@@ -23,7 +23,7 @@ test('the editor uses editField with a copy handler on every field and a Generat
   expect(s).toContain('editField(')
   expect(s).toContain('onCopy')
   expect(s).toContain("'Generate a new password'")
-  expect(s).toContain('healthReport')
+  expect(s).toContain('healthLocal')
   // the draft, with a website that was typed but not added, goes through prepareItem before it is saved
   expect(s).toContain('prepareItem(site ? { ...draft, urls: [...urls, site] } : draft)')
   expect(s).toContain('ed-chip')

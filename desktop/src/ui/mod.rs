@@ -70,6 +70,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         _ if quick_on => quick(s, &t),
         Screen::Welcome => welcome(s, &t),
         Screen::SignIn => sign_in(s, &t),
+        Screen::ContinueAs => continue_as(s, &t),
         Screen::SecondFactor => second_factor(s, &t),
         Screen::Recovery => recovery(s, &t),
         Screen::NotEnabled => not_enabled(s, &t),
@@ -93,11 +94,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::Downgrade => downgrade::view(s, &t),
         Screen::Backups => backup::view(s, &t),
     };
-    let mut page = col().w_full().h_full().fill(t.bg);
+    let mut page = col().w_full().h_full().min_h(0.0).fill(t.bg);
     if let Some(card) = browser::pair_card(s, &t) {
         page = page.child(card);
     }
-    page = page.child(body);
+    // The page takes what the pairing card above it leaves.
+    page = page.child(body.grow(1.0).min_h(0.0));
     if s.screen == Screen::Vault && s.key_ui.asking() {
         page = page.child(key_entry::confirm_card(s, &t));
     }

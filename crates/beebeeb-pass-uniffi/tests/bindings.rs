@@ -127,6 +127,21 @@ fn lock_drops_keys_and_unlock_needs_32_bytes() {
 }
 
 #[test]
+fn sign_out_remote_ends_the_session_once() {
+    let (s, log) = session(200, "{}");
+    s.sign_out_remote();
+    s.sign_out_remote();
+    assert!(!s.is_signed_in() && !s.is_unlocked());
+    let logouts = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(method, path, _)| method == "POST" && path == "/v1/auth/logout")
+        .count();
+    assert_eq!(logouts, 1, "a signed-out session asks the server nothing");
+}
+
+#[test]
 fn stale_revision_maps_to_conflict_with_revision() {
     let (s, log) = session(409, r#"{"current_revision":42}"#);
     let vault = new_id();

@@ -89,11 +89,12 @@ fn registry_ids_unique_and_round_trip() {
 
 #[test]
 fn registry_import_matches_direct() {
+    // The same, with the reason in plain words.
     let a = import(Format::ChromeCsv, &fx("chrome.csv"), NOW, None).unwrap();
-    assert_eq!(
-        a.preview,
-        import_chrome_csv(&fx("chrome.csv"), NOW).unwrap().preview
-    );
+    let mut direct = import_chrome_csv(&fx("chrome.csv"), NOW).unwrap().preview;
+    assert_eq!(direct.skipped[0].reason, "empty entry");
+    direct.skipped[0].reason = "Nothing in it to import".into();
+    assert_eq!(a.preview, direct);
     assert!(matches!(
         import(Format::Kdbx, b"x", NOW, Some("pw")),
         Err(ImportError::Format("kdbx", _))

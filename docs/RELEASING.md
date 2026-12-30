@@ -87,11 +87,11 @@ since the store refuses a repeated version. Upload the zip at the Chrome Web Sto
 ## Edge Add-ons
 
 From `extension/`: `bun run package:edge <previous-edge-version>`. Upload at the Edge Add-ons partner center; listing
-text is in `store/edge/`. Once the store gives the extension ID:
+text is in `store/edge/`. The extension ID is `hkcbdgjbhpicekpkhdagjpbjbjmneobo`; the desktop builds know it and the server
+accepts it. Once the store lists the extension:
 
-1. Build desktop with `PASS_EXT_EDGE_ID` and `PASS_EXT_EDGE_URL` set (the Edge ID and store URL).
-2. Build web with the same two variables.
-3. Add `chrome-extension://<edge id>` to the server's allowed extension origins (the maintainers do this).
+1. Build desktop with `PASS_EXT_EDGE_URL` set (the store URL), so the app offers the extension to people with Edge.
+2. Build web with `PASS_EXT_EDGE_ID` and `PASS_EXT_EDGE_URL` set.
 
 ## Firefox (AMO)
 

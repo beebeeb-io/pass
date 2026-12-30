@@ -369,8 +369,20 @@ impl State {
             let r = flow::unlock_with_code(&session, &dir, &bag, &pw, &code, hello);
             ensure_copy_after(&session, &r, pw.clone());
             match r {
-                Err(f @ (Fail::WrongCode | Fail::RateLimited | Fail::NoNetwork)) => {
-                    Done::Apply(Box::new(move |s: &mut State| s.problem = Some(f.words())))
+                Err(
+                    f @ (Fail::WrongCode
+                    | Fail::CodeTooLate
+                    | Fail::RateLimited
+                    | Fail::NoNetwork),
+                ) => {
+                    Done::Apply(Box::new(move |s: &mut State| {
+                        // On the page of an ended session Back opens the copy and asks for no password.
+                        s.problem = Some(if f == Fail::CodeTooLate && s.lock_ui.code_again {
+                            "That took too long. Go back, then lock Pass and unlock it with your password."
+                        } else {
+                            f.words()
+                        });
+                    }))
                 }
                 Err(f @ (Fail::NeedsWords | Fail::NeedsCode | Fail::CodeAgain)) => {
                     needs_code(Err(f), pw.clone(), hello)
@@ -510,6 +522,8 @@ impl State {
     pub fn lock(&mut self) {
         let was_open = self.open.is_some();
         self.live_stop();
+        // A question of "Continue as" goes away, and its walk stops.
+        self.continue_stop();
         self.backup_if_due();
         self.acct.reset();
         // The delete steps type their code here too.
@@ -570,8 +584,13 @@ impl State {
         self.lock_ui.phrase.clear();
         self.lock_ui.new_password.clear();
         self.lock_ui.has_pin = flow::PinFile::load(&self.dir).is_some();
+        let going_offline =
+            self.downgrade.step == downgrade::DownStep::Running || self.downgrade.copied.is_some();
         self.wipe_sensitive();
         self.screen = Screen::Locked;
+        if going_offline {
+            self.cut_off(downgrade::CUT_OFFLINE);
+        }
         if was_open {
             self.browsers_state(beebeeb_pass::pair::AppState::Locked);
         }
@@ -583,6 +602,7 @@ impl State {
         self.hist.clear();
         self.key_ui.reset();
         self.send.created = None;
+        self.send.target = None;
         self.send.created_words.clear();
         self.send.password.clear();
         self.quick_gen.clear();

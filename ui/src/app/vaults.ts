@@ -7,7 +7,7 @@ import { dialog, field } from './ui.ts'
 import { authShell } from './authshell.ts'
 import { clearClipboardNow } from './clipboard.ts'
 import { sharedPanel } from './share.ts'
-import { askSignOut } from './signout.ts'
+import { askSignOut, signingOut } from './signout.ts'
 import { confirmOff, travelNow } from './travel.ts'
 import { openPlans, planNow, refusedByPlan } from './plan.ts'
 import { CONFLICT_MSG, isConflict } from '../edit.ts'
@@ -35,7 +35,7 @@ export function vaultNav(ctx: Ctx): Node[] {
   const row = (v: Vault) => {
     const cnt = h('span', { class: 'cnt', 'data-vault': v.id }, counts.has(v.id) ? String(counts.get(v.id)) : '')
     if (v.id === ctx.vault.id) { counts.set(v.id, liveN(ctx.rows)); stale.delete(v.id); cnt.textContent = String(liveN(ctx.rows)) }
-    else if ((!counts.has(v.id) || stale.has(v.id)) && !inflight.has(v.id)) {
+    else if (ctx.listed && (!counts.has(v.id) || stale.has(v.id)) && !inflight.has(v.id)) {
       inflight.add(v.id); stale.delete(v.id)
       void ctx.pass.items(v.id).then((r) => {
         counts.set(v.id, liveN(r))
@@ -66,9 +66,9 @@ export function noVaults(ctx: Ctx): HTMLElement {
   const links = h('div', { class: 'page-links' },
     h('button', { class: 'link', type: 'button', onclick: async () => { await clearClipboardNow(); try { await ctx.pass.lock() } catch { /* the page is asked again below */ } await ctx.render() } }, t('shell.menu.lock')),
     h('button', { class: 'link', type: 'button', onclick: async () => {
-      if (!(await askSignOut(ctx.pass))) return
+      if (!(await askSignOut(ctx.pass, undefined, ctx.opts.typingElsewhere?.()))) return
       await clearClipboardNow()
-      try { await ctx.pass.signOut() } catch { /* goes back to sign-in either way */ }
+      try { await signingOut(() => ctx.pass.signOut()) } catch { /* goes back to sign-in either way */ }
       await ctx.render()
     } }, t('shell.menu.signOut')))
   let cur: HTMLElement = h('p', { class: 'sub', role: 'status' }, t('shell.loading'))

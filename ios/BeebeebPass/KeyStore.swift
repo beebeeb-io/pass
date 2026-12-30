@@ -224,8 +224,12 @@ struct KeyStore {
     /// The server ended the stored session (30 days after the sign-in, or ended elsewhere). The sealed key and the copies
     /// stay: the vault opens read-only until a new sign-in writes a new session (`save`, `saveLinked`). Holds no secret.
     var sessionEnded: Bool { read(Self.endedAccount) != nil }
-    func markSessionEnded() { put(Self.endedAccount, Data([1])) }
+    /// The card for our other apps goes first, then the mark is written.
+    func markSessionEnded() { Self.accountGone?(); put(Self.endedAccount, Data([1])) }
     func clearSessionEnded() { del(Self.endedAccount) }
+
+    /// The kept account ended, was wiped or became another one. The app sets it once (`AppModel.init`); nil in AutoFill.
+    static var accountGone: (@Sendable () -> Void)?
 
     /// A sign-in that failed half-way takes back what it wrote, but never the account kept behind an ended session.
     func wipeFailedSignIn() { if !sessionEnded { wipe() } }
@@ -236,6 +240,7 @@ struct KeyStore {
     private func replacesAccount(with email: String) {
         guard let before = self.email, before.caseInsensitiveCompare(email) != .orderedSame || email.isEmpty else { return }
         ItemCache.clear(); VaultRowsCache.clear()
+        Self.accountGone?()
         if !before.isEmpty, !email.isEmpty { disableFaceID(); del("peers"); del("sent-to") }
     }
 
@@ -255,6 +260,9 @@ struct KeyStore {
         let s = SecItemCopyMatching(q as CFDictionary, nil)
         return (s == errSecSuccess || s == errSecInteractionNotAllowed) && sealedBio != nil
     }
+
+    /// Pass itself opens with Face ID or the passcode of this iPhone here, not only with the password or the 12 words.
+    var opensWithDevice: Bool { faceIdEnabled || sealedLinked != nil }
 
     /// Stores a fresh random secret behind user presence (Face ID or the passcode) and the matching sealed blob. `seal`
     /// gets the 32 secret bytes to seal the master key with (`sealMasterKeySecret`; it runs while the session is unlocked).
@@ -293,6 +301,7 @@ struct KeyStore {
     func disableFaceID() { del("bio-secret"); del("sealed-bio") }
 
     func wipe() {
+        Self.accountGone?()   // first, as in `markSessionEnded`
         for a in ["sealed", "sealed-session", "email", "bio-secret", "sealed-bio", "peers", "sent-to", Self.localBioAccount, Self.linkedSecretAccount, Self.linkedBlobAccount, Self.endedAccount] { del(a) }
     }
 

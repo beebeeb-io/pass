@@ -59,6 +59,15 @@ export interface DesktopStatus {
   browser?: string
 }
 
+/** One file going up or down, on a client of its own (wasm). Free it when it is over. */
+export interface AttachJob {
+  upload(name: string, mime: string, bytes: Uint8Array, onProgress: (done: number, total: number) => void): Promise<Attachment>
+  download(attachmentId: string): Promise<Uint8Array>
+  free?(): void
+}
+/** One health check on items already read (wasm): `local` makes no request, `finish` adds the breaches. Free it when it is over. */
+export interface HealthRun { local(): unknown; finish(again: boolean): Promise<unknown>; free?(): void }
+
 export interface SessionLike {
   signIn(email: string, password: string): Promise<string>
   verifySecondFactor(code: string): Promise<void>
@@ -79,6 +88,8 @@ export interface SessionLike {
   rebaseItem?(draft: unknown, base: unknown, latest: unknown): unknown
   deleteItem(vaultId: string, itemId: string, baseRevision: number): Promise<number>
   importCommit?(vaultId: string, format: string, data: Uint8Array): Promise<any>
+  importContinue?(job: string): Promise<any>
+  importCancel?(job: string): Promise<any>
   createVault(name: string, icon: string): Promise<{ id: string; revision: number }>
   updateVaultMeta(vaultId: string, name: string, icon: string, baseRevision: number): Promise<number>
   signOutRemote(): Promise<void>
@@ -132,10 +143,11 @@ export interface SessionLike {
   // account
   stepUp?(password: string): Promise<string>
   /** Password copy (50): opens the server's copy after a password sign-in (false: none usable); `ensurePasswordCopy` puts one there
-   *  when missing; `changePassword` resolves this device's new sealed blob; `sealUnlocked` seals the open key under the password. */
+   *  when missing; `changePassword` resolves this device's new sealed blob (and whether the other sessions ended, absent when the
+   *  server does not say); `sealUnlocked` seals the open key under the password. */
   openPasswordCopy?(password: string): Promise<boolean>
   ensurePasswordCopy?(password: string): Promise<void>
-  changePassword?(current: string, next: string, signOutOthers: boolean): Promise<Uint8Array>
+  changePassword?(current: string, next: string, signOutOthers: boolean): Promise<{ sealed: Uint8Array; othersEnded?: boolean }>
   sealUnlocked?(password: string): Uint8Array
   deleteAccount?(confirmToken: string, code?: string, storeRenewalKnown?: boolean): Promise<void>
   // devices
@@ -157,8 +169,7 @@ export interface SessionLike {
   recordUse?(vaultId: string, itemId: string, key: string, atMs: number): Promise<void>
   lastUsed?(vaultId: string): Promise<UsedMap>
   // attachments
-  attachUpload?(vaultId: string, itemId: string, name: string, mime: string, bytes: Uint8Array, onProgress?: (done: number, total: number) => void): Promise<Attachment>
-  attachDownload?(vaultId: string, itemId: string, attachmentId: string): Promise<Uint8Array>
+  attachJob?(vaultId: string, itemId: string): AttachJob
   attachDelete?(vaultId: string, itemId: string, attachmentId: string): Promise<void>
   usage?(): Promise<{ used: number; limit: number }>
   // share
@@ -182,7 +193,7 @@ export interface SessionLike {
   sendList?(): Promise<SendInfo[]>
   sendRevoke?(id: string): Promise<void>
   // health
-  healthReport?(vaultIds: string[]): Promise<HealthReport>
+  healthStart?(vaultIds: string[]): Promise<HealthRun>
   breachCheck?(password: string): Promise<number>
   // export
   exportEncrypted?(vaultIds: string[], filePassword: string, accountPassword?: string, sealed?: Uint8Array): Promise<Uint8Array>
@@ -292,7 +303,11 @@ export interface SshKeypair { private: string; public: string; fingerprint: stri
 export interface ImportFormatInfo { id: ImportFormat; label: string; extensions: string[] }
 export interface GenOptions { length: number; lower: boolean; upper: boolean; digits: boolean; symbols: boolean; avoidAmbiguous: boolean }
 export interface ImportPreview { total: number; counts: Partial<Record<ItemType, number>>; skipped: { label: string; reason: string; /** The item itself does come in, only a part of it stays out. */ kept?: boolean }[] }
-export interface ImportResult { imported: number; failed: { label: string; reason: string }[]; preview: ImportPreview }
+export interface ImportResult {
+  imported: number; updated?: number; here?: number; twice?: number; failed: { label: string; reason: string }[]; preview: ImportPreview
+  /** The server said "too many": the seconds to wait before `importContinue(job)`. Both absent: the import is over. */
+  wait?: number; job?: string
+}
 /** Ids from the import registry (task 30). The first four are what the wave-2 UI already uses; the registry may list more (importFormats()). */
 export type ImportFormat = '1pux' | '1password-csv' | 'bitwarden-json' | 'chrome-csv' | 'bitwarden-csv' | 'lastpass-csv'
   | 'dashlane-json' | 'keepass-csv' | 'proton-csv' | 'beebeeb' | (string & {})
@@ -327,7 +342,7 @@ export interface PassHooks {
   before(method: string, path: string): { status: number; body: string } | undefined
   after(method: string, path: string, status: number, text: string): void
 }
-export interface LockInfo { pin: boolean; passkey: boolean; /** The wasm build can unlock with a passkey (probed at runtime). Offers need it. */ passkeyAvailable?: boolean; attempts: number; waitUntilMs: number; sessionEnded: boolean; /** Why the screen is locked, when known: the page started locked, or travel mode was just turned on. */ lockReason?: 'travel' | 'reload'; /** The last change was not saved: the session ended while it was on its way. */ lost?: boolean; /** The server ended the session (signed out elsewhere). */ ended?: boolean; /** A lock stopped a change that was on its way: it may not be saved. */ cut?: boolean; /** A lock stopped an export: there is no file. */ cutExport?: boolean }
+export interface LockInfo { pin: boolean; passkey: boolean; /** The wasm build can unlock with a passkey (probed at runtime). Offers need it. */ passkeyAvailable?: boolean; attempts: number; waitUntilMs: number; sessionEnded: boolean; /** Why the screen is locked, when known: the page started locked, or travel mode was just turned on. */ lockReason?: 'travel' | 'reload'; /** The last change was not saved: the session ended while it was on its way. */ lost?: boolean; /** The server ended the session (signed out elsewhere). */ ended?: boolean; /** A lock stopped a change that was on its way: it may not be saved. */ cut?: boolean; /** A lock stopped an export: there is no file. */ cutExport?: boolean; /** A lock stopped an import: the rest did not come in. */ cutImport?: boolean }
 export type Role = 'owner' | 'manager' | 'editor' | 'viewer'
 
 export interface LinkStart { linkId: string; qrSvgPath: string; size: number; code: string; /** Anonymous link: what the approver can type instead of scanning (XXXXX-XXXXX). */ pairingCode?: string }
@@ -340,7 +355,11 @@ export interface ActivityEntry { id: string; kind: string; at: number; detail?: 
 export interface ActivityPage { entries: ActivityEntry[]; next?: string }
 export interface ItemRevision { revision: number; createdAt: number; item: Item; seq?: number }
 /** `self`: this is my own row. `email` comes from the pin store when the server gave none. */
-export interface Member { userId: string; email: string; role: Role; self?: boolean }
+export interface Member {
+  userId: string; email: string; role: Role; self?: boolean
+  /** The safety number was compared here. */
+  compared?: boolean
+}
 /** The 60-digit number of a person and the fingerprint of the key it covers (what a seal call takes back). */
 export interface Safety { digits: string; key_fp: string }
 /** "The numbers match" for the number of `keyFp`; `repinUserId` pins that key first (after a `peer_key_changed` compare); `true` = the person the pin store holds for the address. */
@@ -451,6 +470,10 @@ export interface PassApi {
   /** Over the message bridge the bytes travel as base64. */
   importPreview(format: ImportFormat, data: Uint8Array | string): Promise<ImportPreview>
   importCommit(vaultId: string, format: ImportFormat, data: Uint8Array | string): Promise<ImportResult>
+  /** The rest of an import whose answer had `wait`, the counts of the whole import. Rejects 'import_gone' when it is not there any more, 'locked' after a lock. */
+  importContinue(job: string): Promise<ImportResult>
+  /** Ends a waiting import: what did not come in is in `failed`. */
+  importCancel(job: string): Promise<ImportResult>
   autoLockMinutes(): Promise<number>
   setAutoLockMinutes(m: number): Promise<number>
   neverOfferList(): Promise<string[]>
@@ -521,7 +544,7 @@ export interface PassApi {
   // account
   stepUp(password: string): Promise<string>
   /** Resolves when the password is changed; a failure to register this device afterwards is a notice in `deviceError`, not an error. */
-  changePassword?(current: string, next: string, signOutOthers: boolean): Promise<void>
+  changePassword?(current: string, next: string, signOutOthers: boolean): Promise<boolean | undefined>
   /** Why this device could not be registered again after the last `changePassword` (undefined = it was). Across the worker it is a promise. */
   deviceError?(): string | undefined | Promise<string | undefined>
   /** Asks the server to email the deletion link (nothing is deleted or signed out yet). `code`: the authenticator or a backup code,
@@ -588,7 +611,10 @@ export interface PassApi {
   sendRevoke(id: string): Promise<void>
   sendOpen(id: string, keyB64url: string, password?: string): Promise<Item>
   // health
-  healthReport(vaultIds: string[]): Promise<HealthReport>
+  /** `again`: the person pressed "Check again": nothing kept is given back, and a failed lookup is tried once more. */
+  healthReport(vaultIds: string[], again?: boolean): Promise<HealthReport>
+  /** The same without the breaches: no lookup, so it is there at once. */
+  healthLocal(vaultIds: string[]): Promise<HealthReport>
   breachCheck(password: string): Promise<number>
   strength(password: string): Promise<{ score: number; bits: number }>
   // export

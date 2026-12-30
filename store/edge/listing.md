@@ -1,12 +1,12 @@
-# Microsoft Edge Add-ons listing: Beebeeb Pass (version 0.1.0)
+# Microsoft Edge Add-ons listing: Beebeeb Pass (version 0.2.1)
 
 Fields follow Partner Center as described in Microsoft Learn, "Publish a Microsoft Edge extension"
 (https://learn.microsoft.com/en-us/microsoft-edge/extensions/publish/publish-extension). The claims are the same as
 `store/chrome/listing.md`; update both files with the code.
 
 ## Edge Add-ons ID and URL
-- Edge Add-ons ID: _set when Guus creates the listing_ (32 chars a-p). Build input `PASS_EXT_EDGE_ID`.
-- Edge Add-ons URL: _set when Guus creates the listing_. Build input `PASS_EXT_EDGE_URL`.
+- Edge Add-ons ID: `hkcbdgjbhpicekpkhdagjpbjbjmneobo` (the default in the desktop builds; `PASS_EXT_EDGE_ID` replaces it).
+- Edge Add-ons URL: https://microsoftedge.microsoft.com/addons/detail/hkcbdgjbhpicekpkhdagjpbjbjmneobo. Build input `PASS_EXT_EDGE_URL`.
 
 ## Package
 `cd extension && bun run package:edge <previous-edge-version>` writes `extension/store-dist/beebeeb-pass-edge-<version>.zip`
@@ -18,8 +18,8 @@ Upload it in Partner Center, Step 3 "Packages".
 
 ## Properties
 - Category: Productivity (Partner Center asks for one; pick the closest if the list differs).
-- Website: https://beebeeb.io (a page on our own site, not the store listing).
-- Support contact: https://beebeeb.io
+- Website: https://beebeeb.io/pass (a page on our own site, not the store listing).
+- Support contact: https://beebeeb.io/support
 - Privacy policy URL (Privacy step): https://beebeeb.io/privacy
 - Mature content: no.
 
@@ -36,30 +36,32 @@ Upload it in Partner Center, Step 3 "Packages".
   autofill, one-time codes, encrypted, Beebeeb
 
 ### Description (min 250, max 10,000 characters)
-Beebeeb Pass is a password manager that cannot read your passwords. Your vault is encrypted on your device with a key
-that never leaves it; the Beebeeb server only stores and syncs ciphertext. Made in Europe by Initlabs B.V.
+Beebeeb Pass keeps your passwords, passkeys and one-time codes, and fills them in for you. We can't read them.
 
-What the extension does
-- Fills logins: on a sign-in or sign-up page it offers the logins saved for that exact site, and fills after you click.
-- Saves and updates logins after you submit a form, when you accept the prompt.
-- Fills one-time codes (TOTP) and copies them from the popup.
-- Passkeys: creates and uses passkeys stored in your vault, when a site asks for one.
-- Generates passwords, passphrases and PINs.
-- Keeps the same vault live across the Beebeeb Pass apps (web, desktop, iPhone): changes show up within seconds.
-- Locks itself after the time you choose, or as soon as the popup closes.
-- Optional link to the Beebeeb Pass desktop app on the same computer, so you can unlock from the app.
+- Fill in your login on the site it belongs to, after you click
+- Save a new login, or update one you changed
+- See and copy your one-time codes
+- Save passkeys, and sign in with them
+- Make strong passwords, passphrases and PINs
+- Keep cards and notes too
+- Have the same vault in your browser, on iPhone, Mac and Windows
+- Lock it by itself, after the time you choose and when your computer locks
+- Unlock from the Beebeeb Pass app on the same computer, if you turn that on
 
 How your data is handled
-- End-to-end encrypted: vault items are encrypted and decrypted only on your device.
-- The only server the extension talks to is api.beebeeb.io (Beebeeb, EU hosting).
-- No ads, no tracking, no analytics, no sale of data, no remote code.
+- Your vault is encrypted on your device before it goes to our servers.
+- The extension talks only to our own service, api.beebeeb.io. What you sync is stored in Europe.
+- No ads, no tracking, and no code that is downloaded from somewhere else.
 
-You need a Beebeeb account with Pass to sign in.
+You need a Beebeeb account with a plan: Starter, Basic or Pro. It is the same account as for Beebeeb Drive.
+
+Terms: https://beebeeb.io/terms
+Privacy: https://beebeeb.io/privacy
 
 ## Privacy and permissions
 Same answers as the Chrome listing: see "Single purpose", "Permission justifications" and "Privacy practices" in
 `store/chrome/listing.md`. Edge asks for the privacy policy URL above and the same data-handling statements.
 
 ## Notes for certification
-Sign-in needs a Beebeeb account with Pass. Test account: _set by Guus in Partner Center, never in this repo_.
+Sign-in needs a Beebeeb account with Pass. The test account is filled in there, never in this repo.
 The optional desktop link needs the Beebeeb Pass desktop app; the extension works without it.

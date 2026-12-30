@@ -1,23 +1,26 @@
 // Import (PM-40..42b): source -> file -> (password) -> preview + target vault -> result. The file is read on this device,
 // parsed and written through PassApi (wasm); the bytes live only in this closure and are dropped after commit.
 import { t } from '../i18n.ts'
-import type { ImportFormat, ImportFormatInfo, ImportPreview, ImportResult } from '../pass.ts'
+import type { ImportFormat, ImportFormatInfo, ImportPreview, ImportResult, PassApi } from '../pass.ts'
 import type { Ctx } from './ctx.ts'
-import { h, icon } from './dom.ts'
+import { h, icon, toast } from './dom.ts'
 import { plainError } from './format.ts'
 import { newIn, newVaults } from './plan.ts'
 import { callout, field, menu, pill, segmented } from './ui.ts'
+import { emitVaultChanged } from '../pass/live.ts'
 import { IMPORT_MAX_BYTES, importCounts, importErrorKind, importLine, needsPassword, skippedCsv, sourceName } from './model.ts'
 
 type Step = 'source' | 'file' | 'password' | 'parsing' | 'preview' | 'unsupported' | 'importing' | 'result'
 type Line = { label: string; reason: string }
+/** What was not new: items that got something from the file, items that were there already, and items the file holds twice. */
+export interface More { updated?: number; here?: number; twice?: number }
 /** What an import did: how many came in, what stayed out, and what came in without a part of it (a file, a passkey). */
-export interface Tally { imported: number; out: Line[]; parts: Line[] }
+export interface Tally extends More { imported: number; out: Line[]; parts: Line[] }
 type Done = Tally & { plain: boolean }
 
 /** `failed` are errors of a save and get a sentence; a line that begins with "not imported:" already is one. */
-export function importTally(imported: number, skipped: ImportPreview['skipped'], failed: Line[]): Tally {
-  return { imported, parts: skipped.filter((s) => s.kept),
+export function importTally(imported: number, skipped: ImportPreview['skipped'], failed: Line[], more: More = {}): Tally {
+  return { imported, updated: more.updated ?? 0, here: more.here ?? 0, twice: more.twice ?? 0, parts: skipped.filter((s) => s.kept),
     out: [...skipped.filter((s) => !s.kept), ...failed.map((f) => ({ label: f.label, reason: f.reason.startsWith('not imported:') ? f.reason : plainError(f.reason) }))] }
 }
 /** An item that misses two files has two lines and is one item. A line without a title counts by itself. */
@@ -26,12 +29,77 @@ const partItems = (parts: Line[]): number => new Set(parts.map((p, i) => p.label
 export function importSentences(d: Tally): string[] {
   const say = (key: string, n: number) => t(n === 1 ? `${key}.one` : key, { n })
   const parts = partItems(d.parts)
-  return [say('import.result.done', d.imported), ...(d.out.length ? [say('import.result.out', d.out.length)] : []), ...(parts ? [say('import.result.parts', parts)] : [])]
+  const { updated = 0, here = 0, twice = 0 } = d
+  return [...(d.imported || !(updated + here) ? [say('import.result.done', d.imported)] : []),
+    ...(here ? [say('import.result.here', here)] : []), ...(updated ? [say('import.result.updated', updated)] : []), ...(twice ? [say('import.result.twice', twice)] : []),
+    ...(d.out.length ? [say('import.result.out', d.out.length)] : []), ...(parts ? [say('import.result.parts', parts)] : [])]
 }
 export const importTitle = (d: Tally): string => t(d.out.length ? 'import.result.partial.title' : 'import.result.title')
 
-// A finished import redraws the whole app (the list changed), which rebuilds this panel: the result is carried over.
-let carry: Done | undefined
+const pause = (ms: number, stop: AbortSignal) => new Promise<void>((done) => {
+  const end = () => { clearTimeout(timer); stop.removeEventListener('abort', end); done() }
+  const timer = setTimeout(end, ms)
+  stop.addEventListener('abort', end)
+})
+/** The rest of the import is not there any more, and Pass is open: another import took its place, or the extension's worker started again. */
+const orGone = (r: Promise<ImportResult>): Promise<ImportResult> => r.catch((e: unknown) => {
+  throw /\bimport_gone\b/.test(msgOf(e)) ? Object.assign(new Error(t('import.err.gone')), { code: 'unreachable' }) : e
+})
+async function waitOut(pass: PassApi, commit: () => Promise<ImportResult>, onWait: (secondsLeft: number) => void, stop: AbortSignal): Promise<ImportResult> {
+  // The rest of an import goes on only while this page is open: the browser asks before the tab closes.
+  const stay = (e: Event) => e.preventDefault()
+  globalThis.addEventListener?.('beforeunload', stay)
+  try {
+    let r = await commit()
+    while (r.wait && r.job) {
+      const end = Date.now() + r.wait * 1000 // by the clock, not by counted ticks: a tab in the background ticks late
+      for (let ms = end - Date.now(); ms > 0 && !stop.aborted; ms = end - Date.now()) {
+        onWait(Math.ceil(ms / 1000))
+        await pause(ms % 1000 || 1000, stop)
+        // A lock ends the import, and this page then lets go of the file. The question is no activity; it also keeps the extension's worker awake.
+        if ((await pass.state().catch(() => 'unlocked')) !== 'unlocked') throw new Error('locked')
+      }
+      if (stop.aborted) return await orGone(pass.importCancel(r.job))
+      onWait(0)
+      r = await orGone(pass.importContinue(r.job))
+    }
+    return r
+  } finally { globalThis.removeEventListener?.('beforeunload', stay) }
+}
+/** `commit`, and for as long as the answer asks for a wait (the server takes 300 writes a minute): counts down, then goes on.
+ *  `onWait` hears the seconds left once a second, and 0 when the import goes on. `stop` ends it during a wait.
+ *  One import at a time in this browser: another tab plans the same new items under ids of its own, and they would come in twice. */
+export async function importWaiting(pass: PassApi, commit: () => Promise<ImportResult>, onWait: (secondsLeft: number) => void, stop: AbortSignal): Promise<ImportResult> {
+  const locks = (globalThis.navigator as Navigator | undefined)?.locks
+  if (!locks) return waitOut(pass, commit, onWait, stop)
+  return locks.request('pass-import', { ifAvailable: true }, async (held) => {
+    if (!held) throw Object.assign(new Error(t('import.err.other')), { code: 'unreachable' })
+    return waitOut(pass, commit, onWait, stop)
+  })
+}
+/** The line of a wait. A screen reader hears it once, when the wait starts; after that only the number changes. */
+export function waitingLine(cls: string): { el: HTMLElement; set(secondsLeft: number): void } {
+  const [before = '', after = ''] = t('import.waiting').split('{n}')
+  const num = document.createTextNode(''), tail = document.createTextNode(after)
+  const el = h('p', { class: cls, role: 'status', 'aria-live': 'polite' }, before, num, tail)
+  let first = true
+  return { el, set(n) {
+    if (!first) el.setAttribute('aria-live', 'off')
+    first = false
+    if (n === 1) { // the singular is a sentence of its own
+      el.replaceChildren(t('import.waiting.one'))
+      return
+    }
+    num.data = String(n)
+  } }
+}
+
+// An import that runs, per unlock: a page that is opened again meanwhile shows it, with its Cancel, and starts no second one.
+interface Run { stop: AbortController; line?: ReturnType<typeof waitingLine> | undefined; show?: (() => void) | undefined }
+const running = new WeakMap<Ctx, Run>()
+// A finished import redraws the whole app (the list changed), which rebuilds this panel: the result is carried over. It holds titles,
+// so it belongs to this unlock: after a lock or a sign-out the app has another `ctx`, and nothing of it is shown there.
+const carry = new WeakMap<Ctx, Done>()
 const msgOf = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 
 /** The sentence for a failure that says nothing about the file (it never reached the parser), else undefined. */
@@ -42,9 +110,10 @@ function notTheFile(e: unknown): string | undefined {
 
 export function importPanel(ctx: Ctx): HTMLElement {
   const { pass } = ctx
-  let step: Step = carry ? 'result' : 'source'
-  let done = carry
-  carry = undefined
+  let done = carry.get(ctx)
+  let run = running.get(ctx)
+  let step: Step = run ? 'importing' : done ? 'result' : 'source'
+  carry.delete(ctx)
   let formats: ImportFormatInfo[] = []
   let unread = '' // why the list of sources is not there
   let query = ''
@@ -81,7 +150,7 @@ export function importPanel(ctx: Ctx): HTMLElement {
     const q = query.trim().toLowerCase()
     const list = groups().filter(([n]) => !q || n.toLowerCase().includes(q))
     const search = h('input', { type: 'search', class: 'imp-search', value: query, placeholder: t('import.source.search'), 'aria-label': t('import.source.search') })
-    search.addEventListener('input', () => { query = search.value; draw(); wrap.querySelector<HTMLInputElement>('.imp-search')?.focus() })
+    search.addEventListener('input', () => { const at = search.selectionStart; query = search.value; draw(); const next = wrap.querySelector<HTMLInputElement>('.imp-search'); next?.focus(); next?.setSelectionRange(at, at) })
     return [head(t('import.title')), h('p', { class: 'sub' }, t('import.sub')),
       field({ icon: 'search', input: search }).el,
       list.length ? h('ul', { class: 'imp-sources' }, ...list.map(([n, fs]) =>
@@ -108,9 +177,11 @@ export function importPanel(ctx: Ctx): HTMLElement {
     const variantBar = variants.length > 1 ? [segmented({ label: t('import.variant'), options: variants.map((v) => ({ value: v.id, label: variantOf(v) })), value: f.id,
       onChange: (id) => { format = variants.find((v) => v.id === id)!; draw() } })] : []
     const how = h('p', { class: 'sub' }, t('import.how.' + f.id))
-    return [backLink(restart), head(t('import.file.title', { source: name })), h('p', { class: 'sub' }, t('import.file.sub')), ...message, ...variantBar, how,
-      h('label', { class: 'imp-drop' }, icon('upload', 22), h('b', {}, t('import.file.dropTitle')), h('span', { class: 'imp-hint' }, t('import.file.hint')),
-        h('span', { class: 'sm imp-choose' }, t('import.file.drop')), pick),
+    const zone = h('label', { class: 'imp-drop' }, icon('upload', 22), h('b', {}, t('import.file.dropTitle')), h('span', { class: 'imp-hint' }, t('import.file.hint')),
+        h('span', { class: 'sm imp-choose' }, t('import.file.drop')), pick)
+    zone.addEventListener('dragover', (ev) => ev.preventDefault())
+    zone.addEventListener('drop', (ev) => { ev.preventDefault(); const x = (ev as DragEvent).dataTransfer?.files?.[0]; if (x) void load(x) })
+    return [backLink(restart), head(t('import.file.title', { source: name })), h('p', { class: 'sub' }, t('import.file.sub')), ...message, ...variantBar, how, zone,
       ...(!failed && err ? [h('div', { class: 'error', role: 'alert' }, err)] : [])]
   }
 
@@ -145,7 +216,7 @@ export function importPanel(ctx: Ctx): HTMLElement {
       h('div', { class: 'imp-into' }, h('span', { class: 't-label' }, t('import.target.vault')),
         vault ? pill(vname) : choose,
         h('button', { class: 'primary sm', type: 'button', disabled: p.total === 0 || !vault, 'aria-label': importLine({ ...p, skipped: stays }, vname), onclick: () => void commit() },
-          p.total === 0 ? t('import.nothing') : t('import.commit.short', { n: p.total })))]
+          p.total === 0 ? t('import.nothing') : t(p.total === 1 ? 'import.commit.short.one' : 'import.commit.short', { n: p.total })))]
   }
 
   const skipList = (rows: { label: string; reason: string }[]) => h('details', { class: 'skips' }, h('summary', {}, t('import.preview.list')),
@@ -174,15 +245,25 @@ export function importPanel(ctx: Ctx): HTMLElement {
   const draw = () => {
     const body = step === 'source' ? sourceStep() : step === 'file' ? fileStep() : step === 'password' ? passwordStep()
       : step === 'preview' ? previewStep() : step === 'unsupported' ? fileStep(true) : step === 'result' ? resultStep()
-      : [head(t('import.title')), h('p', { class: 'sub imp-busy', role: 'status' }, step === 'parsing' ? t('import.parsing') : t('import.importing'))]
+      : [head(t('import.title')), ...(step === 'importing' && run?.line ? waitingStep(run)
+        : [h('p', { class: 'sub imp-busy', role: 'status' }, step === 'parsing' ? t('import.parsing') : t('import.importing'))])]
     wrap.replaceChildren(...body)
     if (step === 'unsupported') (wrap.querySelector<HTMLElement>('.imp-guess button') ?? wrap.querySelector<HTMLElement>('h1'))?.focus()
   }
 
+  const waitingStep = (r: Run) => [r.line!.el, h('button', { class: 'imp-cancel', type: 'button', onclick: () => r.stop.abort() }, t('import.cancel'))]
+  /** Once a second during a wait. The page is drawn when a wait starts and when it ends; in between only the number changes. */
+  const waited = (r: Run, left: number) => {
+    const had = !!r.line
+    if (!left) r.line = undefined
+    else (r.line ??= waitingLine('sub imp-busy')).set(left)
+    if (had !== !!r.line) r.show?.()
+  }
+
   const load = async (f: File) => {
     err = ''
-    if (f.size > IMPORT_MAX_BYTES) { err = t('import.file.toobig'); return draw() }
-    if (f.size === 0) { err = t('import.file.empty'); return draw() }
+    if (f.size > IMPORT_MAX_BYTES) { err = t('import.file.toobig'); return go('file') } // the reason of the file before it goes
+    if (f.size === 0) { err = t('import.file.empty'); return go('file') }
     const ext = f.name.split('.').pop()?.toLowerCase() ?? ''
     const m = variants.find((v) => v.extensions.includes(ext))
     if (m && !format!.extensions.includes(ext)) format = m
@@ -213,16 +294,34 @@ export function importPanel(ctx: Ctx): HTMLElement {
   const commit = async () => {
     const p = preview!, into = vaultId
     if (!into) return
+    const mine: Run = { stop: new AbortController(), show: draw }
+    run = mine; running.set(ctx, mine)
     err = ''; step = 'importing'; draw()
+    let r: ImportResult
     try {
-      const r = await (pass.importCommit as (v: string, f: ImportFormat, d: Uint8Array, p?: string) => Promise<ImportResult>)(into, format!.id, bytes!, password || undefined)
-      drop()
-      carry = { ...importTally(r.imported, p.skipped, r.failed), plain: !needsPassword(format) }
-      await ctx.load()
-      return ctx.drawAll()
-    } catch (e) { err = notTheFile(e) ?? ctx.fail(e); go('preview') }
+      r = await importWaiting(pass, () => (pass.importCommit as (v: string, f: ImportFormat, d: Uint8Array, p?: string) => Promise<ImportResult>)(into, format!.id, bytes!, password || undefined),
+        (left) => waited(mine, left), mine.stop.signal)
+    } catch (e) {
+      running.delete(ctx); run = undefined
+      err = notTheFile(e) ?? ctx.fail(e)
+      if (!wrap.isConnected && msgOf(e) !== 'locked') toast(t('import.err.away', { line: err }), 6000) // another page is open; a lock says it on its own screen
+      const again = !wrap.isConnected && mine.show !== draw && msgOf(e) !== 'locked' // this page was opened again and shows the import: it is drawn anew
+      go('preview')
+      if (again) ctx.drawAll()
+      return
+    }
+    running.delete(ctx); run = undefined
+    drop()
+    const end: Done = { ...importTally(r.imported, p.skipped, r.failed, r), plain: !needsPassword(format) }
+    carry.set(ctx, end)
+    await ctx.load()
+    if (!wrap.isConnected) toast(importSentences({ ...end, parts: [] }).join(' '), 6000) // which items miss a part stands on this page, for when it is opened again
+    if (wrap.isConnected || !ctx.canLeave) return ctx.drawAll()
+    emitVaultChanged(into) // never over an open editor: only the list beside it shows what came in
   }
 
+  // Opened again while an import runs: the page follows it.
+  if (run) { const r = run; r.show = () => { if (running.get(ctx) === r) draw() } }
   function readFormats() {
     void pass.importFormats().then((f) => { formats = f; unread = '' }, (e) => { unread = ctx.fail(e) }).then(() => { if (step === 'source') draw() })
   }

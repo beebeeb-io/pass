@@ -30,7 +30,7 @@ const all = (n: E, out: E[] = []): E[] => { for (const c of n.children) if (type
 const byId = (r: E, id: string) => all(r).find((n) => n.attrs.id === id)!
 const errs = (r: E) => all(r).filter((n) => n.has('pw-err'))
 
-function setup(change: (c: string, n: string, o: boolean) => Promise<void>, online = true) {
+function setup(change: (c: string, n: string, o: boolean) => Promise<boolean | void>, online = true) {
   ;(globalThis as any).document = { createElement: (t: string) => new E(t), createElementNS: (_: string, t: string) => new E(t), createTextNode: (s: string) => s, addEventListener() {}, removeEventListener() {} }
   ;(globalThis as any).window = { addEventListener() {}, removeEventListener() {} }
   const calls: unknown[][] = []
@@ -89,6 +89,15 @@ test('a second submit while it runs does nothing; success wipes the fields and g
   expect(s.gone).toEqual([{ k: 'account', tab: 'account' }])
   expect(takePasswordNotice()?.done).toContain('Password changed')
   expect(takePasswordNotice()).toBeUndefined()
+})
+
+test('the notice says what happened to the other devices; without an answer, what was asked for', async () => {
+  for (const [ended, line] of [[false, 'stay signed in'], [true, 'your 12 words'], [undefined, 'your 12 words']] as const) {
+    const s = setup(async () => ended)
+    s.fill('old-password', 'a-new-password', 'a-new-password')
+    s.form.fire('submit'); await s.flush()
+    expect(takePasswordNotice()?.done).toContain(line)
+  }
 })
 
 test('offline turns the button off and says why; a panel taken off the page is wiped', async () => {

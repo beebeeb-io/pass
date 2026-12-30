@@ -23,7 +23,7 @@ function env(opts: { changeFails?: string; registerFails?: boolean } = {}) {
       changePassword: async (c, n, o) => {
         calls.change.push([c, n, o])
         if (opts.changeFails) throw new Error(opts.changeFails)
-        return new TextEncoder().encode('blob-new')
+        return { sealed: new TextEncoder().encode('blob-new'), othersEnded: o }
       },
       registerDevice: async () => { calls.registered++; if (opts.registerFails && calls.registered > 1) throw new Error('offline'); return new Uint8Array([1]) },
       sealSession: () => new Uint8Array([calls.registered]),
@@ -45,7 +45,7 @@ test('a change stores the new blob, registers the device again, re-seals the ses
   await open(p)
   local.d.pin = { v: 1 }; local.d.passkey = { record: 1, credentialId: 'c' }
   const before = calls.registered
-  await p.changePassword!('old', 'new', true)
+  expect(await p.changePassword!('old', 'new', true)).toBe(true)
   expect(calls.change).toEqual([['old', 'new', true]])
   expect(dec(local.d.sealed)).toBe('blob-new')
   expect(calls.registered).toBe(before + 1)

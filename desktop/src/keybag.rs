@@ -5,6 +5,9 @@
 //! - under the Hello secret (`hello::secret`): needs the person's face, finger or PIN on this device;
 //! - under `derive_master_key(password, local salt)`: the fallback when Hello is missing or declined.
 //!
+//! After "Continue as" nobody typed a password: that keybag has only the first of the two. A password typed on the lock
+//! screen then goes to the server, and the keybag written after it has both.
+//!
 //! The session token is sealed under a key derived from the master key (HKDF, `beebeeb/pass/keybag/v1`), so nothing usable sits in plaintext on disk.
 //! Only ciphertext, the account email and the API root are written.
 
@@ -37,8 +40,11 @@ pub enum KeyError {
 pub struct Keybag {
     pub api: String,
     pub email: String,
-    password_salt: String,
-    password_blob: String,
+    /// Both or neither (`create_with_hello`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    password_salt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    password_blob: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hello_blob: Option<String>,
     token_blob: String,
@@ -182,8 +188,8 @@ impl Keybag {
         Ok(Self {
             api: api.to_string(),
             email: email.trim().to_string(),
-            password_salt: b64(&salt),
-            password_blob: seal(master, &*pw.to_bytes(), email, PASSWORD_ID)?,
+            password_salt: Some(b64(&salt)),
+            password_blob: Some(seal(master, &*pw.to_bytes(), email, PASSWORD_ID)?),
             hello_blob: hello
                 .map(|h| seal(master, h, email, hello::CREDENTIAL_ID))
                 .transpose()?,
@@ -191,20 +197,63 @@ impl Keybag {
         })
     }
 
+    /// Seal `master` under the platform unlock alone, when no password is known ("Continue as").
+    pub fn create_with_hello(
+        api: &str,
+        email: &str,
+        master: &MasterKey,
+        token: &str,
+        secret: &[u8; 32],
+    ) -> Result<Self, KeyError> {
+        Ok(Self {
+            api: api.to_string(),
+            email: email.trim().to_string(),
+            password_salt: None,
+            password_blob: None,
+            hello_blob: Some(seal(master, secret, email, hello::CREDENTIAL_ID)?),
+            token_blob: seal_token(master, token)?,
+        })
+    }
+
+    /// Seal `master` under the platform unlock too.
+    pub fn add_hello(&mut self, master: &MasterKey, secret: &[u8; 32]) -> Result<(), KeyError> {
+        self.hello_blob = Some(seal(master, secret, &self.email, hello::CREDENTIAL_ID)?);
+        Ok(())
+    }
+
+    /// The ways in of `newer`, a keybag of this same account made after this one: its secret for the platform unlock took
+    /// the place of the one this keybag was sealed under. Its password comes along only where there was none.
+    pub fn take_ways_in(&mut self, newer: &Self) {
+        if account_id(&self.email) != account_id(&newer.email) {
+            return;
+        }
+        if self.hello_blob.is_some() && newer.hello_blob.is_some() {
+            self.hello_blob.clone_from(&newer.hello_blob);
+        }
+        if !self.has_password() {
+            self.password_salt.clone_from(&newer.password_salt);
+            self.password_blob.clone_from(&newer.password_blob);
+        }
+    }
+
     pub fn has_hello(&self) -> bool {
         self.hello_blob.is_some()
     }
 
-    /// The master key and session token, from the password. `Wrong` when the password does not open it.
+    /// False: no password can be checked here, only the server knows it.
+    pub fn has_password(&self) -> bool {
+        self.password_salt.is_some() && self.password_blob.is_some()
+    }
+
+    /// The master key and session token, from the password. `Wrong` when the password does not open it, also when this
+    /// keybag has none: then the server is asked.
     pub fn open_password(&self, password: &str) -> Result<(MasterKey, String), KeyError> {
-        let salt = unb64(&self.password_salt).map_err(|_| KeyError::Failed)?;
+        let (Some(salt), Some(blob)) = (&self.password_salt, &self.password_blob) else {
+            return Err(KeyError::Wrong);
+        };
+        let salt = unb64(salt).map_err(|_| KeyError::Failed)?;
         let pw = password_secret(password, &salt)?;
-        let master = open(
-            &self.password_blob,
-            &*pw.to_bytes(),
-            &self.email,
-            PASSWORD_ID,
-        )?;
+        let master = open(blob, &*pw.to_bytes(), &self.email, PASSWORD_ID)?;
         let token = self.open_token(&master)?;
         Ok((master, token))
     }
@@ -279,6 +328,60 @@ mod tests {
         let bag = Keybag::create("a", "a@b.c", &master(), "t", "pw", None).unwrap();
         assert!(!bag.has_hello());
         assert_eq!(bag.open_hello(&[7u8; 32]).err(), Some(KeyError::Failed));
+    }
+
+    #[test]
+    fn a_keybag_without_a_password_opens_with_hello_only_and_an_older_file_still_opens() {
+        let dir = std::env::temp_dir().join(format!("bbpass-kh-{}", Uuid::new_v4()));
+        let hello = [7u8; 32];
+        let bag = Keybag::create_with_hello("a", "a@b.c", &master(), "tok", &hello).unwrap();
+        bag.save(&dir).unwrap();
+        let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        assert!(!text.contains("password"), "{text}");
+        let back = Keybag::load(&dir).unwrap();
+        assert!(back.has_hello() && !back.has_password());
+        let (m, t) = back.open_hello(&hello).unwrap();
+        assert_eq!((*m.to_bytes(), t.as_str()), ([42u8; 32], "tok"));
+        for typed in ["", "pw"] {
+            assert_eq!(back.open_password(typed).err(), Some(KeyError::Wrong));
+        }
+        // The form of an older version: both password fields as plain texts, and no hello.
+        let old = Keybag::create("a", "a@b.c", &master(), "t", "pw", None).unwrap();
+        let blob = old.password_blob.clone().unwrap();
+        let file = serde_json::json!({
+            "api": "a", "email": "a@b.c", "password_salt": old.password_salt, "password_blob": blob,
+            "token_blob": old.token_blob,
+        });
+        std::fs::write(dir.join(FILE), file.to_string()).unwrap();
+        let back = Keybag::load(&dir).unwrap();
+        assert!(back.has_password() && back.open_password("pw").is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_older_keybag_takes_the_ways_in_of_the_newer_one_and_keeps_its_token() {
+        let (first, second) = ([7u8; 32], [8u8; 32]);
+        let mut newer = Keybag::create("a", "a@b.c", &master(), "new", "pw-new", None).unwrap();
+        // Without a platform unlock in the newer one, its password is the way in.
+        let mut bag = Keybag::create_with_hello("a", "A@b.c", &master(), "old", &first).unwrap();
+        bag.take_ways_in(&newer);
+        assert_eq!(bag.open_password("pw-new").unwrap().1, "old");
+        assert_eq!(bag.open_hello(&first).unwrap().1, "old");
+        // With one, both open it.
+        newer.add_hello(&master(), &second).unwrap();
+        assert_eq!(newer.open_hello(&second).unwrap().1, "new");
+        bag.take_ways_in(&newer);
+        assert_eq!(bag.open_hello(&second).unwrap().1, "old");
+        assert_eq!(bag.open_password("pw-new").unwrap().1, "old");
+        // A password of its own stays.
+        let mut own =
+            Keybag::create("a", "a@b.c", &master(), "old", "pw-old", Some(&first)).unwrap();
+        own.take_ways_in(&newer);
+        assert!(own.open_password("pw-old").is_ok() && own.open_hello(&second).is_ok());
+        // Another account gives nothing.
+        let mut other = Keybag::create_with_hello("a", "x@y.z", &master(), "t", &first).unwrap();
+        other.take_ways_in(&newer);
+        assert!(!other.has_password() && other.open_hello(&first).is_ok());
     }
 
     #[test]

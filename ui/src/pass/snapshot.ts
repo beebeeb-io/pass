@@ -63,7 +63,7 @@ async function dropFromCopy(core: PassCore, s: SessionLike, vaultId: string): Pr
 /** Async session methods (the wasm borrow is held until they settle) that the wrapper below queues without a snapshot hook.
  *  test/wasm-queue.test.ts fails when an async method of SessionLike is in neither this list, the wrap() calls below, nor
  *  UNQUEUED_ASYNC, so a new wasm call cannot bypass the one queue. */
-export const OTHER_QUEUED = ['products', 'accountEmail', 'importCommit', 'pinSet', 'pinRemove', 'passkeyEnrollOptions', 'linkPending', 'linkApproveTyped', 'linkDeny', 'linkClaimBySession', 'linkClaimByCode', 'linkAnonReview',
+export const OTHER_QUEUED = ['products', 'accountEmail', 'importCommit', 'importContinue', 'importCancel', 'pinSet', 'pinRemove', 'passkeyEnrollOptions', 'linkPending', 'linkApproveTyped', 'linkDeny', 'linkClaimBySession', 'linkClaimByCode', 'linkAnonReview',
   'stepUp', 'deleteAccount', 'sessions', 'revokeSession', 'revokeOthers', 'devices', 'activity', 'registerDevice', 'deleteVault', 'travelState', 'exportResume', 'resumeRemove', 'openPasswordCopy', 'ensurePasswordCopy', 'changePassword', 'revealKeyEntry',
   'passAccess', 'openExport', 'exportEncryptedReport', 'unlockWithRecoveryPhrase']
 /** Run before the wrapper exists (sign-in and unlock paths) or end the session (sign-out), so they cannot be queued. */
@@ -152,7 +152,7 @@ export function attachSnapshot(core: PassCore, s: SessionLike | undefined = core
   })
   wrap('syncVault')
   for (const n of ['pullChanged', 'recordUse', 'lastUsed', ...OTHER_QUEUED]) wrap(n) // the live socket's pull, the usage log, the rest
-  for (const n of ['attachUpload', 'attachDownload', 'attachDelete', 'usage']) wrap(n)
+  for (const n of ['attachDelete', 'usage']) wrap(n)
   wrap('saveItem', forget, guard)
   wrap('saveItemFrom', forget, guard)
   wrap('deleteItem', forget, guard)
@@ -164,7 +164,7 @@ export function attachSnapshot(core: PassCore, s: SessionLike | undefined = core
   for (const n of ['pushItemShares', 'members', 'invite', 'invites', 'vaultInvites', 'acceptInvite', 'declineInvite', 'ownUserId', 'approveInvite',
     'finishInvite', 'fingerprint', 'safety', 'peerRepin', 'setRole', 'removeMember', 'transferOwnership', 'shareItem',
     'myItemShares', 'revokeItemShare', 'memberItemShares', 'sharedItems', 'openSharedItem', 'itemHistory', 'saveItemMerged', 'rebaseItem', 'moveItem',
-    'healthReport', 'breachCheck', 'emergencyList', 'emergencyInvite', 'emergencyFingerprint', 'emergencySafety',
+    'healthStart', 'breachCheck', 'emergencyList', 'emergencyInvite', 'emergencyFingerprint', 'emergencySafety',
     'emergencyConfirm', 'emergencyCodes', 'emergencyAccept', 'emergencyRequest', 'emergencyDecide', 'emergencyRemove', 'emergencyOpen',
     'sendCreate', 'sendList', 'sendRevoke', 'exportEncrypted', 'exportCsv']) wrap(n)
   wrap('leaveVault', (a) => dropFromCopy(core, s, a[0]))

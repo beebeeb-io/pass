@@ -8,6 +8,8 @@ use crate::flow::health::{self as fh, Kind};
 
 pub struct HealthState {
     pub report: Option<HealthReport>,
+    /// The vault the report is about.
+    pub of: Option<Uuid>,
     /// Items in the vault when the report ran.
     pub total: usize,
     /// When the report ran, in milliseconds.
@@ -22,6 +24,7 @@ impl HealthState {
     pub fn new() -> Self {
         HealthState {
             report: None,
+            of: None,
             total: 0,
             at_ms: 0,
             breach_on: true,
@@ -36,6 +39,12 @@ impl State {
         self.touch();
         self.health.detail = None;
         self.screen = Screen::Health;
+        // A report of another vault never stands in for this one. While another job runs, `drain` checks after that one.
+        let now = self.open.as_ref().map(|o| o.vault_id);
+        let checks = self.health.breach_on || self.is_local();
+        if self.health.of != now || (self.busy && checks) {
+            self.health.report = None;
+        }
         self.health_run();
     }
 
@@ -61,11 +70,13 @@ impl State {
             .iter()
             .filter(|(_, i)| i.trashed.is_none())
             .count();
-        let vaults = vec![open.vault_id];
+        let vault_id = open.vault_id;
+        let vaults = vec![vault_id];
         // Not `tools_job`: that one refuses in local mode, and Health runs on this device.
         self.tools_job_any(move |s| match fh::run(s, vaults, now_ms()) {
             Ok(report) => Box::new(move |st| {
                 st.health.report = Some(report);
+                st.health.of = Some(vault_id);
                 st.health.total = total;
                 st.health.at_ms = now_ms();
             }),

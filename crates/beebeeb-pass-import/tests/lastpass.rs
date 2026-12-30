@@ -22,7 +22,7 @@ fn lastpass() {
     assert_eq!((p.login, p.note, p.card, p.identity), (2, 1, 1, 1));
     assert_eq!(p.type_counts["custom"], 1);
     assert_eq!(p.skipped.len(), 1);
-    assert_eq!(p.skipped[0].reason, "empty entry");
+    assert_eq!(p.skipped[0].reason, "Nothing in it to import");
     let l = &r.items[0];
     assert_eq!(l.tags, vec!["Work/Email"]);
     assert!(l.favorite);

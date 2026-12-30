@@ -1,15 +1,8 @@
-- Remove a person from a vault you own.
-- See who you shared an item with, and stop sharing it.
-- Remove a trusted contact, decline an invite to be one, or stop being one.
-- An item you shared is updated for the other person after you edit it.
-- Trash keeps deleted items for at least 30 days. You can restore them or choose Delete forever.
-- When your plan has ended, you can still read, copy and export everything, and nothing on your device goes away. New items wait until you have a plan again.
-- An import says how many items came in, how many stayed out and why.
-- The 12 words are shown whole on a small iPhone and with large text. Without a network, your password shows them too.
-- Signing out first offers to show your 12 words, and is done at once, also on a slow connection.
-- AutoFill shows Saved as soon as the login is saved.
-- Export backup asks for Face ID or your password first, as the other exports do.
-- Without a network, Health looks at the copies on the iPhone.
-- The Beebeeb Pass entry shows everything it holds, also notes and files.
-- With travel mode on, the app says why Go offline and new vaults are not possible.
-- Fixes and small improvements.
+- Signed in to another Beebeeb app on this iPhone? Continue with one tap.
+- An item that somebody shared with you opens: look at it and copy from it.
+- Search finds items that people shared with you.
+- Importing the same file again adds nothing twice, and you read in plain words what stayed out and why.
+- The lock page scrolls, so with large text the password, Unlock and your master key are always in reach.
+- Cancel on Turn on sync brings you back with your vault still open.
+- When travel mode hides the vault you are looking at, the page says so and how to get it back.
+- Signing in again fills in your email.

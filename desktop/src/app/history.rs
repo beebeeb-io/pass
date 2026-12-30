@@ -52,12 +52,16 @@ impl State {
         self.spawn(move || {
             let result = flow::load_history(&session, vault, item);
             Done::Apply(Box::new(move |s: &mut State| {
-                if s.screen != Screen::History {
+                // Another item's page may be open by now.
+                if !s.history_of(item) {
                     return;
                 }
                 s.hist.loading = false;
                 match result {
-                    Ok(list) => s.hist.revisions = Some(list),
+                    Ok(list) => {
+                        s.hist.failed = None;
+                        s.hist.revisions = Some(list);
+                    }
                     Err(words) => s.hist.failed = Some(words),
                 }
             }))

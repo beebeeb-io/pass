@@ -118,7 +118,7 @@ struct SettingsView: View {
                     // otherwise enrol a face and bind a fresh Face ID secret to it.
                     if on { faceGate = IdentityRequest(sheetId: "reauth-faceid", title: String(localized: "Face ID"),
                                                        message: String(localized: "Enter your account password to turn on Face ID. AutoFill and passkeys then open this vault with a glance."),
-                                                       button: String(localized: "Turn on Face ID")) { _ in await app.enableFaceID() } }
+                                                       button: String(localized: "Turn on Face ID")) { _ in await app.enableFaceID(); await app.tell(app.faceIdEnabled) } }
                     else { syncedOffConfirm = true }
                 })) { iconLabel("faceid", "Unlock with Face ID") }
                     .disabled(!app.biometryAvailable && !app.faceIdEnabled).accessibilityIdentifier("faceid-switch")
@@ -556,7 +556,8 @@ struct VaultsSheet: View {
                                 do { _ = try await Task.detached { try s.createVault(name: n, icon: "") }.value; name = ""; creating = false; await app.loadVaults(); app.saveWaitingAfterNewVault() }
                                 catch { err = AppModel.message(error) }
                             }
-                        }.accessibilityIdentifier("create-vault")
+                        }
+                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty).accessibilityIdentifier("create-vault")
                         ErrorLine(text: err)
                     }
                 }
@@ -589,7 +590,10 @@ private struct SignOutAsk: Identifiable {
 private struct SignOutSheet: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var keepCopy: Bool
+    /// Room for the whole list in a part of the screen; a small iPhone or larger text opens the sheet in full.
+    private var roomy: Bool { UIScreen.main.bounds.height >= 750 && typeSize <= .xLarge }
     private let entry: VaultItem?
     /// The answer: true to keep a copy first, false to sign out.
     private let confirm: (Bool) -> Void
@@ -624,7 +628,7 @@ private struct SignOutSheet: View {
             }
             .bbList(t)
             .navigationTitle("Sign out of Pass?").navigationBarTitleDisplayMode(.inline)
-        }.presentationDetents([.fraction(0.72), .large]).bbSheet(t)
+        }.presentationDetents(roomy ? [.fraction(0.72), .large] : [.large]).bbSheet(t)
     }
 }
 
@@ -766,6 +770,9 @@ struct TravelView: View {
             try await Task.detached { try s.travelSet(on: v, confirmToken: token) }.value
             if app.session === s, app.stage == .unlocked {
                 UnsavedLogins.noteTravel(v)
+                // The server hides an item that was shared by itself with its vault: Search asks again, and an open page of one closes.
+                SharedItems.shared.clear()
+                if v { SharedItems.shared.keepOnly([]) }
                 // Now, not at the next look at the server: what it hides is gone from every list before the switch says "on", and
                 // what it hid is back before it says "off". With sync stopped the caller brings the copy back itself.
                 if v || !app.syncStopped { await app.loadVaults() }

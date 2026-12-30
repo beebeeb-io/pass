@@ -771,7 +771,7 @@ struct EditorForm<B: EditorBackend>: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { if dirty { confirmDiscard = true } else { close() } }.foregroundStyle(t.text).accessibilityIdentifier("cancel")
+                Button("Cancel") { if dirty { confirmDiscard = true } else { close() } }.foregroundStyle(t.text).disabled(saving).accessibilityIdentifier("cancel")
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button { Task { await save() } } label: {
@@ -780,8 +780,9 @@ struct EditorForm<B: EditorBackend>: View {
                 .buttonStyle(.main(danger: false, wide: false))
                 .disabled(saving).accessibilityLabel("Save").accessibilityIdentifier("save")
             }
+            .sharedBackgroundVisibility(.hidden)   // the button has its own amber; the bar's glass would tint it
         }
-        .interactiveDismissDisabled(dirty)   // a dirty sheet is never swiped away: Cancel asks first
+        .interactiveDismissDisabled(dirty || saving)   // a dirty sheet is never swiped away: Cancel asks first
         .confirmationDialog("Discard your changes?", isPresented: $confirmDiscard, titleVisibility: .visible) {
             Button("Discard changes", role: .destructive) { close() }.accessibilityIdentifier("discard-changes")
             Button("Keep editing", role: .cancel) {}.accessibilityIdentifier("keep-editing")
@@ -1376,10 +1377,9 @@ struct EditorForm<B: EditorBackend>: View {
         .accessibilityElement(children: .contain).accessibilityIdentifier(id)
     }
 
-    /// Adds one picked file, or says why not (over the size limit).
+    /// Adds one picked file, or says why not (over the size limit). A line about an earlier file of the same pick stays.
     private func addPicked(_ f: PendingFile) {
         guard f.size <= EditorAttachments.maxBytes else { fileError = EditorAttachments.tooBigCopy; return }
-        fileError = nil
         addedFiles.append(f)
     }
 
@@ -1409,6 +1409,7 @@ struct EditorForm<B: EditorBackend>: View {
     /// Photos from the library, in their own format (HEIC, JPEG, PNG), named by the moment they were added.
     private func addPhotos(_ items: [PhotosPickerItem]) async {
         let now = Date()
+        fileError = nil
         for (n, it) in items.enumerated() {
             guard let data = try? await it.loadTransferable(type: Data.self) else {
                 fileError = String(localized: "Couldn't read that photo. Try another one.", comment: "Attachments: a picked photo could not be read"); continue

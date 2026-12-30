@@ -43,7 +43,7 @@ struct NoVaultsView<Content: View>: View {
             .sheet(isPresented: $settings, onDismiss: again) {
                 NavigationStack {
                     TravelView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { settings = false } } }
-                }.environmentObject(app)
+                }.environmentObject(app).toggleStyle(BBSwitchStyle())
             }
         case .unknown:
             ContentUnavailableView {
@@ -64,6 +64,63 @@ struct NoVaultsView<Content: View>: View {
     }
 
     /// The list is read again first: the vaults may be back.
+    private func again() {
+        Task {
+            await app.loadVaults()
+            await VaultIndex.shared.refresh(app: app)
+            found = .checking
+        }
+    }
+}
+
+/// In place of the items of one vault that is not in the list any more: says that travel mode hides it, that it was deleted or is
+/// no longer shared, or that it could not be checked.
+struct GoneVaultView: View {
+    private enum Found { case checking, off, on, unknown }
+    let app: AppModel
+    @State private var found = Found.checking
+    @State private var settings = false
+
+    var body: some View {
+        switch found {
+        case .checking: ProgressView().frame(maxWidth: .infinity).task { await check() }
+        case .on:
+            ContentUnavailableView {
+                Label("Travel mode hides this vault", systemImage: "airplane")
+            } description: {
+                Text("It isn't deleted. It comes back when you turn travel mode off.")
+            } actions: {
+                Button("Turn travel mode off") { settings = true }.buttonStyle(.main(wide: false)).accessibilityIdentifier("gone-vault-travel")
+            }
+            .sheet(isPresented: $settings, onDismiss: again) {
+                NavigationStack {
+                    TravelView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { settings = false } } }
+                }.environmentObject(app).toggleStyle(BBSwitchStyle())
+            }
+        case .off:
+            ContentUnavailableView("This vault isn't here any more", systemImage: "lock.slash",
+                                   description: app.localUnlocked ? Text("Vaults shared with you are not in your offline vault.")
+                                       : Text("It was deleted, or it is no longer shared with you."))
+                .accessibilityIdentifier("gone-vault")
+        case .unknown:
+            ContentUnavailableView {
+                Label("This vault isn't on this iPhone now", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text("Pass could not check if travel mode hides it. Try again.")
+            } actions: {
+                Button("Try again", action: again).buttonStyle(.main(wide: false)).accessibilityIdentifier("gone-vault-again")
+            }
+        }
+    }
+
+    private func check() async {
+        let s = app.session
+        let on = await Task.detached { s.travelIsOn() }.value
+        guard !Task.isCancelled else { return }
+        found = on == true ? .on : on == false ? .off : .unknown
+    }
+
+    /// The list is read again first: the vault may be back, and then the page shows it.
     private func again() {
         Task {
             await app.loadVaults()
@@ -236,7 +293,7 @@ struct VaultsTabView: View {
         // Destination links (not values): 2064's value links with a tap gesture opened nothing. The vault becomes the
         // selected one as its list appears, so the list, its search and "New item" work on it.
         return NavigationLink {
-            VaultListView(scope: .selectedVault)
+            VaultListView(scope: .selectedVault, opened: v)
                 .task {
                     // Back on this page after the vault went (left, or hidden by travel mode): it is not opened again.
                     guard app.vaults.contains(where: { $0.id == v.id }) else { return }

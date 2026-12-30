@@ -82,5 +82,6 @@ final class SignInSnapshots: XCTestCase {
         XCTAssertEqual(AuthIssue(AccountKitError(code: "network")), .offline)
         XCTAssertEqual(AuthIssue(AccountKitError(code: "account_locked")), .locked)
         XCTAssertEqual(AuthIssue(AccountKitError(code: "wrong_words")), .wrongWords(nil))
+        XCTAssertEqual(AuthIssue(AccountKitError(code: "partial_token_expired")), .expired)
     }
 }

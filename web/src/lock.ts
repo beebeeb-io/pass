@@ -64,27 +64,41 @@ export function autoLock({ onLock }: { onLock: () => void }) {
   return { schedule, cancel, activity, dispose }
 }
 
-export type TabMsg = { t: 'lock' } | { t: 'signed-out' } | { t: 'unlocked' }
+export type TabMsg = { t: 'lock' } | { t: 'signed-out' } | { t: 'unlocked' } | { t: 'typing?'; id: string } | { t: 'typing'; id: string }
 
 // 'unlocked' only refreshes other tabs' lock screens; it never carries a key.
-export function tabSync({ onLock, onSignedOut, onUnlocked }: {
+// 'typing?' asks whether an item is being typed in another tab; only a tab that is typing answers, never with what.
+const TYPING_WAIT_MS = 300
+export function tabSync({ onLock, onSignedOut, onUnlocked, isTyping }: {
   onLock: () => void
   onSignedOut: () => void
   onUnlocked?: () => void
+  isTyping?: () => boolean
 }) {
   const ch = new BroadcastChannel('bb-pass')
+  const waiting = new Map<string, () => void>()
   ch.onmessage = (e: MessageEvent) => {
     const d = e.data
     if (d === null || typeof d !== 'object') return
     if (d.t === 'lock') onLock()
     else if (d.t === 'signed-out') onSignedOut()
     else if (d.t === 'unlocked') onUnlocked?.()
+    else if (d.t === 'typing?' && typeof d.id === 'string') { if (isTyping?.()) send({ t: 'typing', id: d.id }) }
+    else if (d.t === 'typing' && typeof d.id === 'string') waiting.get(d.id)?.()
   }
   const send = (m: TabMsg) => ch.postMessage(m)
   return {
     lock: () => send({ t: 'lock' }),
     signedOut: () => send({ t: 'signed-out' }),
     unlocked: () => send({ t: 'unlocked' }),
+    /** Is an item being typed in another tab? No answer in time is no. */
+    typing: () => new Promise<boolean>((res) => {
+      const id = crypto.randomUUID()
+      const end = (v: boolean) => { clearTimeout(timer); waiting.delete(id); res(v) }
+      const timer = setTimeout(() => end(false), TYPING_WAIT_MS)
+      waiting.set(id, () => end(true))
+      send({ t: 'typing?', id })
+    }),
     close: () => ch.close(),
   }
 }

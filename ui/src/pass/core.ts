@@ -69,6 +69,10 @@ export class PassCore {
   /** Exports being made now, and whether a lock stopped one. Until the vault opens again. */
   exporting = 0
   cutExport = false
+  /** An import runs, or waits for the server's write limit. A lock drops what is left of it. */
+  importWaiting = false
+  /** A lock stopped an import: the rest of the file did not come in. Until the vault opens again. */
+  cutImport = false
   /** The person is signing out here: a refusal from the server is no "signed out elsewhere" then. */
   leaving = false
   /** Goes up with every lock and sign-out. An unlock or a sign-in that began before one opens nothing after it. */
@@ -204,7 +208,9 @@ export class PassCore {
     const s = this.session
     this.session = undefined // first: every later call is Locked, even if the wasm object is busy
     const cut = [this.stops.stop(), this.env.abortRequests?.()].includes(true)
-    if (cut && open && !this.leaving) this.cutWrite = true
+    if (this.importWaiting && open && !this.leaving) this.cutImport = true
+    else if (cut && open && !this.leaving) this.cutWrite = true
+    this.importWaiting = false
     if (this.exporting && open && !this.leaving) this.cutExport = true
     // A call that has not ended yet holds the wasm object (&mut self across an await): signOut then throws "recursive use of an
     // object". Retry until it worked, so Lock still locks the screen and the keys go as soon as they can. `free` only after that: on a
@@ -255,6 +261,7 @@ export function plainError(raw: string, unlock = false): string {
     return unlock ? 'That password is not right. Nothing was unlocked.' : 'That email and password do not match an account. Nothing was unlocked.'
   if (/invalid recovery \w+|invalid master key|wrong[_ ](phrase|words)/i.test(text)) return 'That is not a valid master key. Check the 12 words and their order.'
   if (/pin_wrong/i.test(text)) return 'Wrong PIN'
+  if (/partial_token_expired/.test(text)) return 'That took too long. Go back and enter your password again.'
   if (/email and password are required/i.test(text)) return 'Enter your email and your password.'
   if (/[{}]/.test(text) || /\bhttp\s*\d{3}\b/i.test(text)) return 'Something went wrong. Try again.'
   return text.replace(/_/g, ' ')

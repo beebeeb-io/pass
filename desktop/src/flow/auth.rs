@@ -17,6 +17,7 @@ pub fn sign_in_fail(e: &PassError) -> Fail {
         return match text.split([' ', '(']).next().unwrap_or("") {
             "rate_limited" => Fail::RateLimited,
             "account_deleted" => Fail::AccountDeleted,
+            "partial_token_expired" => Fail::CodeTooLate,
             _ => Fail::Auth,
         };
     }
@@ -32,11 +33,16 @@ pub fn check_pass(s: &Shared) -> Result<bool, Fail> {
 }
 
 pub fn second_factor(s: &Shared, code: &str) -> Result<(), Fail> {
-    lock(s)
-        .second_factor(code.trim())
+    let mut sess = lock(s);
+    // The code was accepted before and only the step after it failed: go on from that sign-in, the code is spent.
+    if sess.auth().is_signed_in() {
+        return Ok(());
+    }
+    sess.second_factor(code.trim())
         .map_err(|e| match sign_in_fail(&e) {
             Fail::NoNetwork => Fail::NoNetwork,
             Fail::RateLimited => Fail::RateLimited,
+            Fail::CodeTooLate => Fail::CodeTooLate,
             _ => Fail::WrongCode,
         })
 }
@@ -127,17 +133,20 @@ fn recover_finish(
     // anything is stored below; the keybag is written only after that.
     let loaded = super::plan::load_vault(sess, dir, email).map_err(|e| fail(&e))?;
     let token = sess.token().ok_or(Fail::Failed)?;
-    let hello = if want_hello {
-        hello::secret(true).ok()
-    } else {
-        None
-    };
     crate::pins::erase_unless_account(dir, email);
-    let bag = Keybag::create(api, email, master, &token, password, hello.as_deref())
-        .map_err(|_| Fail::Failed)?;
+    let mut bag =
+        Keybag::create(api, email, master, &token, password, None).map_err(|_| Fail::Failed)?;
     bag.save(dir).map_err(|_| Fail::Disk)?;
     if let Some(snap) = &loaded.snap {
         snap.save(dir).map_err(|_| Fail::Disk)?;
+    }
+    // Last, and nothing after it fails: a new secret takes the place of the one an older keybag here opens with. The
+    // keybag on the disk opens with the password by now.
+    if want_hello
+        && let Ok(secret) = hello::secret(true)
+        && bag.add_hello(master, &secret).is_ok()
+    {
+        let _ = bag.save(dir);
     }
     Ok(Opened {
         vault: loaded.vault,
@@ -430,6 +439,7 @@ mod tests {
         assert_eq!(a("rate_limited (30s)"), Fail::RateLimited);
         assert_eq!(a("account_deleted"), Fail::AccountDeleted);
         assert_eq!(a("invalid_credentials"), Fail::Auth);
+        assert_eq!(a("partial_token_expired"), Fail::CodeTooLate);
         assert_eq!(a("server (500)"), Fail::Auth);
         let net = PassError::Transport(beebeeb_pass::error::TransportError::Network("x".into()));
         assert_eq!(sign_in_fail(&net), Fail::NoNetwork);

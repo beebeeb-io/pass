@@ -54,6 +54,11 @@ type Apply = Box<dyn FnOnce(&mut State) + Send>;
 
 /// A link was made, but the page that shows it is gone.
 const CUT_SEND: &str = "A Send link was made when Pass locked. You can remove it under Send links.";
+/// The answer of making a link was lost: it may be there.
+const MAYBE_SEND: &str = "A Send link may have been made when Pass locked. Look under Send links.";
+const CUT_REVOKED: &str = "The Send link was revoked before Pass locked.";
+const MAYBE_REVOKED: &str =
+    "The Send link may not be revoked: Pass locked first. Look under Send links.";
 
 impl State {
     fn send_job(&mut self, work: impl FnOnce(&Shared) -> Apply + Send + 'static) {
@@ -122,6 +127,7 @@ impl State {
             return;
         }
         if self.shown_in_trash() {
+            self.send.problem = Some("This item is in Trash. Pick another item.".into());
             return;
         }
         let Some(open) = &self.open else { return };
@@ -141,6 +147,10 @@ impl State {
         self.send.password.clear();
         self.send.problem = None;
         self.send.mode = Mode::List;
+        // The list was never read, or is stale since a link was made: ask for it.
+        if self.send.list.is_none() {
+            self.open_send();
+        }
     }
 
     pub fn send_expires(&mut self, i: usize) {
@@ -194,7 +204,10 @@ impl State {
                     });
                     (show, Some(CUT_SEND))
                 }
-                Err(f) => (Self::send_error(f), None),
+                Err(f) => {
+                    let cut = matches!(f, Fail::NotSaved | Fail::NoNetwork).then_some(MAYBE_SEND);
+                    (Self::send_error(f), cut)
+                }
             }
         });
     }
@@ -210,9 +223,31 @@ impl State {
     }
 
     pub fn revoke_send(&mut self, id: String) {
-        self.send_job(move |s| match fsend::revoke(s, &id) {
-            Ok(l) => Box::new(move |st| st.send.list = Some(l)),
-            Err(f) => Self::send_error(f),
+        self.send_job_cut(move |s| match fsend::revoke(s, &id) {
+            Ok(fresh) => (
+                Box::new(move |st| match (fresh, &mut st.send.list) {
+                    (Some(l), _) => st.send.list = Some(l),
+                    (None, Some(shown)) => shown.retain(|x| x.id != id),
+                    (None, None) => {}
+                }),
+                Some(CUT_REVOKED),
+            ),
+            Err(f) => (Self::send_error(f), Some(MAYBE_REVOKED)),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The lock screen shows these words to whoever stands there.
+    #[test]
+    fn what_a_lock_cut_off_names_nobody() {
+        let own = [CUT_SEND, MAYBE_SEND, CUT_REVOKED, MAYBE_REVOKED];
+        for words in own.iter().chain(share::CUT_WORDS) {
+            assert!(!words.is_empty());
+            assert!(!words.contains(['{', '@']), "{words}");
+        }
     }
 }

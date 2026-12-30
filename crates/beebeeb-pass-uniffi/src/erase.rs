@@ -174,8 +174,10 @@ impl PassSession {
         // With the Beebeeb Pass entry: another device may have put it in the trash.
         let (mut failed, mut out) = (Vec::new(), 0);
         let mut wanted;
+        let planned;
         {
             let mut g = self.g();
+            planned = g.locks;
             wanted = in_trash(all_items(&mut g.client, &vid)?, &item_ids)?;
             if wanted.iter().any(|(_, i)| i.is_key_entry()) {
                 (wanted, out) = settle_wanted(&mut g, &vid, wanted, &mut failed)?;
@@ -188,7 +190,7 @@ impl PassSession {
                 (id, item, true)
             })
             .collect();
-        let pushed = self.push(&vid, jobs, &progress);
+        let pushed = self.push(&vid, jobs, planned, &progress);
         failed.extend(pushed.failed);
         Ok(TrashRestoreOutcome {
             restored: out + pushed.done.len() as u64,
@@ -362,6 +364,7 @@ pub(crate) fn delete_all(
             pacer.record(clock.now(), 1);
         }
         let mut chunk = Some(queue.drain(..n).collect::<Vec<Del>>());
+        let vaults: HashSet<Uuid> = chunk.iter().flatten().map(|d| d.0).collect();
         let mut wait: Option<u64> = None;
         let mut retry: Vec<Del> = Vec::new();
         if use_bulk {
@@ -421,11 +424,20 @@ pub(crate) fn delete_all(
                 match flushed {
                     Ok(()) => out.deleted += done.len() as u64,
                     // The chunk did not reach the disk: none of it counts as deleted.
-                    Err(why) => out.failed.extend(done.into_iter().map(|label| SkippedItem {
-                        label,
-                        reason: why.clone(),
-                        kept: false,
-                    })),
+                    Err(why) => {
+                        // The cache goes back to what is on disk, or these items look deleted until the next lock.
+                        for v in &vaults {
+                            let _ = block_on(async {
+                                let (revision, rows) = c.fetch_live(v, 0).await?;
+                                c.record_full_fetch(v, revision, &rows)
+                            });
+                        }
+                        out.failed.extend(done.into_iter().map(|label| SkippedItem {
+                            label,
+                            reason: why.clone(),
+                            kept: false,
+                        }));
+                    }
                 }
             });
         }

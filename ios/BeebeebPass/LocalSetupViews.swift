@@ -422,6 +422,7 @@ struct LocalMasterKeyView: View {
         copied = true
     }
 
+    @State private var notSaved = false
     private func save() {
         let body = "Beebeeb master key\n\n" + shown.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
             + "\n\nAnyone with these words can open your vault. Keep this file somewhere safe, outside Beebeeb.\n"
@@ -476,9 +477,13 @@ struct LocalMasterKeyView: View {
                 .padding(.horizontal, 20).padding(.bottom, 12)
         }
         .localNav(back: back, id: "master-back") { if let onBack { onBack() } else { app.cancelLocalSetup() } }
-        .fileExporter(isPresented: $exporting, document: kit, contentType: .plainText, defaultFilename: "beebeeb-master-key") { _ in
+        .fileExporter(isPresented: $exporting, document: kit, contentType: .plainText, defaultFilename: "beebeeb-master-key") { r in
             kit = KitDocument(text: "")
+            if case .failure = r { notSaved = true }
         }
+        .alert("The file was not saved", isPresented: $notSaved) {
+            Button("OK", role: .cancel) {}
+        } message: { Text("Choose another place, or write the 12 words down.") }
         .task { if step == nil { locked = await app.lockedInCopyNote() } }
     }
 }
@@ -628,19 +633,21 @@ struct LocalLockedView: View {
 
     // PI-O04 / O50 / O50b / O51 / O51b
     private var lock: some View {
-        VStack(spacing: 0) {
-            Spacer().frame(height: 96)
+        FillOrScroll { VStack(spacing: 0) {
+            Color.clear.frame(height: typeSize.isAccessibilitySize ? 24 : 96)
             VStack(spacing: Space.md) {
                 HStack(spacing: 10) {
                     Image("PassLogo").resizable().interpolation(.high).frame(width: 44, height: 44)
                         .clipShape(RoundedRectangle(cornerRadius: 9)).accessibilityHidden(true)
                     VStack(alignment: .center, spacing: 0) {
                         (Text("beebeeb").foregroundStyle(t.text) + Text(".io").foregroundStyle(t.accent)).font(.title.weight(.bold))
+                            .lineLimit(1).minimumScaleFactor(0.5)   // the logo: never broken over two lines
                         Text("PASS").font(.system(.caption2, design: .monospaced).weight(.medium)).tracking(2).foregroundStyle(t.textTertiary)
                     }
                 }
                 Text("Pass is locked").font(.largeTitle.weight(.bold)).tracking(-0.8)
-                HStack(spacing: 8) {
+                    .multilineTextAlignment(.center)
+                AdaptiveStack(spacing: 8) {
                     OfflinePill()
                     Text(BackupCopy.placeNow(backup)).font(.body).foregroundStyle(t.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -667,14 +674,20 @@ struct LocalLockedView: View {
                         TextAction(title: "Use Face ID", id: "use-face-id", icon: "faceid") { mode = .face; alert = nil; app.error = nil; Task { await faceID() } }
                     }
                 }
-                HStack(spacing: 4) {
+                AdaptiveStack(spacing: 4) {
                     Text("Forgot password?").foregroundStyle(t.textTertiary)
-                    Button("Use your master key") { app.error = nil; alert = nil; mode = .forgotWords }
-                        .underline().foregroundStyle(t.text).accessibilityIdentifier("forgot-master-key")
-                }.font(.body).frame(height: 44)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button { app.error = nil; alert = nil; mode = .forgotWords } label: {
+                        Text("Use your master key").underline().fixedSize(horizontal: false, vertical: true)
+                    }
+                    .foregroundStyle(t.text).accessibilityIdentifier("forgot-master-key")
+                }.font(.body).frame(minHeight: 44)
             }
+            // With the keyboard up the content starts at the top.
+            if pwFocus { Spacer(minLength: 0) }
         }
-        .padding(.horizontal, 20).padding(.bottom, 8)
+        .padding(.horizontal, 20).padding(.bottom, 8) }
+        .scrollDismissesKeyboard(.interactively)
         .onChange(of: mode) { _, m in if m == .password { pwFocus = true } }
     }
 

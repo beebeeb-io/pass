@@ -3,7 +3,7 @@
 import { IMMEDIATE_LOCK_MIN } from '../../ui/src/pass/types.ts'
 import { DEFAULT_GEN, Locked, decideSave, loginCreds } from '../../ui/src/pass.ts'
 import type { ErasedItem, Item, KV, LoginMatch, Pass } from '../../ui/src/pass.ts'
-import { createQueue, isKeyEntry, ownFirst, ownVault, setBackgroundRunner } from '../../ui/src/pass/items.ts'
+import { createQueue, isKeyEntry, ownFirst, ownVault, setBackgroundRunner, setSlotRunner } from '../../ui/src/pass/items.ts'
 import { onVaultChanged } from '../../ui/src/pass/live.ts'
 import { normAutofill as normSettingsAutofill } from '../../ui/src/pass/settings.ts'
 import { rankBy } from '../../ui/src/pass/search.ts'
@@ -435,6 +435,8 @@ async function handlePick(pass: Pass, host: Host, m: PopupMsg, defer: Defer): Pr
 export const HEALTH_TTL_MS = 5 * 60_000
 const CHANGES_ITEMS = /^(save|create|delete|move|import|restore|purge|emptyOld|attach|update|accept|forget|leave|remove|transfer)/
 interface HealthCache { key: string; at: number; value: Promise<unknown> }
+/** `n` goes up with every op that can change items; `from` is what it was when the check that runs now began. */
+interface HealthKeep { c?: HealthCache; n: number; from?: number }
 /** The one queue per Pass for every call into the worker's wasm session (broker messages and passkey store calls). */
 const queues = new WeakMap<object, ReturnType<typeof createQueue>>()
 export function workerQueue(pass: object): ReturnType<typeof createQueue> {
@@ -443,20 +445,24 @@ export function workerQueue(pass: object): ReturnType<typeof createQueue> {
   return q
 }
 
-async function handlePopup(pass: Pass, host: Host, m: PopupMsg, parts: Parts, page: string, desktop?: DesktopOps, hc?: { c?: HealthCache }, defer: Defer = (f) => void f().catch(() => {})): Promise<PopupReply> {
+async function handlePopup(pass: Pass, host: Host, m: PopupMsg, parts: Parts, page: string, desktop?: DesktopOps, hc?: HealthKeep, defer: Defer = (f) => void f().catch(() => {})): Promise<PopupReply> {
   if (hc) {
     if (m.op === 'healthReport') {
-      const key = JSON.stringify(m.args ?? [])
+      const [ids, again] = Array.isArray(m.args) ? m.args : []
+      const key = JSON.stringify(ids ?? [])
+      if (again === true) hc.c = undefined // the person asked for a new check
       if ((await pass.state()) !== 'unlocked') hc.c = undefined // never serve a report while locked
       if (!hc.c || hc.c.key !== key || Date.now() - hc.c.at > HEALTH_TTL_MS) {
-        const value = (pass as any).healthReport(...(Array.isArray(m.args) ? m.args : []))
+        const value = (pass as any).healthReport(ids, again === true)
         const entry = { key, at: Date.now(), value }
         hc.c = entry
-        value.catch(() => { if (hc.c === entry) hc.c = undefined }) // a failure is never cached
+        const from = (hc.from ??= hc.n) // an ask during a check gets that check's answer
+        const over = (ok: boolean) => { hc.from = undefined; if ((!ok || hc.n !== from) && hc.c === entry) hc.c = undefined }
+        value.then(() => over(true), () => over(false)) // a failure is never cached, nor what was read before a change
       }
       return { ok: true, value: await hc.c.value }
     }
-    if (m.op === 'lock' || m.op === 'signOut' || CHANGES_ITEMS.test(m.op)) hc.c = undefined
+    if (m.op === 'lock' || m.op === 'signOut' || CHANGES_ITEMS.test(m.op)) { hc.c = undefined; hc.n++ }
   }
   if ((DESKTOP_OPS as readonly string[]).includes(m.op)) {
     if (!desktop) return { ok: false, error: 'unknown message' }
@@ -491,6 +497,9 @@ function errorReply(e: unknown): PopupReply {
     ...(typeof x.attemptsLeft === 'number' ? { attemptsLeft: x.attemptsLeft } : {}), ...(typeof x.code === 'string' ? { code: x.code } : {}) }
 }
 
+/** These run beside the queue: only their first step takes a slot (setSlotRunner), the network does not. */
+const BESIDE = new Set(['attachUpload', 'attachDownload', 'healthReport'])
+
 /** The one onMessage handler. Returns true when it will answer asynchronously (chrome's contract). */
 export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts: { healthQuietMs?: number } = {}) {
   const parts = createParts()
@@ -500,7 +509,7 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts:
     const raw = pass[op].bind(pass)
     pass[op] = async () => { parts.clear(); try { await raw() } finally { parts.clear(); await clearPending(host.store) } }
   }
-  const hc: { c?: HealthCache } = {}
+  const hc: HealthKeep = { n: 0 }
   // Runs deferred work after a reply, one at a time in the wasm queue; a stalled call is abandoned after RECORD_TIMEOUT_MS.
   const deferTo = (todo: Array<() => Promise<unknown>>) => (f: () => Promise<unknown>) => void todo.push(f)
   const flush = (todo: Array<() => Promise<unknown>>, whenQuietMs = 0) => {
@@ -513,7 +522,7 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts:
   // wasm-bindgen sessions throw "recursive use of an object" when two calls overlap. Each message runs alone, in arrival order;
   // an error does not stall the queue. (The Pass core queues its own mutating calls inside this one: never nested the other way.)
   const serial = workerQueue(pass)
-  // A health report holds the one queue for as long as its sync and hashing take, so it never goes in front of a user's request: it waits
+  // The first step of a health report reads every vault in the one queue, so it never goes in front of a user's request: the check waits
   // until nothing user-driven (a card, a fill, a popup call) has run for a moment, and starts over when one comes in while it waits.
   const quietMs = opts.healthQuietMs ?? HEALTH_QUIET_MS
   let busy = 0, lastUser = 0
@@ -522,6 +531,7 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts:
   const quiet = async () => { const arrived = Date.now(); while (busy > 0 || Date.now() - Math.max(lastUser, arrived) < quietMs) await new Promise((r) => setTimeout(r, Math.max(20, Math.min(100, quietMs)))) }
   // Background pulls (a refresh of the held lists) wait for a moment without a user request, then take one queue slot per step.
   setBackgroundRunner(async (f) => { await idle(quietMs && RECORD_QUIET_MS); return serial(f) })
+  setSlotRunner(serial)
   // A live "vault changed": pull that vault (after that moment, one queue slot, coalesced), so the held lists are current when the next card opens.
   const changed = new Set<string>()
   onVaultChanged((id) => {
@@ -553,10 +563,15 @@ export function createBroker(pass: Pass, host: Host, desktop?: DesktopOps, opts:
         const direct = (DESKTOP_OPS as readonly string[]).includes(op) || op === 'lock' || op === 'signOut' || op === 'leave'
         const todo: Array<() => Promise<unknown>> = []
         // The shell's and lock screen's watchers poll read-only ops every 1-1.5 s: those are not user requests and must not keep postponing the health report.
-        const go = () => serial(() => handlePopup(pass, host, m as PopupMsg, parts, page, desktop, hc, deferTo(todo)))
+        const now = () => handlePopup(pass, host, m as PopupMsg, parts, page, desktop, hc, deferTo(todo))
+        const go = () => serial(now)
         // After a write, the worker's held lists are pulled again right behind the reply (the next message queues after it).
-        if (CHANGES_ITEMS.test(op) && !direct && op !== 'emptyOldTrash') todo.push(async () => { for (const v of await pass.vaults()) await pass.items(v.id) })
-        const run = direct ? handlePopup(pass, host, m as PopupMsg, parts, page, desktop, hc, deferTo(todo)) : op === 'healthReport' ? quiet().then(go) : PASSIVE_OPS.has(op) ? go() : user(go())
+        // Not after the later steps of an import: they come by themselves, and vaults() counts as activity.
+        if (CHANGES_ITEMS.test(op) && !direct && op !== 'emptyOldTrash' && op !== 'importContinue' && op !== 'importCancel') todo.push(async () => { for (const v of await pass.vaults()) await pass.items(v.id) })
+        const again = op === 'healthReport' && args[1] === true // "Check again" is a user request: it does not wait for a quiet moment
+        const run = direct ? now()
+          : BESIDE.has(op) ? (op === 'healthReport' && !again ? quiet() : user(Promise.resolve())).then(now)
+          : PASSIVE_OPS.has(op) ? go() : user(go())
         run.then((r) => {
           // A reply the browser refuses (too long) must not leave the page waiting.
           try { send(r) } catch { send({ ok: false, error: 'That is too big to show in the extension.' } satisfies PopupReply) }

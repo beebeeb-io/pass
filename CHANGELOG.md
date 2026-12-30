@@ -5,7 +5,28 @@ All notable changes to this project will be documented in this file, one entry p
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each client is versioned on its own: the desktop app and the extension share the workspace number, the iOS app and the web vault have their own.
 
-## Desktop 0.2.0 - 2026-12-27
+## Desktop 0.2.1 - 2026-12-30
+
+### Added
+- You can decline an invite to a vault.
+
+### Changed
+- Pass opens faster: it only fetches what changed.
+- Long lists scroll smoothly, and the letters beside the list take you there.
+- When Pass locks while you share, make a Send link or go offline, it tells you afterwards what happened.
+- An open invite to a trusted contact shows the address you typed.
+- On a Mac with an Apple processor files are locked and opened much faster.
+
+### Fixed
+- The window keeps the size you gave it, also after a lock.
+- Importing your own export into the vault it came from no longer adds every item twice.
+- Names in Shared with me can be read, and a vault that can't be read is mentioned.
+- After Turn on sync the vault you just uploaded opens.
+- A switch that is off can be seen in light mode.
+- Importing from more than one app keeps the notes of each.
+- Putting a backup back after you renamed a field keeps both fields, each on its own.
+
+## Desktop 0.2.0
 
 ### Added
 - Trash: deleted items stay there for at least 30 days. You can restore them or choose Delete forever.
@@ -74,7 +95,27 @@ Each client is versioned on its own: the desktop app and the extension share the
 - Long pages scroll to the message when something is wrong, and long names and addresses stay inside their card.
 - Windows: the setup no longer opens a black window beside it.
 
-## iPhone 1.1.1 - 2026-12-27, App Store
+## iPhone 1.1.2 - 2026-12-30, App Store
+
+### Added
+- An item that somebody shared with you opens: look at it and copy from it.
+- Search finds items that people shared with you.
+
+### Changed
+- Signing in again fills in your email.
+- When travel mode hides the vault you are looking at, the page says so and how to get it back.
+- After an import you read in plain words what stayed out and why.
+- Files are locked and opened much faster.
+
+### Fixed
+- The lock page scrolls, so with large text the password, Unlock and your master key are always in reach.
+- Importing the same file again adds nothing twice.
+- Cancel on Turn on sync brings you back with your vault still open.
+- The Sign out button is in full view on a small iPhone, and long addresses are whole.
+- Importing from more than one app keeps the notes of each.
+- Putting a backup back after you renamed a field keeps both fields, each on its own.
+
+## iPhone 1.1.1
 
 ### Added
 - The owner of a vault can remove a person from it. That also takes back the single items you shared with that person from the vault.
@@ -103,7 +144,7 @@ Each client is versioned on its own: the desktop app and the extension share the
 - People, contacts and invites that could not be loaded are no longer shown as none.
 - A shared vault that can't be read is left out, and your other vaults open.
 
-## iPhone 1.1.0 - never released on its own, part of 1.1.1
+## iPhone 1.1.0
 
 Not released on its own. Everything here is in 1.1.1.
 
@@ -143,7 +184,27 @@ Not released on its own. Everything here is in 1.1.1.
 - Turning on travel mode or leaving a shared vault takes its items out of Home, Vaults and Search at once.
 - Coming back after the auto-lock time shows the lock screen straight away.
 
-## Extension 0.2.0
+## Extension 0.2.1 - 2026-12-30
+
+### Changed
+- After unlocking, the list you look at loads first.
+- Lists, people and a second tab keep loading while a file goes up or down.
+- Health shows its lists at once, says that it is checking for breaches, and Check again really checks again.
+- The question before signing out comes quickly, and says so when you are still typing an item in another tab.
+- An import says in plain words what stayed out.
+- Without a vault the small window always shows the same text, and an invite that waits for you.
+- An import that reaches the limit of 300 items a minute waits and goes on by itself.
+- After you change your password, Pass says whether your other devices stay signed in.
+
+### Fixed
+- You can lock while an item is being saved.
+- Importing the same file again adds nothing twice.
+- The safety number of a trusted contact stands in four columns, easy to read out loud.
+- Leaving a vault that travel mode hides says so right away.
+- Importing from more than one app keeps the notes of each.
+- Putting a backup back after you renamed a field keeps both fields, each on its own.
+
+## Extension 0.2.0 - never released on its own, part of 0.2.1
 
 ### Added
 - You can approve an invite to your vault in the extension too.
@@ -194,7 +255,27 @@ Not released on its own. Everything here is in 1.1.1.
 - A new auto-lock time counts at once.
 - When a website can't be added to or taken off the never-offer list, the extension says why.
 
-## Web vault, December 2026
+## Web vault 0.2.1 - 2026-12-30
+
+### Changed
+- After unlocking, the list you look at loads first.
+- Lists, people and a second tab keep loading while a file goes up or down.
+- Health shows its lists at once, says that it is checking for breaches, and Check again really checks again.
+- The question before signing out comes quickly, and says so when you are still typing an item in another tab.
+- An import says in plain words what stayed out.
+- Export CSV opens with CSV chosen.
+- An import that reaches the limit of 300 items a minute waits and goes on by itself.
+- After you change your password, Pass says whether your other devices stay signed in.
+
+### Fixed
+- You can lock while an item is being saved.
+- Importing the same file again adds nothing twice.
+- The safety number of a trusted contact stands in four columns, easy to read out loud.
+- Leaving a vault that travel mode hides says so right away.
+- Importing from more than one app keeps the notes of each.
+- Putting a backup back after you renamed a field keeps both fields, each on its own.
+
+## Web vault 0.2.0 - never released on its own, part of 0.2.1
 
 ### Added
 - You can remove a trusted contact, decline an invite to be one, and stop being one.

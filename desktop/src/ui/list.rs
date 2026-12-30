@@ -318,6 +318,7 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
     };
     let sidebar = sidebar(s, t);
     let visible = s.visible();
+    let grouped = std::rc::Rc::new(groups(&open.items, &visible));
     let list = col()
         .w(330.0)
         .h_full()
@@ -364,9 +365,9 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
                         .scroll(rune::ScrollSpec {
                             stick_bottom: false,
                         })
-                        .children(rows(s, &visible, t)),
+                        .children(rows(s, &visible, grouped.clone(), t)),
                 )
-                .child(rail(s, &visible, t)),
+                .child(rail(s, &grouped, t)),
         );
 
     let pane = match s.pane {
@@ -385,6 +386,8 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
         .child(
             row()
                 .w(420.0)
+                .shrink()
+                .min_w(160.0)
                 .h(30.0)
                 .px(10.0)
                 .gap(8.0)
@@ -684,7 +687,12 @@ fn chips(s: &State, t: &Theme) -> El {
 }
 
 /// Letter headers and rows; the board's empty and no-result states when there is nothing to show.
-fn rows(s: &State, visible: &[usize], t: &Theme) -> Vec<El> {
+fn rows(
+    s: &State,
+    visible: &[usize],
+    grouped: std::rc::Rc<Vec<(char, Vec<usize>)>>,
+    t: &Theme,
+) -> Vec<El> {
     let Some(open) = &s.open else { return vec![] };
     if visible.is_empty() {
         let (title, hint) = if open.vault_id.is_nil() && !open.nothing {
@@ -746,44 +754,61 @@ fn rows(s: &State, visible: &[usize], t: &Theme) -> Vec<El> {
                 ),
         ];
     }
-    let mut out = vec![];
-    for (letter, idx) in groups(&open.items, visible) {
-        out.push(
-            row()
-                .key(format!("group-{letter}"))
-                .h(22.0)
-                .px(12.0)
-                .items_center()
-                .child(label(
-                    &format!("group-{letter}-label"),
-                    &letter.to_string(),
-                    type_::SECTION_LABEL,
-                    t.text_tertiary,
-                )),
-        );
-        let mut card = col()
-            .mx(12.0)
-            .radius(10.0)
-            .fill(t.card)
-            .border(1.0, t.card_border);
-        for (k, i) in idx.into_iter().enumerate() {
-            if k > 0 {
-                card = card.child(
-                    row()
-                        .px(10.0)
-                        .child(el().h(1.0).w(0.0).grow(1.0).fill(t.card_border)),
-                );
-            }
-            card = card.child(item_row(s, i, t));
+    // Only the letters near the window are built: a long list costs what is on screen.
+    let letters: String = grouped.iter().map(|(l, _)| *l).collect();
+    let n = grouped.len().max(1);
+    let height = 30.0 + 47.0 * visible.len() as f32 / n as f32;
+    let t = *t;
+    let by_key = grouped.clone();
+    vec![
+        col()
+            .key("list-rows")
+            .w_full()
+            .growth(rune::GrowthSpec::default())
+            .virtual_rows::<State>(
+                grouped.len(),
+                height,
+                move |_: &State, i| format!("group-{}", by_key[i].0).into(),
+                move |s: &State, i| group(s, &grouped[i], &t),
+            )
+            .virtual_rows_version(letters),
+    ]
+}
+
+/// One letter of the list: its header and the card with its rows. The list gives it the key `group-{letter}`.
+fn group(s: &State, (letter, idx): &(char, Vec<usize>), t: &Theme) -> El {
+    let mut card = col()
+        .mx(12.0)
+        .radius(10.0)
+        .fill(t.card)
+        .border(1.0, t.card_border);
+    for (k, &i) in idx.iter().enumerate() {
+        if k > 0 {
+            card = card.child(
+                row()
+                    .px(10.0)
+                    .child(el().h(1.0).w(0.0).grow(1.0).fill(t.card_border)),
+            );
         }
-        out.push(card);
-        out.push(el().h(6.0));
+        card = card.child(item_row(s, i, t));
     }
-    out
+    col()
+        .w_full()
+        .child(row().h(22.0).px(12.0).items_center().child(label(
+            &format!("group-{letter}-label"),
+            &letter.to_string(),
+            type_::SECTION_LABEL,
+            t.text_tertiary,
+        )))
+        .child(card)
+        .child(el().h(6.0))
 }
 
 fn item_row(s: &State, i: usize, t: &Theme) -> El {
-    let (id, item) = &s.open.as_ref().expect("open vault").items[i];
+    // A group can be built in a frame after a lock, when the item is gone.
+    let Some((id, item)) = s.open.as_ref().and_then(|o| o.items.get(i)) else {
+        return el().h(0.0);
+    };
     let id = *id;
     let on = s.selected == Some(i);
     row()
@@ -857,13 +882,12 @@ fn menu(s: &State, id: Uuid, t: &Theme) -> El {
         .child(nav("menu-close", "Close", false, t).on_press(|s: &mut State| s.close_menu()))
 }
 
-/// The index rail: one press per letter present, jumping to its first item.
-fn rail(s: &State, visible: &[usize], t: &Theme) -> El {
+/// The index rail: one press per letter present, picking its first item and bringing the list there.
+fn rail(s: &State, grouped: &[(char, Vec<usize>)], t: &Theme) -> El {
     let Some(open) = &s.open else {
         return el().h(0.0);
     };
-    let g = groups(&open.items, visible);
-    if g.len() < 2 {
+    if grouped.len() < 2 {
         return el().h(0.0);
     }
     col()
@@ -871,7 +895,8 @@ fn rail(s: &State, visible: &[usize], t: &Theme) -> El {
         .py(4.0)
         .items_center()
         .justify_center()
-        .children(g.into_iter().map(|(letter, idx)| {
+        .children(grouped.iter().map(|(letter, idx)| {
+            let letter = *letter;
             let first = open.items[idx[0]].0;
             row()
                 .key(format!("rail-{letter}"))
@@ -887,7 +912,14 @@ fn rail(s: &State, visible: &[usize], t: &Theme) -> El {
                     type_::STATUS,
                     t.text_tertiary,
                 ))
-                .on_press(move |s: &mut State| s.pick_id(first))
+                .on_press_tx(move |s: &mut State, tx| {
+                    s.pick_id(first);
+                    // Brought in first, since a letter far away is not built, and then put at the top: on its own the
+                    // first call shows the end of a letter that is taller than the list.
+                    let group = format!("group-{letter}");
+                    tx.scroll_into_view(group.clone());
+                    tx.scroll_key_to(group, 0.0);
+                })
         }))
 }
 
@@ -1045,7 +1077,15 @@ fn sidebar(s: &State, t: &Theme) -> El {
                                 .w(0.0)
                                 .grow(1.0),
                         )
-                        .on_press(|s: &mut State| s.cycle_auto_lock()),
+                        .on_press(|s: &mut State| {
+                            s.cycle_auto_lock();
+                            // Said in words: the row itself shows only the address.
+                            let words = Some(lock_label(s));
+                            if s.pane == Pane::Import {
+                                s.import_note = words.clone();
+                            }
+                            s.note = words;
+                        }),
                 )
                 .child(
                     icon_btn("lock-now", "Lock now", Ic::Login, t)
@@ -1089,4 +1129,23 @@ fn search_hint(t: &Theme) -> Vec<El> {
             .fill(t.selection_row)
             .child(label("search-kbd", words, type_::KBD, t.text_tertiary)),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use beebeeb_pass::model::Item;
+
+    #[test]
+    fn every_letter_is_one_group() {
+        let items: Vec<(Uuid, Item)> = ["Bank", "apple", "Bus", "7up"]
+            .into_iter()
+            .map(|title| (Uuid::new_v4(), Item::new(ItemType::Login, title, 1)))
+            .collect();
+        let found: Vec<(char, usize)> = groups(&items, &[0, 1, 2, 3])
+            .into_iter()
+            .map(|(letter, idx)| (letter, idx.len()))
+            .collect();
+        assert_eq!(found, [('A', 1), ('B', 2), ('#', 1)]);
+    }
 }

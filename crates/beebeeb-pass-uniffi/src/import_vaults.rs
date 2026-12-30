@@ -76,20 +76,25 @@ struct Planned {
     identical_in_file: u64,
 }
 
-/// The ids of the vaults this account owns; none when the list cannot be read (matching then looks in the
-/// target vault only, as before).
-pub(crate) fn owned_vaults(g: &mut Inner) -> Vec<Uuid> {
-    let Ok(root) = Inner::root_in(&g.auth, &g.local) else {
-        return Vec::new();
-    };
-    block_on(g.client.list_vaults(root))
-        .map(|l| {
-            l.into_iter()
-                .filter(|v| v.role == Role::Owner)
-                .map(|v| v.id)
-                .collect()
-        })
-        .unwrap_or_default()
+/// The ids of the vaults this account owns.
+pub(crate) fn owned_vaults(g: &mut Inner) -> Result<Vec<Uuid>, PassFfiError> {
+    let root = Inner::root_in(&g.auth, &g.local)?;
+    let listed = block_on(g.client.list_vaults(root))?;
+    Ok(listed
+        .into_iter()
+        .filter(|v| v.role == Role::Owner)
+        .map(|v| v.id)
+        .collect())
+}
+
+/// Matching that skips a vault would add again what is in it. One that did not answer can be asked again; one that does
+/// not open here stops no import. `bad` is the second list of [`pool_of`].
+pub(crate) fn all_read(bad: &[(Uuid, String)]) -> Result<(), PassFfiError> {
+    let no_answer = |e: &str| e.starts_with("network") || e.starts_with("http ");
+    if bad.iter().any(|(_, e)| no_answer(e)) {
+        return Err(PassFfiError::msg("other_vault_unread"));
+    }
+    Ok(())
 }
 
 /// The matching pool of an import: every item (live and trashed) of `vaults`, each vault's items oldest
@@ -201,7 +206,8 @@ impl PassSession {
     /// to `fallback_vault_id`. In each vault `update_matching` works as in `import_commit_mode`, and the tag
     /// naming the item's source vault is dropped (the vault carries it). One failing item does not stop the
     /// rest. Works on the offline vault too. When a new vault is needed in an account, it fails with `travel_mode`, nothing
-    /// written, while travel mode is on, and with the failure when that is not known.
+    /// written, while travel mode is on, and with the failure when that is not known. With `update_matching` it fails with
+    /// `other_vault_unread`, nothing written, when an owned vault gave no answer.
     pub fn import_commit_into_vaults(
         &self,
         fallback_vault_id: String,
@@ -236,6 +242,7 @@ impl PassSession {
         let mut import = parse_import(&format, &data, stamp, password)?;
         let mut guard = self.g();
         let g = &mut *guard;
+        let locks = g.locks;
         // The entry is only in a file without source vaults, so `fallback` is where it would go.
         let left = leave_key_entry(g, &fallback, &mut import)?;
         let mut out = ImportVaultsOutcome {
@@ -260,6 +267,9 @@ impl PassSession {
             look.extend(owned);
         }
         let (pool, bad) = pool_of(&mut g.client, &look);
+        if update_matching {
+            all_read(&bad)?;
+        }
         let mut m = Matcher::new(pool);
         let mut planned: Vec<Planned> = Vec::new();
         // Travel mode hides a new vault at once, and nothing can be written into it. Asked once, before the first one.
@@ -330,7 +340,7 @@ impl PassSession {
                     base,
                     total,
                 });
-                let pushed = self.push(&vid, jobs, &step);
+                let pushed = self.push(&vid, jobs, locks, &step);
                 base += n;
                 imported += pushed.done.iter().filter(|u| !**u).count() as u64;
                 updated += pushed.done.iter().filter(|u| **u).count() as u64;
@@ -363,6 +373,7 @@ impl PassSession {
     /// What `import_commit_into_vaults_progress` would do with "Update matching items" on, over every vault
     /// it would write (a vault it would create counts as empty). `existing` is the live items of the vaults
     /// it looks in (every owned vault). Writes nothing, creates no vault.
+    /// `other_vault_unread` when one of them gave no answer.
     pub fn import_plan_into_vaults(
         &self,
         fallback_vault_id: String,
@@ -382,7 +393,8 @@ impl PassSession {
             .map(|r| r.vid)
             .collect();
         look.extend(owned);
-        let (pool, _) = pool_of(&mut g.client, &look);
+        let (pool, bad) = pool_of(&mut g.client, &look);
+        all_read(&bad)?;
         let existing = pool.iter().filter(|(_, _, i)| i.trashed.is_none()).count() as u64;
         let mut m = Matcher::new(pool);
         let mut c = ImportPlanCounts {
@@ -481,5 +493,15 @@ mod tests {
         assert_eq!(next_color(&["vault-1".into(), String::new()]), "vault-2");
         let all: Vec<String> = (1..=8).map(|i| format!("vault-{i}")).collect();
         assert_eq!(next_color(&all), "vault-1");
+    }
+
+    #[test]
+    fn only_a_vault_that_gave_no_answer_stops_the_matching() {
+        let bad = |why: &str| all_read(&[(Uuid::new_v4(), why.into())]);
+        assert!(all_read(&[]).is_ok());
+        assert!(bad("decryption failed").is_ok());
+        for why in ["network: timed out", "http 503: "] {
+            assert_eq!(bad(why).unwrap_err().to_string(), "other_vault_unread");
+        }
     }
 }

@@ -29,7 +29,8 @@ final class URLSessionFetch: HttpFetch {
 
     private func send(_ method: String, _ path: String, body: Data?, contentType: String?, token: String?,
                       headers: [String: String]) throws -> (UInt16, Data) {
-        if let token { lock.lock(); if token != retired { lastToken = token }; lock.unlock() }
+        // The logout is the last request with its token: a sign-in meanwhile keeps its own.
+        if let token, path != "/v1/auth/logout" { lock.lock(); if token != retired { lastToken = token }; lock.unlock() }
         if path.hasPrefix("/v1/pass/"), stops?(method, path) == true { return (403, Data(#"{"error":"pass_sync_stopped"}"#.utf8)) }
         guard let url = URL(string: base + path) else { throw FetchError.Network(message: "bad url") }
         var req = URLRequest(url: url)
@@ -101,8 +102,8 @@ final class URLSessionFetch: HttpFetch {
     /// The token of the latest request, for the live socket. Never log or persist it.
     var currentToken: String? { lock.lock(); defer { lock.unlock() }; return lastToken }
 
-    /// Best-effort server-side revoke (POST /v1/auth/logout) with the last token the session used. The
-    /// uniffi session has no remote sign-out, so the host does it; blocking, call off the main thread.
+    /// Best-effort server-side revoke (POST /v1/auth/logout) with the last token the session used, for
+    /// a sign-out that does not wait for the session (`signOutRemote` does); blocking, call off the main thread.
     func revoke() { if let t = takeToken() { revoke(token: t) } }
 
     /// Takes the token out for a sign-out that has to wait first: a sign-in meanwhile sets its own, which stays.
@@ -111,6 +112,11 @@ final class URLSessionFetch: HttpFetch {
         guard let t = lastToken else { return nil }
         lastToken = nil; retired = t
         return t
+    }
+
+    /// Ends every request that still runs, except a logout: its call fails as without a connection and gives the session back.
+    func stopRunning() async {
+        for t in await session.allTasks where t.originalRequest?.url?.path.hasSuffix("/v1/auth/logout") != true { t.cancel() }
     }
 
     func revoke(token t: String) {
