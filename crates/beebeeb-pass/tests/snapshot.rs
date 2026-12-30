@@ -10,7 +10,7 @@ use beebeeb_pass::api::*;
 use beebeeb_pass::cache::{MemoryCache, PassCache};
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{Item, ItemType, VaultMeta};
-use beebeeb_pass::snapshot::{last_synced, snapshot_export, snapshot_load};
+use beebeeb_pass::snapshot::{last_synced, snapshot_export, snapshot_load, snapshot_marked};
 use beebeeb_pass::sync::SyncClient;
 use beebeeb_pass::{PassError, TransportError};
 use uuid::Uuid;
@@ -165,4 +165,85 @@ fn export_load_opens_offline_and_blob_is_ciphertext() {
         snapshot_load(&mut c, &root, b"nope"),
         Err(PassError::Format(_))
     ));
+}
+
+/// A copy with one item, saved with a key of its own; `change` edits the written document.
+fn copy_with(change: impl FnOnce(&mut serde_json::Value)) -> (uuid::Uuid, Vec<u8>) {
+    let root = derive_product_key(&MasterKey::from_bytes([7; 32]), Product::Pass).unwrap();
+    let mut a = SyncClient::new(
+        Fake::default(),
+        MemoryCache::new(),
+        MergePolicy::LastWriterWins,
+    );
+    let (vid, _) = block_on(a.create_new_vault(
+        &root,
+        &VaultMeta {
+            name: "Personal".into(),
+            icon: String::new(),
+            color: String::new(),
+        },
+    ))
+    .unwrap();
+    let iid = Uuid::new_v4();
+    block_on(a.put_kept(&vid, &iid, Item::new(ItemType::Login, TITLE, 1_000), 0)).unwrap();
+    block_on(a.list_vaults(&root)).unwrap();
+    block_on(a.pull(&vid)).unwrap();
+    let blob = snapshot_export(&a).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_slice(&blob).unwrap();
+    change(&mut doc);
+    (vid, serde_json::to_vec(&doc).unwrap())
+}
+
+#[test]
+fn a_copy_without_marks_gives_no_keys() {
+    let root = derive_product_key(&MasterKey::from_bytes([7; 32]), Product::Pass).unwrap();
+    // A copy of an earlier version: no word on which rows hold their own key.
+    let (vid, blob) = copy_with(|doc| {
+        doc.as_object_mut().unwrap().remove("marked").unwrap();
+        assert!(doc["vaults"][0]["items"][0].get("own_key").is_none());
+    });
+    assert!(!snapshot_marked(&blob));
+    let mut u = SyncClient::new(
+        Fake::default(),
+        MemoryCache::new(),
+        MergePolicy::LastWriterWins,
+    );
+    snapshot_load(&mut u, &root, &blob).unwrap();
+    let items = u.cache().list_items(&vid).unwrap();
+    assert_eq!(items.len(), 1);
+    // `snapshot_marked` tells the host, and a host whose earlier copies can hold other keys drops them all.
+    assert!(u.item_key(&vid, &items[0].0).is_some());
+    u.drop_item_keys();
+    assert!(u.item_key(&vid, &items[0].0).is_none());
+    assert_eq!(u.cache().list_items(&vid).unwrap().len(), 1);
+
+    // A marked copy whose row says that it does not hold the item's own key: loading gives none.
+    let (vid, blob) = copy_with(|doc| doc["vaults"][0]["items"][0]["own_key"] = false.into());
+    assert!(snapshot_marked(&blob));
+    let mut m = SyncClient::new(
+        Fake::default(),
+        MemoryCache::new(),
+        MergePolicy::LastWriterWins,
+    );
+    snapshot_load(&mut m, &root, &blob).unwrap();
+    let items = m.cache().list_items(&vid).unwrap();
+    assert_eq!(items.len(), 1);
+    assert!(m.item_key(&vid, &items[0].0).is_none());
+}
+
+#[test]
+fn a_marked_copy_keeps_the_keys() {
+    let root = derive_product_key(&MasterKey::from_bytes([7; 32]), Product::Pass).unwrap();
+    let (vid, blob) = copy_with(|_| {});
+    assert!(snapshot_marked(&blob));
+    assert!(!snapshot_marked(b"nope"));
+    let mut m = SyncClient::new(
+        Fake::default(),
+        MemoryCache::new(),
+        MergePolicy::LastWriterWins,
+    );
+    snapshot_load(&mut m, &root, &blob).unwrap();
+    let items = m.cache().list_items(&vid).unwrap();
+    assert_eq!(items.len(), 1);
+    assert!(m.item_key(&vid, &items[0].0).is_some());
 }

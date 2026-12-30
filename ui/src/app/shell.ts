@@ -21,7 +21,7 @@ import { healthPanel, onHealthCount, sideHealthCount } from './health.ts'
 import { historyPanel } from './history.ts'
 import { importPanel } from './import.ts'
 import { itemPanel, revealed } from './item.ts'
-import { itemlistPanel } from './itemlist.ts'
+import { itemList, itemlistPanel } from './itemlist.ts'
 import { disposeKeyEntry, hideKeyEntry } from './key-entry.ts'
 import { approvePanel } from './link.ts'
 import { sendPanel } from './send.ts'
@@ -94,6 +94,9 @@ export async function refreshVaults(ctx: Pick<Ctx, 'pass' | 'vaults' | 'vault' |
 export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOptions, render: () => Promise<void>): Promise<() => void> {
   const fail = (e: unknown) => plainError(new Error(errMessage((e as Error).message) || (e as Error).message))
   const show = (...n: Node[]) => root.replaceChildren(...n)
+  const askEmail = async () => { try { return await pass.email() } catch { return '' } } // footer shows no address
+  const askLockMin = async () => { try { return await pass.autoLockMinutes() } catch { return 0 } } // shows "Unlocked"
+  const emailP = askEmail(), lockMinP = askLockMin()
   const none = await noCopyHere(pass)
   let vaults: Vault[] = []
   let vaultsErr: unknown
@@ -114,6 +117,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   let ended = false
   let bannerRo: ResizeObserver | undefined
   let panel: Panel = { k: 'item' }
+  let listView: ReturnType<typeof itemList> | undefined
   let view: 'list' | 'detail' = 'list'
   let navOpen = false
   let loadErr = ''
@@ -280,8 +284,8 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   let sideReady = false
   let held = false // a save runs, see hold()
 
-  try { email = await pass.email() } catch { /* footer shows no address */ }
-  try { lockMin = await pass.autoLockMinutes() } catch { /* shows "Unlocked" */ }
+  email = await emailP
+  lockMin = await lockMinP
   const side = h('nav', { class: 'side', 'aria-label': t('shell.nav.label') })
   const banners = h('div', { class: 'banners' })
   const listHost = h('div', { class: 'listhost' })
@@ -350,7 +354,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     clearTimeout(vaultsTimer); clearInterval(poll); clearInterval(leftTimer); clearInterval(trashTimer); timers.forEach(clearTimeout); chan?.close()
     root.removeEventListener('pointerdown', idle); root.removeEventListener('keydown', idle)
     document.removeEventListener('keydown', onKey); document.removeEventListener('pointerdown', onOutside)
-    unsubVaults(); stop = undefined
+    unsubVaults(); listView?.dispose(); listView = undefined; stop = undefined
   }
   const stopNow = () => stop?.()
 
@@ -440,11 +444,16 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   }
   function setFilter(f: ListFilter) {
     const was = panel
+    const oldQ = filt().q
     const typing = same({ ...filt(), q: undefined }, { ...f, q: undefined }) && panel.k === 'item'
     ctx.filter = f
     if (search.value !== (f.q ?? '')) search.value = f.q ?? ''
     panel = { k: 'item' }; setNav(false); setView('list')
-    drawList(); drawDetail(); drawSide()
+    if (typing) {
+      drawList()
+      if (!shown || !current()) drawDetail(); else drawState()
+      if (!oldQ !== !f.q) drawSide()
+    } else { drawList(); drawDetail(); drawSide() }
     record(typing ? 'replace' : 'push')
     closedEditor(was)
   }
@@ -460,7 +469,8 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   function select(id: string) {
     const was = panel
     const leavingEdit = was.k === 'edit' // a saved editor is replaced by the item it made
-    ctx.sel = id; revealed.clear(); panel = { k: 'item' }; setView('detail'); drawList(); drawDetail(); drawSide()
+    ctx.sel = id; revealed.clear(); panel = { k: 'item' }; setView('detail')
+    if (was.k === 'item' && listView?.vault === ctx.vault.id) { listView.select(); drawDetail() } else { drawList(); drawDetail(); drawSide() }
     record(quiet || leavingEdit ? 'replace' : 'push')
     closedEditor(was)
   }
@@ -703,7 +713,10 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
 
   function drawList() {
     drawBanners(); drawHead(); drawState()
-    listHost.replaceChildren(loaded ? itemlistPanel(ctx, { k: 'list', filter: filt() }) : listSkel())
+    if (!loaded) { listView?.dispose(); listView = undefined; listHost.replaceChildren(listSkel()); return }
+    if (!listView || listView.vault !== ctx.vault.id) {
+      listView?.dispose(); listView = itemList(ctx, filt()); listHost.replaceChildren(listView.el)
+    } else listView.update(filt())
   }
 
   const PANEL: { [K in Panel['k']]: (p: Extract<Panel, { k: K }>) => HTMLElement } = {

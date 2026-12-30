@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 
 /// PI-A57-words: the question before signing out. The line opens the Beebeeb Pass entry with its 12 words; nobody is signed out.
@@ -52,6 +53,7 @@ struct SignOutWordsLink: View {
 /// Same title and text, the line close to the sentence, then Cancel and Sign out side by side.
 struct SignOutQuestionCard: View {
     @Environment(\.theme) private var t
+    @Environment(\.bbWidth) private var width
     let title: String
     let text: String
     let note: String?
@@ -70,7 +72,9 @@ struct SignOutQuestionCard: View {
             .background(t.surface, in: RoundedRectangle(cornerRadius: 30))
             .overlay(RoundedRectangle(cornerRadius: 30).stroke(t.cardBorder, lineWidth: 0.5))
             .padding(.horizontal, 12).padding(.bottom, 8)
+            .frame(maxWidth: width == .narrow ? nil : 560)
         }
+        .onAppear { PassKeys.asking = true }.onDisappear { PassKeys.asking = false }
         .accessibilityAddTraits(.isModal)
     }
 
@@ -89,7 +93,7 @@ struct SignOutQuestionCard: View {
                 SignOutWordsLink(action: onSeeWords)
             }
             HStack(spacing: Space.md) {
-                QuietButton(title: String(localized: "Cancel"), id: "security-confirm-cancel", action: onCancel)
+                QuietButton(title: String(localized: "Cancel"), id: "security-confirm-cancel", action: onCancel).keyboardShortcut(.cancelAction)
                 Button(action: onConfirm) { Text(verbatim: confirmTitle) }
                     .buttonStyle(.mainDanger)
                     .accessibilityIdentifier("security-confirm-confirm")

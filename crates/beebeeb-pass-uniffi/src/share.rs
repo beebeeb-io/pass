@@ -57,6 +57,44 @@ impl PassSession {
     pub(crate) fn peers_put(&self, p: PeerStore) {
         *self.pins() = p;
     }
+
+    /// After an import: whoever an item of `changed` (vault, item) is shared with gets the copy of now. Best effort, the
+    /// import itself went through. `planned` as in `push`; the lock is taken per item, so a lock in between ends it.
+    pub(crate) fn refresh_shared(&self, changed: &[(Uuid, Uuid)], planned: u64) {
+        if changed.is_empty() {
+            return;
+        }
+        let store = self.peers_copy();
+        let mine = {
+            let g = self.g();
+            if g.is_local() || g.locks != planned {
+                return;
+            }
+            match block_on(share::my_item_shares(&g.auth, &store)) {
+                Ok(m) => m,
+                Err(_) => return,
+            }
+        };
+        let mut seen = std::collections::HashSet::new();
+        for (vid, iid) in changed {
+            let shared = mine
+                .iter()
+                .any(|o| o.vault_id == *vid && o.item_id == *iid);
+            if !shared || !seen.insert((*vid, *iid)) {
+                continue;
+            }
+            let g = self.g();
+            if g.locks != planned {
+                return;
+            }
+            if matches!(g.client.cache().get_item(vid, iid), Ok(Some(c)) if !is_protected(&c.item))
+            {
+                let _ = block_on(share::push_item_shares_with(
+                    &g.auth, &g.client, &store, vid, iid,
+                ));
+            }
+        }
+    }
 }
 
 fn role(s: &str) -> R<Role> {
@@ -242,6 +280,15 @@ impl PassSession {
         ))?)
     }
 
+    /// Every item share this account may see: its own and those a manager shared from a vault it owns (rows carry
+    /// `shared_by`). Same JSON as `my_item_shares`.
+    pub fn all_item_shares(&self) -> R<String> {
+        json(&block_on(share::all_item_shares(
+            &self.ga()?.auth,
+            &self.peers_copy(),
+        ))?)
+    }
+
     pub fn revoke_item_share(&self, share_id: String) -> R<()> {
         Ok(block_on(share::revoke_item_share(
             &self.ga()?.auth,
@@ -416,8 +463,8 @@ impl PassSession {
     }
 
     /// After the owner saved an item: refreshes the copy of every share of it. Returns how many. An item that is not shared
-    /// costs one request. A copy with another item key is not sent (`share_key_changed`): the recipient could not open the new
-    /// one, and keeps the one they have.
+    /// costs one request. A copy with another item key goes with the item's key of now when that person was compared on this
+    /// device and still has the same key. Else it is not sent (`share_key_changed`), and the recipient keeps the one they have.
     pub fn push_item_shares(&self, vault_id: String, item_id: String) -> R<u64> {
         let (vid, iid) = (uuid(&vault_id)?, uuid(&item_id)?);
         let mut g = self.ga()?;
@@ -436,7 +483,10 @@ impl PassSession {
         {
             return Ok(0);
         }
-        let n = block_on(share::push_item_shares(&g.auth, &g.client, &vid, &iid))?;
+        let store = self.peers_copy();
+        let n = block_on(share::push_item_shares_with(
+            &g.auth, &g.client, &store, &vid, &iid,
+        ))?;
         Ok(n as u64)
     }
 

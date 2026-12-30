@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -127,6 +128,9 @@ final class SendModel: ObservableObject {
             return .failure(SendFailure(String(localized: "Something went wrong. Nothing was changed. Try again in a moment.")))
         }
         let s = app.session, secs = UInt64(expiry.rawValue), max = UInt32(opens)
+        // Leaving the app halfway: the link is still made and the note still goes.
+        let bg = BackgroundWork.begin("pass-send")
+        defer { BackgroundWork.end(bg) }
         let r: Result<SendCreatedReply, SendFailure> = await Task.detached {
             let item = newId()
             let rev: UInt64
@@ -201,7 +205,7 @@ struct SendLinksView: View {
                 Section {
                     ForEach(active) { r in
                         Button { asking = r } label: { SendRowView(row: r, title: model.titles[r.id], active: true, now: now) }
-                            .buttonStyle(.plain).disabled(revoking != nil)
+                            .buttonStyle(.plain).hoverEffect(.highlight).disabled(revoking != nil)
                             .accessibilityIdentifier("send-active-\(model.titles[r.id] ?? r.id)")
                             .accessibilityHint("Opens the choice to revoke this link")
                             .swipeActions { Button("Revoke", systemImage: "xmark.circle", role: .destructive) { Task { await revoke(r) } } }
@@ -220,7 +224,7 @@ struct SendLinksView: View {
                 footer: { hint }
             }
         }
-        .bbList(t)
+        .bbList(t).bbColumn(680)
         .navigationTitle("Send links").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if app.mayWrite {
@@ -228,7 +232,7 @@ struct SendLinksView: View {
             }
         }
         .accessibilityIdentifier("send-links-screen")
-        .navigationDestination(isPresented: $new) { NewSendLinkView(model: model) }
+        .bbDestination(isPresented: $new) { NewSendLinkView(model: model) }
         .confirmationDialog("Revoke this link?", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), titleVisibility: .visible, presenting: asking) { r in
             Button("Revoke", role: .destructive) { Task { await revoke(r) } }.accessibilityIdentifier("send-revoke")
             Button("Keep", role: .cancel) {}
@@ -270,13 +274,13 @@ private struct SendRowView: View {
         if active {
             let when = sendWhen((row.expires ?? now).timeIntervalSince(now))
             if let max = row.maxViews, let left = row.viewsLeft { return Text("Expires in \(when) · \(left) of \(max) views left") }
-            return Text("Expires in \(when) · opened \(row.views) times")
+            return Text("Expires in \(when) · opened ^[\(row.views) time](inflect: true)")
         }
         let day = (row.expires ?? now).formatted(.dateTime.day().month(.abbreviated))
         switch row.status ?? "" {
-        case "revoked": return row.views == 0 ? Text("Revoked · never opened") : Text("Revoked · opened \(row.views) times")
+        case "revoked": return row.views == 0 ? Text("Revoked · never opened") : Text("Revoked · opened ^[\(row.views) time](inflect: true)")
         case "used_up": return Text("Opened · gone")
-        default: return row.views == 0 ? Text("Expired \(day) · never opened") : Text("Expired \(day) · opened \(row.views) times")
+        default: return row.views == 0 ? Text("Expired \(day) · never opened") : Text("Expired \(day) · opened ^[\(row.views) time](inflect: true)")
         }
     }
     private var pill: Text {
@@ -374,16 +378,17 @@ struct NewSendLinkView: View {
             if let ready { SendReadyBody(ready: ready) } else { form }
         }
         .scrollDismissesKeyboard(.immediately)
+        .bbColumn()
         .background(t.bg.ignoresSafeArea())
         .navigationTitle(ready == nil ? Text("New Send link") : Text("Send link")).navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden()
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                if ready == nil { Button("Cancel") { dismiss() }.accessibilityIdentifier("send-cancel") }
+                if ready == nil { Button("Cancel") { dismiss() }.disabled(working).accessibilityIdentifier("send-cancel") }
                 else { Button("Done") { dismiss() }.accessibilityIdentifier("send-done") }
             }
         }
-        .sheet(isPresented: $picking) { SendFieldPicker { picked = $0; error = nil }.bbSheet(t) }
+        .bbSheet(isPresented: $picking) { SendFieldPicker { picked = $0; error = nil }.bbSheet(t).bbSheetSize() }
         .accessibilityIdentifier(ready == nil ? "send-new-screen" : "send-ready-screen")
     }
 
@@ -408,7 +413,7 @@ struct NewSendLinkView: View {
                             Button { picked = nil } label: {
                                 Image(systemName: "xmark.circle.fill").foregroundStyle(t.textTertiary).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.plain).hoverEffect(.highlight)
                                 .accessibilityLabel("Remove the item").accessibilityIdentifier("send-picked-clear")
                         }
                     } else {
@@ -464,6 +469,7 @@ struct NewSendLinkView: View {
             .accessibilityElement(children: .combine).accessibilityIdentifier("send-key-note")
             ErrorLine(text: error)
             PrimaryButton(title: "Create link", busy: working, id: "send-create") { Task { await create() } }
+                .modifier(SaveKey(name: "Create link") { Task { await create() } })
                 .disabled(!canCreate)
         }
         .padding(.horizontal, 16).padding(.top, Space.md).padding(.bottom, Space.xl)
@@ -483,6 +489,7 @@ struct NewSendLinkView: View {
     }
 
     private func create() async {
+        guard !working else { return }
         working = true; error = nil
         let r = await model.create(app: app, title: title, text: payload, expiry: expiry, opens: opens, password: askPassword ? password : nil)
         working = false
@@ -551,7 +558,7 @@ private struct SendReadyBody: View {
                     Button { copy() } label: {
                         Image(systemName: "doc.on.doc").foregroundStyle(t.textSecondary).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.plain).hoverEffect(.highlight)
                         .accessibilityLabel("Copy link").accessibilityIdentifier("send-copy-icon")
                 }
                 .padding(.leading, 14).padding(.trailing, 4).frame(minHeight: 46)
@@ -591,28 +598,37 @@ private struct SendReadyBody: View {
     }
 }
 
-/// Picks one field of one item in the open vault. Values stay hidden; only the field names are listed.
+/// Picks one field of one item, from every vault. Values stay hidden; only the field names are listed.
 private struct SendFieldPicker: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var index = VaultIndex.shared
     @State private var query = ""
     let pick: (SendField) -> Void
 
     private var rows: [VaultItem] {
         // Never the Beebeeb Pass entry: the crate refuses to send it, but a picked field travels in a note it cannot recognise.
-        let live = app.items.filter { $0.item.type != "account" && $0.item.trashed == nil && !Self.fields(of: $0.item).isEmpty }
+        let live = (index.all.isEmpty ? app.items : index.all)
+            .filter { $0.item.type != "account" && $0.item.trashed == nil && !Self.fields(of: $0.item).isEmpty }
+            .sorted { $0.item.title.localizedCaseInsensitiveCompare($1.item.title) == .orderedAscending }
         let q = query.trimmingCharacters(in: .whitespaces)
         return q.isEmpty ? live : live.filter { $0.item.title.localizedCaseInsensitiveContains(q) }
     }
-    /// (name, value) of everything that can be sent: the non-empty fields, then the notes.
+    /// (name, value) of everything that can be sent: the non-empty fields, those of its sections too, then the notes.
     private static func fields(of item: PassItem) -> [(name: String, value: String)] {
-        var out = item.fields.filter { !$0.value.isEmpty }.map { (name: $0.name, value: $0.value) }
+        var out = item.allFields.filter { !$0.value.isEmpty }.map { (name: $0.name, value: $0.value) }
         if !item.notes.isEmpty { out.append((name: String(localized: "notes"), value: item.notes)) }
         return out
     }
+    /// The item's title, with its vault when there is more than one.
+    private func header(_ r: VaultItem) -> String {
+        guard app.vaults.count > 1, let v = app.vaults.first(where: { $0.id == r.vaultId }) else { return r.item.title }
+        return "\(r.item.title) · \(v.name)"
+    }
 
     var body: some View {
+        let rows = self.rows
         NavigationStack {
             List {
                 if rows.isEmpty {
@@ -627,15 +643,15 @@ private struct SendFieldPicker: View {
                                 HStack { Text(f.name).foregroundStyle(t.text); Spacer(); Text("Hidden").foregroundStyle(t.textSecondary) }
                                     .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain).accessibilityIdentifier("send-pick-\(r.item.title)-\(f.name)")
+                            .buttonStyle(.plain).hoverEffect(.highlight).accessibilityIdentifier("send-pick-\(r.item.title)-\(f.name)")
                         }
-                    } header: { Text(r.item.title) }
+                    } header: { Text(verbatim: header(r)) }
                 }
             }
             .bbList(t)
             .searchable(text: $query, prompt: Text("Search items"))
             .navigationTitle("Choose a field").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() }.accessibilityIdentifier("send-pick-cancel") } }
+            .toolbar { ToolbarItem(placement: .topBarLeading) { Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).accessibilityIdentifier("send-pick-cancel") } }
         }
     }
 }

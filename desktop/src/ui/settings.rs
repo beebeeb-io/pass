@@ -335,7 +335,7 @@ fn general(s: &State, t: &Theme) -> El {
     page = page
         .child(section_label("vault-label", "Vault", t))
         .child(group(vault_rows_view(s, t), t));
-    let links = crate::browsers::settings_links();
+    let links = crate::ext_links::settings_links();
     if !links.is_empty() {
         let n = links.len();
         let rows = links

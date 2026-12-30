@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 import UIKit
 
@@ -91,16 +92,17 @@ struct BackupSettingsView: View {
             case .failed(let problem, let last): failed(problem, last: last)
             }
         }
-        .bbList(t)
+        .bbList(t).bbColumn(680)
         .listSectionSpacing(.compact)
         .navigationTitle("iCloud backup").navigationBarTitleDisplayMode(.inline)
         .task { await engine.check() }
         .task(id: engine.status.reloadKey) { await copies.reload() }
         .backupTurnOn($turnOn)
-        .sheet(isPresented: $askOff) {
+        .bbSheet(isPresented: $askOff) {
             TurnOffBackupSheet(keep: { askOff = false; turnOff(delete: false) },
                                delete: { askOff = false; turnOff(delete: true) },
                                cancel: { askOff = false })
+            .bbSheetSize()
         }
     }
 
@@ -113,7 +115,7 @@ struct BackupSettingsView: View {
                    text: String(localized: "They are still in iCloud. Try again when you're online."), id: "backup-delete-failed")
         }
         toggle(footer: has ? "Pass isn't backing up new changes."
-                           : "Pass isn't backing up your vault. If you lose this iPhone, you can lose the vault.")
+                           : "Pass isn't backing up your vault. If you lose this \(BBDevice.word), you can lose the vault.")
         if has {
             let newest = copies.inCloud.first
             // Listed: only a time iCloud confirms. Not listed (signed out): the engine's record.
@@ -126,12 +128,12 @@ struct BackupSettingsView: View {
                         if deleting { ProgressView() } else { Image(systemName: "trash").foregroundStyle(Color.primary) }
                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).disabled(deleting).accessibilityIdentifier("backup-delete-copies")
+                .buttonStyle(.plain).hoverEffect(.highlight).disabled(deleting).accessibilityIdentifier("backup-delete-copies")
                 .confirmationDialog("Delete the copies in iCloud?", isPresented: $askDelete, titleVisibility: .visible) {
                     Button("Delete the copies", role: .destructive) { turnOff(delete: true) }
                         .accessibilityIdentifier("backup-delete-confirm")
                     Button("Cancel", role: .cancel) {}
-                } message: { Text("Your vault stays on this iPhone.") }
+                } message: { Text("Your vault stays on this \(BBDevice.word).") }
             } header: {
                 head(copies.listed && !copies.inCloud.isEmpty
                      ? bbPlural("Still in iCloud: ^[\(copies.inCloud.count) copy](inflect: true)")
@@ -276,7 +278,7 @@ struct BackupSettingsView: View {
     private func action(_ title: String, id: String) -> some View {
         Button { engine.backUpNow() } label: {
             iconRow("arrow.clockwise", title: Text(verbatim: title), sub: nil).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityIdentifier(id)
+        }.buttonStyle(.plain).hoverEffect(.highlight).accessibilityIdentifier(id)
     }
 
     private func todo(_ n: Int, _ title: LocalizedStringResource, path: LocalizedStringResource? = nil, sub: String? = nil) -> some View {
@@ -320,12 +322,12 @@ private struct TurnOffBackupSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.md) {
                 Text("Turn off iCloud backup?").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                Text("Your vault stays on this iPhone. Copies you keep in iCloud still open with your 12 words, but no new ones are made.")
+                Text("Your vault stays on this \(BBDevice.word). Copies you keep in iCloud still open with your 12 words, but no new ones are made.")
                     .font(.callout).foregroundStyle(t.textSecondary)
                 VStack(spacing: 6) {
                     PrimaryButton(title: String(localized: "Turn off, keep the copies"), id: "backup-off-keep", action: keep)
                     PrimaryButton(title: String(localized: "Turn off, delete the copies"), danger: true, id: "backup-off-delete", action: delete)
-                    TextAction(title: String(localized: "Cancel"), id: "backup-off-cancel", action: cancel)
+                    TextAction(title: String(localized: "Cancel"), id: "backup-off-cancel", action: cancel).keyboardShortcut(.cancelAction)
                 }
                 .padding(.top, Space.xs)
             }

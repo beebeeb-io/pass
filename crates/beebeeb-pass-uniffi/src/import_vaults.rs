@@ -139,6 +139,22 @@ pub(crate) fn jobs_of(
     jobs
 }
 
+/// The items (vault, item) of a plan that are the same already. An import that a lock cut off may have written them
+/// without refreshing their shared copies. Asked before [`jobs_of`], which takes the actions.
+pub(crate) fn same_in(
+    m: &Matcher,
+    target: &Uuid,
+    plan: &beebeeb_pass_import::Plan,
+) -> Vec<(Uuid, Uuid)> {
+    plan.actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Unchanged(id) => Some((m.vault_of(id).unwrap_or(*target), *id)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The vault the first matched item of `plan` sits in (updated or unchanged).
 fn held_in(m: &Matcher, plan: &beebeeb_pass_import::Plan) -> Option<Uuid> {
     plan.actions.iter().find_map(|a| match a {
@@ -272,6 +288,8 @@ impl PassSession {
         }
         let mut m = Matcher::new(pool);
         let mut planned: Vec<Planned> = Vec::new();
+        // What is updated or already the same: its shared copies are refreshed at the end.
+        let mut changed: Vec<(Uuid, Uuid)> = Vec::new();
         // Travel mode hides a new vault at once, and nothing can be written into it. Asked once, before the first one.
         let mut may_make = g.is_local();
         for r in routes {
@@ -282,6 +300,7 @@ impl PassSession {
             }
             let mut plan = m.plan(&r.vid, &r.items, update_matching, stamp);
             let held = held_in(&m, &plan);
+            changed.extend(same_in(&m, &r.vid, &plan));
             let mut jobs = jobs_of(&m, &r.vid, &mut plan, stamp);
             let (mut vid, mut created) = (r.vid, r.created);
             if r.created {
@@ -341,6 +360,7 @@ impl PassSession {
                     total,
                 });
                 let pushed = self.push(&vid, jobs, locks, &step);
+                changed.extend(pushed.updated.iter().map(|id| (vid, *id)));
                 base += n;
                 imported += pushed.done.iter().filter(|u| !**u).count() as u64;
                 updated += pushed.done.iter().filter(|u| **u).count() as u64;
@@ -367,6 +387,7 @@ impl PassSession {
                 unchanged: p.unchanged,
             });
         }
+        self.refresh_shared(&changed, locks);
         Ok(out)
     }
 

@@ -63,7 +63,8 @@ pub(super) fn strip(s: &State, t: &Theme) -> El {
         .child(outline("item-history", "History", t).on_press(|s: &mut State| s.open_history()))
 }
 
-/// The path field: the text sits in the middle of the box (the shared `input` only centres on macOS).
+/// The path field: the text sits in the middle of the box (the shared `input` only centres on macOS), and beside it
+/// the system's file window.
 fn path_field(edit: &TextEdit, t: &Theme) -> El {
     col()
         .gap(4.0)
@@ -75,30 +76,56 @@ fn path_field(edit: &TextEdit, t: &Theme) -> El {
         ))
         .child(
             row()
-                .h(36.0)
-                .px(10.0)
-                .center_y()
-                .radius(6.0)
-                .fill(t.field)
-                .border(1.0, t.card_border)
+                .gap(8.0)
+                .items_end()
                 .child(
-                    text_input(edit, type_::LIST_ITEM)
-                        .on_edit(|s: &mut State| &mut s.files.path)
-                        .key("files-path".to_string())
-                        .label("Add a file".to_string())
-                        .single_line()
-                        .caret(t.text, t.accent_wash)
-                        .color(t.text)
-                        .placeholder(
-                            crate::platform::by_device(
-                                "/Users/you/Documents/lease.pdf",
-                                "C:\\Users\\you\\Documents\\lease.pdf",
-                            )
-                            .to_string(),
-                            t.text_tertiary,
+                    row()
+                        .h(36.0)
+                        .px(10.0)
+                        .center_y()
+                        .radius(6.0)
+                        .fill(t.field)
+                        .border(1.0, t.card_border)
+                        .child(
+                            text_input(edit, type_::LIST_ITEM)
+                                .on_edit(|s: &mut State| &mut s.files.path)
+                                .key("files-path".to_string())
+                                .label("Add a file".to_string())
+                                .single_line()
+                                .caret(t.text, t.accent_wash)
+                                .color(t.text)
+                                .placeholder(
+                                    crate::platform::by_device(
+                                        "/Users/you/Documents/lease.pdf",
+                                        "C:\\Users\\you\\Documents\\lease.pdf",
+                                    )
+                                    .to_string(),
+                                    t.text_tertiary,
+                                )
+                                .w(0.0)
+                                .grow(1.0),
                         )
-                        .w(0.0)
                         .grow(1.0),
+                )
+                .child(
+                    outline("files-choose", "Choose file…", t).on_press_tx(
+                        |s: &mut State, tx: &mut rune::Tx| {
+                            s.touch();
+                            let options = rune::FileDialogOptions {
+                                title: "Choose a file".into(),
+                                ..Default::default()
+                            };
+                            tx.open_file(options, |s: &mut State, result, _tx| {
+                                let Ok(Some(path)) = result else {
+                                    return;
+                                };
+                                s.touch();
+                                s.files
+                                    .path
+                                    .replace_text(path.to_string_lossy().into_owned());
+                            });
+                        },
+                    ),
                 ),
         )
 }
@@ -134,6 +161,7 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
     let ended = s.plan_ended();
     let offline_plan = s.plan_offline();
     let local = s.is_local();
+    let busy = s.files.busy();
     // The key entry can't be changed, nor a vault you may only look at: the files are only listed and downloaded.
     let fixed = s.entry_shown() || s.only_look();
     let total: u64 = item.attachments.iter().map(|a| a.size).sum();
@@ -203,8 +231,13 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
                     )),
             )
             .children((!offline_plan).then(|| {
-                outline(&format!("file-{n}-download"), "Download", t)
-                    .on_press(move |s: &mut State| s.download_attachment(id.clone(), name.clone()))
+                let b = outline(&format!("file-{n}-download"), "Download", t)
+                    .on_press(move |s: &mut State| s.download_attachment(id.clone(), name.clone()));
+                if busy {
+                    b.disabled(true).opacity(0.5)
+                } else {
+                    b
+                }
             }));
         if !fixed && !ended {
             line = line.child(
@@ -249,11 +282,16 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
                     .child(el().w(w).h(6.0).radius(3.0).fill(t.accent)),
             );
     } else {
-        pane = pane.child(path_field(&s.files.path, t)).child(
-            primary("files-add", "Add attachment", t)
-                .w(180.0)
-                .on_press(|s: &mut State| s.add_attachment()),
-        );
+        let add = primary("files-add", "Add attachment", t)
+            .w(180.0)
+            .on_press(|s: &mut State| s.add_attachment());
+        pane = pane
+            .child(path_field(&s.files.path, t))
+            .child(if busy {
+                add.disabled(true).opacity(0.5)
+            } else {
+                add
+            });
     }
     if let Some(words) = s
         .files

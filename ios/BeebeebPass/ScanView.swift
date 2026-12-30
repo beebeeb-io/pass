@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 import AVFoundation
 
@@ -20,7 +21,7 @@ struct ScanView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.lg) {
                     viewfinder
-                    Text("Point the camera at the QR code a site shows when you turn on two-factor. The code is read on this iPhone.")
+                    Text("Point the camera at the QR code a site shows when you turn on two-factor. The code is read on this \(BBDevice.word).")
                         .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity).padding(.horizontal, 8)
                     if cameraPresent && access != .authorized && !message.isEmpty {
@@ -63,7 +64,7 @@ struct ScanView: View {
             }
             .background(t.bg)
             .navigationTitle("Scan setup key").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.foregroundStyle(t.text).accessibilityIdentifier("scan-cancel") } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).foregroundStyle(t.text).accessibilityIdentifier("scan-cancel") } }
         }
         // PI-07n: a partial sheet over the editor; typing a key by hand takes the full height.
         .presentationDetents([.fraction(0.62), .large], selection: $detent)
@@ -89,7 +90,7 @@ struct ScanView: View {
     private var message: String {
         if !cameraPresent { return String(localized: "This device has no camera, so it can't scan. Paste the setup key instead.") }
         switch access {
-        case .notDetermined: return String(localized: "Pass needs the camera to read the QR code. The picture never leaves this iPhone.")
+        case .notDetermined: return String(localized: "Pass needs the camera to read the QR code. The picture never leaves this \(BBDevice.word).")
         case .denied, .restricted: return String(localized: "Camera access is off for Pass. Turn it on in Settings, or paste the setup key.")
         default: return ""
         }

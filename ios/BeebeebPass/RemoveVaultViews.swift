@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 
 /// PI-O70b / PI-O70c: "Remove this vault from this iPhone" for a local vault. The 12 words of the master key are checked
@@ -56,7 +57,7 @@ struct RemoveVaultView: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("No words? Confirm it's you instead: type REMOVE, then use Face ID or this vault's password.")
+                    Text("No words? Confirm it's you instead: type REMOVE, then use \(Biometry.word) or this vault's password.")
                         .font(.subheadline).foregroundStyle(t.textSecondary)
                     TextField("REMOVE", text: $typed).font(.callout.monospaced())
                         .textInputAutocapitalization(.characters).autocorrectionDisabled()
@@ -75,11 +76,12 @@ struct RemoveVaultView: View {
             }.padding(.horizontal, 16).padding(.bottom, 30)
         }
         .scrollDismissesKeyboard(.interactively)
+        .bbColumn(680)
         .identityGate($gate)
         .deleteCopiesAsk(isPresented: $askCopies) { delete in
             Task { if confirmedByGate { await removeWithSession(deleteCopies: delete) } else { await removeWithWords(deleteCopies: delete) } }
         }
-        .sheet(isPresented: $phraseSheet) { LocalPhraseSheet() }
+        .bbSheet(isPresented: $phraseSheet) { LocalPhraseSheet().bbSheetSize() }
         .background(t.surface).navigationTitle("Remove this vault").navigationBarTitleDisplayMode(.large)
         .onAppear { if focus == nil { focus = 0 } }
         .task { await backup.check() }
@@ -92,11 +94,11 @@ struct RemoveVaultView: View {
     private var warning: Text {
         switch backup.inCloud {
         case .current:
-            return Text("This deletes the vault on this iPhone. Its backup in iCloud opens with your 12 words. You can keep that backup or delete it too.")
+            return Text("This deletes the vault on this \(BBDevice.word). Its backup in iCloud opens with your 12 words. You can keep that backup or delete it too.")
         case .outdated(let date):
-            return Text("This deletes the vault on this iPhone. \(BackupCopy.outdated(date)) You can keep that backup or delete it too.")
+            return Text("This deletes the vault on this \(BBDevice.word). \(BackupCopy.outdated(date)) You can keep that backup or delete it too.")
         case .waiting:
-            return Text("This deletes the vault on this iPhone. \(BackupCopy.waiting)")
+            return Text("This deletes the vault on this \(BBDevice.word). \(BackupCopy.waiting)")
         case .nothing:
             return Text("This deletes the only copy of this vault on this device. There is no account behind it, so nothing can bring it back.")
         }
@@ -108,7 +110,7 @@ struct RemoveVaultView: View {
             Text("Your 12 words are in the Beebeeb Pass entry at the top of your vault, and in Settings > Master key.")
                 .font(.subheadline).foregroundStyle(t.textSecondary).accessibilityIdentifier("remove-vault-hint")
             if let e = keyEntry {
-                NavigationLink { FocusedItemView(row: e).environmentObject(shares) } label: {
+                BBLink { FocusedItemView(row: e).environmentObject(shares) } label: {
                     Text("Open the Beebeeb Pass entry").font(.subheadline.weight(.semibold)).underline()
                 }.accessibilityIdentifier("remove-vault-entry-link")
             } else {
@@ -177,7 +179,7 @@ struct RemoveVaultView: View {
             guard typedOK else { return }
             focus = nil
             gate = .destructive("reauth-remove-vault", title: String(localized: "Remove this vault"),
-                                reason: String(localized: "Remove this vault from this iPhone", comment: "Face ID prompt reason")) { _ in
+                                reason: String(localized: "Remove this vault from this \(BBDevice.word)", comment: "Face ID prompt reason")) { _ in
                 confirmedByGate = true; askCopies = true
             }
             return

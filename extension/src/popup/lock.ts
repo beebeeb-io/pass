@@ -48,21 +48,23 @@ export function cameToFront(): void { const run = onFront; quiet = false; onFron
  *  so only a refusal right after "1 attempt left" is the third wrong try. */
 let lastLeft: number | undefined
 
-/** The popup asks the desktop for Touch ID / Hello by itself only when the link is paired, the app answers, nothing was asked yet this open and the session is alive. */
-export function wantsAutoAsk(st: DesktopStatus | undefined, info: Pick<LockInfo, 'sessionEnded'>, spent: boolean): boolean {
-  return !spent && !info.sessionEnded && usable(st)
+export type DesktopState = DesktopStatus & { inWindow?: boolean }
+/** The popup asks the desktop for Touch ID / Hello by itself only when the link is paired, the app answers, its own window is not what asks,
+ *  nothing was asked yet this open and the session is alive. */
+export function wantsAutoAsk(st: DesktopState | undefined, info: Pick<LockInfo, 'sessionEnded'>, spent: boolean): boolean {
+  return !spent && !info.sessionEnded && !st?.inWindow && usable(st)
 }
 /** Paired and the app is there to answer (what the Touch ID / Hello button needs). */
 export const usable = (st: DesktopStatus | undefined): boolean => !!st?.host && st.paired && (st.app === 'open' || st.app === 'locked')
 /** How a failed desktop request reads: a refusal or cancel is the person's own choice, nothing to say. */
-export function desktopFail(e: unknown): 'cancelled' | 'app_closed' | 'own_session_unopened' | 'failed' {
+export function desktopFail(e: unknown): 'cancelled' | 'app_closed' | 'own_session_unopened' | 'in_window' | 'failed' {
   const m = String((e as Error)?.message ?? e)
-  return /refus|cancel|denied|declin/i.test(m) ? 'cancelled' : m === 'app_closed' ? 'app_closed' : m === 'own_session_unopened' ? 'own_session_unopened' : 'failed'
+  return /refus|cancel|denied|declin/i.test(m) ? 'cancelled' : m === 'app_closed' ? 'app_closed' : m === 'own_session_unopened' ? 'own_session_unopened' : m === 'in_window' ? 'in_window' : 'failed'
 }
 
-async function desktopState(): Promise<DesktopStatus | undefined> {
+async function desktopState(): Promise<DesktopState | undefined> {
   if (!pass.desktopStatus || !pass.unlockWithDesktop) return undefined
-  const st = await pass.desktopStatus().catch(() => undefined)
+  const st = await pass.desktopStatus().catch(() => undefined) as DesktopState | undefined
   return usable(st) ? st : undefined
 }
 
@@ -85,34 +87,52 @@ export async function unlockScreen(want: boolean | View = false, note?: string):
     // A browser signed in with another device has no sealed key: once its session is gone the password signs it in again, the master key cannot.
     return (await pass.state().catch(() => '')) === 'signed-out' ? sessionEndedScreen(note) : phraseScreen()
   }
-  const info = await pass.lockInfo().catch((): LockInfo => ({ pin: false, passkey: false, attempts: 0, waitUntilMs: 0, sessionEnded: false }))
+  const [info, st, email] = await Promise.all([
+    pass.lockInfo().catch((): LockInfo => ({ pin: false, passkey: false, attempts: 0, waitUntilMs: 0, sessionEnded: false })),
+    desktopState(),
+    pass.email().catch(() => ''),
+  ])
   if (info.sessionEnded) return sessionEndedScreen(note)
-  const st = await desktopState()
   const first: View = st ? 'touch' : info.pin ? 'pin' : 'password'
   const view: View = want === true ? 'password' : want === false ? first : want
-  const email = await pass.email().catch(() => '')
   const go = (v: View, n?: string) => { quiet = false; void unlockScreen(v, n) } // a click: someone is there
-  if (view === 'touch' && st) touchView(info, email, go)
+  if (view === 'touch' && st) touchView(info, email, go, st)
   else if (view === 'pin' && info.pin) pinView(info, !!st, go, email)
   else passwordView(info, email, !!st, go, note)
   const cutLine = info.cutImport ? 'lockscreen.cutImport' : info.cut ? 'lockscreen.cut' : info.cutExport ? 'lockscreen.cutExport' : ''
   if (cutLine) document.querySelector('.lk .lk-foot')?.before(h('p', { class: 'lk-sub', style: 'margin-top: 12px' }, t(cutLine)))
 }
 
-function touchView(info: LockInfo, email: string, go: (v: View, n?: string) => void) {
+function touchView(info: LockInfo, email: string, go: (v: View, n?: string) => void, st?: DesktopState) {
   const what = bioWith()
-  const disc = h('button', { class: 'tid', type: 'button', title: 'Unlock with ' + what, 'aria-label': 'Unlock with ' + what }, h('i', {}), h('i', {}), h('i', {}), fingerprint(52))
-  const title = h('h1', {}, 'Unlock with ' + what)
+  const label = st?.inWindow ? 'Unlock with the desktop app' : 'Unlock with ' + what
+  const disc = h('button', { class: 'tid', type: 'button', title: label, 'aria-label': label }, h('i', {}), h('i', {}), h('i', {}), fingerprint(52))
+  const title = h('h1', {}, label)
   const sub = h('p', { class: 'lk-sub', role: 'status' }, email)
+  let poll: ReturnType<typeof setInterval> | undefined
+  const stopPoll = () => { if (poll) clearInterval(poll); poll = undefined }
+  const watch = () => {
+    if (poll) return
+    poll = setInterval(() => {
+      if (disc.isConnected === false) return stopPoll()
+      void pass.state().then((s) => { if (s === 'unlocked') { stopPoll(); void render() } }).catch(() => undefined)
+    }, 1000)
+  }
   const ask = async () => {
     asked = true; quiet = false; onFront = undefined
     disc.classList.add('on'); disc.setAttribute('disabled', '')
     title.textContent = bioAsking()
     sub.className = 'lk-sub'; sub.textContent = isLinux() ? 'Confirm in Beebeeb Pass on this computer.' : what + ' is asking for your ' + (isWindows() ? 'face, fingerprint or PIN.' : 'fingerprint.')
-    try { await pass.unlockWithDesktop!(); await render() } catch (e) {
+    try { await pass.unlockWithDesktop!(); stopPoll(); await render() } catch (e) {
       disc.classList.remove('on'); disc.removeAttribute('disabled')
-      title.textContent = 'Unlock with ' + what
       const f = desktopFail(e)
+      if (f === 'in_window') {
+        title.textContent = 'Unlock Beebeeb Pass on this computer'
+        sub.className = 'lk-sub'; sub.textContent = 'Its window is open now. This one opens by itself after that.'
+        watch()
+        return
+      }
+      title.textContent = label
       sub.className = f === 'cancelled' ? 'lk-sub' : 'lk-sub bad'
       sub.textContent = f === 'cancelled' ? email : f === 'app_closed' ? t('lockscreen.desktopClosed') : f === 'own_session_unopened' ? t('lockscreen.desktopSignIn') : t('lockscreen.desktopFailed')
     }

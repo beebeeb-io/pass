@@ -1,3 +1,4 @@
+import BeebeebWide
 import Foundation
 import LocalAuthentication
 import Security
@@ -65,6 +66,8 @@ extension AppModel {
         case _ where n.hasPrefix("lock-"): stage = .localLocked
         case "session-ended": stage = .locked; sessionEnded = true   // PI-02d
         case "session-ended-open": stage = .unlocked; askSignIn = true
+        case "plan-gate": email = "ann@beebeeb.io"; planGate = true; stage = .recovery   // the plans page, with the prices of the test scheme
+        case "set-up-device": email = "ann@beebeeb.io"; stage = .recovery
         default: break
         }
     }

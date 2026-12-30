@@ -203,9 +203,10 @@ function viewActivity(ctx: Ctx, body: HTMLElement) {
 }
 
 /** Why the server (or the way to it) refused a deletion step. The codes are core's; the server's own text is never matched. */
-type DeleteWhy = 'code' | 'wrongCode' | 'renewal' | 'apple' | 'subscription' | 'recent' | 'scheduled' | 'mail' | 'wrong' | 'rate' | 'offline' | 'other'
+type DeleteWhy = 'code' | 'wrongCode' | 'renewal' | 'renewalGoogle' | 'apple' | 'google' | 'subscription' | 'recent' | 'scheduled' | 'mail' | 'wrong' | 'rate' | 'offline' | 'other'
 const DELETE_CODES: Record<string, DeleteWhy> = {
-  second_factor_required: 'code', invalid_totp_code: 'wrongCode', store_renewal_unconfirmed: 'renewal', managed_by_apple: 'apple', delete_subscription_active: 'subscription',
+  second_factor_required: 'code', invalid_totp_code: 'wrongCode', store_renewal_unconfirmed: 'renewal', store_renewal_unconfirmed_google: 'renewalGoogle',
+  managed_by_apple: 'apple', managed_by_google: 'google', delete_subscription_active: 'subscription',
   delete_request_rate_limited: 'recent', delete_already_scheduled: 'scheduled', delete_email_failed: 'mail',
   invalid_credentials: 'wrong', wrong_password: 'wrong', rate_limited: 'rate', offline_read_only: 'offline',
 }
@@ -218,6 +219,10 @@ export function deleteWhy(e: unknown): DeleteWhy {
   if (/^http 403\b.*confirmation_required/is.test(m)) return 'wrong' // the confirm token ran out
   return 'other'
 }
+
+/** Where a plan billed by a store is cancelled: Apple's subscriptions page or Google Play's. */
+export const renewalUrl = (store: 'apple' | 'google'): string =>
+  store === 'google' ? 'https://play.google.com/store/account/subscriptions' : 'https://apps.apple.com/account/subscriptions'
 
 /** The server only emails a link: nothing is deleted and nobody is signed out here. */
 function viewDelete(ctx: Ctx, body: HTMLElement) {
@@ -274,7 +279,7 @@ function viewDelete(ctx: Ctx, body: HTMLElement) {
     backupSent = code?.replace(/\D/g, '').length === 8
     try { await ctx.pass.deleteAccount(token, code, renewalKnown) } catch (e) {
       const why = refusal(e)
-      if (why === 'renewal' && here()) unused = { token, ...(code ? { code } : {}) }
+      if ((why === 'renewal' || why === 'renewalGoogle') && here()) unused = { token, ...(code ? { code } : {}) }
       if (why === 'wrong' && again) { forget(); return undefined } // the token ran out meanwhile: `follow` asks the password again
       return !here() ? undefined : why === 'wrong' ? 'other' : why // the password was already right
     }
@@ -288,8 +293,9 @@ function viewDelete(ctx: Ctx, body: HTMLElement) {
     }
     if (why === 'sent') { forget(); return emailed() }
     if (why === 'code') return stepCode()
-    if (why === 'renewal') return stepRenewal()
-    if (why === 'apple' || why === 'subscription') return stepPlan(why)
+    if (why === 'renewal') return stepRenewal('apple')
+    if (why === 'renewalGoogle') return stepRenewal('google')
+    if (why === 'apple' || why === 'google' || why === 'subscription') return stepPlan(why)
     if (why === 'wrong') { forget(); return step3(true) }
     const used = backupSent && (why === 'mail' || why === 'offline' || why === 'other') ? ' ' + t('account.delete.err.backupUsed') : ''
     fail(t(`account.delete.err.${why}`, { limit }) + used, why === 'wrongCode')
@@ -357,7 +363,7 @@ function viewDelete(ctx: Ctx, body: HTMLElement) {
         if (!pw.value) return undefined
         hold(pw.value); pw.value = ''
         // After a refusal that stays on this step the password is typed again, so it is not kept.
-        return request().then((why) => { if (why !== 'code' && why !== 'renewal' && why !== 'apple' && why !== 'subscription') forget(); return why })
+        return request().then((why) => { if (why !== 'code' && why !== 'renewal' && why !== 'renewalGoogle' && why !== 'apple' && why !== 'google' && why !== 'subscription') forget(); return why })
       },
     })
   }
@@ -377,7 +383,7 @@ function viewDelete(ctx: Ctx, body: HTMLElement) {
   }
 
   // The server refuses while a plan would go on billing. Continue asks again with the same password.
-  const stepPlan = (why: 'apple' | 'subscription') => {
+  const stepPlan = (why: 'apple' | 'google' | 'subscription') => {
     const err = h('div', { class: 'error', role: 'alert', hidden: true })
     const cancel = h('button', { type: 'button', onclick: () => { forget(); toSecurity() } }, t('account.devices.cancel'))
     const go = h('button', { class: 'primary', type: 'button', onclick: () => {
@@ -386,14 +392,14 @@ function viewDelete(ctx: Ctx, body: HTMLElement) {
       void request().then((w) => (w === why ? say(t('account.delete.err.subscription')) : follow(w, say)))
     } }, t('account.delete.continue')) as HTMLButtonElement
     body.replaceChildren(
-      h('h1', {}, t('account.delete.planTitle')), h('p', { class: 'acc-sub', role: 'status' }, t(why === 'apple' ? 'account.delete.planApple' : 'account.delete.planWeb')),
-      ...(why === 'apple' ? [] : [h('div', { class: 'group' }, out(ctx, t('account.plan'), undefined, undefined, '/settings/billing'))]),
+      h('h1', {}, t('account.delete.planTitle')), h('p', { class: 'acc-sub', role: 'status' }, t(why === 'apple' ? 'account.delete.planApple' : why === 'google' ? 'account.delete.planGoogle' : 'account.delete.planWeb')),
+      ...(why === 'apple' || why === 'google' ? [] : [h('div', { class: 'group' }, out(ctx, t('account.plan'), undefined, undefined, '/settings/billing'))]),
       err, h('div', { class: 'acc-actions start' }, cancel, go))
     go.focus()
   }
 
-  // Apple bills the plan and deleting the account does not stop that: the person is told once and can go on.
-  const stepRenewal = () => {
+  // Apple or Google Play bills the plan and deleting the account does not stop that: the person is told once and can go on.
+  const stepRenewal = (store: 'apple' | 'google') => {
     const err = h('div', { class: 'error', role: 'alert', hidden: true })
     const cancel = h('button', { type: 'button', onclick: () => { forget(); toSecurity() } }, t('account.devices.cancel'))
     const go = h('button', { class: 'danger', type: 'button', onclick: () => {
@@ -402,9 +408,9 @@ function viewDelete(ctx: Ctx, body: HTMLElement) {
       void request(unused?.code).then((w) => follow(w, (text) => { go.disabled = false; err.textContent = text; err.hidden = false; go.focus() }))
     } }, t('account.delete.renewGo')) as HTMLButtonElement
     body.replaceChildren(
-      h('h1', {}, t('account.delete.renewTitle')), h('p', { class: 'acc-sub', role: 'status' }, t('account.delete.renewBody')),
-      h('div', { class: 'group' }, h('a', { class: 'row acc-out', href: 'https://apps.apple.com/account/subscriptions', target: '_blank', rel: 'noopener noreferrer' },
-        txt(t('account.delete.renewLink')), icon('chevron-right', 16))),
+      h('h1', {}, t('account.delete.renewTitle')), h('p', { class: 'acc-sub', role: 'status' }, t(store === 'google' ? 'account.delete.renewBodyGoogle' : 'account.delete.renewBody')),
+      h('div', { class: 'group' }, h('a', { class: 'row acc-out', href: renewalUrl(store), target: '_blank', rel: 'noopener noreferrer' },
+        txt(t(store === 'google' ? 'account.delete.renewLinkGoogle' : 'account.delete.renewLink')), icon('chevron-right', 16))),
       err, h('div', { class: 'acc-actions start' }, cancel, go))
     cancel.focus()
   }

@@ -1,16 +1,18 @@
 //! `PassSession`: the host-facing handle. Holds `pass_root` and the shared `SyncClient` (vault keys,
 //! cache, merge policy). Methods are blocking; the mutex serialises calls.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use beebeeb_core::kdf::MasterKey;
 use beebeeb_core::product_keys::ProductKey;
 use beebeeb_pass::PassError;
+use beebeeb_pass::TransportError;
 use beebeeb_pass::api::{VaultList, unb64};
 use beebeeb_pass::auth::{AuthSession, KEY_BINDING_MISSING, SignInOutcome, prove_account_key};
 use beebeeb_pass::cache::{MemoryCache, PassCache};
 use beebeeb_pass::entry_seal::EntryKeySlot;
-use beebeeb_pass::envelope::unwrap_vault_key;
+use beebeeb_pass::envelope::{ItemKey, VaultKey, unwrap_vault_key};
 use beebeeb_pass::http::{HttpDriver, HttpTransport};
 use beebeeb_pass::local::LocalRoot;
 use beebeeb_pass::merge::MergePolicy;
@@ -19,7 +21,8 @@ use beebeeb_pass::patient::Waiting;
 use beebeeb_pass::peers::PeerStore;
 use beebeeb_pass::persist;
 use beebeeb_pass::store::LocalTransport;
-use beebeeb_pass::sync::SyncClient;
+use beebeeb_pass::sync::{HeldRow, RemoteItem, SyncClient};
+use beebeeb_pass::api::PassTransport;
 use beebeeb_pass::transport::AnyTransport;
 use uuid::Uuid;
 
@@ -78,8 +81,12 @@ pub(crate) fn item_from(json: &str) -> R<Item> {
 
 /// Before a save of an existing item: the key it has now, which the save then keeps. The reads of the host (`pull_items`)
 /// teach no keys, and a save without one makes a new key: whoever has a copy of the item could not open the next copy.
-fn learn_item_key(g: &mut Inner, vault: &Uuid, item: &Uuid) -> R<()> {
+fn learn_item_key(g: &mut Inner, vault: &Uuid, item: &Uuid, base: u64) -> R<()> {
     if g.is_local() || g.client.item_key(vault, item).is_some() {
+        return Ok(());
+    }
+    if base > 0 {
+        block_on(g.client.learn_key(vault, item, base))?;
         return Ok(());
     }
     let held = g.client.cache().vault_revision(vault)?;
@@ -122,6 +129,30 @@ pub struct SavedItem {
     pub merged: bool,
 }
 
+/// One row of the host's sealed copy of a vault.
+#[derive(uniffi::Record, Clone)]
+pub struct CopyRow {
+    pub id: String,
+    pub revision: u64,
+    pub keyed: bool,
+    pub envelope: Vec<u8>,
+}
+
+/// One item the host hands to `seal_copy`.
+#[derive(uniffi::Record)]
+pub struct CopyItem {
+    pub id: String,
+    pub revision: u64,
+    pub item: String,
+}
+
+/// One item as the session's cache holds it now.
+#[derive(uniffi::Record)]
+pub struct ItemNow {
+    pub item_json: String,
+    pub revision: u64,
+}
+
 pub(crate) struct Inner {
     pub(crate) auth: AuthSession<NativeDriver>,
     pub(crate) client: Client,
@@ -133,6 +164,8 @@ pub(crate) struct Inner {
     pub(crate) peers: Arc<Mutex<PeerStore>>,
     /// How many times this session was locked: writes that were planned before a lock stop there (`PassSession::push`).
     pub(crate) locks: u64,
+    /// Set by `lock`: a client that runs beside the session stops sending (but a delete still goes out).
+    pub(crate) over: Arc<AtomicBool>,
 }
 
 impl Inner {
@@ -145,7 +178,32 @@ impl Inner {
             storage: None,
             peers: Arc::default(),
             locks: 0,
+            over: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// A client of its own for one item of one vault, beside the session (no lock held while it may wait). `None` for a
+    /// local vault, or when the session has no key for the vault. It holds only this vault's key, the session's pass
+    /// state and vault rows, and, when the session's cache holds the item, that item and its key and the vault revision.
+    pub(crate) fn beside(&self, vault: &Uuid, item: &Uuid) -> Option<Client> {
+        if self.is_local() {
+            return None;
+        }
+        let key = self.client.vault_key(vault)?;
+        let mut c = new_client(&self.driver.until(self.over.clone()), self.auth.entry_key());
+        c.add_vault_key(*vault, VaultKey::from_bytes(*key.as_bytes()));
+        c.set_pass_state(self.client.pass_state());
+        c.set_vault_rows(self.client.vault_rows().to_vec());
+        if let Some(cached) = self.client.cache().get_item(vault, item).ok().flatten() {
+            let _ = c.cache_mut().put_item(vault, item, cached);
+            if let Ok(rev) = self.client.cache().vault_revision(vault) {
+                let _ = c.cache_mut().set_vault_revision(vault, rev);
+            }
+            if let Some(ik) = self.client.item_key(vault, item) {
+                c.set_item_key(*vault, *item, ItemKey::from_bytes(*ik.as_bytes()));
+            }
+        }
+        Some(c)
     }
 
     pub(crate) fn is_local(&self) -> bool {
@@ -178,6 +236,8 @@ impl Inner {
     }
 
     pub(crate) fn lock(&mut self) {
+        self.over.store(true, Ordering::SeqCst);
+        self.over = Arc::new(AtomicBool::new(false));
         self.locks += 1;
         self.peers.lock().unwrap_or_else(|e| e.into_inner()).clear();
         beebeeb_pass::lock::lock(&mut self.auth);
@@ -305,6 +365,67 @@ impl PassSession {
         let mut pacer = self.pacer.lock().unwrap_or_else(|e| e.into_inner());
         crate::erase::delete_all(&with, jobs, &*clock, &mut pacer, progress)
     }
+
+    /// A listing of one vault without holding the session's lock while the network may wait. A lock that comes
+    /// meanwhile ends it ("locked"). `live`: only the server's own answer, never "nothing new".
+    fn listing(&self, vault_id: &str, since: u64, live: bool) -> R<String> {
+        let vid = uuid(vault_id)?;
+        let (driver, locks) = {
+            let g = self.g();
+            if g.is_local() {
+                let (revision, items) = if live {
+                    block_on(g.client.fetch_live(&vid, since))?
+                } else {
+                    block_on(g.client.fetch_since(&vid, since))?
+                };
+                return json(&serde_json::json!({"revision": revision, "items": items}));
+            }
+            (g.driver.until(g.over.clone()), g.locks)
+        };
+        let answer = block_on(HttpTransport(driver).list_items(&vid, since));
+        let mut g = self.g();
+        if g.locks != locks {
+            return Err(PassError::Locked.into());
+        }
+        let (revision, rows) = match answer {
+            Ok(resp) => {
+                let (rows, keys) = g.client.open_rows(&vid, &resp)?;
+                g.client.learn_keys(&vid, resp.revision, keys);
+                // Every vault of the server has a revision: 0 is the offline answer for one this device never pulled. Not "empty".
+                if !live && since == 0 && resp.revision == 0 && rows.is_empty() {
+                    return Err(PassFfiError::msg(
+                        "network: this vault has no copy on this device",
+                    ));
+                }
+                (resp.revision, rows)
+            }
+            Err(e) => {
+                if live
+                    || (since == 0
+                        && matches!(
+                            &e,
+                            TransportError::Http {
+                                status: 403 | 404,
+                                ..
+                            }
+                        )
+                        && e.plan_refusal().is_none())
+                {
+                    return Err(PassError::Transport(e).into());
+                }
+                let (revision, rows) = g.client.held_rows(&vid, since, e)?;
+                if revision == 0 && since == 0 {
+                    return Err(PassFfiError::msg(
+                        "network: this vault has no copy on this device",
+                    ));
+                }
+                (revision, rows)
+            }
+        };
+        drop(g);
+        json(&serde_json::json!({"revision": revision, "items": rows}))
+    }
+
 }
 
 #[uniffi::export]
@@ -575,22 +696,12 @@ impl PassSession {
 
     /// Stateless pull since `since`. JSON `{revision, items: [{id, revision, deleted, item?}]}`.
     pub fn pull_items(&self, vault_id: String, since: u64) -> R<String> {
-        let g = self.g();
-        let (revision, items) = block_on(g.client.fetch_since(&uuid(&vault_id)?, since))?;
-        // Every vault of the server has a revision: 0 is the offline answer for one this device never pulled. Not "empty".
-        if since == 0 && revision == 0 && items.is_empty() && !g.is_local() {
-            return Err(PassFfiError::msg(
-                "network: this vault has no copy on this device",
-            ));
-        }
-        json(&serde_json::json!({"revision": revision, "items": items}))
+        self.listing(&vault_id, since, false)
     }
 
     /// `pull_items` with only the server's own answer: no network fails, where `pull_items` says "nothing new".
     pub fn pull_items_live(&self, vault_id: String, since: u64) -> R<String> {
-        let g = self.g();
-        let (revision, items) = block_on(g.client.fetch_live(&uuid(&vault_id)?, since))?;
-        json(&serde_json::json!({"revision": revision, "items": items}))
+        self.listing(&vault_id, since, true)
     }
 
     /// Seals and PUTs an item (JSON). `base_revision` 0 creates. A stale revision fails with
@@ -706,7 +817,7 @@ impl PassSession {
         let base = item_from(&base_json)?;
         let mut g = self.g();
         let (vault, id) = (uuid(&vault_id)?, uuid(&item_id)?);
-        learn_item_key(&mut g, &vault, &id)?;
+        learn_item_key(&mut g, &vault, &id, base_revision)?;
         // What it writes is merged with the edit below, as a change from another device.
         crate::key_entry::settle(&mut g, &vault, &id)?;
         let saved = block_on(g.client.save_item_from(
@@ -806,6 +917,8 @@ impl PassSession {
         let mut m = single_vault_matcher(&mut self.g(), &vid, update_matching)?;
         let mut plan = m.plan(&vid, &import.items, update_matching, stamp);
         plan.duplicates_found = m.duplicates_found();
+        // What is updated or already the same: its shared copies are refreshed at the end.
+        let mut changed = crate::import_vaults::same_in(&m, &vid, &plan);
         let jobs = crate::import_vaults::jobs_of(&m, &vid, &mut plan, stamp);
         let mut pushed = Pushed {
             failed: left,
@@ -824,11 +937,13 @@ impl PassSession {
                 total,
             });
             let p = self.push(&v, jobs, planned, &step);
+            changed.extend(p.updated.iter().map(|id| (v, *id)));
             base += n;
             pushed.done.extend(p.done);
             pushed.failed.extend(p.failed);
             pushed.pending.extend(p.pending);
         }
+        self.refresh_shared(&changed, planned);
         Ok(ImportOutcome {
             imported: pushed.done.iter().filter(|u| !**u).count() as u64,
             updated: pushed.done.iter().filter(|u| **u).count() as u64,
@@ -913,6 +1028,126 @@ impl PassSession {
                 .client
                 .open_item(&uuid(&vault_id)?, &uuid(&item_id)?, &envelope)?,
         )
+    }
+
+    /// Opens the host's sealed copy of a vault with the session's key. On an account the rows are taken into the
+    /// cache when the vault has no revision here yet, so a later pull asks only for what changed. A local vault opens
+    /// every row with `open_item` and keeps nothing. `list`: JSON of a pull (`{revision, items}`) else `None`.
+    pub fn load_copy(
+        &self,
+        vault_id: String,
+        revision: u64,
+        rows: Vec<CopyRow>,
+        list: bool,
+    ) -> R<Option<String>> {
+        let vid = uuid(&vault_id)?;
+        let mut g = self.g();
+        if g.is_local() {
+            let mut items = Vec::with_capacity(rows.len());
+            for row in &rows {
+                let iid = uuid(&row.id)?;
+                let item = g.client.open_item(&vid, &iid, &row.envelope)?;
+                items.push(RemoteItem {
+                    id: iid,
+                    revision: row.revision,
+                    deleted: false,
+                    item: Some(item),
+                });
+            }
+            if !list {
+                return Ok(None);
+            }
+            return Ok(Some(json(
+                &serde_json::json!({"revision": revision, "items": items}),
+            )?));
+        }
+        let held: Vec<HeldRow> = rows
+            .iter()
+            .map(|r| {
+                Ok(HeldRow {
+                    id: uuid(&r.id)?,
+                    revision: r.revision,
+                    keyed: r.keyed,
+                    envelope: r.envelope.clone(),
+                })
+            })
+            .collect::<R<Vec<_>>>()?;
+        let items = g.client.take_copy(&vid, revision, &held)?;
+        if !list {
+            return Ok(None);
+        }
+        Ok(Some(json(
+            &serde_json::json!({"revision": revision, "items": items}),
+        )?))
+    }
+
+    /// Seals the host's items as a copy of the vault: `keyed` says whether the item has a key of its own here. The
+    /// first error returns, nothing more sealed.
+    pub fn seal_copy(&self, vault_id: String, items: Vec<CopyItem>) -> R<Vec<CopyRow>> {
+        let vid = uuid(&vault_id)?;
+        let g = self.g();
+        let mut out = Vec::with_capacity(items.len());
+        for it in items {
+            let iid = uuid(&it.id)?;
+            let item = item_from(&it.item)?;
+            let keyed = g.client.item_key(&vid, &iid).is_some();
+            let envelope = g.client.seal_item(&vid, &iid, &item)?;
+            out.push(CopyRow {
+                id: it.id,
+                revision: it.revision,
+                keyed,
+                envelope,
+            });
+        }
+        Ok(out)
+    }
+
+    /// The vault revision the session's cache holds: 0 for an offline vault or none pulled yet.
+    pub fn copy_revision(&self, vault_id: String) -> R<u64> {
+        let vid = uuid(&vault_id)?;
+        let g = self.g();
+        if g.is_local() {
+            return Ok(0);
+        }
+        Ok(g.client.cache().vault_revision(&vid)?)
+    }
+
+    /// Pulls the vault and returns one item as its cache holds it now. `None`: the server answered and has no such
+    /// live item. No network is an error. Account only.
+    pub fn item_now(&self, vault_id: String, item_id: String) -> R<Option<ItemNow>> {
+        let (vid, iid) = (uuid(&vault_id)?, uuid(&item_id)?);
+        let mut g = self.ga()?;
+        block_on(g.client.pull(&vid))?;
+        let cached = g.client.cache().get_item(&vid, &iid)?;
+        drop(g);
+        match cached {
+            Some(c) => Ok(Some(ItemNow {
+                item_json: json(&c.item)?,
+                revision: c.revision,
+            })),
+            None => Ok(None),
+        }
+    }
+
+    /// Pulls the vault and returns every cached item of it in pull JSON (Trash items included, with their mark).
+    /// Account only.
+    pub fn items_now(&self, vault_id: String) -> R<String> {
+        let vid = uuid(&vault_id)?;
+        let mut g = self.ga()?;
+        block_on(g.client.pull(&vid))?;
+        let mut items = Vec::new();
+        for (id, c) in g.client.cache().list_items(&vid)? {
+            items.push(RemoteItem {
+                id,
+                revision: c.revision,
+                deleted: false,
+                item: Some(c.item),
+            });
+        }
+        let revision = g.client.cache().vault_revision(&vid)?;
+        drop(g);
+        items.sort_by_key(|r| r.id);
+        json(&serde_json::json!({"revision": revision, "items": items}))
     }
 
     // ---- One item, for a host that fills one credential ----

@@ -1,0 +1,1 @@
+passkey,kluis,authenticator,2fa,totp,code,inloggen,generator,veilig,versleuteld,account,autofill

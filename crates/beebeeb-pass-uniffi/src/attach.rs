@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use beebeeb_pass::PassError;
 use beebeeb_pass::attach;
 
 use crate::key_entry::settle;
@@ -66,29 +67,42 @@ impl PassSession {
         json(&entry)
     }
 
+    /// Runs beside the session: the lock is held only to take a client of its own, never across the download.
     pub fn attach_download(
         &self,
         vault_id: String,
         item_id: String,
         attachment_id: String,
     ) -> R<Vec<u8>> {
-        let mut g = self.g();
-        let g = &mut *g;
-        if g.is_local() {
-            return Ok(block_on(attach::download(
+        let (vault, item) = (uuid(&vault_id)?, uuid(&item_id)?);
+        let (client, locks) = {
+            let mut g = self.g();
+            if g.is_local() {
+                return Ok(block_on(attach::download(
+                    &mut g.client,
+                    &vault,
+                    &item,
+                    &attachment_id,
+                ))?);
+            }
+            (g.beside(&vault, &item), g.locks)
+        };
+        let Some(mut client) = client else {
+            let mut g = self.g();
+            let g = &mut *g;
+            return Ok(block_on(attach::attach_download(
+                &g.auth,
                 &mut g.client,
-                &uuid(&vault_id)?,
-                &uuid(&item_id)?,
+                &vault,
+                &item,
                 &attachment_id,
             ))?);
+        };
+        let bytes = block_on(attach::download(&mut client, &vault, &item, &attachment_id))?;
+        if self.g().locks != locks {
+            return Err(PassError::Locked.into());
         }
-        Ok(block_on(attach::attach_download(
-            &g.auth,
-            &mut g.client,
-            &uuid(&vault_id)?,
-            &uuid(&item_id)?,
-            &attachment_id,
-        ))?)
+        Ok(bytes)
     }
 
     pub fn attach_delete(&self, vault_id: String, item_id: String, attachment_id: String) -> R<()> {

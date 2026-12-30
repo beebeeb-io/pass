@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 import UIKit
 import QuickLook
@@ -97,6 +98,7 @@ extension EditorAttachments {
 /// The item view's files (lead 12-19: PI-04 field rows with a paperclip icon, name and size). Tap opens the file in Quick
 /// Look (which also shares it); the share button shares it; swipe or the context menu removes it after a confirmation.
 struct AttachmentRows: View {
+    @Environment(\.bbWidth) private var width
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     let row: VaultItem
@@ -120,7 +122,7 @@ struct AttachmentRows: View {
         }
         .quickLookPreview($preview)
         .onChange(of: preview) { old, new in if new == nil { AttachmentFiles.discard(old) } }
-        .sheet(item: $sharing, onDismiss: { AttachmentFiles.discardAll() }) { s in
+        .bbSheet(item: $sharing, onDismiss: { AttachmentFiles.discardAll() }) { s in
             SettingsShareFile(url: s.url) { sharing = nil }
         }
         .confirmationDialog(removing.map { String(localized: "Remove \($0.name)?", comment: "Attachments: confirm removing a file; the file name") } ?? "",
@@ -164,7 +166,7 @@ struct AttachmentRows: View {
                     .foregroundStyle(t.textSecondary)
             }
         }
-        .listRowBackground(t.field)
+        .listRowBackground(width == .upright ? t.card : t.field)
         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if canWrite {

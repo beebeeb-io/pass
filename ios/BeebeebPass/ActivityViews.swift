@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 
 /// Builds the Activity feed: every revision of every item, newest first. Needs only the uniffi history export.
@@ -5,30 +6,128 @@ import SwiftUI
 final class ActivityModel: ObservableObject {
     @Published var entries: [ActivityEntry] = []
     @Published var loading = false
+    @Published private(set) var more = false
+    @Published private(set) var failed = false
+    @Published private(set) var reading = false
+
+    /// The items of the open vault, newest change first, and the lines read so far for the items that were asked.
+    private var order: [VaultItem] = []
+    private var read: [String: [ActivityEntry]] = [:]
+    private var asked = 0
+    private var generation = 0
 
     func load(app: AppModel) async {
-        guard let v = app.selected else { entries = []; return }
-        let s = app.session, items = app.items
-        loading = true; defer { loading = false }
-        let out: [ActivityEntry] = await Task.detached(priority: .userInitiated) {
-            var all: [ActivityEntry] = []
-            for row in items {
-                let revs = ((try? s.itemHistory(vaultId: v.id, itemId: row.id)).flatMap { try? Decode.revisions($0) }) ?? []
-                // History holds the past revisions only; the current copy is the newest line.
-                let head: [(Int64, PassItem)] = revs.first?.item == row.item ? [] : [(row.item.updated, row.item)]
-                let chain: [(Int64, PassItem)] = head + revs.map { ($0.createdAt, $0.item) }
-                for (i, c) in chain.enumerated() {
-                    let prev = i + 1 < chain.count ? chain[i + 1].1 : nil
-                    all.append(ActivityEntry(id: "\(row.id)-\(i)", itemId: row.id, title: c.1.title,
-                                             kind: prev == nil ? "created" : "edited",
-                                             detail: Self.describe(c.1, prev), at: prev == nil ? c.1.created : c.0))
+        generation += 1
+        let gen = generation
+        guard app.selected != nil else {
+            order = []; read = [:]; asked = 0
+            entries = []; loading = false; more = false; failed = false; reading = false
+            return
+        }
+        order = app.items.sorted { $0.item.updated > $1.item.updated }
+        read = [:]
+        asked = 0
+        failed = false
+        more = false
+        // One line from each row alone, so the list stands there before any request.
+        var first: [ActivityEntry] = []
+        for row in order {
+            let it = row.item
+            let created = it.updated - it.created < 2000
+            first.append(ActivityEntry(id: "\(row.id)-first", itemId: row.id, title: it.title,
+                                       kind: created ? "created" : "edited",
+                                       detail: created ? Self.describe(it, nil) : String(localized: "Edited", comment: "Activity: an item changed, no part named"),
+                                       at: created ? it.created : it.updated))
+        }
+        entries = first.sorted { $0.at > $1.at }
+        loading = entries.isEmpty
+        await older(app: app)
+        if generation == gen { loading = false }
+    }
+
+    private static func firstLine(_ row: VaultItem) -> ActivityEntry {
+        let it = row.item
+        let created = it.updated - it.created < 2000
+        return ActivityEntry(id: "\(row.id)-first", itemId: row.id, title: it.title,
+                             kind: created ? "created" : "edited",
+                             detail: created ? describe(it, nil) : String(localized: "Edited", comment: "Activity: an item changed, no part named"),
+                             at: created ? it.created : it.updated)
+    }
+
+    private func publish() {
+        var lines: [ActivityEntry] = []
+        for row in order {
+            if let history = read[row.id] { lines += history } else { lines.append(Self.firstLine(row)) }
+        }
+        entries = Self.shown(order: order.map { (id: $0.id, updated: $0.item.updated) }, asked: asked, lines: lines)
+        more = asked < order.count
+    }
+
+    /// Asks the next 50 items of `order`, at most 4 at the same time (the offline vault one after another).
+    func older(app: AppModel) async {
+        let gen = generation
+        let s = app.session
+        guard app.stage == .unlocked else { return }
+        let slice = Array(order.dropFirst(asked).prefix(50))
+        guard !slice.isEmpty else { more = false; return }
+        let through = asked + slice.count
+        let limit = app.localUnlocked ? 1 : 4
+        reading = true
+        defer { if generation == gen { reading = false } }
+        var next = 0
+        let answers: [(String, [Revision]?)] = await withTaskGroup(of: (String, [Revision]?).self) { group in
+            func add() {
+                guard next < slice.count else { return }
+                let row = slice[next]; next += 1
+                let vault = row.vaultId, id = row.id
+                group.addTask(priority: .userInitiated) {
+                    let revs = (try? s.itemHistory(vaultId: vault, itemId: id)).flatMap { try? Decode.revisions($0) }
+                    return (id, revs)
                 }
             }
-            // The current copy can repeat the newest history row; keep one line per item and time.
-            var seen = Set<String>()
-            return all.sorted { $0.at > $1.at }.filter { seen.insert("\($0.itemId)-\($0.at / 2000)").inserted }
-        }.value
-        entries = out
+            for _ in 0..<limit { add() }
+            var out: [(String, [Revision]?)] = []
+            while let answer = await group.next() {
+                out.append(answer)
+                add()
+            }
+            return out
+        }
+        guard generation == gen, app.session === s, app.stage == .unlocked else { return }
+        for (id, revs) in answers {
+            if let revs, let row = slice.first(where: { $0.id == id }) {
+                read[id] = Self.lines(for: row, revs: revs)
+            } else {
+                failed = true
+            }
+        }
+        asked = through
+        publish()
+    }
+
+    /// The lines of one item as today: the current copy first when history does not hold it, then past revisions.
+    nonisolated static func lines(for row: VaultItem, revs: [Revision]) -> [ActivityEntry] {
+        let head: [(Int64, PassItem)] = revs.first?.item == row.item ? [] : [(row.item.updated, row.item)]
+        let chain: [(Int64, PassItem)] = head + revs.map { ($0.createdAt, $0.item) }
+        var out: [ActivityEntry] = []
+        for (i, c) in chain.enumerated() {
+            let prev = i + 1 < chain.count ? chain[i + 1].1 : nil
+            out.append(ActivityEntry(id: "\(row.id)-\(i)", itemId: row.id, title: c.1.title,
+                                     kind: prev == nil ? "created" : "edited",
+                                     detail: describe(c.1, prev), at: prev == nil ? c.1.created : c.0))
+        }
+        return out
+    }
+
+    /// No gaps: only lines not older than the newest change of the first item not asked yet; once all were asked, all lines.
+    /// Newest first, one line per item and two-second window.
+    nonisolated static func shown(order: [(id: String, updated: Int64)], asked: Int, lines: [ActivityEntry]) -> [ActivityEntry] {
+        let floor: Int64? = asked < order.count ? order[asked].updated : nil
+        var seen = Set<String>()
+        return lines
+            .filter { floor == nil || $0.at >= floor! }
+            .sorted { $0.at > $1.at }
+            .filter { seen.insert("\($0.itemId)-\($0.at / 2000)").inserted }
     }
 
     nonisolated static func describe(_ new: PassItem, _ old: PassItem?) -> String {
@@ -38,14 +137,19 @@ final class ActivityModel: ObservableObject {
         // Field names are the item's own data; the four fixed parts are words of the app.
         var changed: [String] = []
         if new.title != old.title { changed.append(String(localized: "title", comment: "Activity: the part of an item that changed")) }
-        let names = Set(new.fields.map(\.name)).union(old.fields.map(\.name))
-        for n in names.sorted() where new.field(n) != old.field(n) { changed.append(n) }
+        let names = Set(new.allFields.map(\.name)).union(old.allFields.map(\.name))
+        for n in names.sorted() where Self.value(new, n) != Self.value(old, n) { changed.append(n) }
         if new.urls != old.urls { changed.append(String(localized: "website", comment: "Activity: the part of an item that changed")) }
         if new.notes != old.notes { changed.append(String(localized: "notes", comment: "Activity: the part of an item that changed")) }
         if new.totp != old.totp { changed.append(String(localized: "one-time code", comment: "Activity: the part of an item that changed")) }
         if changed.isEmpty { return String(localized: "Edited", comment: "Activity: an item changed, no part named") }
         return String(localized: "Changed \(changed.formatted(.list(type: .and, width: .narrow)))",
                       comment: "Activity: the value is the list of parts that changed, such as title, notes")
+    }
+
+    /// The first value with this name among the item's own fields and those of its named groups.
+    nonisolated private static func value(_ item: PassItem, _ name: String) -> String? {
+        item.allFields.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
     }
 }
 
@@ -286,9 +390,41 @@ struct ActivityView: View {
                     }
                 } header: { Text(verbatim: label).textCase(.uppercase).sectionText() }
             }
+            if agents == nil && model.more {
+                Section {
+                    if model.reading {
+                        ProgressView().frame(maxWidth: .infinity)
+                            .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                    } else {
+                        Button {
+                            Task { await model.older(app: app) }
+                        } label: {
+                            Text("Show older changes").font(.body.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.plain).foregroundStyle(t.text).accessibilityIdentifier("activity-older")
+                            .listRowBackground(t.card)
+                    }
+                }
+            }
+            if agents == nil && model.failed {
+                Section {
+                    HStack(spacing: Space.md) {
+                        Text("Some changes couldn't be read.").font(.subheadline).foregroundStyle(t.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: Space.sm)
+                        Button {
+                            Task { await model.load(app: app) }
+                        } label: {
+                            Text("Try again").font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+                        }
+                        .buttonStyle(.plain).foregroundStyle(t.text).accessibilityIdentifier("activity-retry")
+                    }
+                    .listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                }
+            }
         }
         // PI-14: the grouped page colour behind the cards, so the day groups read as cards in light mode too.
-        .listStyle(.insetGrouped).scrollContentBackground(.hidden).background(t.bg)
+        .listStyle(.insetGrouped).scrollContentBackground(.hidden).background(t.bg).bbColumn(680)
       }
         .navigationTitle("Activity").navigationBarTitleDisplayMode(.large).toolbarVisibility(.visible, for: .navigationBar)
         // Reloads when the vault or its item list changes (a vault switch in Settings), not only on first show.

@@ -329,6 +329,8 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
   const openFp = new Set<string>()
   const approving = new Map<string, { e: PeerError; ok: boolean; inviteeId: string }>()
   const unknownPerson = () => t('share.unknownPerson')
+  /** The address of the member with this user id in this vault; empty when none is known. */
+  const memberEmail = (id: string) => members?.find((m) => m.userId === id)?.email ?? ''
   // What the last read that worked said; undefined = never read. A failed read keeps it: it does not mean nobody has access.
   let members: Member[] | undefined
   let pend: Invite[] | undefined = canShare ? undefined : []
@@ -367,9 +369,10 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
     people.replaceChildren(...kids)
   }
   const itemName = (id: string) => ctx.rows.find((r) => r.id === id)?.item.title || t('share.item')
-  /** One item share I made: who, which item, the role, and Revoke. */
+  /** One item share: who, which item, the role, and Revoke. */
   function outRow(x: OutgoingShare): HTMLElement {
-    const who = x.recipientEmail || unknownPerson()
+    const who = x.recipientEmail || memberEmail(x.recipientId) || unknownPerson()
+    const sharedBy = x.sharedBy ? t('share.itemShares.by', { who: memberEmail(x.sharedBy) || unknownPerson() }) : ''
     const btn = h('button', { class: 'link danger-text', type: 'button' }, t('share.revoke')) as HTMLButtonElement
     btn.addEventListener('click', async () => {
       const done = await askAndRun(ctx, people, btn, { title: t('share.revoke.q', { who }), body: t('share.revoke.body', { who, name: itemName(x.itemId) }), confirm: t('share.revoke.confirm') },
@@ -378,7 +381,7 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
       toast(t('share.itemRevoked', { who })); void drawPeople(true)
     })
     return h('div', { class: 'shr-member' }, h('div', { class: 'shr-row' },
-      h('div', { class: 'shr-who' }, h('div', {}, who), h('small', {}, [itemName(x.itemId), roleLabel(x.role), x.status === 'pending' ? t('share.itemShares.pending') : ''].filter(Boolean).join(' · '))),
+      h('div', { class: 'shr-who' }, h('div', {}, who), h('small', {}, [itemName(x.itemId), roleLabel(x.role), x.status === 'pending' ? t('share.itemShares.pending') : '', sharedBy].filter(Boolean).join(' · '))),
       h('div', { class: 'shr-acts' }, btn)))
   }
   function pendingRow(i: Invite): HTMLElement {

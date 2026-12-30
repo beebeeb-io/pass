@@ -50,8 +50,9 @@ final class RecentUseTests: XCTestCase {
 
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let w = UIWindow(windowScene: scene)
-        w.rootViewController = UIHostingController(rootView: Themed { NavigationStack { HomeView() } }
-            .environment(\.appHandle, AppHandle(model: app)).environmentObject(app)
+        let router = PassRouter()
+        w.rootViewController = UIHostingController(rootView: Themed { NavigationStack { HomeView(router: router, memory: router.memory(.home)) } }
+            .environment(\.appHandle, AppHandle(model: app)).environmentObject(app).environmentObject(router)
             .environmentObject(VaultIndex.shared).environmentObject(HealthStore.shared))
         w.makeKeyAndVisible()
         defer { w.isHidden = true; w.rootViewController = nil }

@@ -71,6 +71,54 @@ pub(super) fn load_vault(sess: &mut Session, dir: &Path, email: &str) -> Result<
         }
         opens
     });
+    let read = from_server(sess, held);
+    answered(sess, dir, email, read)
+}
+
+/// The copy on this device, opened at once while the server is asked. None when the plan is Offline, there is no
+/// copy, or it does not open (then its vaults are forgotten).
+pub fn copy_first(sess: &mut Session, dir: &Path, email: &str) -> Option<OpenVault> {
+    let net = sess.auth().driver().clone();
+    net.set_access(crate::access::load(dir, email));
+    if net.pass_state() == Some(PassState::Offline) {
+        return None;
+    }
+    let snap = Snapshot::load(dir)?;
+    match sess.open_copy(&snap) {
+        Ok(vault) => Some(vault),
+        Err(_) => {
+            sess.forget_vaults();
+            None
+        }
+    }
+}
+
+/// The server's answer to the copy shown first: `Same`/`New` were applied beside the copy already; `Away` is the
+/// error `from_server` would have given; `LongWay` reads the list again. `Over` (the session was locked) is an error
+/// that is not shown.
+pub(super) fn after_copy(
+    sess: &mut Session,
+    dir: &Path,
+    email: &str,
+    read: Read,
+) -> Result<Loaded, PassError> {
+    match read {
+        Read::Same | Read::New => {
+            let (vault, snap) = sess.current(true)?;
+            answered(sess, dir, email, Ok((vault, snap)))
+        }
+        Read::Away(e) => answered(sess, dir, email, Err(e)),
+        Read::LongWay => {
+            let read = from_server(sess, true);
+            answered(sess, dir, email, read)
+        }
+        Read::Over => Err(PassError::Auth("locked".into())),
+    }
+}
+
+/// `load_online`; when the copy is held and the answer can't be put onto it, once more from nothing.
+fn from_server(sess: &mut Session, held: bool) -> Result<(OpenVault, Snapshot), PassError> {
+    let net = sess.auth().driver().clone();
     let mut read = sess.load_online();
     if held
         && net.pass_state() == Some(PassState::Full)
@@ -78,9 +126,19 @@ pub(super) fn load_vault(sess: &mut Session, dir: &Path, email: &str) -> Result<
             .as_ref()
             .is_err_and(|e| !matches!(e, PassError::Transport(_)) && e.plan_refusal().is_none())
     {
-        // An answer that can't be put onto the copy: once more from nothing.
         read = sess.load_from_start();
     }
+    read
+}
+
+/// What the server's read means: the vaults, or the copy when the server is away (with its line).
+fn answered(
+    sess: &mut Session,
+    dir: &Path,
+    email: &str,
+    read: Result<(OpenVault, Snapshot), PassError>,
+) -> Result<Loaded, PassError> {
+    let net = sess.auth().driver().clone();
     match read {
         Ok((vault, snap)) => Ok(Loaded {
             vault,

@@ -166,7 +166,7 @@ struct AddWordsSheet: View {
             .ignoresSafeArea(.container, edges: .bottom)
             .navigationTitle("Add your 12 words").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { clearBoxes(); dismiss() }.accessibilityIdentifier("add-words-cancel")
+                Button("Cancel") { clearBoxes(); dismiss() }.keyboardShortcut(.cancelAction).accessibilityIdentifier("add-words-cancel")
             } }
         }
         .bbSheet(t)

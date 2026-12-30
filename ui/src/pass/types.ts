@@ -81,6 +81,8 @@ export interface SessionLike {
   unlockSealed(sealed: Uint8Array, password: string): void
   listVaults(): Promise<any>
   pullItems(vaultId: string, since: number): Promise<any>
+  /** Cached pull (like pullItems, but the session cache keeps what it reads); optional: older sessions fall back to pullItems. */
+  pullRows?(vaultId: string, since: number): Promise<any>
   /** Cached incremental pull; rows shaped like pullItems. Do not run beside an upload (borrow guard). */
   pullChanged?(vaultId: string): Promise<{ revision: number; items: Array<{ id: string; revision: number; deleted: boolean; item?: any }> }>
   saveItem(vaultId: string, itemId: string, item: unknown, baseRevision: number): Promise<number>
@@ -307,6 +309,8 @@ export interface ImportResult {
   imported: number; updated?: number; here?: number; twice?: number; failed: { label: string; reason: string }[]; preview: ImportPreview
   /** The server said "too many": the seconds to wait before `importContinue(job)`. Both absent: the import is over. */
   wait?: number; job?: string
+  /** The items this import updated, or found already the same (vault, item), new since the last answer: their shared copies are refreshed afterwards. */
+  updated_items?: [string, string][]
 }
 /** Ids from the import registry (task 30). The first four are what the wave-2 UI already uses; the registry may list more (importFormats()). */
 export type ImportFormat = '1pux' | '1password-csv' | 'bitwarden-json' | 'chrome-csv' | 'bitwarden-csv' | 'lastpass-csv'
@@ -376,7 +380,9 @@ export interface SharedItem { vaultId: string; itemId: string; role: Role; from?
   /** When the share was made (ms); undefined when the server sent none. */
   since?: number }
 /** An item share I made (for the owner's list and Revoke). `recipientEmail` is from the pin store, empty when unknown. */
-export interface OutgoingShare { shareId: string; vaultId: string; itemId: string; role: Role; status: string; recipientId: string; recipientEmail: string; recipientCompared: boolean }
+export interface OutgoingShare { shareId: string; vaultId: string; itemId: string; role: Role; status: string; recipientId: string; recipientEmail: string; recipientCompared: boolean
+  /** The manager who shared this item from a vault I own (a user id); absent when I shared it. */
+  sharedBy?: string }
 export interface SendLink { id: string; url: string; expiresAt: number }
 export interface SendInfo { id: string; itemTitle: string; expiresAt: number; maxViews: number; views: number; hasPassword: boolean }
 export interface HealthReport { weak: string[]; reused: string[][]; http: string[]; missing2fa: string[]; old: string[]; breached: string[]

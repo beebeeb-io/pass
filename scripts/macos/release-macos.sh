@@ -80,6 +80,9 @@ VOLNAME="Beebeeb Pass $VERSION"
 NOTARY_ZIP="$OUT/notarize-$VERSION.zip"
 
 banner "release build per target"
+# .cargo/config.toml gives the 64-bit ARM builds the processor's own encryption; cargo skips it when RUSTFLAGS is set.
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=3
 for t in "${TARGETS[@]}"; do
   run env MACOSX_DEPLOYMENT_TARGET="$DEPLOY" cargo build -p beebeeb-pass-desktop -p beebeeb-pass-nm --release --locked --target "$t" --features beebeeb-pass-desktop/unix-link,beebeeb-pass-nm/unix-link
 done

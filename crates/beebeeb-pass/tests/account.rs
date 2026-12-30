@@ -6,7 +6,10 @@ use std::rc::Rc;
 use base64::Engine;
 use beebeeb_core::opaque_protocol as op;
 use beebeeb_pass::TransportError;
-use beebeeb_pass::account::{SignUp, recover_finish, recover_start, step_up_with};
+use beebeeb_pass::account::{
+    DeleteOptions, SignUp, recover_finish, recover_start, request_delete_named,
+    request_delete_with, step_up_with,
+};
 use beebeeb_pass::http::HttpDriver;
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
@@ -43,6 +46,8 @@ struct Server {
     reg_email: String,
     calls: Vec<String>,
     breach_prefixes: Vec<String>,
+    /// The store named in a store-billing refusal of the delete request: `google` or `apple`.
+    delete_store: &'static str,
 }
 
 #[derive(Clone)]
@@ -62,6 +67,7 @@ impl Fake {
                 reg_email: String::new(),
                 calls: vec![],
                 breach_prefixes: vec![],
+                delete_store: "google",
             })),
         }
     }
@@ -185,8 +191,40 @@ impl HttpDriver for Fake {
                     Err(_) => no(401, "invalid_credentials"),
                 }
             }
+            "/v1/auth/account/delete-request" => {
+                assert_eq!(method, "POST");
+                if b["store_renewal_known"] == true {
+                    ok(json!({ "link_expires_at": "2030-01-01T00:00:00Z" }))
+                } else {
+                    let err = if s.delete_store == "google" {
+                        "managed_by_google"
+                    } else {
+                        "managed_by_apple"
+                    };
+                    Ok((
+                        409,
+                        json!({
+                            "error": err,
+                            "code": "delete_subscription_active",
+                            "store_subscription_active": true,
+                            "can_continue": true
+                        })
+                        .to_string(),
+                    ))
+                }
+            }
             other => panic!("unexpected call {method} {other}"),
         }
+    }
+    async fn request_with_headers(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<String>,
+        headers: &[(&str, &str)],
+    ) -> Result<(u16, String), TransportError> {
+        assert!(headers.contains(&("X-Confirm-Token", "tok")), "{headers:?}");
+        self.request(method, path, body).await
     }
     fn set_session_token(&self, token: Option<&str>) {
         self.s.borrow_mut().token = token.map(str::to_string);
@@ -410,6 +448,42 @@ fn recovery_with_the_phrase_sets_a_new_password_and_signs_in() {
         // The new password now answers a step-up; the old one does not.
         assert_eq!(step_up_with(&fake, new_pw).await.unwrap(), "confirm-xyz");
         assert!(step_up_with(&fake, PW).await.is_err());
+    });
+}
+
+#[test]
+fn a_google_plan_refusal_is_named_in_the_new_call_and_stays_as_it_was_in_the_old_one() {
+    block_on(async {
+        let fake = Fake::new();
+        let opts = DeleteOptions {
+            code: None,
+            store_renewal_known: false,
+        };
+        // The old call keeps the code the desktop and the iPhone match on.
+        let old = request_delete_with(&fake, "tok", opts).await.unwrap_err();
+        assert!(
+            matches!(&old, beebeeb_pass::PassError::Auth(c) if c.as_str() == "store_renewal_unconfirmed"),
+            "{old}"
+        );
+        // The new call says Google Play bills the plan.
+        let named = request_delete_named(&fake, "tok", opts).await.unwrap_err();
+        assert!(
+            matches!(&named, beebeeb_pass::PassError::Auth(c) if c.as_str() == "store_renewal_unconfirmed_google"),
+            "{named}"
+        );
+        // After "I know, go on" the same token goes on and the link is sent.
+        let known = DeleteOptions {
+            code: None,
+            store_renewal_known: true,
+        };
+        assert!(request_delete_named(&fake, "tok", known).await.is_ok());
+        // An Apple plan keeps the old code in the new call too.
+        fake.s.borrow_mut().delete_store = "apple";
+        let apple = request_delete_named(&fake, "tok", opts).await.unwrap_err();
+        assert!(
+            matches!(&apple, beebeeb_pass::PassError::Auth(c) if c.as_str() == "store_renewal_unconfirmed"),
+            "{apple}"
+        );
     });
 }
 

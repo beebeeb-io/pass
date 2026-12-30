@@ -44,3 +44,29 @@ final class UpgradeTests: XCTestCase {
         XCTAssertEqual("upgrade-\(String(describing: UpgradeStep.secondFactor))", "upgrade-secondFactor")
     }
 }
+
+final class ShareWhoTests: XCTestCase {
+    func testASharedItemNamesWhoSharedIt() throws {
+        let without = try SentShare.list("""
+        [{"share_id":"s1","vault_id":"v1","item_id":"i1","role":"viewer","recipient_id":"u2","recipient_email":"anna@example.eu"}]
+        """)
+        XCTAssertEqual(without.count, 1)
+        XCTAssertNil(without[0].sharedBy)
+
+        let with = try SentShare.list("""
+        [{"share_id":"s2","vault_id":"v1","item_id":"i1","role":"viewer","recipient_id":"u2","recipient_email":"anna@example.eu","shared_by":"u9"}]
+        """)
+        XCTAssertEqual(with.count, 1)
+        XCTAssertEqual(with[0].sharedBy, "u9")
+    }
+
+    func testTheNumberIsReadFromTheRawAnswer() {
+        let raw = "compare_required:{\"digits\":\"12345\",\"key_fp\":\"ab\"}"
+        guard case .compare(let info)? = CompareCodec.outcome(for: raw, pin: nil) else {
+            return XCTFail("expected a compare from the raw answer")
+        }
+        XCTAssertEqual(info.digits, "12345")
+        XCTAssertEqual(info.keyFp, "ab")
+        XCTAssertFalse(info.changed)
+    }
+}

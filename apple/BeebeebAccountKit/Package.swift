@@ -8,9 +8,12 @@ let package = Package(
         .library(name: "BeebeebAccountKit", targets: ["BeebeebAccountKit"]),
         // The card of "Continue as": the files of apple-kit, unchanged.
         .library(name: "BeebeebContinue", targets: ["BeebeebContinue"]),
+        // The parts for a wide window (iPad, iPhone Duo): the files of apple-kit, unchanged.
+        .library(name: "BeebeebWide", targets: ["BeebeebWide"]),
     ],
     targets: [
-        .target(name: "BeebeebAccountKit"),
+        .target(name: "BeebeebWide"),
+        .target(name: "BeebeebAccountKit", dependencies: ["BeebeebWide"]),
         .target(name: "BeebeebContinue"),
         .testTarget(name: "BeebeebAccountKitTests", dependencies: ["BeebeebAccountKit"]),
         .testTarget(name: "BeebeebAccountKitSnapshots", dependencies: ["BeebeebAccountKit"]),

@@ -1,0 +1,29 @@
+Beebeeb Pass bewahrt deine Passwörter, Passkeys und Einmalcodes auf und füllt sie automatisch aus. Wir können sie nicht lesen.
+
+- Starte ohne Konto und nutze deinen Tresor offline
+- Fülle Passwörter, Passkeys und Codes in Safari und anderen Apps automatisch aus
+- Speichere neue Logins und erstelle starke Passwörter
+- Bewahre auch Karten, Notizen und SSH-Schlüssel auf
+- Importiere deine Daten aus einem anderen Passwort-Manager und exportiere sie, wann immer du willst
+- Sieh, welche Passwörter schwach, mehrfach benutzt oder alt sind
+- Sperre die App mit Face ID oder Touch ID
+- Auf dem iPad und dem aufgeklappten iPhone Duo ist Platz für deine Liste und den Eintrag nebeneinander
+
+Du bekommst 12 Wörter, wenn du deinen Tresor anlegst. Bewahre sie gut auf: Sie öffnen deinen Tresor, wenn du dein Passwort vergisst. Verlierst du beides, können wir ihn nicht für dich öffnen.
+
+Ohne Konto kann Pass deinen Tresor in deiner eigenen iCloud sichern. Das Backup wird zuerst auf deinem Gerät verschlüsselt, und nur deine 12 Wörter öffnen es.
+
+Mit einem Abo bekommst du außerdem:
+- Deinen Tresor auf deinen anderen Geräten und im Browser
+- Teilen eines Eintrags oder eines ganzen Tresors
+- Links zu einem Passwort oder einer Notiz, die von selbst ablaufen
+- Notfallzugriff für jemanden, dem du vertraust
+
+Für ein Abo brauchst du ein Beebeeb-Konto, dasselbe wie für Beebeeb Drive. Hat es schon ein Abo, musst du es nicht noch einmal kaufen. Was du synchronisierst, wird verschlüsselt in Europa gespeichert.
+
+Es gibt die Abos Starter, Basic und Pro, monatlich oder jährlich. Neue Abonnenten haben 14 Tage zum Testen. Apple rechnet ab, und das Abo verlängert sich, bis du es in deinen App-Store-Abos kündigst, spätestens 24 Stunden vor Ende des Zeitraums. Endet ein Abo, kannst du weiterhin alles lesen, kopieren und exportieren.
+
+Die App ist auf Englisch.
+
+Bedingungen: https://beebeeb.io/terms
+Datenschutz: https://beebeeb.io/privacy

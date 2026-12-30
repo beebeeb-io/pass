@@ -23,4 +23,21 @@ final class EditorWebsitesTests: XCTestCase {
     func testAddAndEmptyRowsDropped() {
         XCTAssertEqual(roundTrip(["a.com"]) { $0.urls.append(" d.com "); $0.urls.append("") }, ["a.com", "d.com"])
     }
+
+    /// An address another kind of item holds (a card or a note, or an import) never stops a save.
+    @MainActor
+    func testAStoredAddressOfAnotherKindDoesNotStopASave() {
+        let bad = "crm northwind"
+        XCTAssertNil(EditorForm<AppModel>.badWebsite([bad], stored: [bad]))
+        XCTAssertNil(EditorForm<AppModel>.badWebsite(["https://crm.northwind.example", bad], stored: ["https://crm.northwind.example", bad]))
+    }
+
+    /// An address typed now is still checked, and the message is the Website rule's own.
+    @MainActor
+    func testATypedAddressIsStillChecked() {
+        let copy = "Enter the full address, for example https://crm.northwind.studio."
+        XCTAssertEqual(EditorForm<AppModel>.badWebsite(["crm northwind"], stored: []), copy)
+        XCTAssertEqual(EditorForm<AppModel>.badWebsite(["https://crm.northwind.example", "northwind"], stored: ["https://crm.northwind.example"]), copy)
+        XCTAssertNil(EditorForm<AppModel>.badWebsite(["https://crm.northwind.example", "github.com"], stored: ["https://crm.northwind.example"]))
+    }
 }

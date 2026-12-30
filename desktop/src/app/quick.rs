@@ -108,11 +108,7 @@ impl State {
             .iter()
             .enumerate()
             .filter(|(_, (_, it))| it.trashed.is_none())
-            .filter(|(_, (_, it))| {
-                q.is_empty()
-                    || it.title.to_lowercase().contains(&q)
-                    || it.urls.iter().any(|u| u.to_lowercase().contains(&q))
-            })
+            .filter(|(_, (_, it))| list::matches_query(it, &q))
             .map(|(i, _)| i)
             .take(8)
             .collect()
@@ -128,6 +124,8 @@ impl State {
             self.quick = true;
             self.quick_query.clear();
             self.quick_sized = true;
+            #[cfg(windows)]
+            crate::floor::QUICK.store(true, std::sync::atomic::Ordering::Relaxed);
             tx.resize_window(QUICK_SIZE);
         } else {
             self.quick_pending = true;
@@ -137,6 +135,8 @@ impl State {
     pub fn close_quick(&mut self, tx: &mut Tx) {
         #[cfg(target_os = "macos")]
         PLACED.store(false, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(windows)]
+        crate::floor::QUICK.store(false, std::sync::atomic::Ordering::Relaxed);
         if self.quick {
             self.quick = false;
             self.quick_query.clear();
@@ -255,5 +255,45 @@ mod tests {
         );
         let a = quick_actions(&i);
         assert_eq!(a, vec![(QuickCopy::Field(0), "Copy number".to_string())]);
+    }
+
+    #[test]
+    fn quick_finds_by_user_name_and_tag() {
+        let dir = std::env::temp_dir().join(format!("bbpass-quick-{}", Uuid::new_v4()));
+        let server = crate::net::fake::Server::default();
+        let mut s = State::with(
+            dir.clone(),
+            Net::new(server),
+            "http://test/api".into(),
+            false,
+        );
+        let mut hetzner = Item::new(ItemType::Login, "Hetzner Cloud", 1);
+        hetzner.fields = vec![
+            Field::new("Username", FieldKind::Text, "ops-user"),
+            Field::new("Password", FieldKind::Hidden, "tr0ub4dor&3-xkcd-936"),
+        ];
+        hetzner.urls = vec!["https://console.example".into()];
+        hetzner.tags = vec!["work".into()];
+        let mut note = Item::new(ItemType::Note, "Door code", 1);
+        note.tags = vec!["home".into()];
+        let vault = Uuid::new_v4();
+        s.open = Some(OpenVault::new(
+            "Personal".into(),
+            vault,
+            vec![(Uuid::new_v4(), hetzner), (Uuid::new_v4(), note)],
+            true,
+        ));
+        for q in ["ops-user", "work", "hetzner", "console.example"] {
+            s.quick_query.replace_text(q);
+            assert_eq!(s.quick_matches().len(), 1, "{q}");
+        }
+        s.quick_query.replace_text("home");
+        assert_eq!(s.quick_matches().len(), 1);
+        // A secret value is not searched.
+        s.quick_query.replace_text("tr0ub4dor");
+        assert!(s.quick_matches().is_empty());
+        s.quick_query.replace_text("");
+        assert_eq!(s.quick_matches().len(), 2);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

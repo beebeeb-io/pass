@@ -1,0 +1,7 @@
+- Deine Liste ist direkt nach Face ID da, auch bei langsamer Verbindung
+- Was du sicherst, steht sofort in der Liste
+- AutoFill sichert Logins schneller, und die Suche antwortet schneller, während du tippst
+- Bestätigungscode hinzufügen findet Logins in allen deinen Tresoren
+- Benannte Feldgruppen aus einem anderen Passwortmanager werden angezeigt und lassen sich ändern
+- Der Bildschirm bleibt bei langem Importieren, Exportieren oder Löschen an
+- Beim Sichern siehst du, was noch fehlt

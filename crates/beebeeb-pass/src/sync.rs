@@ -9,8 +9,8 @@ use uuid::Uuid;
 use beebeeb_core::product_keys::ProductKey;
 
 use crate::api::{
-    BulkDeleteRequest, BulkDeleteResponse, BulkDeleteResult, BulkEntry, CreateVault, PassTransport,
-    PutItem, Role, UpdateVault, VaultRow, b64, unb64,
+    BulkDeleteRequest, BulkDeleteResponse, BulkDeleteResult, BulkEntry, CreateVault, ItemsResponse,
+    PassTransport, PutItem, Role, UpdateVault, VaultRow, b64, unb64,
 };
 use crate::cache::{CachedItem, PassCache};
 use crate::entry_seal::{self, EntryForm, EntryKeySlot};
@@ -75,6 +75,15 @@ pub struct RemoteItem {
     pub item: Option<Item>,
 }
 
+/// One row of a host's sealed copy. `revision` 0: not known. `keyed`: it is sealed with the item's own key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldRow {
+    pub id: Uuid,
+    pub revision: u64,
+    pub keyed: bool,
+    pub envelope: Vec<u8>,
+}
+
 /// Why an entry has a mark: something is to be done, or it was looked at and stays as it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Seen {
@@ -98,6 +107,8 @@ pub struct SyncClient<T: PassTransport, C: PassCache> {
     /// Per-item keys of envelope v2, learned on open and kept across edits. A v1 item has none until
     /// its next save mints one.
     item_keys: HashMap<(Uuid, Uuid), ItemKey>,
+    /// The vault revision up to which item keys were learned, per vault.
+    learned: HashMap<Uuid, u64>,
     /// Revision of the tombstone the server holds per (vault, item): the base to recreate over it.
     tombstones: HashMap<(Uuid, Uuid), u64>,
     /// Vault rows (wrapped key, encrypted meta) as last listed, for the offline snapshot.
@@ -124,6 +135,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             policy,
             keys: HashMap::new(),
             item_keys: HashMap::new(),
+            learned: HashMap::new(),
             tombstones: HashMap::new(),
             rows: Vec::new(),
             rows_live: false,
@@ -269,6 +281,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     pub fn lock(&mut self) {
         self.keys.clear();
         self.item_keys.clear();
+        self.learned.clear();
         // A slot of its own: the shared one belongs to the session, which may stay open.
         self.entry_key = EntryKeySlot::default();
         self.marks().clear();
@@ -279,6 +292,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     pub fn drop_vault(&mut self, vault_id: &Uuid) -> Result<(), PassError> {
         self.keys.remove(vault_id);
         self.item_keys.retain(|(v, _), _| v != vault_id);
+        self.learned.remove(vault_id);
         self.tombstones.retain(|(v, _), _| v != vault_id);
         self.rows.retain(|r| &r.id != vault_id);
         self.usage.remove(vault_id);
@@ -303,6 +317,24 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     /// Remember an item key learned through [`Self::open_item_keyed`] (the `&self` open paths cannot).
     pub fn set_item_key(&mut self, vault_id: Uuid, item_id: Uuid, key: ItemKey) {
         self.item_keys.insert((vault_id, item_id), key);
+    }
+
+    /// Takes the item keys that came with a listing of the vault at `revision`. A late answer below the revision already
+    /// learned puts no older key back.
+    pub fn learn_keys(&mut self, vault_id: &Uuid, revision: u64, keys: Vec<(Uuid, ItemKey)>) {
+        if revision < self.learned.get(vault_id).copied().unwrap_or(0) {
+            return;
+        }
+        for (id, ik) in keys {
+            self.item_keys.insert((*vault_id, id), ik);
+        }
+        self.learned.insert(*vault_id, revision);
+    }
+
+    /// Forgets every item key learned, and how far they were learned.
+    pub fn drop_item_keys(&mut self) {
+        self.item_keys.clear();
+        self.learned.clear();
     }
 
     /// Like `open_item`, also returning the item key of a v2 envelope.
@@ -718,42 +750,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         since: u64,
     ) -> Result<(u64, Vec<RemoteItem>), PassError> {
         match self.fetch_live(vault_id, since).await {
-            // Offline: the cached items for a caller that has seen nothing yet. One that is at a revision already gets
-            // "nothing new" there: the cache can be older than what it saw (it keeps no tombstones either), so its rows
-            // would put old values and deleted items back.
-            Err(PassError::Transport(e))
-                if e.keeps_copy() && self.keys.contains_key(vault_id) && !self.rows.is_empty() =>
-            {
-                if since > 0 {
-                    // Deleted, or this person was removed: that is an answer, not "nothing new".
-                    if matches!(
-                        &e,
-                        TransportError::Http {
-                            status: 403 | 404,
-                            ..
-                        }
-                    ) && e.plan_refusal().is_none()
-                    {
-                        return Err(PassError::Transport(e));
-                    }
-                    return Ok((since, Vec::new()));
-                }
-                if self.cache.vault_revision(vault_id)? == 0
-                    && !matches!(&e, TransportError::Network(_))
-                {
-                    return Err(PassError::Transport(e));
-                }
-                let mut rows = Vec::new();
-                for (id, c) in self.cache.list_items(vault_id)? {
-                    rows.push(RemoteItem {
-                        id,
-                        revision: c.revision,
-                        deleted: false,
-                        item: Some(c.item),
-                    });
-                }
-                Ok((self.cache.vault_revision(vault_id)?, rows))
-            }
+            Err(PassError::Transport(e)) => self.held_rows(vault_id, since, e),
             r => r,
         }
     }
@@ -765,12 +762,30 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         since: u64,
     ) -> Result<(u64, Vec<RemoteItem>), PassError> {
         let resp = self.transport.list_items(vault_id, since).await?;
+        let (rows, _) = self.open_rows(vault_id, &resp)?;
+        Ok((resp.revision, rows))
+    }
+
+    /// Opens the rows of a listing. The second list holds the item key of every live row that has one; a row with
+    /// `item.is_key_entry()` is left out of that list.
+    #[allow(clippy::type_complexity)]
+    pub fn open_rows(
+        &self,
+        vault_id: &Uuid,
+        resp: &ItemsResponse,
+    ) -> Result<(Vec<RemoteItem>, Vec<(Uuid, ItemKey)>), PassError> {
         let mut rows = Vec::with_capacity(resp.items.len());
+        let mut keys = Vec::new();
         for row in &resp.items {
             let item = match (&row.ciphertext, row.deleted) {
                 (Some(ct), false) => {
                     let key = self.key(vault_id)?;
-                    let item = decrypt_item_keyed(key, vault_id, &row.id, &unb64(ct)?)?.0;
+                    let (item, ik) = decrypt_item_keyed(key, vault_id, &row.id, &unb64(ct)?)?;
+                    if !item.is_key_entry()
+                        && let Some(ik) = ik
+                    {
+                        keys.push((row.id, ik));
+                    }
                     Some(self.read(vault_id, &row.id, row.revision, item, true))
                 }
                 (None, false) => {
@@ -788,11 +803,52 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                 item,
             });
         }
-        Ok((resp.revision, rows))
+        Ok((rows, keys))
+    }
+
+    /// The rows held here when the network is gone: the cached items for a caller that has seen nothing yet, and
+    /// "nothing new" for one that is at a revision already. Anything else is the error as it is.
+    pub fn held_rows(
+        &self,
+        vault_id: &Uuid,
+        since: u64,
+        e: TransportError,
+    ) -> Result<(u64, Vec<RemoteItem>), PassError> {
+        if !(e.keeps_copy() && self.keys.contains_key(vault_id) && !self.rows.is_empty()) {
+            return Err(PassError::Transport(e));
+        }
+        if since > 0 {
+            // Deleted, or this person was removed: that is an answer, not "nothing new".
+            if matches!(
+                &e,
+                TransportError::Http {
+                    status: 403 | 404,
+                    ..
+                }
+            ) && e.plan_refusal().is_none()
+            {
+                return Err(PassError::Transport(e));
+            }
+            return Ok((since, Vec::new()));
+        }
+        if self.cache.vault_revision(vault_id)? == 0 && !matches!(&e, TransportError::Network(_)) {
+            return Err(PassError::Transport(e));
+        }
+        let mut rows = Vec::new();
+        for (id, c) in self.cache.list_items(vault_id)? {
+            rows.push(RemoteItem {
+                id,
+                revision: c.revision,
+                deleted: false,
+                item: Some(c.item),
+            });
+        }
+        Ok((self.cache.vault_revision(vault_id)?, rows))
     }
 
     /// Mirrors a full (`since` 0) stateless fetch into the cache, so the offline snapshot has the items. Rows the
-    /// fetch did not return are dropped from the cache.
+    /// fetch did not return are dropped from the cache. An item it did return is not deleted, so a tombstone of it goes (a
+    /// local batch that could not be written gives revisions back).
     pub fn record_full_fetch(
         &mut self,
         vault_id: &Uuid,
@@ -811,6 +867,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         }
         for r in rows {
             if let (false, Some(item)) = (r.deleted, r.item.clone()) {
+                self.tombstones.remove(&(*vault_id, r.id));
                 self.cache.put_item(
                     vault_id,
                     &r.id,
@@ -822,6 +879,59 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             }
         }
         self.cache.set_vault_revision(vault_id, revision)
+    }
+
+    /// Opens a host's copy of a vault, made at vault revision `revision`. When every row's revision is known and nothing of this
+    /// vault was read yet, the cache takes it over, so a later pull only asks for what changed. Nothing is applied when one row does not open.
+    pub fn take_copy(
+        &mut self,
+        vault_id: &Uuid,
+        revision: u64,
+        rows: &[HeldRow],
+    ) -> Result<Vec<RemoteItem>, PassError> {
+        let mut opened = Vec::with_capacity(rows.len());
+        for row in rows {
+            let (item, ik) = self.open_item_keyed(vault_id, &row.id, &row.envelope)?;
+            opened.push((row, item, ik));
+        }
+        let take = revision > 0
+            && rows.iter().all(|r| r.revision > 0)
+            && self.cache.vault_revision(vault_id)? == 0;
+        let mut out = Vec::with_capacity(opened.len());
+        for (row, item, ik) in opened {
+            if take {
+                let held = self.cache.get_item(vault_id, &row.id)?;
+                if !held.is_some_and(|c| c.revision >= row.revision) {
+                    self.cache.put_item(
+                        vault_id,
+                        &row.id,
+                        CachedItem {
+                            revision: row.revision,
+                            item: item.clone(),
+                        },
+                    )?;
+                }
+                if row.keyed
+                    && !self.item_keys.contains_key(&(*vault_id, row.id))
+                    && let Some(ik) = ik
+                {
+                    self.item_keys.insert((*vault_id, row.id), ik);
+                }
+                if item.is_key_entry() && self.seen(vault_id, &row.id).is_none() {
+                    self.mark(vault_id, &row.id, Some((Seen::Unknown, row.revision)));
+                }
+            }
+            out.push(RemoteItem {
+                id: row.id,
+                revision: row.revision,
+                deleted: false,
+                item: Some(item),
+            });
+        }
+        if take {
+            self.cache.set_vault_revision(vault_id, revision)?;
+        }
+        Ok(out)
     }
 
     /// Drops one item from the cache (a stateless save or delete changed it on the server), so the next use pulls it fresh.
@@ -899,14 +1009,35 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     pub async fn pull(&mut self, vault_id: &Uuid) -> Result<PullReport, PassError> {
         let since = self.cache.vault_revision(vault_id)?;
         let resp = self.transport.list_items(vault_id, since).await?;
+        self.apply_pull(vault_id, since, resp)
+    }
+
+    /// Applies a listing to the cache. A row older than the cached item or the tombstone kept here is left out, its key
+    /// too. All-or-nothing on the revision: if any item fails to open, the cache is untouched.
+    pub fn apply_pull(
+        &mut self,
+        vault_id: &Uuid,
+        since: u64,
+        resp: ItemsResponse,
+    ) -> Result<PullReport, PassError> {
+        let resp_revision = resp.revision;
         let mut report = PullReport {
-            revision: resp.revision,
+            revision: resp_revision,
             ..Default::default()
         };
         // Decrypt everything first so a bad item leaves the cache untouched.
         let mut apply = Vec::new();
         let mut new_keys = Vec::new();
         for row in &resp.items {
+            let cached = self.cache.get_item(vault_id, &row.id)?;
+            let stale = cached.as_ref().is_some_and(|c| row.revision < c.revision)
+                || self
+                    .tombstones
+                    .get(&(*vault_id, row.id))
+                    .is_some_and(|t| row.revision < *t);
+            if stale {
+                continue;
+            }
             if row.deleted {
                 apply.push((row.id, None, row.revision));
             } else {
@@ -949,9 +1080,78 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                 }
             }
         }
-        self.cache
-            .set_vault_revision(vault_id, resp.revision.max(since))?;
+        let rev = resp_revision
+            .max(since)
+            .max(self.cache.vault_revision(vault_id)?);
+        self.cache.set_vault_revision(vault_id, rev)?;
+        if resp_revision > self.learned.get(vault_id).copied().unwrap_or(0) {
+            self.learned.insert(*vault_id, resp_revision);
+        }
         Ok(report)
+    }
+
+    /// Whether a listing has something the cache does not: a live row not cached or newer than the cached item, or a
+    /// deleted row still cached.
+    pub fn says_more(&self, vault_id: &Uuid, resp: &ItemsResponse) -> Result<bool, PassError> {
+        for row in &resp.items {
+            match self.cache.get_item(vault_id, &row.id)? {
+                None => {
+                    if !row.deleted {
+                        return Ok(true);
+                    }
+                }
+                Some(c) => {
+                    if row.deleted || row.revision > c.revision {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// A pull for a page: the rows of the cache for what changed since `since`, and the tombstones of this vault. Offline
+    /// it gives what is held here, as [`Self::fetch_since`] does.
+    pub async fn pull_rows(
+        &mut self,
+        vault_id: &Uuid,
+        since: u64,
+    ) -> Result<(u64, Vec<RemoteItem>), PassError> {
+        match self.pull(vault_id).await {
+            Ok(_) => {
+                let revision = self.cache.vault_revision(vault_id)?;
+                let mut rows = Vec::new();
+                for (id, c) in self.cache.list_items(vault_id)? {
+                    if since == 0 || c.revision > since {
+                        rows.push(RemoteItem {
+                            id,
+                            revision: c.revision,
+                            deleted: false,
+                            item: Some(c.item),
+                        });
+                    }
+                }
+                if since > 0 {
+                    let gone: Vec<(Uuid, u64)> = self
+                        .tombstones
+                        .iter()
+                        .filter(|((v, _), r)| v == vault_id && **r > since)
+                        .map(|((_, id), r)| (*id, *r))
+                        .collect();
+                    for (id, r) in gone {
+                        rows.push(RemoteItem {
+                            id,
+                            revision: r,
+                            deleted: true,
+                            item: None,
+                        });
+                    }
+                }
+                Ok((revision, rows))
+            }
+            Err(PassError::Transport(e)) => self.held_rows(vault_id, since, e),
+            Err(e) => Err(e),
+        }
     }
 
     /// The bulk entry that writes `item` (sealed with its item key, a new one remembered for a new id) at
@@ -994,6 +1194,76 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         self.tombstones.remove(&(*vault_id, *item_id));
         self.cache
             .put_item(vault_id, item_id, CachedItem { revision, item })
+    }
+
+    /// Learns the item's own key from the server before a save: nothing when `base_revision` is 0 or the key is known.
+    pub async fn learn_key(
+        &mut self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        base_revision: u64,
+    ) -> Result<(), PassError> {
+        if base_revision == 0 || self.item_keys.contains_key(&(*vault_id, *item_id)) {
+            return Ok(());
+        }
+        let resp = self
+            .transport
+            .list_items(vault_id, base_revision - 1)
+            .await?;
+        let Some(row) = resp.items.iter().find(|r| r.id == *item_id && !r.deleted) else {
+            return Ok(());
+        };
+        let ct = row
+            .ciphertext
+            .as_deref()
+            .ok_or_else(|| PassError::Format("live item without ciphertext".into()))?;
+        let (_, ik) = decrypt_item_keyed(self.key(vault_id)?, vault_id, item_id, &unb64(ct)?)?;
+        if let Some(ik) = ik {
+            self.item_keys.insert((*vault_id, *item_id), ik);
+        }
+        Ok(())
+    }
+
+    /// A plain save that is remembered by the session: the item's key is known or made here, and the saved row is
+    /// written into the cache at the new revision.
+    pub async fn put_kept(
+        &mut self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        item: Item,
+        base_revision: u64,
+    ) -> Result<u64, PassError> {
+        self.learn_key(vault_id, item_id, base_revision).await?;
+        let made_new = !self.item_keys.contains_key(&(*vault_id, *item_id));
+        if made_new {
+            self.item_keys.insert((*vault_id, *item_id), ItemKey::generate());
+        }
+        let rev = match self.put_at(vault_id, item_id, &item, base_revision).await {
+            Ok(rev) => rev,
+            Err(e) => {
+                if made_new {
+                    self.item_keys.remove(&(*vault_id, *item_id));
+                }
+                return Err(e);
+            }
+        };
+        if self.bulk_saved(vault_id, item_id, item, rev).is_err() {
+            self.cache.remove_item(vault_id, item_id)?;
+        }
+        Ok(rev)
+    }
+
+    /// Records a deletion the server took: the key goes, the item leaves the cache and the tombstone is kept.
+    pub fn deleted(
+        &mut self,
+        vault_id: &Uuid,
+        item_id: &Uuid,
+        revision: u64,
+    ) -> Result<(), PassError> {
+        self.item_keys.remove(&(*vault_id, *item_id));
+        self.cache.remove_item(vault_id, item_id)?;
+        self.tombstones.insert((*vault_id, *item_id), revision);
+        Ok(())
     }
 
     /// Create or update an item. `base_revision` comes from the cache (0 if not cached). On 409 it pulls,
@@ -1055,6 +1325,9 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         policy: MergePolicy,
     ) -> Result<Saved, PassError> {
         self.whole_entry(vault_id, item_id, &mut item)?;
+        if base_rev > 0 {
+            self.learn_key(vault_id, item_id, base_rev).await?;
+        }
         let mut to_write = item.clone();
         let mut merged = false;
         for _ in 0..MAX_ATTEMPTS {
@@ -1191,9 +1464,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                 .await
             {
                 Ok(rev) => {
-                    self.item_keys.remove(&(*vault_id, *item_id));
-                    self.cache.remove_item(vault_id, item_id)?;
-                    self.tombstones.insert((*vault_id, *item_id), rev);
+                    self.deleted(vault_id, item_id, rev)?;
                     return Ok(rev);
                 }
                 Err(TransportError::Conflict { .. })
@@ -1347,8 +1618,10 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                 Err(e) => return Err(e.into()),
             }
         }
+        // The live item's key goes on; the old version's only when the live one has none.
+        self.learn_key(vault_id, item_id, cur.revision).await?;
         if let Some(k) = item_key {
-            self.item_keys.insert((*vault_id, *item_id), k);
+            self.item_keys.entry((*vault_id, *item_id)).or_insert(k);
         }
         let rev = self.put_at(vault_id, item_id, &item, cur.revision).await?;
         self.cache.put_item(
@@ -1736,5 +2009,121 @@ mod offline_tests {
         // With nothing seen yet (a fresh page over a loaded snapshot) the cached items still come.
         let (at, all) = run(c.fetch_since(&v, 0)).unwrap();
         assert_eq!((at, all.len()), (r, 2));
+    }
+
+    fn fresh(net: &Net) -> (ProductKey, SyncClient<Net, MemoryCache>, Uuid) {
+        let root = derive_product_key(&MasterKey::from_bytes([7; 32]), Product::Pass).unwrap();
+        let mut c = SyncClient::new(net.clone(), MemoryCache::new(), MergePolicy::LastWriterWins);
+        let meta = VaultMeta {
+            name: "Personal".into(),
+            icon: String::new(),
+            color: String::new(),
+        };
+        let (v, _) = run(c.create_new_vault(&root, &meta)).unwrap();
+        run(c.list_vaults(&root)).unwrap();
+        (root, c, v)
+    }
+
+    #[test]
+    fn pull_rows_gives_the_same_as_fetch_since() {
+        let net = Net::default();
+        let (_root, mut c, v) = fresh(&net);
+        let (kept, changed, gone) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let old = Item::new(ItemType::Login, "old", 1);
+        run(c.put_at(&v, &kept, &old, 0)).unwrap();
+        run(c.put_at(&v, &changed, &old, 0)).unwrap();
+        run(c.put_at(&v, &gone, &old, 0)).unwrap();
+        let r = run(c.pull(&v)).unwrap().revision;
+
+        // Since 0: every item of the cache, as fetch_since gives over a fresh client.
+        let (at, rows) = run(c.pull_rows(&v, 0)).unwrap();
+        assert_eq!(at, r);
+        let (seen, live) = run(c.fetch_since(&v, 0)).unwrap();
+        assert_eq!(rows.len(), live.len());
+        assert_eq!(rows.len(), 3);
+        assert_eq!(seen, at);
+
+        // A change and a deletion on another device.
+        run(c.put_at(&v, &changed, &Item::new(ItemType::Login, "new", 2), r)).unwrap();
+        let deleted = run(c.delete_at(&v, &gone, r)).unwrap();
+
+        let (at, rows) = run(c.pull_rows(&v, r)).unwrap();
+        assert_eq!(at, deleted);
+        let ids: Vec<Uuid> = rows.iter().map(|x| x.id).collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&changed));
+        assert!(ids.contains(&gone));
+        let g = rows.iter().find(|x| x.id == gone).unwrap();
+        assert!(g.deleted && g.item.is_none());
+        let ch = rows.iter().find(|x| x.id == changed).unwrap();
+        assert!(!ch.deleted && ch.item.as_ref().unwrap().title == "new");
+
+        // The network gone: a page that has seen nothing gets the held rows, without the deleted item.
+        net.down.set(true);
+        let (at, rows) = run(c.pull_rows(&v, 0)).unwrap();
+        assert_eq!((at, rows.len()), (deleted, 2));
+        assert!(rows.iter().all(|x| !x.deleted && x.id != gone));
+        let title = |id| rows.iter().find(|x| x.id == id).unwrap().item.as_ref().unwrap().title.clone();
+        assert_eq!((title(kept), title(changed)), ("old".into(), "new".into()));
+        assert_eq!(run(c.fetch_since(&v, 0)).unwrap(), (at, rows));
+    }
+
+    /// A deletion that was rolled back: the full listing says the item lives, and what another writer saves then is seen.
+    #[test]
+    fn a_full_listing_brings_back_an_item_deleted_here() {
+        let net = Net::default();
+        let (_root, mut c, v) = fresh(&net);
+        let id = Uuid::new_v4();
+        run(c.put_at(&v, &id, &Item::new(ItemType::Login, "old", 1), 0)).unwrap();
+        run(c.pull(&v)).unwrap();
+        let (r, rows) = run(c.fetch_live(&v, 0)).unwrap();
+        // The deletion had a revision far above the one the store went back to.
+        c.deleted(&v, &id, r + 50).unwrap();
+        c.record_full_fetch(&v, r, &rows).unwrap();
+        run(c.put_at(&v, &id, &Item::new(ItemType::Login, "new", 2), r)).unwrap();
+        run(c.pull(&v)).unwrap();
+        assert_eq!(c.cache().get_item(&v, &id).unwrap().unwrap().item.title, "new");
+    }
+
+    #[test]
+    fn a_second_save_keeps_the_key_of_the_item() {
+        let net = Net::default();
+        let (_root, mut c, v) = fresh(&net);
+        let id = Uuid::new_v4();
+        run(c.put_kept(&v, &id, Item::new(ItemType::Login, "one", 1), 0)).unwrap();
+        let first = c.item_key(&v, &id).unwrap().as_bytes().to_vec();
+
+        let r = run(c.pull(&v)).unwrap().revision;
+        let mut other = SyncClient::new(net.clone(), MemoryCache::new(), MergePolicy::LastWriterWins);
+        let key = c.vault_key(&v).unwrap();
+        other.add_vault_key(v, VaultKey::from_bytes(*key.as_bytes()));
+        other.cache_mut().set_vault_revision(&v, r).unwrap();
+        run(other.put_kept(&v, &id, Item::new(ItemType::Login, "two", 2), r)).unwrap();
+        let second = other.item_key(&v, &id).unwrap().as_bytes().to_vec();
+        assert_eq!(first, second, "the second save reused the item's own key");
+    }
+
+    #[test]
+    fn a_failed_save_keeps_no_new_key() {
+        let net = Net::default();
+        let (_root, mut c, v) = fresh(&net);
+        let id = Uuid::new_v4();
+        net.down.set(true);
+        let err = run(c.put_kept(&v, &id, Item::new(ItemType::Login, "one", 1), 0)).unwrap_err();
+        assert!(matches!(err, PassError::Transport(TransportError::Network(_))));
+        assert!(c.item_key(&v, &id).is_none());
+    }
+
+    #[test]
+    fn a_late_listing_puts_no_older_key_back() {
+        let net = Net::default();
+        let (_root, mut c, v) = fresh(&net);
+        let id = Uuid::new_v4();
+        let newer = ItemKey::generate();
+        let newer_bytes = *newer.as_bytes();
+        c.learn_keys(&v, 5, vec![(id, newer)]);
+        let older = ItemKey::generate();
+        c.learn_keys(&v, 3, vec![(id, older)]);
+        assert_eq!(c.item_key(&v, &id).unwrap().as_bytes(), &newer_bytes);
     }
 }

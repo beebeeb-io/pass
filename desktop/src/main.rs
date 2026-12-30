@@ -12,11 +12,11 @@
 mod access;
 mod app;
 mod browser;
-mod browsers;
 mod camera;
 #[cfg(debug_assertions)]
 mod demo;
 mod draft;
+mod ext_links;
 mod flow;
 mod hello;
 mod importer;
@@ -32,7 +32,14 @@ mod tokens;
 mod ui;
 mod usage;
 
+#[cfg(windows)]
+mod floor;
+
 fn main() {
+    // One Pass at a time: a second start brings the running window forward (Windows) and leaves at once.
+    if !rune::single_instance("io.beebeeb.pass") {
+        return;
+    }
     // The title bar, taskbar and Alt+Tab show the Beebeeb "b" tile (PW frames), not the generic app icon.
     let _ = rune::set_app_icon(include_bytes!("../assets/pass-logo.png").as_slice());
     app::run();

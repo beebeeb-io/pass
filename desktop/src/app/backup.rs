@@ -96,26 +96,6 @@ fn backup_words(f: &Fail) -> &'static str {
     }
 }
 
-/// The macOS folder panel; `None` when cancelled or elsewhere (the path field still works).
-fn pick_folder() -> Option<String> {
-    #[cfg(target_os = "macos")]
-    {
-        use objc2::MainThreadMarker;
-        use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
-        let panel = NSOpenPanel::openPanel(MainThreadMarker::new()?);
-        panel.setCanChooseFiles(false);
-        panel.setCanChooseDirectories(true);
-        panel.setCanCreateDirectories(true);
-        panel.setAllowsMultipleSelection(false);
-        let url = (panel.runModal() == NSModalResponseOK)
-            .then(|| panel.URL())
-            .flatten()?;
-        url.path().map(|p| p.to_string())
-    }
-    #[cfg(not(target_os = "macos"))]
-    None
-}
-
 impl State {
     /// "Open a backup" on Welcome.
     pub fn start_restore(&mut self) {
@@ -133,11 +113,22 @@ impl State {
         }
     }
 
-    pub fn browse_backup_folder(&mut self) {
+    /// The system folder chooser; cancel or an error changes nothing.
+    pub fn browse_backup_folder(&mut self, tx: &mut rune::Tx) {
         self.touch();
-        if let Some(p) = pick_folder() {
-            self.backup.folder.replace_text(p);
-        }
+        let options = rune::FileDialogOptions {
+            title: "Choose a folder".into(),
+            ..Default::default()
+        };
+        tx.open_folder(options, |s: &mut State, result, _tx| {
+            let Ok(Some(path)) = result else {
+                return;
+            };
+            s.touch();
+            s.backup
+                .folder
+                .replace_text(path.to_string_lossy().into_owned());
+        });
     }
 
     /// "Back up now": the file is ciphertext, so it needs only the data folder, not an open vault.
@@ -223,12 +214,23 @@ impl State {
 
     // -- restore -------------------------------------------------------------------------------------------
 
-    pub fn browse_backup_file(&mut self) {
+    /// The system file chooser for a backup; cancel or an error changes nothing.
+    pub fn browse_backup_file(&mut self, tx: &mut rune::Tx) {
         self.touch();
-        if let Some(p) = importer::pick_file(false, "") {
-            self.backup.file.replace_text(p);
-            self.peek_backup();
-        }
+        let options = rune::FileDialogOptions {
+            title: "Choose a backup file".into(),
+            ..Default::default()
+        };
+        tx.open_file(options, |s: &mut State, result, _tx| {
+            let Ok(Some(path)) = result else {
+                return;
+            };
+            s.touch();
+            s.backup
+                .file
+                .replace_text(path.to_string_lossy().into_owned());
+            s.peek_backup();
+        });
     }
 
     fn backup_file(&self) -> PathBuf {

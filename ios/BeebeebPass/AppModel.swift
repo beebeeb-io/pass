@@ -1,4 +1,6 @@
+import BeebeebWide
 import Combine
+import CryptoKit
 import Foundation
 import os
 import LocalAuthentication
@@ -148,7 +150,17 @@ final class AppModel: ObservableObject {
     #endif
 
     /// Another session: a call that still runs on the old one no longer keeps the screen busy (`run`, `unlockSession`).
-    var session: PassSession { didSet { if session !== oldValue { busy = false } } }
+    var session: PassSession { didSet { if session !== oldValue { busy = false; freshening = nil; indexing = nil; identityMark = nil } } }
+    /// One background refresh (`freshen`): its session, when it began (for 2 s after), the pass it runs and whether that still runs.
+    /// Every lock counts: what began before one does not touch `busy` after it.
+    private(set) var lockCount = 0
+    /// The last load of the vaults had the server's own answer.
+    private var listLive = false
+    private var freshening: (session: PassSession, started: Date, task: Task<Void, Never>, running: Bool)?
+    /// The index refresh `loadItems` started; a freshen waits for it.
+    private var indexing: Task<Void, Never>?
+    /// The "vault:revision" mark of the vaults QuickType was last written from: the same mark writes nothing.
+    private var identityMark: String?
     /// The off-main `session.lock()` of the latest `lock()`. Unlock and sign-out wait for it, so a late lock can never hit a fresh unlock.
     var pendingLock: Task<Void, Never>?
     private var copyingOffline = false, lockAfterCopy = false   // see offlineCopyBegan
@@ -238,15 +250,17 @@ final class AppModel: ObservableObject {
 
     var autoLockDue: Bool { Self.autoLockPassed(backgroundedAt: backgroundedAt, now: Date(), minutes: Prefs.autoLockMin) }
 
-    /// True when a vault change at `revision` is news: unknown vault, or above what the item cache holds.
+    /// True when a vault change at `revision` is news: unknown vault, or above what is held.
     func liveIsNewer(vault: String, revision: UInt64?) async -> Bool {
         guard stage == .unlocked, !localUnlocked else { return false }
         guard vaults.contains(where: { $0.id == vault }) else { return true }
         guard let revision else { return true }
         if let r = shownRevision, r.vault == vault { return revision > r.revision }
-        let s = session
-        let have = await Task.detached { ItemCache.load(session: s, vaultId: vault)?.revision }.value
-        return revision > (have ?? 0)
+        // The revision the index holds, else the one in the copy on this iPhone: no vault is opened for a number.
+        let have: UInt64
+        if let r = VaultIndex.shared.revisions[vault] { have = r }
+        else { have = await Task.detached { ItemCache.revision(vaultId: vault) }.value ?? 0 }
+        return revision > have
     }
 
     nonisolated static var apiBase: String {
@@ -326,22 +340,28 @@ final class AppModel: ObservableObject {
         store.saveLinked(session: try s.sealSession(deviceId: device), email: email, keepCopies: Self.opensKeptRows(s))
     }
 
-    func run<T>(_ work: @escaping @Sendable () throws -> T) async -> T? {
-        let s = session
-        busy = true; error = nil
-        defer { if session === s { busy = false } }
+    func run<T>(_ work: @escaping @Sendable () throws -> T, quiet: Bool = false) async -> T? {
+        let s = session, n = lockCount
+        if !quiet { busy = true }
+        error = nil
+        defer { if !quiet, session === s, n == lockCount { busy = false } }
         do { return try await Task.detached(priority: .userInitiated, operation: work).value }
         catch { if session === s { failed(error) }; return nil }   // signed out or gone back meanwhile: not that screen's error
     }
 
     /// `run` for a load that reaches the server: in offline a refusal only updates the state (no error, the list on screen stays).
-    private func runLoad<T>(_ work: @escaping @Sendable () throws -> T) async -> T? {
-        let keep = error == Self.planExpiredCopy, s = session
-        busy = true; if !keep { error = nil }
-        defer { if session === s { busy = false } }
+    /// `quiet`: a background load does not make the screen busy.
+    private func runLoad<T>(_ work: @escaping @Sendable () throws -> T, quiet: Bool = false) async -> T? {
+        let keep = error == Self.planExpiredCopy, s = session, n = lockCount
+        if !quiet { busy = true }
+        if !keep { error = nil }
+        defer { if !quiet, session === s, n == lockCount { busy = false } }
         do { return try await Task.detached(priority: .userInitiated, operation: work).value }
         catch {
             guard session === s else { return nil }
+            if stage == .locked || stage == .signedOut || stage == .localLocked { return nil }   // the lock won: nothing is said
+            let raw = Self.raw(error)
+            if raw == "locked" || raw.hasSuffix(": locked") { lastFailure = raw; return nil }   // a read from before the last lock: nothing is said
             if planRefusalIn(message: Self.raw(error), known: PassKnown.load()?.state) == .offline {
                 access.reload()
                 lastFailure = Self.raw(error)
@@ -371,26 +391,43 @@ final class AppModel: ObservableObject {
         /// The list is the server's own answer, not the copy on this iPhone.
         let live: Bool
         let shown: (vault: String, revision: UInt64, items: [VaultItem])?
+        /// From the copies kept on this iPhone, with no request: the server is asked right after it.
+        var kept = false
     }
 
     /// Runs an unlock call of the account session off the main actor. The moment it succeeded, one background pass
     /// reads the vault list and opens the cached items of the vault that opens, while the main actor switches to the tabs: the
     /// list is ready when the tabs are, with no hop back to a busy main thread in between. `nil` = the unlock failed
-    /// (`error` is set). The pass makes no share or peer call, so `loadPeers()` still comes before any of those.
+    /// (`error` is set). The saved peer pins go back in with the unlock itself, before anything else reads or shares.
     func unlockSession(_ work: @escaping @Sendable () throws -> Void) async -> Task<Preload?, Never>? {
         PassAccessStore.follow(true)   // the list it reads ahead is not asked in offline either
         busy = true; error = nil
-        let s = session
-        defer { if session === s { busy = false } }
+        let s = session, n = lockCount
+        defer { if session === s, n == lockCount { busy = false } }
+        let peers = store.peers.flatMap { String(data: $0, encoding: .utf8) }
         let pending = pendingLock   // an earlier lock of this session may still wait on the session mutex: it must land before this unlock, never after
-        let unlock = Task.detached(priority: .userInitiated) { await pending?.value; try work() }
+        let net = fetch
+        let quiet = !store.sessionEnded && PassKnown.load()?.state != .offline && (VaultRowsCache.rows() ?? []).contains { ItemCache.fileURL($0.id).map { FileManager.default.fileExists(atPath: $0.path) } == true }
+        let unlock = Task.detached(priority: .userInitiated) {
+            await pending?.value
+            if quiet { try net.unlock { try work() } } else { try work() }
+            PeerPersist.load(blob: peers, into: s.peersLoad)
+        }
         let ahead = Task.detached(priority: .userInitiated) { () -> Preload? in
-            guard (try? await unlock.value) != nil, let r = try? Self.accountVaults(s) else { return nil }
+            guard (try? await unlock.value) != nil else { return nil }
+            if quiet, let kept = net.unlock({ Self.keptVaults(s) }) { return kept }
+            guard let r = try? Self.accountVaults(s) else { return nil }
             guard let first = Decode.firstVault(r.list), let c = ItemCache.load(session: s, vaultId: first.id) else { return Preload(vaults: r.list, live: r.live, shown: nil) }
             return Preload(vaults: r.list, live: r.live, shown: (first.id, c.revision, c.items))
         }
-        do { try await unlock.value; return ahead }
-        catch { if session === s { failed(error) }; return nil }
+        do {
+            try await unlock.value
+            if n == lockCount { return ahead }
+            // Locked while it opened (the auto-lock, on the way back to the app): that lock may have landed before the unlock did.
+            lastFailure = "locked"
+            if session === s { lock() }
+            return nil
+        } catch { if session === s { failed(error) }; return nil }
     }
 
     /// The account's vault list: the server's, which is then kept sealed on this iPhone, or with no network the kept one.
@@ -405,6 +442,15 @@ final class AppModel: ObservableObject {
             return (list.filter { kept.contains($0.id) }, live)
         }
         return (list, live)
+    }
+
+    /// The kept vault list and the copy of the vault that opens, with no request: nil when any of it is missing.
+    nonisolated static func keptVaults(_ s: PassSession) -> Preload? {
+        s.setPassState(state: PassKnown.load()?.state)
+        VaultRowsCache.load(into: s)
+        guard let json = try? s.listVaults(), let list = try? Decode.vaults(json), let first = Decode.firstVault(list),
+              let c = ItemCache.load(session: s, vaultId: first.id) else { return nil }
+        return Preload(vaults: list, live: false, shown: (first.id, c.revision, c.items), kept: true)
     }
 
     /// The person, or Pass itself, made a vault: logins that waited for one of their own go into it now, not at the next flush. In the background,
@@ -436,7 +482,8 @@ final class AppModel: ObservableObject {
         refused.signOut()
         let s = PassSession.signedOut(fetch: EndedSessionFetch())
         endedFrom = refused; session = s
-        guard let ahead = await unlockSession({ try open(s) }) else { leaveReadOnly(); return }
+        guard let ahead = await unlockSession({ try open(s) }) else { if session === s { leaveReadOnly() }; return }
+        guard session === s else { return }   // signed out while it opened
         unlockWait = nil; faceIdFailed = false
         // Read before anything shows: an empty vault would look as if every password is gone.
         busy = true
@@ -445,7 +492,6 @@ final class AppModel: ObservableObject {
         busy = false
         guard let kept, !kept.vaults.isEmpty else { signInForPasswords(); return }
         stage = .unlocked
-        loadPeers()
         await loadVaults(ahead: ahead)
         askSignIn = stage == .unlocked
     }
@@ -614,11 +660,43 @@ final class AppModel: ObservableObject {
         }
         if typedWords == typed { typedWords = nil }
         if changed, stage == .unlocked, session === s { await loadItems() }
+        // The check ended without a failure: what it looked at is kept, with the time, for the next unlocks.
+        if let mark = entryMark() {
+            UserDefaults.standard.set(["mark": mark, "at": Date().timeIntervalSince1970], forKey: Self.entryCheckKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.entryCheckKey)
+        }
     }
 
     /// The same, started and not awaited (after the list is shown).
     func ensureKeyEntryLater(_ s: PassSession, words: String? = nil) {
         Task { await ensureKeyEntry(s, words: words) }
+    }
+
+    nonisolated private static let entryCheckKey = "entry-check.v1"
+
+    /// After an unlock: the check is left out only when no words were typed, it looked at the same thing last time and that was under 7 days ago.
+    private func ensureKeyEntryAfterUnlock(_ s: PassSession) {
+        if typedWords == nil, let mark = entryMark(), let saved = UserDefaults.standard.dictionary(forKey: Self.entryCheckKey),
+           saved["mark"] as? String == mark, let at = saved["at"] as? Double {
+            let age = Date().timeIntervalSince1970 - at
+            if age >= 0, age < 7 * 24 * 3600 { return }
+        }
+        ensureKeyEntryLater(s)
+    }
+
+    /// The one account item in the person's own vaults, sealed into a hex SHA256 with the email, this build and the vault ids: nil when there is nothing to check.
+    private func entryMark() -> String? {
+        let index = VaultIndex.shared
+        guard index.loaded else { return nil }
+        let own = index.vaults.filter(\.isOwn), ownIds = Set(own.map(\.id))
+        let accounts = index.all.filter { $0.item.type == "account" && ownIds.contains($0.vaultId) }
+        guard accounts.count == 1, let account = accounts.first else { return nil }
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        var parts = [email, version]
+        parts += own.map(\.id).sorted()
+        parts += [account.vaultId, account.id, String(account.item.updated)]
+        return SHA256.hash(data: Data(parts.joined(separator: "\n").utf8)).map { String(format: "%02x", Int($0)) }.joined()
     }
 
     nonisolated private static func raw(_ e: Error) -> String {
@@ -676,7 +754,7 @@ final class AppModel: ObservableObject {
 
     /// The lock screen of a synced vault: this iPhone opens with the password it was signed in with.
     nonisolated static var wrongUnlockPasswordCopy: String {
-        String(localized: "That password doesn't open Pass on this iPhone. If you changed it on another device, use your old one here, or sign out and sign in again with the new one and your 12 words.")
+        String(localized: "That password doesn't open Pass on this \(BBDevice.word). If you changed it on another device, use your old one here, or sign out and sign in again with the new one and your 12 words.")
     }
 
     /// A real clash of the same field on two devices (the merging save could not combine the edits).
@@ -692,7 +770,7 @@ final class AppModel: ObservableObject {
     nonisolated static var moveHasFilesCopy: String { String(localized: "This item has attachments. Remove them first, then move the item.", comment: "Move to vault: why an item with files cannot move") }
 
     /// Pass sync is a paid plan or trial only: no price, no purchase link, no web link.
-    nonisolated static var syncNeedsPlanCopy: String { String(localized: "Sync comes with a Beebeeb plan. Your vault stays offline on this iPhone.") }
+    nonisolated static var syncNeedsPlanCopy: String { String(localized: "Sync comes with a Beebeeb plan. Your vault stays offline on this \(BBDevice.word).") }
 
     /// Signed-in account whose plan ended: no "stays offline" (the vault is still synced, only writes are refused).
     nonisolated static var planExpiredCopy: String { String(localized: "Your Beebeeb plan has ended. Choose a plan to keep syncing.") }
@@ -785,7 +863,7 @@ final class AppModel: ObservableObject {
         guard faceIdEnabled, !busy, let sealedBio = store.sealedBio, let sealedSession = store.sealedSession else { return }
         let secret: SecretBox
         do { secret = SecretBox(try await store.faceIdSecret(reason: "Unlock Pass")) }
-        catch KeyStore.BioError.gone { disableFaceID(); error = "Face ID changed on this iPhone. Use your password."; return }
+        catch KeyStore.BioError.gone { disableFaceID(); error = "\(Biometry.word) changed on this \(BBDevice.word). Use your password."; return }
         catch { faceIdFailed = true; return }
         defer { secret.wipe() }
         faceIdFailed = false
@@ -802,9 +880,8 @@ final class AppModel: ObservableObject {
         #if DEBUG
         Self.timing.notice("faceid_to_unlocked_ms=\(Int(Date().timeIntervalSince(matchedAt) * 1000))")
         #endif
-        loadPeers()
         await loadVaults(ahead: ahead)
-        ensureKeyEntryLater(s)
+        ensureKeyEntryAfterUnlock(s)
         #if DEBUG
         Self.timing.notice("faceid_to_loaded_ms=\(Int(Date().timeIntervalSince(matchedAt) * 1000))")
         #endif
@@ -818,9 +895,16 @@ final class AppModel: ObservableObject {
     }
 
     /// After accept and finish (and any call that pins): saves the sealed pins when core says they changed.
-    func savePeersIfDirty() {
-        let s = session, st = store
-        PeerPersist.save(dirty: s.peersDirty, blob: s.peersBlob, write: { st.savePeers(Data($0.utf8)) }, saved: s.peersSaved)
+    /// Off the main actor: the seal waits for whatever request holds the session.
+    func savePeersIfDirty() async {
+        let s = session
+        let sealed = await Task.detached(priority: .userInitiated) { () -> String? in
+            var out: String?
+            PeerPersist.save(dirty: s.peersDirty, blob: s.peersBlob, write: { out = $0 }, saved: s.peersSaved)
+            return out
+        }.value
+        guard let sealed, session === s else { return }   // signed out meanwhile: nothing of that account is written any more
+        store.savePeers(Data(sealed.utf8))
     }
 
     // MARK: lock
@@ -843,13 +927,20 @@ final class AppModel: ObservableObject {
         TrashSweep.shared.stop()
         PasskeyIdentities.invalidate()   // pa-112: a sync in flight must not write after this lock; the identities stay (Guus 2026-11-27)
         // The UI locks at once; the core lock may queue behind a network pull that holds the session mutex, so it runs off main.
-        let locking = session, before = pendingLock
-        pendingLock = Task.detached(priority: .userInitiated) { await before?.value; locking.lock() }
+        let locking = session, before = pendingLock, net = fetch, local = localUnlocked, token = fetch.currentToken
+        pendingLock = Task.detached(priority: .userInitiated) {
+            await before?.value
+            if !local { net.closeReads(token); await net.stopReads() }   // an account's list reads end at once; a save or a merge goes on
+            locking.lock()
+            if !local { net.closeReads(nil) }
+        }
         items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []; typedWords = nil; copyPassword = nil
         twinChecked = false
         VaultIndex.shared.clear(); HealthStore.shared.clear(); RecentUse.shared.clear()   // no decrypted item outlives a lock
         LastFill.clear()
         shownRevision = nil
+        freshening = nil; indexing = nil; identityMark = nil
+        lockCount += 1; busy = false   // a load that still waits for the server does not keep the lock screen busy
         live.stop()
         faceIdFailed = false
         if localUnlocked {
@@ -880,34 +971,103 @@ final class AppModel: ObservableObject {
         unlockWait = nil
         faceIdFailed = false
         stage = .unlocked
-        loadPeers()
         await loadVaults(ahead: ahead)
-        ensureKeyEntryLater(s)
+        ensureKeyEntryAfterUnlock(s)
         if stage == .unlocked, session === s, !readOnly { ensurePasswordCopyLater(s, password: password) }
     }
 
     // MARK: vault
 
-    /// `afterLocalCreate`: the offline create loads its new vault while the stage is still a setup step (canLoadVaults stays unlocked-only).
-    /// `ahead`: what the unlock is already reading (`unlockSession`); without it, or when it failed, the list is read here.
-    func loadVaults(afterLocalCreate: Bool = false, ahead: Task<Preload?, Never>? = nil) async {
-        await Perf.time("loadVaults") { await loadVaultsInner(afterLocalCreate: afterLocalCreate, ahead: ahead) }
+    /// One background refresh for everybody who only asks if there is news (live sync poll and connect, Home on return,
+    /// the Vault list after the background, the foreground in App.swift). A freshen of this session that began less than
+    /// 2 seconds ago or still runs is waited for; else the vault list is loaded quietly (`quiet`) and the index refresh
+    /// `loadItems` started is waited for.
+    func freshen() async {
+        if let f = freshening, f.session === session, f.running || f.started > Date().addingTimeInterval(-2) {
+            await f.task.value
+            return
+        }
+        let s = session, started = Date()
+        let task = Task { [weak self] in
+            guard let self, self.session === s else { return }
+            self.listLive = false
+            await self.loadVaults(quiet: true)
+            if let t = self.indexing { await t.value }
+            self.freshened(started)
+        }
+        freshening = (s, started, task, true)
+        await task.value
     }
 
-    private func loadVaultsInner(afterLocalCreate: Bool, ahead: Task<Preload?, Never>?) async {
+    /// The load that began at `started` ended. Without the server's own answer it was no refresh: the next ask goes out.
+    private func freshened(_ started: Date) {
+        guard freshening?.started == started else { return }
+        if listLive { freshening?.running = false } else { freshening = nil }
+    }
+
+    /// An event of another device waits for a freshen of this session that still runs, then does its own quiet load,
+    /// so a change that came while that freshen ran is never left out.
+    func waitForFreshen() async {
+        if let f = freshening, f.session === session { await f.task.value }
+    }
+
+    private func indexRefresh() -> Task<Void, Never> {
+        let s = session
+        return Task { [weak self] in
+            guard let self, self.session === s else { return }
+            await VaultIndex.shared.refresh(app: self)
+        }
+    }
+
+    /// `afterLocalCreate`: the offline create loads its new vault while the stage is still a setup step (canLoadVaults stays unlocked-only).
+    /// `ahead`: what the unlock is already reading (`unlockSession`); without it, or when it failed, the list is read here.
+    /// `quiet`: a background load: nothing is busy, and no vault is read again only for the QuickType identities.
+    func loadVaults(afterLocalCreate: Bool = false, ahead: Task<Preload?, Never>? = nil, quiet: Bool = false) async {
+        guard ahead != nil else {
+            await Perf.time("loadVaults") { await loadVaultsInner(afterLocalCreate: afterLocalCreate, ahead: nil, quiet: quiet) }
+            return
+        }
+        // The load of an unlock counts as a freshen: the socket that opens right after it shares it and asks nothing twice.
+        let s = session, started = Date()
+        listLive = false
+        let load = Task { await Perf.time("loadVaults") { await self.loadVaultsInner(afterLocalCreate: afterLocalCreate, ahead: ahead, quiet: quiet) } }
+        let all = Task { [weak self] in
+            await load.value
+            if let t = self?.indexing { await t.value }
+            self?.freshened(started)
+        }
+        freshening = (s, started, all, true)
+        await load.value
+    }
+
+    private func loadVaultsInner(afterLocalCreate: Bool, ahead: Task<Preload?, Never>?, quiet: Bool) async {
         let s = session, tick = shareTick   // before anything of this load: a share refresh that ends after this point counts
         // A foreground reload can land on a session that just auto-locked: do nothing, so Face ID's prompt is not blocked.
         guard afterLocalCreate || Self.canLoadVaults(stage: stage) else { return }
         var pre: Preload?
-        if let ahead { busy = true; pre = await ahead.value; if session === s { busy = false } }
-        guard session === s else { return }
+        if let ahead {
+            let n = lockCount
+            busy = true; pre = await ahead.value
+            if session === s, n == lockCount { busy = false }
+        }
+        guard session === s, afterLocalCreate || Self.canLoadVaults(stage: stage) else { return }   // locked meanwhile: nothing goes on screen or in memory
+        if pre?.kept == true, let kept = pre {
+            vaults = kept.vaults
+            if selected == nil && leftMarker == nil { selected = Decode.firstVault(kept.vaults) }
+            if let sel = selected, let sh = kept.shown, sh.vault == sel.id {
+                items = sh.items; shownRevision = (sh.vault, sh.revision)
+            }
+            await VaultIndex.shared.seed(app: self, vaults: kept.vaults, first: kept.shown)
+            guard session === s, afterLocalCreate || Self.canLoadVaults(stage: stage) else { return }
+            pre = nil   // the news goes on as a normal load
+        }
         let list: [VaultInfo], live: Bool
         if let pre { list = pre.vaults; live = pre.live; if live { sessionWorks() } }
         else if localUnlocked || afterLocalCreate {
-            guard let json = await run({ try s.listVaults() }), let l = try? Decode.vaults(json) else { return }
+            guard let json = await run({ try s.listVaults() }, quiet: quiet), let l = try? Decode.vaults(json) else { return }
             list = l; live = true
         } else {
-            guard let r = await runLoad({ try Self.accountVaults(s) }) else {
+            guard let r = await runLoad({ try Self.accountVaults(s) }, quiet: quiet) else {
                 if syncStopped {
                     if vaults.isEmpty { access.noCopy = true; await VaultIndex.shared.refresh(app: self) }
                     return
@@ -917,12 +1077,13 @@ final class AppModel: ObservableObject {
             }
             list = r.list; live = r.live; if live { sessionWorks() }
         }
-        guard afterLocalCreate || Self.canLoadVaults(stage: stage) else { return }
+        guard session === s, afterLocalCreate || Self.canLoadVaults(stage: stage) else { return }   // the list of an account that was signed out meanwhile is not shown in the next one
+        if live { listLive = true }
         if live, !localUnlocked, !afterLocalCreate, session === s { UnsavedLogins.learnTravel(list, fetch: fetch, token: fetch.currentToken) }
         if !localUnlocked, !afterLocalCreate, !(pre != nil && !live) { access.noCopy = syncStopped && !PassAccessStore.readsOpen && list.isEmpty }
         var list2 = list, first = false
         if list2.isEmpty && !localUnlocked && !readOnly && live && mayWrite && !access.noCopy {
-            if let made = await firstVault(s) { list2 = made; first = !made.isEmpty }
+            if let made = await firstVault(s, quiet: quiet) { list2 = made; first = !made.isEmpty }
             guard session === s, afterLocalCreate || Self.canLoadVaults(stage: stage) else { return }
         }
         vaults = list2
@@ -937,7 +1098,7 @@ final class AppModel: ObservableObject {
             }
         }
         if selected == nil && leftMarker == nil { selected = Decode.firstVault(list2) }
-        await loadItems(listed: list2, preloaded: pre?.shown, sharesSince: tick)
+        await loadItems(listed: list2, preloaded: pre?.shown, sharesSince: tick, quiet: quiet)
         if first, session === s, stage == .unlocked { saveWaitingAfterNewVault() }   // the flush before the list had no vault for them
         if live, session === s, stage == .unlocked { TrashSweep.shared.opened(self) }
         if access.noCopy, session === s, stage == .unlocked { await VaultIndex.shared.refresh(app: self) }
@@ -968,7 +1129,7 @@ final class AppModel: ObservableObject {
     /// list caused by travel mode, and never when the travel state is unknown. The load of the sign-in and the refresh at
     /// the opening of the live socket can both find the list empty: the second waits for the first, and a load that comes
     /// after it reads the list again before it creates anything.
-    private func firstVault(_ s: PassSession) async -> [VaultInfo]? {
+    private func firstVault(_ s: PassSession, quiet: Bool = false) async -> [VaultInfo]? {
         while let making = makingFirstVault, making.session === s {
             if let made = await making.task.value { return made }
             if makingFirstVault?.task == making.task { makingFirstVault = nil }
@@ -977,10 +1138,10 @@ final class AppModel: ObservableObject {
         let task = Task { () -> [VaultInfo]? in
             let travelling = await Task.detached { try? Self.travelling(s) }.value
             if let travelling, session === s, stage == .unlocked, !localUnlocked { UnsavedLogins.noteTravel(travelling) }
-            guard travelling == false, let now = await run({ try s.listVaults() }), let list = try? Decode.vaults(now) else { return nil }
+            guard travelling == false, let now = await run({ try s.listVaults() }, quiet: quiet), let list = try? Decode.vaults(now) else { return nil }
             guard list.isEmpty else { return list }
-            guard await run({ try s.createVault(name: "Personal", icon: "") }) != nil,
-                  let after = await run({ try s.listVaults() }) else { return nil }
+            guard await run({ try s.createVault(name: "Personal", icon: "") }, quiet: quiet) != nil,
+                  let after = await run({ try s.listVaults() }, quiet: quiet) else { return nil }
             return try? Decode.vaults(after)
         }
         makingFirstVault = (s, task)
@@ -1011,18 +1172,30 @@ final class AppModel: ObservableObject {
     /// A reload only runs on an unlocked session; on a locked one it would set busy and a raw "locked" error.
     nonisolated static func canLoadVaults(stage: Stage) -> Bool { stage == .unlocked }
 
-    func loadItems() async { await Perf.time("loadItems") { await loadItems(listed: nil, preloaded: nil) } }
+    func loadItems(quiet: Bool = false) async { await Perf.time("loadItems") { await loadItems(listed: nil, preloaded: nil, quiet: quiet) } }
 
-    /// Shows the selected vault's list. With nothing of that vault on screen, the list comes first from the sealed
-    /// cache (`ItemCache`); then only the rows since its revision are pulled. Opening, decoding and sorting run off the
-    /// main actor. `listed`: the vault list `loadVaults` just read, so the identity write does not list again.
-    /// `preloaded`: the cached list the unlock already opened.
-    private func loadItems(listed: [VaultInfo]?, preloaded: (vault: String, revision: UInt64, items: [VaultItem])?, sharesSince: Int? = nil) async {
+    /// A write this iPhone just made (a save, or nil for a trash) at the vault's new revision: the index takes the row
+    /// at once, and the open list shows it in its place before any pull.
+    func wrote(vault: String, id: String, row: VaultItem?, revision: UInt64) {
+        VaultIndex.shared.take(vault: vault, id: id, item: row, revision: revision)
+        if selected?.id == vault { items = VaultIndex.placed(row, id: id, in: items) }
+    }
+
+    /// A pulled list with the rows this iPhone wrote that this pull has not reached yet.
+    func withOwn(_ vault: String, _ revision: UInt64, _ items: [VaultItem]) -> [VaultItem] {
+        VaultIndex.shared.withOwn(vault, revision, items)
+    }
+
+    /// Shows the selected vault's list. With nothing of that vault on screen, the list comes first from the index, the
+    /// sealed cache (`ItemCache`) or `preloaded`; then only the rows since its revision are pulled. Opening, decoding and
+    /// sorting run off the main actor. `listed`: the vault list `loadVaults` just read, so the identity write does not
+    /// list again. `preloaded`: the cached list the unlock already opened. `quiet`: a background load: nothing is busy.
+    private func loadItems(listed: [VaultInfo]?, preloaded: (vault: String, revision: UInt64, items: [VaultItem])?, sharesSince: Int? = nil, quiet: Bool = false) async {
         // No vault selected (left or revoked): its logins leave QuickType at once.
         guard let v = selected else {
             items = []; shownRevision = nil
-            writeIdentities(loaded: [:], listed: listed, sharesSince: sharesSince)
-            Task { await VaultIndex.shared.refresh(app: self) }   // vaults that are hidden or left leave the index at once
+            indexing = indexRefresh()   // vaults that are hidden or left leave the index at once
+            writeIdentities(loaded: [:], listed: listed, sharesSince: sharesSince, quiet: quiet)
             return
         }
         let s = session, vid = v.id, cached = !localUnlocked   // the offline vault's store is already on this iPhone
@@ -1031,15 +1204,19 @@ final class AppModel: ObservableObject {
         else if cached, let p = preloaded, p.vault == vid {
             shown = (p.revision, p.items)
             items = p.items; shownRevision = (vid, p.revision)
+        } else if let h = VaultIndex.shared.heldList(vid) {
+            // The list of another vault comes from the index when it holds it, else from the file: no decryption for one.
+            shown = (h.revision, h.items)
+            items = h.items; shownRevision = (vid, h.revision)
         } else if cached {
             shown = await Task.detached(priority: .userInitiated) { ItemCache.load(session: s, vaultId: vid) }.value
             guard selected?.id == vid, session === s else { return }
             if let shown { items = shown.items; shownRevision = (vid, shown.revision) }
         }
         let base = shown
-        let pulled: ItemCache.Pulled? = await runLoad {
+        let pulled: ItemCache.Pulled? = await runLoad({
             cached ? try ItemCache.pull(session: s, vaultId: vid, shown: base) : try ItemCache.full(session: s, vaultId: vid, cache: false)
-        }
+        }, quiet: quiet)
         guard let p = pulled else {
             guard session === s else { return }
             await loadFailedWhileOpen()
@@ -1049,30 +1226,66 @@ final class AppModel: ObservableObject {
             return
         }
         guard selected?.id == vid, session === s else { return }
-        if p.changed { items = p.items }
+        if let r = shownRevision, r.vault == vid, p.revision < r.revision {
+            VaultIndex.shared.note(vid, revision: p.revision, items: p.items)   // an answer older than what is shown is dropped
+            return
+        }
+        let list = withOwn(vid, p.revision, p.items)
+        if p.changed { items = list }
         shownRevision = cached ? (vid, p.revision) : nil
         Task.detached(priority: .utility) { p.persist() }
-        writeIdentities(loaded: [vid: p.items], listed: listed, sharesSince: sharesSince)   // po-i16: after unlock and every save/delete
-        Task { await VaultIndex.shared.refresh(app: self) }   // every vault for Home, Vaults, Search; after the list, never before it
+        VaultIndex.shared.note(vid, revision: p.revision, items: list)   // the index pass uses this list, no second request
+        indexing = indexRefresh()   // every vault for Home, Vaults, Search; after the list, never before it
+        writeIdentities(loaded: [vid: p.items], listed: listed, sharesSince: sharesSince, quiet: quiet)   // po-i16: after unlock and every save/delete
     }
 
     /// PrivacyCover.releaseAfterLock took it over; the next return to the app decides again.
     func clearLockOnReturn() { lockOnReturn = false; lockedInBackground = false }
 
-    /// The QuickType identities, from the list just loaded: no second pull of the vault on screen. The other vaults come
-    /// from their cache plus the rows since. After a vault load (`sharesSince`, the share marker when that load began)
-    /// it waits for the ShareModel.refresh the list view starts, so that refresh never queues behind this on the session.
-    private func writeIdentities(loaded: [String: [VaultItem]], listed: [VaultInfo]?, sharesSince: Int? = nil) {
-        Task { await identityWrite(loaded: loaded, listed: listed, sharesSince: sharesSince) }
+    /// The QuickType identities, after the index refresh that `loadItems` started: they come from the index's lists, so
+    /// nothing is pulled again for them. A quiet load writes them only when a vault changed. After a vault load (`sharesSince`,
+    /// the share marker when that load began) it waits for the ShareModel.refresh the list view starts, so that refresh
+    /// never queues behind this on the session.
+    private func writeIdentities(loaded: [String: [VaultItem]], listed: [VaultInfo]?, sharesSince: Int? = nil, quiet: Bool = false) {
+        Task { [weak self] in
+            guard let self else { return }
+            if let t = self.indexing { await t.value }
+            await self.identityWrite(loaded: loaded, listed: listed, sharesSince: sharesSince, quiet: quiet)
+        }
     }
 
-    private func identityWrite(loaded: [String: [VaultItem]], listed: [VaultInfo]?, sharesSince: Int? = nil) async {
-        let s = session, cached = !localUnlocked
+    /// Writes the QuickType identities from `VaultIndex.shared.all` after its refresh, only when every listed vault is
+    /// held by the index (never a part of the vaults) and the sorted "vault:revision" mark differs from the one last
+    /// written. `force`: a return to the foreground writes always, because iOS may have changed its list while Pass was away.
+    /// `quiet`: a background load writes only from what the index holds. No vault at all empties the list once.
+    private func identityWrite(loaded: [String: [VaultItem]], listed: [VaultInfo]?, sharesSince: Int? = nil, force: Bool = false, quiet: Bool = false) async {
+        guard stage == .unlocked else { return }
+        let s = session, cached = !localUnlocked, n = lockCount
+        if let t = indexing { await t.value }
+        guard stage == .unlocked, session === s else { return }
+        let idx = VaultIndex.shared
+        var ids = vaults.map(\.id), revs = idx.revisions
+        if !quiet, !ids.isEmpty, ids.contains(where: { revs[$0] == nil }) {
+            await idx.refresh(app: self)   // not held yet: one pass, then decide
+            guard stage == .unlocked, session === s else { return }
+            ids = vaults.map(\.id); revs = idx.revisions
+        }
+        let ready = !ids.isEmpty && ids.allSatisfy { revs[$0] != nil }
+        if quiet, !ready, !ids.isEmpty { return }   // a background load never reads all vaults for this
+        let mark = ids.sorted().compactMap { id in revs[id].map { "\(id):\($0)" } }.joined(separator: ",")
+        if ready || ids.isEmpty, !force, mark == identityMark { return }   // the same vaults at the same revisions: nothing to write
+        // Every listed vault held: the index's list as it is when it is written, no pull. Never a part of the vaults: read them all.
         await PasskeyIdentities.write(session: s) { [weak self] in
             if let tick = sharesSince { await self?.sharesRefreshed(since: tick) }
+            if ready {
+                return try await MainActor.run {
+                    // A lock emptied the index: its list says nothing about the vaults.
+                    guard let self, self.session === s, self.lockCount == n, self.stage == .unlocked else { throw CancellationError() }
+                    return VaultIndex.shared.all
+                }
+            }
             return try await Task.detached(priority: .utility) {
                 var all: [VaultItem] = []
-                // Not after a vault load: the vault list is read fresh, so a left vault's logins drop out.
                 for v in try listed ?? Decode.vaults(try s.listVaults()) {
                     if let have = loaded[v.id] { all += have; continue }
                     let p = cached ? try ItemCache.pull(session: s, vaultId: v.id, shown: nil) : try ItemCache.full(session: s, vaultId: v.id, cache: false)
@@ -1082,6 +1295,7 @@ final class AppModel: ObservableObject {
                 return all
             }.value
         }
+        if ready || ids.isEmpty, stage == .unlocked, session === s, n == lockCount { identityMark = mark }
     }
 
     /// Returns once ShareModel.refresh wrote `sharedVaultIds` after `tick`, or after 3 seconds.
@@ -1090,14 +1304,14 @@ final class AppModel: ObservableObject {
     }
 
     /// Every return to the foreground (App.swift, after `AutoFillStatus.refresh()`): writes the identities when unlocked and
-    /// AutoFill is on. iOS may have changed the store while Pass was away.
+    /// AutoFill is on. iOS may have changed the store while Pass was away, so it writes even when no vault changed.
     func writeIdentitiesOnForeground() async {
         guard stage == .unlocked, AutoFillStatus.shared.isOn else { return }
-        await identityWrite(loaded: [:], listed: nil)
+        await identityWrite(loaded: [:], listed: nil, force: true)
     }
 
     /// After a background sync (silent push) moved the cache: rewrites the identities from it. The sealed copy was just
-    /// persisted, so this reads no second full pull. Does nothing when locked or AutoFill is off.
+    /// persisted, so this reads no second full pull. Does nothing when locked, AutoFill is off, or the vaults are unchanged.
     func writeIdentitiesAfterSync() async {
         guard stage == .unlocked, AutoFillStatus.shared.isOn else { return }
         await identityWrite(loaded: [:], listed: nil)
@@ -1142,6 +1356,7 @@ final class AppModel: ObservableObject {
         Task.detached(priority: .userInitiated) { await pending?.value; if late { old.signOutRemote() } else { old.signOut() } }
         store.wipe()
         VaultRowsCache.clear()
+        UserDefaults.standard.removeObject(forKey: Self.entryCheckKey)
         PassAccessStore.follow(false)
         access.forget()
         AttachmentFiles.discardAll()
@@ -1149,7 +1364,9 @@ final class AppModel: ObservableObject {
         items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []; password = ""; email = ""
         twinChecked = false
         VaultIndex.shared.clear(); HealthStore.shared.clear(); RecentUse.shared.clear()
+        PasskeyIdentities.startClear()   // a write that began while the first clear ran does not stay
         shownRevision = nil
+        freshening = nil; indexing = nil; identityMark = nil
         SharedGate.invites = 0
         faceIdEnabled = false; faceIdFailed = false
         showSignIn = true

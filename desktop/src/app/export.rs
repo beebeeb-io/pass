@@ -116,16 +116,28 @@ impl State {
         self.screen = Screen::Vault;
     }
 
-    pub fn browse_export(&mut self) {
+    /// The system save dialog, with the name the export has now. Cancel or an error changes nothing.
+    pub fn browse_export(&mut self, tx: &mut rune::Tx) {
         self.touch();
         let name = if self.data.export_kind == ExportKind::Csv {
             "beebeeb-pass.csv"
         } else {
             "beebeeb-pass.bbpass"
         };
-        if let Some(p) = importer::pick_file(true, name) {
-            self.data.export_path.replace_text(p);
-        }
+        let options = rune::FileDialogOptions {
+            title: "Save the export".into(),
+            file_name: Some(name.into()),
+            ..Default::default()
+        };
+        tx.save_file(options, |s: &mut State, result, _tx| {
+            let Ok(Some(path)) = result else {
+                return;
+            };
+            s.touch();
+            s.data
+                .export_path
+                .replace_text(path.to_string_lossy().into_owned());
+        });
     }
 
     /// The encrypted export asks the account (or vault) password when the vault holds the key entry, and in the

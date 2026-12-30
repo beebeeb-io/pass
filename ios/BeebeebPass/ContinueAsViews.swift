@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 
 /// The main button with a leading icon (PI-A02); `dimmed`: shown, not tappable.
@@ -52,14 +53,14 @@ struct DriveContinueCard: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Continue as\n\(card.email)", comment: "Sign-in card; the value is the account's email address, on its own line")
                         .font(.headline).fixedSize(horizontal: false, vertical: true)
-                    Text("Signed in to \(card.app) on this iPhone", comment: "Continue as; the value is the name of another Beebeeb app").font(.caption).foregroundStyle(t.textSecondary)
+                    Text("Signed in to \(card.app) on this \(BBDevice.word)", comment: "Continue as; the value is the name of another Beebeeb app").font(.caption).foregroundStyle(t.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
             }
             .accessibilityElement(children: .ignore).accessibilityLabel(Text("Continue as \(card.email)"))
-            .accessibilityValue(Text("Signed in to \(card.app) on this iPhone", comment: "Continue as; the value is the name of another Beebeeb app"))
-            ContinueButton(title: card.faceID ? String(localized: "Continue with Face ID") : String(localized: "Continue"), icon: card.faceID ? "faceid" : nil, id: "continue-drive") {
+            .accessibilityValue(Text("Signed in to \(card.app) on this \(BBDevice.word)", comment: "Continue as; the value is the name of another Beebeeb app"))
+            ContinueButton(title: card.faceID ? String(localized: "Continue with \(Biometry.word)") : String(localized: "Continue"), icon: card.faceID ? Biometry.symbol : nil, id: "continue-drive") {
                 Task { await app.continueAccount() }
             }
         }
@@ -89,82 +90,113 @@ struct ContinueAsView: View {
 
     private var buttonTitle: String {
         if state == .tooOften { return String(localized: "Try again") }
-        if retry { return faceID ? String(localized: "Try Face ID again") : String(localized: "Try again") }
-        return faceID ? String(localized: "Continue with Face ID") : String(localized: "Continue")
+        if retry { return faceID ? String(localized: "Try \(Biometry.word) again") : String(localized: "Try again") }
+        return faceID ? String(localized: "Continue with \(Biometry.word)") : String(localized: "Continue")
     }
 
     var body: some View {
+        ByWindow { blockPage } phone: { phonePage }
+            .accessibilityElement(children: .contain).accessibilityIdentifier("continue-as-screen")
+    }
+
+    private var ring: some View {
+        ZStack {
+            Circle().inset(by: 1.5).stroke(t.cardBorder, lineWidth: 3)
+            Circle().inset(by: 1.5).trim(from: 0, to: state == .failed ? 0.01 : still ? 1 : 0.7)
+                .stroke(state == .failed ? t.red : still ? t.textSecondary : t.text, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            Image(systemName: noQuestion ? "info.circle" : faceID ? Biometry.symbol : "lock").font(.largeTitle.weight(.light)).imageScale(.large).foregroundStyle(t.text)
+        }.frame(width: 104, height: 104).accessibilityHidden(true)
+    }
+
+    private var titleText: some View {
+        Text("Continue as \(card?.person ?? email)").font(.largeTitle.bold())
+            .multilineTextAlignment(.center).minimumScaleFactor(0.5).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader).accessibilityIdentifier("continue-title")
+    }
+
+    private var leadText: some View {
+        Text(noQuestion ? "Pass joins your Beebeeb account on this \(BBDevice.word)."
+             : faceID ? "Pass joins your Beebeeb account on this \(BBDevice.word). Confirm with \(Biometry.word) first: it never happens silently."
+                      : "Pass joins your Beebeeb account on this \(BBDevice.word). Confirm with your \(BBDevice.word) passcode first: it never happens silently.")
+            .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var emailLine: some View {
+        Text(verbatim: email).font(.footnote.monospaced()).foregroundStyle(t.text)
+            .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("continue-email")
+    }
+
+    private var actions: some View {
+        VStack(spacing: 6) {
+            if state == .notEnabled {
+                ContinueButton(title: String(localized: "Choose a plan"), id: "continue-choose-plan") { app.cancelContinue() }
+                Button { app.continueUseOffline() } label: {
+                    Text("Use offline").font(.headline).multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity).frame(minHeight: 44)
+                        .contentShape(RoundedRectangle(cornerRadius: Radius.lg))
+                }.foregroundStyle(t.textSecondary).accessibilityIdentifier("continue-use-offline")
+            } else {
+                if !stopped {
+                    ContinueButton(title: buttonTitle, icon: faceID && state != .tooOften ? Biometry.symbol : nil, busy: state == .working,
+                                   dimmed: state == .offline, id: "continue-retry") { Task { await app.continueAccount() } }
+                }
+                Button { app.cancelContinue() } label: {
+                    Text("Use another way to sign in").font(.headline).multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity).frame(minHeight: 44)
+                        .contentShape(RoundedRectangle(cornerRadius: Radius.lg))
+                }.foregroundStyle(t.textSecondary).accessibilityIdentifier("continue-other-way")
+            }
+        }
+    }
+
+    private var blockPage: some View {
+        PassBlock(ground: t.surface, back: (label: String(localized: "Back to Sign in", comment: "VoiceOver: the back button of the Continue as screen"), go: { app.cancelContinue() })) {
+            ring.blockPart(.head).blockCentred()
+            titleText.blockPart(.head).blockCentred()
+            leadText.blockPart(.head).blockCentred()
+            if card?.person != nil { emailLine.blockPart(.head).blockCentred() }
+            banner
+            actions
+        }
+    }
+
+    private var phonePage: some View {
         FillOrScroll { VStack(alignment: .leading, spacing: Space.md) {
             Button { app.cancelContinue() } label: { Label("Sign in", systemImage: "chevron.left").frame(minHeight: 44).contentShape(Rectangle()) }
                 .foregroundStyle(t.text).padding(.vertical, -11).padding(.top, Space.lg)
                 .accessibilityLabel(Text("Back to Sign in", comment: "VoiceOver: the back button of the Continue as screen"))
                 .accessibilityIdentifier("continue-back")
             VStack(spacing: Space.md) {
-                ZStack {
-                    Circle().inset(by: 1.5).stroke(t.cardBorder, lineWidth: 3)
-                    Circle().inset(by: 1.5).trim(from: 0, to: state == .failed ? 0.01 : still ? 1 : 0.7)
-                        .stroke(state == .failed ? t.red : still ? t.textSecondary : t.text, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                    Image(systemName: noQuestion ? "info.circle" : faceID ? "faceid" : "lock").font(.largeTitle.weight(.light)).imageScale(.large).foregroundStyle(t.text)
-                }.frame(width: 104, height: 104).accessibilityHidden(true).padding(.bottom, 6)
+                ring.padding(.bottom, 6)
                 VStack(spacing: 6) {
-                Text("Continue as \(card?.person ?? email)").font(.largeTitle.bold())
-                    .multilineTextAlignment(.center).minimumScaleFactor(0.5).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader).accessibilityIdentifier("continue-title")
-                Text(noQuestion ? "Pass joins your Beebeeb account on this iPhone."
-                     : faceID ? "Pass joins your Beebeeb account on this iPhone. Confirm with Face ID first: it never happens silently."
-                              : "Pass joins your Beebeeb account on this iPhone. Confirm with your iPhone passcode first: it never happens silently.")
-                    .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                if card?.person != nil {
-                    Text(verbatim: email).font(.footnote.monospaced()).foregroundStyle(t.text)
-                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("continue-email")
-                }
+                    titleText
+                    leadText
+                    if card?.person != nil { emailLine }
                 }
                 banner
             }.frame(maxWidth: .infinity).padding(.top, Space.xl - Space.md)
             Spacer(minLength: Space.md)
-            if state == .notEnabled {
-                VStack(spacing: 6) {
-                    ContinueButton(title: String(localized: "Choose a plan"), id: "continue-choose-plan") { app.cancelContinue() }
-                    Button { app.continueUseOffline() } label: {
-                        Text("Use offline").font(.headline).multilineTextAlignment(.center)
-                            .frame(maxWidth: .infinity).frame(minHeight: 44)
-                            .contentShape(RoundedRectangle(cornerRadius: Radius.lg))
-                    }.foregroundStyle(t.textSecondary).accessibilityIdentifier("continue-use-offline")
-                }
-            } else {
-                VStack(spacing: 6) {
-                    if !stopped {
-                        ContinueButton(title: buttonTitle, icon: faceID && state != .tooOften ? "faceid" : nil, busy: state == .working,
-                                       dimmed: state == .offline, id: "continue-retry") { Task { await app.continueAccount() } }
-                    }
-                    Button { app.cancelContinue() } label: {
-                        Text("Use another way to sign in").font(.headline).multilineTextAlignment(.center)
-                            .frame(maxWidth: .infinity).frame(minHeight: 44)
-                            .contentShape(RoundedRectangle(cornerRadius: Radius.lg))
-                    }.foregroundStyle(t.textSecondary).accessibilityIdentifier("continue-other-way")
-                }
-            }
+            actions
         }
         .padding(.horizontal, 20).padding(.bottom, 12) }
         .background(t.surface.ignoresSafeArea())
-        .accessibilityElement(children: .contain).accessibilityIdentifier("continue-as-screen")
     }
 
     @ViewBuilder private var banner: some View {
         switch state {
         case .failed:
-            ContinueNotice(title: faceID ? String(localized: "Face ID did not recognize you") : String(localized: "That passcode didn't match"), text: String(localized: "Nothing was signed in. Try again, or sign in another way."), red: true, id: "continue-notice")
+            ContinueNotice(title: faceID ? String(localized: "\(Biometry.word) did not recognize you") : String(localized: "That passcode didn't match"), text: String(localized: "Nothing was signed in. Try again, or sign in another way."), red: true, id: "continue-notice")
         case .cancelled:
-            ContinueNotice(title: faceID ? String(localized: "You cancelled Face ID") : String(localized: "You cancelled", comment: "Continue as: the passcode sheet was dismissed"), text: String(localized: "Nothing was signed in. You can try again or choose another way."), id: "continue-notice")
+            ContinueNotice(title: faceID ? String(localized: "You cancelled \(Biometry.word)") : String(localized: "You cancelled", comment: "Continue as: the passcode sheet was dismissed"), text: String(localized: "Nothing was signed in. You can try again or choose another way."), id: "continue-notice")
         case .offline:
             ContinueNotice(title: String(localized: "You're offline"), text: String(localized: "Connect to sign in. Nothing was sent."), icon: "icloud.slash", id: "continue-notice")
         case .notEnabled:
             ContinueNotice(title: String(localized: "You're signed in to Beebeeb, but Pass sync needs a plan."), text: String(localized: "Choose a plan to sync, or use Pass offline. Nothing was signed in to Pass."), id: "continue-notice")
-        case .gone: refused(String(localized: "\(card?.app ?? "") is no longer signed in on this iPhone", comment: "The value is the name of another Beebeeb app"))
+        case .gone: refused(String(localized: "\(card?.app ?? "") is no longer signed in on this \(BBDevice.word)", comment: "The value is the name of another Beebeeb app"))
         case .notOffered: refused(String(localized: "You can't continue from \(card?.app ?? "") right now", comment: "The value is the name of another Beebeeb app"))
         case .notProven: refused(String(localized: "Open \(card?.app ?? "") once, then try again", comment: "The value is the name of another Beebeeb app"))
         case .suspended: refused(String(localized: "This account is suspended"))
@@ -188,6 +220,7 @@ struct PlanGateView: View {
     @EnvironmentObject var app: AppModel
     @StateObject private var m: UpgradeModel
     @Environment(\.theme) private var t
+    @Environment(\.bbWindow) private var window
     /// The account has vaults to open (nil: not asked yet).
     @State private var hasPasswords: Bool?
     init(app: AppModel) {
@@ -196,29 +229,13 @@ struct PlanGateView: View {
         _m = StateObject(wrappedValue: model)
     }
     var body: some View {
-        NavigationStack {
+        let wide = BlockWindow.fits(window.size)
+        // One PaywallStep for both forms: the chosen plan and period stand in it, and a window can be made smaller.
+        // The buttons are under the page, not over it: its end has to stay readable.
+        VStack(spacing: 0) {
             PaywallStep(m: m, store: app.plans, close: { Task { await app.signOut() } }, onContinue: { app.error = nil; app.planGate = false })
-                .padding(.horizontal, 20).padding(.bottom, 12)
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    VStack(spacing: 0) {
-                        if hasPasswords == true {
-                            Button { Self.openPasswords(app) } label: {
-                                VStack(spacing: 2) {
-                                    Text("Open my passwords").font(.headline).foregroundStyle(t.text)
-                                    Text("Read and export them without a plan. Changes need one.").font(.footnote).foregroundStyle(t.textSecondary)
-                                }
-                                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity).frame(minHeight: 44).contentShape(Rectangle())
-                            }.buttonStyle(.plain).accessibilityIdentifier("paywall-open-passwords")
-                        }
-                        Button { Task { await app.signOut(); app.showSignIn = false; app.startLocalSetup() } } label: {
-                            Text("Use offline").font(.headline).multilineTextAlignment(.center)
-                                .frame(maxWidth: .infinity).frame(minHeight: 44)
-                                .contentShape(RoundedRectangle(cornerRadius: Radius.lg))
-                        }.foregroundStyle(t.textSecondary).accessibilityIdentifier("paywall-use-offline")
-                    }
-                    .padding(.horizontal, 20).background(t.surface)
-                }
+                .padding(.horizontal, wide ? 0 : 20).padding(.bottom, wide ? 0 : 12)
+            ways(wide)
         }
         .onChange(of: app.plans.delivered) { _, _ in app.planGate = false }   // the server took the purchase: keys next
         .task {
@@ -227,6 +244,27 @@ struct PlanGateView: View {
             hasPasswords = Self.offersPasswords(reply)
         }
         .accessibilityIdentifier("plan-gate")
+    }
+
+    private func ways(_ wide: Bool) -> some View {
+        VStack(spacing: 0) {
+            if hasPasswords == true {
+                Button { Self.openPasswords(app) } label: {
+                    VStack(spacing: 2) {
+                        Text("Open my passwords").font(.headline).foregroundStyle(t.text)
+                        Text("Read and export them without a plan. Changes need one.").font(.footnote).foregroundStyle(t.textSecondary)
+                    }
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity).frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityIdentifier("paywall-open-passwords")
+            }
+            Button { Task { await app.signOut(); app.showSignIn = false; app.startLocalSetup() } } label: {
+                Text("Use offline").font(.headline).multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity).frame(minHeight: 44)
+                    .contentShape(RoundedRectangle(cornerRadius: Radius.lg))
+            }.foregroundStyle(t.textSecondary).accessibilityIdentifier("paywall-use-offline")
+        }
+        .padding(.horizontal, 20).bbColumn(wide ? 560 : .infinity).fixedSize(horizontal: false, vertical: true).background(t.surface)
     }
 
     /// On to the key restore, still signed in. Nothing is bought and nothing is written.

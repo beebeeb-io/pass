@@ -94,18 +94,11 @@ final class PushSync {
             Self.log.notice("push: silent, auto-lock passed: locked, nothing")
             return .noData
         }
-        let s = model.session
-        let ids = model.vaults.map(\.id)
         let deadline = Date().addingTimeInterval(24)
-        let moved: Bool = await Self.within(seconds: 24) {
-            var moved = false
-            for id in ids {
-                let shown = ItemCache.load(session: s, vaultId: id)
-                guard let p = try? ItemCache.pull(session: s, vaultId: id, shown: shown) else { continue }
-                if p.changed || shown?.revision != p.revision { moved = true; p.persist() }
-            }
-            return moved
-        } ?? false
+        // One index pass within the same 24 s: the revisions before and after say whether anything moved.
+        let before = VaultIndex.shared.revisions
+        await Self.settled(Task { @MainActor in await VaultIndex.shared.refresh(app: model) }, until: deadline)
+        let moved = VaultIndex.shared.revisions != before
         Self.log.notice("push: silent, cache \(moved ? "updated" : "unchanged", privacy: .public)")
         // A TOTP or login added on another device must reach QuickType now, not at the next unlock (pass-ios-otp 01).
         return await finishSync(moved: moved, model: model, deadline: deadline)
@@ -116,26 +109,21 @@ final class PushSync {
     func finishSync(moved: Bool, model: AppModel, deadline: Date = .now.addingTimeInterval(24)) async -> UIBackgroundFetchResult {
         if moved {
             let work = afterSync
-            await withTaskGroup(of: Void.self) { g in
-                g.addTask { @MainActor in await work(model) }
-                g.addTask { try? await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) }
-                _ = await g.next()
-                g.cancelAll()
-            }
+            await Self.settled(Task { @MainActor in await work(model) }, until: deadline)
         }
         return moved ? .newData : .noData
     }
 
-    /// Runs blocking `work` off the main actor; `nil` when it has not finished in time (it carries on, result dropped).
-    nonisolated private static func within<T: Sendable>(seconds: Double, _ work: @escaping @Sendable () -> T) async -> T? {
-        await withCheckedContinuation { (c: CheckedContinuation<T?, Never>) in
+    /// Waits for `work`, at most until `deadline`; the work goes on when the time is up.
+    private static func settled(_ work: Task<Void, Never>, until deadline: Date) async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             let once = OSAllocatedUnfairLock(initialState: false)
-            let finish: @Sendable (T?) -> Void = { v in
+            let finish: @Sendable () -> Void = {
                 let first = once.withLock { done -> Bool in if done { return false }; done = true; return true }
-                if first { c.resume(returning: v) }
+                if first { c.resume() }
             }
-            DispatchQueue.global(qos: .userInitiated).async { finish(work()) }
-            DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { finish(nil) }
+            Task.detached { await work.value; finish() }
+            Task.detached { try? await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))); finish() }
         }
     }
 }

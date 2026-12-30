@@ -1,3 +1,4 @@
+import BeebeebWide
 import Foundation
 
 // JSON shapes the uniffi session returns (the item model lives in crates/beebeeb-pass/src/model.rs).
@@ -19,6 +20,30 @@ struct ItemField: Codable, Hashable, Identifiable {
     let name: String
     let kind: String
     let value: String
+
+    /// A value that is hidden on screen until its eye is on: a password, PIN, one-time code or private key.
+    var isSecret: Bool { ["hidden", "pin", "otp", "ssh_private"].contains(kind) }
+}
+
+/// A named group of fields of an item (`sections`), as an import from Proton Pass, the web vault and the computer write it.
+struct ItemSection: Codable, Hashable, Identifiable {
+    let id: String
+    let name: String
+    let fields: [ItemField]
+    enum CodingKeys: String, CodingKey { case id, name, fields }
+    init(id: String, name: String, fields: [ItemField]) { self.id = id; self.name = name; self.fields = fields }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        fields = ((try? c.decodeIfPresent([ItemField].self, forKey: .fields)) ?? nil) ?? []
+    }
+}
+
+/// One entry of `sections` that may be malformed: it decodes to nil instead of failing the whole item.
+private struct LenientSection: Decodable {
+    let section: ItemSection?
+    init(from d: Decoder) throws { section = try? ItemSection(from: d) }
 }
 
 /// A stored passkey, public fields only (po-i16). `key` (the private key) is deliberately not a property.
@@ -99,10 +124,12 @@ struct PassItem: Codable, Hashable {
     var apps: [LinkedApp] = []
     /// The item's files (pass-ios-launch 124), [] when absent; a malformed entry is left out.
     var attachments: [PassAttachment] = []
+    /// The item's named groups of fields (`sections`), [] when absent; a malformed section is left out.
+    var sections: [ItemSection] = []
     /// The Beebeeb Pass entry holds 12 words that this session's master key does not open. Decode only, never written.
     var lockedWords: Bool = false
 
-    enum CodingKeys: String, CodingKey { case type, title, fields, urls, totp, notes, created, updated, trashed, passkeys, favorite, tags, apps, attachments }
+    enum CodingKeys: String, CodingKey { case type, title, fields, urls, totp, notes, created, updated, trashed, passkeys, favorite, tags, apps, attachments, sections }
     /// The key entry's wire marker (crates/beebeeb-pass/src/model.rs ACCOUNT_MARK). Decode only: never written from here.
     private enum MarkKey: String, CodingKey { case bbAccount = "bb_account", bbSealed = "bb_sealed" }
 
@@ -133,9 +160,14 @@ struct PassItem: Codable, Hashable {
         apps = linked.compactMap(\.app).filter { !$0.id.isEmpty }
         let files = ((try? c.decodeIfPresent([LenientAttachment].self, forKey: .attachments)) ?? nil) ?? []
         attachments = files.compactMap(\.file).filter { !$0.id.isEmpty }
-        let blocks = ((try? d.container(keyedBy: MarkKey.self).decodeIfPresent([String].self, forKey: .bbSealed)) ?? nil) ?? []
-        lockedWords = type == "account" && !blocks.isEmpty
+        let blocks = ((try? c.decodeIfPresent([LenientSection].self, forKey: .sections)) ?? nil) ?? []
+        sections = blocks.compactMap(\.section).filter { !$0.id.isEmpty }
+        let sealed = ((try? d.container(keyedBy: MarkKey.self).decodeIfPresent([String].self, forKey: .bbSealed)) ?? nil) ?? []
+        lockedWords = type == "account" && !sealed.isEmpty
     }
+
+    /// The item's own fields followed by those of each section.
+    var allFields: [ItemField] { fields + sections.flatMap(\.fields) }
 
     /// The value of the first field with this name, compared case-insensitively ("Password" finds "password").
     func field(_ name: String) -> String? { fields.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value }
@@ -398,7 +430,7 @@ enum InviteMap {
     /// Calm text for a failed finish; nil when the error is not one of the two that need the person.
     static func finishFailure(_ raw: String, sender: String) -> (title: String, text: String)? {
         if raw.contains("invite_not_accepted") {
-            return (String(localized: "This invite wasn't accepted on this iPhone", comment: "Finish failed: title"),
+            return (String(localized: "This invite wasn't accepted on this \(BBDevice.word)", comment: "Finish failed: title"),
                     String(localized: "Accept it here first. If you accepted it on another device, finish it there.", comment: "Finish failed: what to do"))
         }
         if raw.contains("peer_key_changed") {

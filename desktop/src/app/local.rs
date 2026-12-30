@@ -28,6 +28,13 @@ thread_local! {
     pub(crate) static TEST_SETTINGS_OPENED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+/// A store that can bill a plan: each has its own subscriptions page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Store {
+    Apple,
+    Google,
+}
+
 /// "Save your master key" shows from this many items on while the 12 words are not saved.
 pub const PHRASE_REMINDER_ITEMS: usize = 10;
 
@@ -148,10 +155,13 @@ impl State {
         open_url(super::GET_BEEBEEB_URL);
     }
 
-    /// "Open App Store subscriptions": Apple's own page, in the browser.
-    pub fn open_store_subscriptions(&mut self) {
+    /// "Open App Store subscriptions" or "Open Google Play subscriptions": the store's own page, in the browser.
+    pub fn open_store_subscriptions(&mut self, store: Store) {
         self.touch();
-        open_url("https://apps.apple.com/account/subscriptions");
+        open_url(match store {
+            Store::Apple => "https://apps.apple.com/account/subscriptions",
+            Store::Google => "https://play.google.com/store/account/subscriptions",
+        });
     }
 
     /// The one call into `remove_from_device`: checks the 12 words, then deletes this vault's local files.
@@ -563,7 +573,7 @@ impl State {
     }
 }
 
-/// Open an https URL in the default browser (`browsers.rs` only knows the extension store pages).
+/// Open an https URL in the default browser (`ext_links.rs` only knows the extension store pages).
 pub(super) fn open_url(url: &str) {
     if !url.starts_with("https://")
         || url

@@ -255,12 +255,13 @@ extension AppModel {
         faceIdFailed = false
         let s = session, device = store.deviceId, st = store
         let open: @Sendable (PassSession) throws -> Void = { try st.unlockWithSecret($0, slot: .linked, sealed: sealed, secret: secret.data, sealedSession: sealedSession, deviceId: device) }
-        let opened: Bool? = await run { try open(s); return true }
+        guard let ahead = await unlockSession({ try open(s) }) else {
+            if session === s { await openAfterRefusal(open) }
+            return
+        }
         guard session === s else { return }   // signed out while it opened
-        guard opened != nil else { await openAfterRefusal(open); return }
         stage = .unlocked
-        loadPeers()
-        await loadVaults()
+        await loadVaults(ahead: ahead)
         ensureKeyEntryLater(s)   // as the other two unlocks of an account
     }
 }

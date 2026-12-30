@@ -6,12 +6,15 @@ use beebeeb_pass::model::{Item, ItemType};
 use uuid::Uuid;
 
 /// An opened vault: the plaintext the screens show. Items are sorted by title.
+#[derive(Clone)]
 pub struct OpenVault {
     pub name: String,
     pub vault_id: Uuid,
     pub items: Vec<(Uuid, Item)>,
     /// False when this is the last synced copy read from disk and the server could not be reached.
     pub online: bool,
+    /// Shown from the copy; the answer of the server is on its way.
+    pub behind: bool,
     /// Unix ms of the last successful sync (from the crate snapshot); 0 = never. Shown as "last synced" offline.
     pub last_synced: u64,
     /// There is no vault to show, and Travel mode is not why.
@@ -30,6 +33,7 @@ impl OpenVault {
             vault_id,
             items,
             online,
+            behind: false,
             last_synced: 0,
             nothing: false,
             received: false,
@@ -44,6 +48,7 @@ impl OpenVault {
             vault_id: Uuid::nil(),
             items: Vec::new(),
             online: false,
+            behind: false,
             last_synced: 0,
             nothing: true,
             received: false,

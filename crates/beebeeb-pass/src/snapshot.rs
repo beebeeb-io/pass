@@ -23,10 +23,19 @@ struct SnapItem {
     /// from memory, so without the word it would look so after a restart.
     #[serde(default, skip_serializing_if = "is_false")]
     entry_sealed: bool,
+    /// This copy holds the item's own key. A copy whose key was dropped has not.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    own_key: bool,
 }
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+fn is_true(b: &bool) -> bool {
+    *b
+}
+fn yes() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize)]
@@ -41,6 +50,14 @@ struct Snapshot {
     v: u32,
     last_synced: u64,
     vaults: Vec<SnapVault>,
+    /// Every export that knows whether each row holds its own key writes true here.
+    #[serde(default)]
+    marked: bool,
+}
+
+/// Whether a snapshot was written with the mark of which rows hold their own keys. False when it does not parse.
+pub fn snapshot_marked(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<Snapshot>(bytes).is_ok_and(|s| s.marked)
 }
 
 /// Serialises the client's ciphertext (no plaintext, no keys). A Beebeeb Pass entry that cannot be sealed is left out, and its
@@ -67,6 +84,7 @@ pub fn snapshot_export<T: PassTransport, C: PassCache>(
                 revision: c.revision,
                 ciphertext: b64(&sealed),
                 entry_sealed: entry && client.seen(&row.id, &id).is_none(),
+                own_key: client.item_key(&row.id, &id).is_some(),
             });
         }
         items.sort_by_key(|i| i.id);
@@ -83,6 +101,7 @@ pub fn snapshot_export<T: PassTransport, C: PassCache>(
         v: VERSION,
         last_synced: client.last_synced(),
         vaults,
+        marked: true,
     })
     .map_err(|e| PassError::Format(e.to_string()))
 }
@@ -113,7 +132,7 @@ pub fn snapshot_load<T: PassTransport, C: PassCache>(
             }
             items.push((
                 it.id,
-                ik,
+                ik.filter(|_| it.own_key),
                 CachedItem {
                     revision: it.revision,
                     item,

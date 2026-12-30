@@ -244,7 +244,8 @@ wait period passes without the grantor declining, or when the grantor approves.
   passwords, the Send link key, or the local PIN salt and blob.
 - **Travel mode:** vaults not marked safe vanish from the list and item routes while it is on; this is access
   control on top of encryption, not a replacement for it. Other devices drop hidden vaults only the next time they
-  connect; a device that has not synced still opens them offline.
+  connect; a device that has not synced still opens them offline. The computer and the iPhone show the copy kept on
+  the device first at an unlock, also with a line, and drop the hidden vaults as soon as the server has answered.
   While it is on, or when that cannot be learned, no app makes or writes the Beebeeb Pass entry in an account
   (`travel::refuse_travelling`): the account's own entry may be in a hidden vault, and a second one would show the words. "Turn on
   sync" of a vault that holds an entry stops before anything is written (`travel_mode_on`); an import leaves the entry out.

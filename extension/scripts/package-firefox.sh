@@ -15,7 +15,7 @@ src="store-dist/beebeeb-pass-firefox-$ver-source.zip"
 # Same bytes on any machine: strip build paths from the wasm, pin the zip timestamps.
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$root=/src --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/rustup"
 rm -rf "$root/crates/beebeeb-pass-wasm/pkg"
-(cd "$root" && wasm-pack build crates/beebeeb-pass-wasm --target web --release)
+(cd "$root" && CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 wasm-pack build crates/beebeeb-pass-wasm --target web --release)
 bun install --frozen-lockfile
 env -u BB_E2E -u BB_API_URL BB_RELEASE=1 bun run build.ts --firefox
 bun -e '
@@ -68,7 +68,7 @@ Steps:
 cd extension
 bun run package:firefox
 \`\`\`
-That script (extension/scripts/package-firefox.sh) does: wasm-pack build of crates/beebeeb-pass-wasm (Rust sources in
+That script (extension/scripts/package-firefox.sh) does: \`CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 wasm-pack build crates/beebeeb-pass-wasm --target web --release\` (Rust sources in
 crates/, Cargo.lock pins every crate), \`bun install --frozen-lockfile\` (extension/bun.lock), then
 \`BB_RELEASE=1 bun run build.ts --firefox\` (production API https://api.beebeeb.io/api only; bundles extension/src and
 ui/src with Bun.build, unminified), then zips dist-firefox/ with fixed timestamps and sorted entries.

@@ -13,8 +13,30 @@ export function allowed(k: string): boolean {
 }
 /** Old plaintext `recent:<vault>` id lists: never written now, but sign-out still removes them (keep for one release). */
 const legacy = (k: string) => k.startsWith('recent:') && k.length > 7
-function check(ks: string[], removing = false): void {
+function checkKeys(ks: string[], removing = false): void {
   for (const k of ks) if (!allowed(k) && !(removing && legacy(k))) throw new Error(`store: key not allowed: ${k}`)
+}
+
+/** Reads several stored values with one connection and one transaction; only keys that hold something come back. */
+export async function check(keys: string[]): Promise<Record<string, any>> {
+  checkKeys(keys)
+  const db = await open()
+  try {
+    return await new Promise<Record<string, any>>((res, rej) => {
+      const out: Record<string, any> = {}
+      const tx = db.transaction(STORE, 'readonly')
+      const s = tx.objectStore(STORE)
+      for (const k of keys) {
+        const req = s.get(k)
+        req.onsuccess = () => { if (req.result !== undefined) out[k] = req.result }
+      }
+      tx.oncomplete = () => res(out)
+      tx.onerror = () => rej(tx.error)
+      tx.onabort = () => rej(tx.error)
+    })
+  } finally {
+    db.close()
+  }
 }
 
 function open(): Promise<IDBDatabase> {
@@ -44,20 +66,14 @@ async function run<T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBReq
 export function idbKV(): KV {
   return {
     async get(keys) {
-      check(keys)
-      const out: Record<string, any> = {}
-      for (const k of keys) {
-        const v = await run('readonly', (s) => s.get(k))
-        if (v !== undefined) out[k] = v
-      }
-      return out
+      return await check(keys)
     },
     async set(items) {
-      check(Object.keys(items))
+      checkKeys(Object.keys(items))
       await run('readwrite', (s) => { for (const [k, v] of Object.entries(items)) s.put(v, k) })
     },
     async remove(keys) {
-      check(keys, true)
+      checkKeys(keys, true)
       await run('readwrite', (s) => { for (const k of keys) s.delete(k) })
     },
     async keys() {

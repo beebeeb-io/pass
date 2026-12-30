@@ -10,4 +10,14 @@ final class GoneVaultTests: XCTestCase {
         XCTAssertFalse(VaultListView.isGone(shown: "a", vaults: ["b"], unlocked: false))
         XCTAssertFalse(VaultListView.isGone(shown: nil, vaults: ["b"], unlocked: true))
     }
+
+    /// Only an owner and a manager share an item; an editor, a viewer and a vault with no role do not.
+    func testOnlyOwnerAndManagerShareAnItem() {
+        func share(_ role: String?) -> Bool { VaultInfo(id: "v", name: "V", icon: nil, role: role).canShareItems }
+        XCTAssertTrue(share("owner"))
+        XCTAssertTrue(share("manager"))
+        XCTAssertFalse(share("editor"))
+        XCTAssertFalse(share("viewer"))
+        XCTAssertTrue(share(nil))
+    }
 }

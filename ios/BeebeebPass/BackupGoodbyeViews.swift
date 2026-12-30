@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 
 private struct DeleteCopiesAsk: ViewModifier {
@@ -77,9 +78,9 @@ enum BackupCopy {
     /// old, or will be because the backup is off or failing, it claims neither "only" nor "backed up".
     @MainActor static func placeNow(_ engine: BackupEngine) -> String {
         switch (engine.inCloud, engine.status) {
-        case (.nothing, _), (.waiting, _): return String(localized: "On this iPhone only")
-        case (.current, .on), (.current, .running): return String(localized: "On this iPhone, backed up to iCloud")
-        default: return String(localized: "On this iPhone")
+        case (.nothing, _), (.waiting, _): return String(localized: "On this \(BBDevice.word) only")
+        case (.current, .on), (.current, .running): return String(localized: "On this \(BBDevice.word), backed up to iCloud")
+        default: return String(localized: "On this \(BBDevice.word)")
         }
     }
 

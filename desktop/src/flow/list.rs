@@ -14,15 +14,20 @@ pub fn resync(s: &Shared, dir: &Path) -> Result<OpenVault, Fail> {
 /// A save went through, but the people the item is shared with still have the version before it.
 pub const SHARES_BEHIND: &str = "Saved, but the shared copies were not updated.";
 
-/// The people an item is shared with, one by one, hold a copy of it: bring those up to what was just saved. True when that
+/// The people an item is shared with, one by one, hold a copy of it: bring those up to what was just saved. A copy
+/// that still has an older key of the item gets the current one, when that person was compared here. True when it
 /// failed. The save itself stands either way.
-pub(super) fn refresh_shares(sess: &mut Session, vault: &Uuid, id: &Uuid) -> bool {
+pub fn refresh_shares(sess: &mut Session, vault: &Uuid, id: &Uuid) -> bool {
     let entry = matches!(sess.full_item(vault, id), Ok(Some(i)) if beebeeb_pass::entry_guard::is_protected(&i));
     if sess.is_local() || entry {
         return false;
     }
     let pushed = sess.with_parts(|auth, c| {
-        crate::net::block_on(beebeeb_pass::share::push_item_shares(auth, c, vault, id))
+        // Not `peers_copy`: the session is held here already.
+        let store = auth.master_key().map(crate::pins::load).unwrap_or_default();
+        crate::net::block_on(beebeeb_pass::share::push_item_shares_with(
+            auth, c, &store, vault, id,
+        ))
     });
     // 404: a server without item shares, or one that was taken back meanwhile.
     !matches!(
@@ -35,18 +40,18 @@ pub(super) fn refresh_shares(sess: &mut Session, vault: &Uuid, id: &Uuid) -> boo
     )
 }
 
-/// Save an item changed from `base` (the editor), then show its vault as the server has it. The flag: see `refresh_shares`.
-pub fn update_item(
+/// Write an item changed from `base` to the server and return the vault as the session now holds it. The shared
+/// copies and the copy on disk come after, on the same worker (`app::item::after_save`).
+pub fn update_now(
     s: &Shared,
-    dir: &Path,
+    _dir: &Path,
     vault: Uuid,
     id: Uuid,
     item: Item,
     base: &Item,
-) -> Result<(OpenVault, bool), Fail> {
+) -> Result<OpenVault, Fail> {
     let mut sess = lock(s);
     sess.put_edit(&vault, id, item, base)
         .map_err(|e| fail_write(&e))?;
-    let behind = refresh_shares(&mut sess, &vault, &id);
-    Ok((persist(dir, sess.current_of(&vault, true))?, behind))
+    sess.view_vault(&vault).map_err(|e| fail_write(&e))
 }

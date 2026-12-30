@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 
 // pass-ios-launch 119 (Guus 12-19): Settings > Data > "Find duplicates". Runs on this iPhone over the decrypted items
@@ -46,10 +47,9 @@ struct DuplicatesSummary {
     /// rescans. Ends with the summary.
     func merge(_ app: AppModel, _ picks: [(group: DuplicateGroupFfi, keep: String)]) async {
         guard !busy, !picks.isEmpty else { return }
+        let job = LongJob.begin("pass-duplicates"); defer { LongJob.end(job) }
         busy = true; error = nil; undone = nil
         let s = app.session
-        let bg = BackgroundWork.begin("pass-duplicates")
-        defer { BackgroundWork.end(bg) }
         var outcomes: [DuplicateMergeOutcome] = [], items = 0, failed = 0
         for p in picks {
             let vault = p.group.vaultId, keep = p.keep
@@ -72,6 +72,7 @@ struct DuplicatesSummary {
     /// Takes the last run's trashed items out of the trash and puts each kept item back as it was.
     func undo(_ app: AppModel) async {
         guard !busy, let sum = summary else { return }
+        let job = LongJob.begin("pass-duplicates-undo"); defer { LongJob.end(job) }
         busy = true; error = nil
         let s = app.session
         var restored = 0
@@ -82,7 +83,7 @@ struct DuplicatesSummary {
             } catch { self.error = AppModel.message(error) }
         }
         summary = nil
-        undone = String(localized: "\(restored) items restored from Trash.", comment: "Find duplicates: after Undo")
+        undone = bbPlural(LocalizedStringResource("^[\(restored) item](inflect: true) restored from Trash.", comment: "Find duplicates: after Undo"))
         await app.loadItems()
         await scan(app)
         busy = false
@@ -170,7 +171,7 @@ struct DuplicatesView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }.disabled(m.busy).accessibilityIdentifier("dup-merge-all")
                         ForEach(Array(m.exact.enumerated()), id: \.offset) { i, g in
-                            NavigationLink { DuplicateGroupView(group: g, model: m) } label: { DuplicateGroupRow(group: g, vaultName: vaultName(g.vaultId)) }
+                            BBLink { DuplicateGroupView(group: g, model: m) } label: { DuplicateGroupRow(group: g, vaultName: vaultName(g.vaultId)) }
                                 .accessibilityIdentifier("dup-exact-\(i)")
                         }
                     } header: { Text("Exact duplicates") } footer: {
@@ -180,7 +181,7 @@ struct DuplicatesView: View {
                 if !m.differs.isEmpty {
                     Section {
                         ForEach(Array(m.differs.enumerated()), id: \.offset) { i, g in
-                            NavigationLink { DuplicateGroupView(group: g, model: m) } label: { DuplicateGroupRow(group: g, vaultName: vaultName(g.vaultId)) }
+                            BBLink { DuplicateGroupView(group: g, model: m) } label: { DuplicateGroupRow(group: g, vaultName: vaultName(g.vaultId)) }
                                 .accessibilityIdentifier("dup-differs-\(i)")
                         }
                     } header: { Text("Differ") } footer: {
@@ -195,10 +196,10 @@ struct DuplicatesView: View {
             }
             if m.error != nil { Section { ErrorLine(text: m.error) } }
             Section {} footer: {
-                Text("This runs on this iPhone. Nothing is lost: websites, tags and fields of the merged items are added to the one you keep, a different password is kept as \"Old password\", and the others go to Trash, where they stay for 30 days.").sectionText()
+                Text("This runs on this \(BBDevice.word). Nothing is lost: websites, tags and fields of the merged items are added to the one you keep, a different password is kept as \"Old password\", and the others go to Trash, where they stay for 30 days.").sectionText()
             }
         }
-        .bbList(t)
+        .bbList(t).bbColumn(680)
         .navigationTitle("Find duplicates").navigationBarTitleDisplayMode(.inline)
         .overlay { if m.busy { ProgressView().controlSize(.large).accessibilityIdentifier("dup-busy") } }
         .task { if m.groups == nil { await m.scan(app) } }
@@ -230,7 +231,7 @@ struct DuplicateGroupView: View {
             Section {
                 ForEach(group.items, id: \.itemId) { it in
                     Button { keep = it.itemId } label: { member(it) }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.plain).hoverEffect(.highlight)
                         .accessibilityIdentifier("dup-keep-\(group.items.firstIndex { $0.itemId == it.itemId } ?? 0)")
                         .accessibilityAddTraits(it.itemId == keepId ? .isSelected : [])
                 }
@@ -250,7 +251,7 @@ struct DuplicateGroupView: View {
             }
             if model.error != nil { Section { ErrorLine(text: model.error) } }
         }
-        .bbList(t)
+        .bbList(t).bbColumn(680)
         .navigationTitle(DuplicateText.typeName(group.itemType)).navigationBarTitleDisplayMode(.inline)
         .confirmationDialog("Merge \(group.items.count) items into one?", isPresented: $confirm, titleVisibility: .visible) {
             Button("Merge") {

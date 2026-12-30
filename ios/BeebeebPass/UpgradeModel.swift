@@ -1,3 +1,4 @@
+import BeebeebWide
 import Foundation
 import SwiftUI
 import BeebeebAccountKit
@@ -166,7 +167,7 @@ final class UpgradeModel: ObservableObject {
         let one = plan.vaults.count == 1, name = plan.separateNames.first ?? plan.vaults[0].name
         if !plan.alreadyInAccount.isEmpty {
             return (one ? "'\(name)' is already in your account." : "Vaults your account already has are updated, not added again.")
-                + " Nothing there is removed. An item changed in both places appears twice, and one you deleted there comes back if it is still on this iPhone."
+                + " Nothing there is removed. An item changed in both places appears twice, and one you deleted there comes back if it is still on this \(BBDevice.word)."
         }
         return one ? "Adds it as its own vault, '\(name)', next to the account's vaults." : "Adds each as its own vault, next to the account's vaults."
     }
@@ -210,8 +211,17 @@ final class UpgradeModel: ObservableObject {
 
     /// The last call was refused for the password: its line, for the password step.
     private var passwordRefused = false
+    /// The fixed code of the last call's failure; "" when it did not fail.
+    private var lastCode = ""
+
+    /// Whether the account can be there although making it failed with this code: a refusal came before it, no answer says nothing.
+    nonisolated static func accountMayExist(after code: String) -> Bool {
+        !PassAuthBackend.signUpRefusals.contains(code)
+            && !["invalid_code", "password_breached", "weak_password", "breach_check_failed", "rate_limited"].contains(code)
+    }
 
     private func fail(_ e: Error) {
+        lastCode = PassAuthBackend.kitError(e).code
         if stopped { error = nil; return }   // the person's own stop is no error
         if case PassFfiError.Failed(let m) = e { passwordRefused = Self.passwordLine(m) != nil }
         error = Self.calm(e)
@@ -251,16 +261,16 @@ final class UpgradeModel: ObservableObject {
             ("not_local", "This vault is already using an account."),
             ("not_proven", "Confirm your master key first, then try again."),
             ("wrong_key", "That master key doesn't match this account."),
-            ("verify_failed", "Your vault stays on this iPhone, because not everything in it was found in your account."),
+            ("verify_failed", "Your vault stays on this \(BBDevice.word), because not everything in it was found in your account."),
             ("sign_in_required", "Your sign-in ended. Sign in again to continue."),
             ("no_session_token", "Your sign-in ended. Sign in again to continue."),
             ("partial_token_expired", "Your sign-in ended. Sign in again to continue."),
             ("locked", "Unlock your vault and try again."),
             ("unauthorized", "Your sign-in ended. Sign in again to continue."),
-            ("device_revoked", "This iPhone was signed out from another device. Sign in again to continue. Nothing was removed."),
+            ("device_revoked", "This \(BBDevice.word) was signed out from another device. Sign in again to continue. Nothing was removed."),
             ("pass_not_enabled", AppModel.syncNeedsPlanCopy),
             ("key_binding_missing", "Sign in with your password once on this device, then try again."),
-            ("not_your_vault", "That vault belongs to someone else. Your items stay on this iPhone. Choose a vault of your own."),
+            ("not_your_vault", "That vault belongs to someone else. Your items stay on this \(BBDevice.word). Choose a vault of your own."),
             ("travel_mode_on", "Travel mode is on in your account. Turn it off, then try again."),
             ("key_entry_protected", "Others can open that vault, so your 12 words can't go into it. Make a vault in your account that only you can open, then try again."),
             ("quota", "Your account is out of storage. Free some space and try again."),
@@ -278,7 +288,7 @@ final class UpgradeModel: ObservableObject {
     private func work<T>(_ body: @escaping @Sendable () throws -> T) async -> T? {
         guard !left else { return nil }
         let at = step
-        busy = true; error = nil; stopped = false; passwordRefused = false
+        busy = true; error = nil; stopped = false; passwordRefused = false; lastCode = ""
         defer { busy = false }
         do {
             let r = try await Task.detached(priority: .userInitiated, operation: body).value
@@ -294,7 +304,10 @@ final class UpgradeModel: ObservableObject {
     var lockedOut: Bool { !fresh && (app.session !== session || app.stage == .locked || app.stage == .localLocked) }
 
     /// What was typed goes with the lock. The journal stays: the next unlock offers Resume.
-    func wipe() { password = ""; provedWords = nil; emailCode = "" }
+    func wipe() {
+        password = ""; provedWords = nil; emailCode = ""
+        if !fresh { unsure = nil }   // it holds the password too
+    }
 
     /// A copy that a lock cut off can still run after the next unlock. It ends first (the lock of its session waits for it):
     /// two at once would put items in the account twice.
@@ -325,7 +338,7 @@ final class UpgradeModel: ObservableObject {
     func signInInstead() {
         needsPlan = false; creating = false; createBegun = false
         // An account made after this is a new one. Not on the fresh path: the account that was made there holds this vault's key.
-        if !fresh { accountMade = false; needsUpload = false }
+        if !fresh { accountMade = false; needsUpload = false; unsure = nil }
         plan = nil; choice = nil; rule = nil; report = nil
         start()
     }
@@ -395,7 +408,7 @@ final class UpgradeModel: ObservableObject {
 
     /// Where the flow goes once the package's password step is done, when the account was made and the upload failed.
     private var kitNext: UpgradeStep?
-    /// Fresh path: the last request got no usable answer, so the account can exist on this vault's key. The vault stays until a sign-in tells.
+    /// The last request got no usable answer, so the account can exist on this vault's key: a sign-in tells. On the fresh path the vault stays until then.
     private var unsure: (email: String, password: String)?
 
     /// Like `work`, but throws (the package's screen shows the message) and never changes the step.
@@ -485,6 +498,25 @@ final class UpgradeModel: ObservableObject {
         provedWords = app.localWords.joined(separator: " ")
     }
 
+    /// Turn on sync: the last answer can get lost after the account was made. A sign-in tells. True: it was made, the upload comes next.
+    private func madeHere(_ signedIn: Bool, _ s: PassSession, _ em: String, _ pw: String) async -> Bool {
+        guard !fresh, !signedIn, !lockedOut, Self.accountMayExist(after: lastCode) else { return false }
+        let line = error
+        unsure = (em, pw)
+        guard let made = try? await madeAfterAll(s, em, pw) else { error = line; return false }   // nobody can say yet: Try again asks first
+        unsure = nil
+        error = made ? nil : line
+        if made { foundMade(s) }
+        return made
+    }
+
+    /// Turn on sync: the account is there on this vault's key, the upload comes next. The call that got lost may not have put the
+    /// 12 words in the key entry, so `finalize` gets them while this vault still has them.
+    private func foundMade(_ s: PassSession) {
+        accountMade = true; needsUpload = true
+        if !lockedOut, let words = try? s.localPhraseWords() { provedWords = words.joined(separator: " ") }
+    }
+
     /// Back out while nobody knows whether the account exists: asked once more. No account: the vault goes, as after any failed try.
     /// Else the vault opens offline (it holds its words); Turn on sync signs in later.
     private func leaveUnsure() async {
@@ -537,9 +569,7 @@ final class UpgradeModel: ObservableObject {
                 return
             }
             // No answer, or a fault after the server had saved the account: a sign-in tells. While that has no answer either, the vault stays.
-            let c = PassAuthBackend.kitError(error).code
-            if !PassAuthBackend.signUpRefusals.contains(c),
-               !["invalid_code", "password_breached", "weak_password", "breach_check_failed", "rate_limited"].contains(c) {
+            if Self.accountMayExist(after: PassAuthBackend.kitError(error).code) {
                 unsure = (em, pw)
                 if try await madeAfterAll(s, em, pw) { nowMade(); return }
                 unsure = nil
@@ -607,12 +637,26 @@ final class UpgradeModel: ObservableObject {
     /// Creates the account on this iPhone's own key (c2), uploads and verifies, then finalizes and seals as at sign-in.
     func createRun() async {
         guard step != .progress else { return }   // a second tap: another createAccount would end the first one's sign-in
+        let job = LongJob.begin("pass-upgrade"); defer { LongJob.end(job) }
         let s = session, em = email, pw = password, code = emailCode, base = AppModel.apiBase
         let keep = generatedPassword
         done = 0; total = 0; step = .progress; error = nil
         touched = true; createBegun = true
         await earlierRunEnds()
         guard !lockedOut else { wipe(); step = .failed; return }
+        // The last try got no answer: whether it made the account is asked first, for its email code works only once.
+        if !accountMade, !fresh, let u = unsure {
+            do {
+                if try await madeAfterAll(s, u.email, u.password) { foundMade(s) }
+                unsure = nil
+            } catch {
+                if lockedOut { wipe() }
+                self.error = needsPlan ? nil : Self.calm(error)
+                step = .failed
+                return
+            }
+            guard !lockedOut else { wipe(); step = .failed; return }
+        }
         if !accountMade {
             let ok: Bool? = await work({
                 UnsavedLogins.flush(session: s)   // they go up with the vault
@@ -621,10 +665,11 @@ final class UpgradeModel: ObservableObject {
                 Self.saveChoice("separate")   // it wrote the journal: after a lock, Resume goes on with the same choice
                 return true
             })
-            guard ok != nil else {
-                // Signed in after this call = it made the account and then failed in the upload: Try again resumes at the
-                // upload. Asked only here: a sign-in from before this call can be another account's.
-                let signedIn = s.isSignedIn()
+            // Signed in after this call = it made the account and then failed in the upload: Try again resumes at the
+            // upload. Asked only here: a sign-in from before this call can be another account's, and `madeHere` signs in itself.
+            let signedIn = ok == nil && s.isSignedIn()
+            if ok == nil, !(await madeHere(signedIn, s, em, pw)) {
+                guard !lockedOut else { wipe(); step = .failed; return }
                 if signedIn { accountMade = true; needsUpload = true }
                 let wrongCode = !signedIn && error == String(localized: "That code is wrong or expired. Check it or ask for a new one.")
                 if wrongCode { emailCode = ""; error = nil }   // the code step says it, under its field
@@ -640,6 +685,7 @@ final class UpgradeModel: ObservableObject {
                 step = wrongCode ? .createVerify : passwordRefused ? .createPassword : .failed
                 return
             }
+            guard !lockedOut else { wipe(); step = .failed; return }
             accountMade = true
         }
         if needsUpload {
@@ -730,6 +776,7 @@ final class UpgradeModel: ObservableObject {
 
     func run() async {
         guard let c = choice else { return }
+        let job = LongJob.begin("pass-upgrade"); defer { LongJob.end(job) }
         let target: UpgradeTargetFfi
         switch c { case .separate: target = .separate; case .merge(let id): target = .merge(intoVaultId: id) }
         let r = rule ?? .keepBoth
@@ -756,7 +803,7 @@ final class UpgradeModel: ObservableObject {
     }
 
     nonisolated static var stillWaiting: String {
-        String(localized: "A password AutoFill kept is not in your vault yet. Check that this iPhone has free space.")
+        String(localized: "A password AutoFill kept is not in your vault yet. Check that this \(BBDevice.word) has free space.")
     }
 
     /// Whether the offline vault had Face ID when the upgrade began (carried over to the account seal).
@@ -764,6 +811,7 @@ final class UpgradeModel: ObservableObject {
 
     /// After a verified run: finalize (wipes the local copy), then seal the account master as at sign-in.
     func finalize() async {
+        let job = LongJob.begin("pass-upgrade"); defer { LongJob.end(job) }
         // Locked during the copy: nothing is erased, the next unlock offers Resume.
         guard !lockedOut else { wipe(); step = .failed; return }
         let s = session
@@ -824,6 +872,7 @@ extension UpgradeModel {
     /// an account that was being made goes back to the lock screen.
     func cancel() {
         guard canCancel else { return }
+        if !fresh { unsure = nil }
         // A relaunch must not offer Resume for a run the user cancelled.
         if Self.locksOnCancel(touched: touched, finalized: finalized, creating: creating && createBegun) {
             do { _ = try session.upgradeAbort(); Self.clearChoice() } catch {}

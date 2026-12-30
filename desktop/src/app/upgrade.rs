@@ -251,6 +251,11 @@ impl State {
     pub fn up_resume(&mut self) {
         self.upgrade.active = true;
         self.upgrade.resume = true;
+        if self.email.text.trim().is_empty()
+            && let Some(email) = flow::upgrade::read_email(&self.dir)
+        {
+            self.email.text = email;
+        }
         self.go_sign_in();
     }
 
@@ -614,6 +619,7 @@ impl State {
 
     fn start_run(&mut self, target: Target, rule: DuplicateRule) {
         self.problem = None;
+        let _ = flow::upgrade::save_email(&self.dir, self.email.text.trim());
         self.upgrade.dropped = false;
         self.upgrade.step = UpStep::Running;
         self.upgrade.bar = Arc::new(Bar::default());
@@ -1063,6 +1069,38 @@ mod tests {
         assert!(s.upgrade.pending(&dir).is_none());
         assert_eq!(s.upgrade.step, UpStep::Preview);
         assert!(s.is_local());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn finish_turning_on_sync_fills_the_email() {
+        let mut s = local_vault();
+        let dir = s.dir.clone();
+        write_journal(&dir);
+        crate::flow::upgrade::save_email(&dir, "guus@beebeeb.io").unwrap();
+        s.email.replace_text(String::new());
+        s.up_resume();
+        assert_eq!(s.email.text, "guus@beebeeb.io");
+        assert!(s.upgrade.active && s.upgrade.resume);
+        assert_eq!(s.screen, Screen::SignIn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn start_over_forgets_it() {
+        let mut s = local_vault();
+        let dir = s.dir.clone();
+        write_journal(&dir);
+        crate::flow::upgrade::save_email(&dir, "guus@beebeeb.io").unwrap();
+        s.check_pending_upgrade();
+        s.upgrade.active = true;
+        s.upgrade.plan = Some(plan(vec![]));
+        s.upgrade.step = UpStep::Failed;
+        s.screen = Screen::Upgrade;
+        s.up_start_over();
+        settle(&mut s);
+        assert_eq!(crate::flow::upgrade::read_email(&dir), None);
+        assert!(crate::flow::upgrade::pending(&dir).is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 

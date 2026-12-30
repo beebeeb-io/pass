@@ -204,7 +204,7 @@ impl State {
         }
         if let Some(asked) = asked.filter(|id| now != Some(*id) && listed) {
             // The person went to another vault meanwhile, and that one stays: only the sidebar is read again.
-            self.live_landed(asked, list::LivePulled::Items(vault, Snapshot::default()));
+            self.live_landed(asked, list::LivePulled::Items(vault));
             return;
         }
         self.vaults_hidden(vault);
@@ -219,12 +219,11 @@ impl State {
         let stays = vault.vault_id == open_id;
         // This page lists the vaults and items of others: `drain` reads it again when it is on screen.
         self.share.incoming = None;
-        let none = Snapshot::default();
         if stays {
-            self.live_landed(open_id, list::LivePulled::Items(vault, none));
+            self.live_landed(open_id, list::LivePulled::Items(vault));
             return;
         }
-        self.live_landed(open_id, list::LivePulled::Gone(vault, none));
+        self.live_landed(open_id, list::LivePulled::Gone(vault));
         self.health.report = None;
         self.health.detail = None;
         if self.screen == Screen::Health {

@@ -1,1 +1,1 @@
-passwords,passkeys,autofill,2FA,authenticator,vault,import,offline
+autofill,passkey,vault,authenticator,2fa,totp,otp,code,login,generator,safe,secure,encrypted,import

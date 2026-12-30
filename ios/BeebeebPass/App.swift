@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 import UIKit
 
@@ -8,6 +9,11 @@ final class PassAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      shouldAllowExtensionPointIdentifier extensionPointIdentifier: UIApplication.ExtensionPointIdentifier) -> Bool {
         extensionPointIdentifier != .keyboard
+    }
+
+    /// An iPad and an iPhone Duo every way, another iPhone upright.
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        BBOrientation.allowed(for: window)
     }
 
     /// iOS wants the background task registered before the launch ends.
@@ -88,9 +94,10 @@ struct BeebeebPassApp: App {
                 }
                 model.live.setForeground(p == .active)
                 BackupEngine.shared.phase(p)
-                if p == .active { Task { await autofill.refresh(); await model.writeIdentitiesOnForeground() } }
+                if p == .active { Task { await autofill.refresh(); await model.freshen(); await model.writeIdentitiesOnForeground() } }
                 if p == .active, model.stage == .signedOut { Task { await model.detectAccount() } }
             }
         }
+        .bbWideRoot()
     }
 }

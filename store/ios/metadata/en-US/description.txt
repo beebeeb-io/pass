@@ -1,41 +1,27 @@
-Beebeeb Pass is a password manager that works the moment you open it. No account, no sign-up, no waiting: create a vault on your iPhone and start saving logins. Pass works offline for everyone. Sync is optional: it comes with a Beebeeb plan, which you can start in the app (auto-renewable subscription, 14-day free trial) or with a plan you already have.
+Beebeeb Pass keeps your passwords, passkeys and one-time codes, and fills them in for you. We can't read them.
 
-WHY BEEBEEB PASS
+- Start without an account and use your vault offline
+- Fill in passwords, passkeys and codes in Safari and other apps
+- Save new logins and make strong passwords
+- Keep cards, notes and SSH keys too
+- Import from another password manager, and export whenever you like
+- See which passwords are weak, reused or old
+- Lock the app with Face ID or Touch ID
+- On iPad and on an open iPhone Duo, there is room for your list and the item side by side
 
-Offline first, no account needed
-Your vault lives on your iPhone and is encrypted there. It works on a plane, in a basement and without any server. If you want, Pass backs it up to your own iCloud, encrypted first, so a lost iPhone does not mean a lost vault. Only your 12 words open that backup.
+You get 12 words when you make your vault. Keep them safe: they open your vault when you forget your password. Lose both, and we can't open it for you.
 
-AutoFill that finds the right login
-Beebeeb Pass ranks suggestions the way you would pick them. A login saved for the exact page comes first, then the exact host, then subdomains, then the wider domain. "Recently used here" is remembered and synced across your devices, so the login you picked last time is on top this time. Fill from the keyboard suggestion bar or from the AutoFill sheet, with Face ID.
+Without an account, Pass can back up your vault to your own iCloud. It is encrypted on your device first, and only your 12 words open that backup.
 
-Passkeys and one-time codes
-Create and use passkeys. Store the codes for two-step sign-in and fill them from the keyboard with one tap.
+A plan adds:
+- Your vault on your other devices and in the browser
+- Sharing an item or a whole vault
+- Links to a password or note that stop working by themselves
+- Emergency access for someone you trust
 
-Bring everything with you
-Import from 1Password, Bitwarden, Proton Pass, Chrome and Apple Passwords export files. Export your vault again whenever you like. Your data is never locked in.
+For a plan you need a Beebeeb account, the same one as for Beebeeb Drive. If it has a plan already, you don't buy it again. What you sync is stored in Europe, encrypted.
 
-Password health
-See weak, reused and old passwords at a glance, and generate strong new ones.
+The plans are Starter, Basic and Pro, per month or per year. New subscribers get 14 days to try it. Apple bills you, and the plan renews until you cancel it in your App Store subscriptions, at least 24 hours before the period ends. When a plan ends, you can still read, copy and export everything.
 
-Share and plan ahead
-Send an item with a Send link. Set up emergency access so someone you trust can reach your vault if you cannot.
-
-ZERO KNOWLEDGE
-
-Your master key is 12 words. Your password unlocks your vault on this device, and a backup file you export from an offline vault with Export a backup. Anyone with these words can open your vault; without them, a forgotten password means the data is gone. Beebeeb can't recover it. That is the point: we cannot read your vault, reset your master key or hand your data to anyone, because we never have it in readable form.
-
-No ads. No trackers. No analytics. No third-party SDKs.
-
-MADE IN EUROPE
-
-Beebeeb is built by Initlabs B.V. in the Netherlands. Your vault is encrypted on your iPhone. If you sync, the encrypted copy is stored on our servers in Europe. Plans are bought through Apple.
-
-ONE ACCOUNT FOR BEEBEEB
-
-If you choose to sync, you sign in with your Beebeeb account, the same account you use for Beebeeb Drive. Plans are auto-renewable subscriptions with a 14-day free trial, billed to your Apple Account, and renew until you cancel at least 24 hours before the period ends. Manage or cancel in your Apple Account settings. If you already have a Beebeeb plan, sign in and sync with no new purchase. Without a plan the app keeps working offline.
-
-Beebeeb Pass: your passwords, yours alone.
-
-Terms of Use: https://beebeeb.io/terms
-Privacy Policy: https://beebeeb.io/privacy
-
+Terms: https://beebeeb.io/terms
+Privacy: https://beebeeb.io/privacy

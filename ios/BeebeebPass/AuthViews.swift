@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 import UniformTypeIdentifiers
 import BeebeebAccountKit
@@ -88,35 +89,39 @@ struct SignInView: View {
     }
 
     private var form: some View {
-        FillOrScroll {
-            VStack(spacing: 0) {
-                if let notice = app.error, notice == Self.endedNotice {
-                    ContinueNotice(title: notice, text: "Your iPhone passcode was turned off. Nothing in your vault was lost.", id: "session-ended")
-                        .padding(.horizontal, 20).padding(.top, 8)
-                } else if let notice = app.error, notice == AppModel.signInForPasswordsCopy {
-                    ContinueNotice(title: notice, text: String(localized: "Your session on this iPhone ended, so your passwords can't be opened here. Signing in brings them back."),
-                                   icon: "clock", id: "session-ended-sign-in")
-                        .padding(.horizontal, 20).padding(.top, 8)
-                } else if let notice = app.error, notice == AppModel.signedOutElsewhereCopy {
-                    ContinueNotice(title: notice, text: String(localized: "This iPhone was signed out from another device, for example because your password was changed there. Sign in with your current password. You may need your 12 words."),
-                                   icon: "clock", id: "signed-out-elsewhere")
-                        .padding(.horizontal, 20).padding(.top, 8)
-                }
-                AccountKitThemed {
-                    BeebeebAccountKit.SignInView(backend: NotingBackend(PassAuthBackend(app: app), typed), onDone: {}, onTrouble: { app.error = nil; trouble = true },
-                                                 appName: "Pass", onOtherDevice: viaDevice, onCreateAccount: app.store.hasAccount ? nil : { app.startSignUp() },
-                                                 onSecondFactor: {})
-                        .logo(Image("PassLogo"))
-                        .startingEmail(app.store.hasAccount ? app.store.email ?? "" : "")
-                        .onEmail { typed.value = $0 }
-                        .continueAs(continueAs) { Task { await app.continueAccount() } }
-                }
-            }
+        AccountKitThemed {
+            BeebeebAccountKit.SignInView(backend: NotingBackend(PassAuthBackend(app: app), typed), onDone: {}, onTrouble: { app.error = nil; trouble = true },
+                                         appName: "Pass", onOtherDevice: viaDevice, onCreateAccount: app.store.hasAccount ? nil : { app.startSignUp() },
+                                         onSecondFactor: {})
+                .logo(Image("PassLogo"))
+                .startingEmail(app.store.hasAccount ? app.store.email ?? "" : "")
+                .onEmail { typed.value = $0 }
+                .continueAs(continueAs) { Task { await app.continueAccount() } }
+                .notice(why)
+                // Signing in again after an ended session goes back to that account's lock screen.
+                .back(app.store.hasAccount ? String(localized: "Back") : String(localized: "Welcome")) { app.leaveSignIn() }
         }
-        .scrollDismissesKeyboard(.interactively)
-        .background(Color(.systemGroupedBackground).ignoresSafeArea())
-        // Signing in again after an ended session goes back to that account's lock screen.
-        .authBack(app.store.hasAccount ? String(localized: "Back") : String(localized: "Welcome"), id: "signin-back") { app.leaveSignIn() }
+    }
+
+    /// Why the person has to sign in again.
+    private var why: AnyView? {
+        guard let notice = app.error else { return nil }
+        if notice == Self.endedNotice {
+            return note(notice, "Your \(BBDevice.word) passcode was turned off. Nothing in your vault was lost.", id: "session-ended")
+        }
+        if notice == AppModel.signInForPasswordsCopy {
+            return note(notice, String(localized: "Your session on this \(BBDevice.word) ended, so your passwords can't be opened here. Signing in brings them back."),
+                        icon: "clock", id: "session-ended-sign-in")
+        }
+        if notice == AppModel.signedOutElsewhereCopy {
+            return note(notice, String(localized: "This \(BBDevice.word) was signed out from another device, for example because your password was changed there. Sign in with your current password. You may need your 12 words."),
+                        icon: "clock", id: "signed-out-elsewhere")
+        }
+        return nil
+    }
+
+    private func note(_ title: String, _ text: String, icon: String = "info.circle", id: String) -> AnyView {
+        AnyView(ContinueNotice(title: title, text: text, icon: icon, id: id))
     }
 }
 
@@ -173,24 +178,55 @@ struct RecoveryView: View {
     private func go() { guard complete, !app.busy else { return }; Task { await app.finishWithPhrase(phrase) } }
 
     var body: some View {
-        if app.link != nil { DeviceLinkView() } else { content }
+        if app.link != nil { DeviceLinkView() } else {
+            ByWindow { blockPage } phone: { phonePage }
+                .fullScreenCover(isPresented: $lost) { LostKeyView().environmentObject(app).environment(\.theme, t) }
+                .onAppear { app.wrongWords = false; app.error = nil }
+                // First box focused on appear (a hardware keyboard needs no tap; the app moves on at each space).
+                .task { try? await Task.sleep(for: .milliseconds(350)); if focus == nil { focus = 0 } }
+        }
     }
 
-    private var content: some View {
+    private func leave() { app.wrongWords = false; Task { await app.signOut() } }
+
+    private var blockPage: some View {
+        PassBlock(ground: t.surface, back: (label: String(localized: "Sign in"), go: leave)) {
+            Text(String(localized: "Set up this device")).font(.largeTitle.bold()).blockPart(.head)
+            Text(String(localized: "This \(BBDevice.word) doesn't have your encryption keys yet. Restore them to continue."))
+                .font(.body).foregroundStyle(t.textSecondary).blockPart(.head)
+            if wrong {
+                LinkBanner(tone: .red, icon: "exclamationmark.circle", title: AppModel.wrongWordsCopy, text: String(localized: "Check them against what you saved. Nothing was restored."))
+                    .accessibilityIdentifier("words-wrong")
+            }
+            approveLine.font(.footnote).foregroundStyle(t.textTertiary)
+            PhraseGrid(words: $words, focus: $focus, flagged: wrong, onDone: go)
+            if !wrong { ErrorLine(text: app.error) }
+            PrimaryButton(title: "Restore keys", systemImage: "key", busy: app.busy, id: "recover", action: go).disabled(!complete)
+            Button("I've lost my master key") { lost = true }
+                .underline().font(.subheadline).foregroundStyle(t.textSecondary).frame(maxWidth: .infinity)
+                .accessibilityIdentifier("lost-phrase")
+        }
+    }
+
+    private var approveLine: some View {
+        (Text("Your password is right. Enter your master key (12 words; paste all 12 into any box), or ")
+         + Text("[approve from another device](beebeeb://approve)").underline() + Text("."))
+            .environment(\.openURL, OpenURLAction { _ in Task { await app.beginLink() }; return .handled })
+            .accessibilityIdentifier("approve-instead")
+    }
+
+    private var phonePage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.md) {
                 Text("Set up this device").font(.largeTitle.bold())
-                Text("This iPhone doesn't have your encryption keys yet. Restore them to continue.")
+                Text("This \(BBDevice.word) doesn't have your encryption keys yet. Restore them to continue.")
                     .font(.body).foregroundStyle(t.textSecondary)
                 if wrong {
                     LinkBanner(tone: .red, icon: "exclamationmark.circle", title: AppModel.wrongWordsCopy, text: String(localized: "Check them against what you saved. Nothing was restored."))
                         .accessibilityIdentifier("words-wrong")
                 }
-                (Text("Your password is right. Enter your master key (12 words; paste all 12 into any box), or ")
-                 + Text("[approve from another device](beebeeb://approve)").underline() + Text("."))
+                approveLine
                     .font(.footnote).foregroundStyle(t.textTertiary)
-                    .environment(\.openURL, OpenURLAction { _ in Task { await app.beginLink() }; return .handled })
-                    .accessibilityIdentifier("approve-instead")
                 PhraseGrid(words: $words, focus: $focus, flagged: wrong, onDone: go)
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }.scrollDismissesKeyboard(.interactively)
@@ -203,11 +239,7 @@ struct RecoveryView: View {
                     .accessibilityIdentifier("lost-phrase")
             }.padding(.horizontal, 20).padding(.vertical, 10).background(t.bg)
         }
-        .authBack("Sign in", id: "recover-back") { app.wrongWords = false; Task { await app.signOut() } }
-        .fullScreenCover(isPresented: $lost) { LostKeyView().environmentObject(app).environment(\.theme, t) }
-        .onAppear { app.wrongWords = false; app.error = nil }
-        // First box focused on appear (a hardware keyboard needs no tap; the app moves on at each space).
-        .task { try? await Task.sleep(for: .milliseconds(350)); if focus == nil { focus = 0 } }
+        .authBack("Sign in", id: "recover-back", action: leave)
     }
 }
 
@@ -219,7 +251,7 @@ struct SessionEndedHost: ViewModifier {
             Button("Sign in") { model.signInAgain() }.keyboardShortcut(.defaultAction)
             Button("Not now", role: .cancel) {}
         } message: {
-            Text("Your session on this iPhone ended. You can still open and copy your passwords. Sign in to sync and make changes.")
+            Text("Your session on this \(BBDevice.word) ended. You can still open and copy your passwords. Sign in to sync and make changes.")
         }
     }
 }
@@ -257,43 +289,116 @@ struct UnlockView: View {
     }
     private static let headerTop: CGFloat = 92, logoToTitle: CGFloat = 2, titleToSub: CGFloat = 0
     var body: some View {
-        FillOrScroll { VStack(spacing: Space.lg) {
+        ByWindow { blockPage } phone: { phonePage }
+            .task {
+                // PI-02d: the person chooses "Sign in" or "Open without syncing"; only the second one starts Face ID.
+                guard !app.sessionEnded else { return }
+                if app.isLinked { if app.debugStageName == nil { await warmedAwait { await app.unlockLinked() } } }
+                else if app.faceIdEnabled { await warmedAwait { await app.unlockWithFaceID() } }
+            }
+    }
+
+    private var blockPage: some View {
+        PassBlock(ground: t.surface) {
             VStack(spacing: 0) {
                 Wordmark()
                 Text("Pass is locked").font(.largeTitle.bold())
                     .multilineTextAlignment(.center).padding(.top, Self.logoToTitle)
-                Text("Your vault is encrypted on this iPhone.").font(.subheadline).foregroundStyle(t.textSecondary)
+                Text("Your vault is encrypted on this \(BBDevice.word).").font(.subheadline).foregroundStyle(t.textSecondary)
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                     .padding(.top, Self.titleToSub)
-                if ended {
-                    ContinueNotice(title: String(localized: "You were signed out"),
-                                   text: String(localized: "Your session on this iPhone ended. The vault is still encrypted here. Sign in to open it."),
-                                   icon: "clock", id: "session-ended").padding(.top, 28)
-                } else if app.isLinked && app.faceIdFailed {
-                    ContinueNotice(title: "Face ID didn't recognize you",
-                                   text: "Nothing was unlocked. Try again; your iPhone then asks for its passcode.",
-                                   red: true, id: "faceid-failed").padding(.top, 28)
-                }
-            }.padding(.top, typeSize.isAccessibilitySize ? 24 : Self.headerTop)
-            Spacer(minLength: Space.lg)
+            }
+            .frame(maxWidth: .infinity).blockPart(.head).blockCentred()
+            if ended {
+                ContinueNotice(title: String(localized: "You were signed out"),
+                               text: String(localized: "Your session on this \(BBDevice.word) ended. The vault is still encrypted here. Sign in to open it."),
+                               icon: "clock", id: "session-ended")
+            } else if app.isLinked && app.faceIdFailed {
+                ContinueNotice(title: "\(Biometry.word) didn't recognize you",
+                               text: "Nothing was unlocked. Try again; your \(BBDevice.word) then asks for its passcode.",
+                               red: true, id: "faceid-failed")
+            }
             if !ended, !app.isLinked, app.faceIdFailed {
-                ContinueNotice(title: "Face ID didn't recognize you",
+                ContinueNotice(title: "\(Biometry.word) didn't recognize you",
                                text: "Nothing was unlocked. Try again, or use your password.",
                                red: true, id: "faceid-failed")
             }
             ErrorLine(text: app.error)
             if ended {
                 PrimaryButton(title: String(localized: "Sign in"), busy: app.busy, id: "sign-in-again") { app.signInAgain() }
-                Button("Open without syncing") {
-                    openHere = true
-                    if app.isLinked { warmed { await app.unlockLinked() } } else if app.faceIdEnabled { warmed { await app.unlockWithFaceID() } }
-                }.foregroundStyle(t.textTertiary).disabled(app.busy).accessibilityIdentifier("open-without-syncing")
+                openWithoutSyncing
+                    .foregroundStyle(t.textTertiary).disabled(app.busy).accessibilityIdentifier("open-without-syncing")
+                    .blockCentred()
             } else if app.isLinked {
-                ContinueButton(title: app.faceIdFailed ? "Try Face ID again" : "Unlock with Face ID", icon: "faceid", busy: app.busy, id: "unlock-linked") {
+                ContinueButton(title: app.faceIdFailed ? "Try \(Biometry.word) again" : "Unlock with \(Biometry.word)", icon: Biometry.symbol, busy: app.busy, id: "unlock-linked") {
                     warmed { await app.unlockLinked() }
                 }
             } else if app.faceIdEnabled && !usePassword {
-                PrimaryButton(title: app.faceIdFailed ? "Try Face ID again" : "Unlock with Face ID", busy: app.busy, id: "faceid-unlock") {
+                PrimaryButton(title: app.faceIdFailed ? "Try \(Biometry.word) again" : "Unlock with \(Biometry.word)", busy: app.busy, id: "faceid-unlock") {
+                    warmed { await app.unlockWithFaceID() }
+                }
+                Button("Use password") { usePassword = true }.foregroundStyle(t.textTertiary).accessibilityIdentifier("use-password").blockCentred()
+            } else {
+                BBField(label: "Password", icon: "lock", text: $password, secure: true, id: "unlock-password", onSubmit: submit) { EmptyView() }
+                PrimaryButton(title: "Unlock", busy: app.busy, id: "unlock", action: submit)
+                    .disabled(password.isEmpty)
+            }
+            if !app.isLinked, !ended {
+                Button("Sign out") { confirmSignOut = true }.foregroundStyle(t.textTertiary).accessibilityIdentifier("unlock-sign-out")
+                    .confirmationDialog("Sign out of Pass?", isPresented: $confirmSignOut, titleVisibility: .visible) {
+                        Button("Sign out", role: .destructive) { Task { await app.signOut() } }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text(verbatim: [app.signOutText(String(localized: "Your items stay in your account. To sign in again on this \(BBDevice.word) you need your password and either your 12 words or another signed-in device.")),
+                                        UnsavedLogins.signOutNote].compactMap { $0 }.joined(separator: "\n\n"))
+                    }
+                    .blockCentred()
+            }
+        }
+    }
+
+    private var openWithoutSyncing: some View {
+        Button("Open without syncing") {
+            openHere = true
+            if app.isLinked { warmed { await app.unlockLinked() } } else if app.faceIdEnabled { warmed { await app.unlockWithFaceID() } }
+        }
+    }
+
+    private var phonePage: some View {
+        FillOrScroll { VStack(spacing: Space.lg) {
+            VStack(spacing: 0) {
+                Wordmark()
+                Text("Pass is locked").font(.largeTitle.bold())
+                    .multilineTextAlignment(.center).padding(.top, Self.logoToTitle)
+                Text("Your vault is encrypted on this \(BBDevice.word).").font(.subheadline).foregroundStyle(t.textSecondary)
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, Self.titleToSub)
+                if ended {
+                    ContinueNotice(title: String(localized: "You were signed out"),
+                                   text: String(localized: "Your session on this \(BBDevice.word) ended. The vault is still encrypted here. Sign in to open it."),
+                                   icon: "clock", id: "session-ended").padding(.top, 28)
+                } else if app.isLinked && app.faceIdFailed {
+                    ContinueNotice(title: "\(Biometry.word) didn't recognize you",
+                                   text: "Nothing was unlocked. Try again; your \(BBDevice.word) then asks for its passcode.",
+                                   red: true, id: "faceid-failed").padding(.top, 28)
+                }
+            }.padding(.top, typeSize.isAccessibilitySize ? 24 : Self.headerTop)
+            Spacer(minLength: Space.lg)
+            if !ended, !app.isLinked, app.faceIdFailed {
+                ContinueNotice(title: "\(Biometry.word) didn't recognize you",
+                               text: "Nothing was unlocked. Try again, or use your password.",
+                               red: true, id: "faceid-failed")
+            }
+            ErrorLine(text: app.error)
+            if ended {
+                PrimaryButton(title: String(localized: "Sign in"), busy: app.busy, id: "sign-in-again") { app.signInAgain() }
+                openWithoutSyncing.foregroundStyle(t.textTertiary).disabled(app.busy).accessibilityIdentifier("open-without-syncing")
+            } else if app.isLinked {
+                ContinueButton(title: app.faceIdFailed ? "Try \(Biometry.word) again" : "Unlock with \(Biometry.word)", icon: Biometry.symbol, busy: app.busy, id: "unlock-linked") {
+                    warmed { await app.unlockLinked() }
+                }
+            } else if app.faceIdEnabled && !usePassword {
+                PrimaryButton(title: app.faceIdFailed ? "Try \(Biometry.word) again" : "Unlock with \(Biometry.word)", busy: app.busy, id: "faceid-unlock") {
                     warmed { await app.unlockWithFaceID() }
                 }
                 Button("Use password") { usePassword = true }.foregroundStyle(t.textTertiary).accessibilityIdentifier("use-password")
@@ -308,18 +413,12 @@ struct UnlockView: View {
                         Button("Sign out", role: .destructive) { Task { await app.signOut() } }
                         Button("Cancel", role: .cancel) {}
                     } message: {
-                        Text(verbatim: [app.signOutText(String(localized: "Your items stay in your account. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device.")),
+                        Text(verbatim: [app.signOutText(String(localized: "Your items stay in your account. To sign in again on this \(BBDevice.word) you need your password and either your 12 words or another signed-in device.")),
                                         UnsavedLogins.signOutNote].compactMap { $0 }.joined(separator: "\n\n"))
                     }
             }
         }.padding(.horizontal, 20).padding(.bottom, 12) }
         .scrollDismissesKeyboard(.interactively)
-        .task {
-            // PI-02d: the person chooses "Sign in" or "Open without syncing"; only the second one starts Face ID.
-            guard !app.sessionEnded else { return }
-            if app.isLinked { if app.debugStageName == nil { await warmedAwait { await app.unlockLinked() } } }
-            else if app.faceIdEnabled { await warmedAwait { await app.unlockWithFaceID() } }
-        }
     }
 }
 
@@ -333,7 +432,7 @@ struct CheckToggle: ToggleStyle {
                     Image(systemName: configuration.isOn ? "checkmark.square.fill" : "square").font(.title2)
                 }
                 configuration.label.multilineTextAlignment(.leading)
-            }
+            }.contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
 }

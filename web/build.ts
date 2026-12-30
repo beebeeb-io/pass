@@ -35,8 +35,9 @@ const apiUrl = (() => {
   return u
 })()
 const devId = process.env.BB_DEV ? 'jakpgmdokgefemkokciimljinncamiej' : ''
-// Release builds (no BB_DEV) detect 'installed' with the Chrome Web Store ID; dev/e2e builds keep the manifest-key ID.
+// Release builds (no BB_DEV) detect 'installed' with the ID of the browser's own store; dev/e2e builds keep the manifest-key ID.
 const chromeStoreId = 'bgeoohifkjnkofoldimneekfmdffebib'
+const edgeStoreId = 'hkcbdgjbhpicekpkhdagjpbjbjmneobo'
 const res = await Bun.build({
   entrypoints: ['src/main.ts'],
   outdir: tmp,
@@ -49,11 +50,11 @@ const res = await Bun.build({
     BB_WASM_URL: JSON.stringify(`/assets/${wasmName}`),
     BB_VERSION: JSON.stringify(sha),
     // Store listings of the browser extension. Empty url = not published: no onboarding step, no Settings link.
-    // A dev build (BB_DEV=1; BB_API_URL alone does not count, the production image sets it) defaults the IDs to the extension's manifest-key ID; a release build defaults Chrome to the store ID.
+    // A dev build (BB_DEV=1; BB_API_URL alone does not count, the production image sets it) defaults the IDs to the extension's manifest-key ID; a release build defaults them to the store IDs.
     PASS_EXT_CHROME_ID: JSON.stringify(process.env.PASS_EXT_CHROME_ID ?? (process.env.BB_DEV ? devId : chromeStoreId)),
     PASS_EXT_CHROME_URL: JSON.stringify(process.env.PASS_EXT_CHROME_URL ?? 'https://chromewebstore.google.com/detail/bgeoohifkjnkofoldimneekfmdffebib'),
-    PASS_EXT_EDGE_ID: JSON.stringify(process.env.PASS_EXT_EDGE_ID ?? devId),
-    PASS_EXT_EDGE_URL: JSON.stringify(process.env.PASS_EXT_EDGE_URL ?? ''),
+    PASS_EXT_EDGE_ID: JSON.stringify(process.env.PASS_EXT_EDGE_ID ?? (process.env.BB_DEV ? devId : edgeStoreId)),
+    PASS_EXT_EDGE_URL: JSON.stringify(process.env.PASS_EXT_EDGE_URL ?? 'https://microsoftedge.microsoft.com/addons/detail/hkcbdgjbhpicekpkhdagjpbjbjmneobo'),
   },
 })
 if (!res.success) {
@@ -73,8 +74,15 @@ css = css.replace(/url\((['"]?)fonts\//g, 'url($1/fonts/')
 const cssName = `app-${hash(css)}.css`
 await Bun.write(`${out}/assets/${cssName}`, css)
 
-const html = (await Bun.file('index.html').text()).replace('/assets/app.js', `/assets/${jsName}`).replace('/assets/app.css', `/assets/${cssName}`)
+const rawHtml = await Bun.file('index.html').text()
+if (!rawHtml.includes('/assets/app.wasm')) throw new Error('index.html must preload /assets/app.wasm')
+const html = rawHtml.replace('/assets/app.js', `/assets/${jsName}`).replace('/assets/app.css', `/assets/${cssName}`).replace('/assets/app.wasm', `/assets/${wasmName}`)
 await Bun.write(`${out}/index.html`, html)
 await cp('public', out, { recursive: true })
 await cp('../ui/fonts', `${out}/fonts`, { recursive: true })
+
+// nginx serves the .gz beside each file (gzip_static), including through a proxy.
+const gzip = async (p: string) => Bun.write(`${p}.gz`, Bun.gzipSync(await Bun.file(p).bytes(), { level: 9 }))
+await gzip(`${out}/index.html`)
+for (const f of await readdir(`${out}/assets`)) if (/\.(js|css|wasm)$/.test(f)) await gzip(`${out}/assets/${f}`)
 console.log(`built ${out}/ (${sha}): ${jsName} ${cssName} ${wasmName}`)

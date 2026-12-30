@@ -17,16 +17,17 @@ struct AccPrimaryButton: View {
     private var live: Bool { enabled || busy }
     /// Dark disabled: white on #7c5b00, drawn here because the plain style dims the whole label (fill included) to ~0.3.
     private var label: Color { t.dark && !live && !outlined ? .white : t.accentTextOn }
+    @ViewBuilder private var words: some View {
+        if busy {
+            HStack(spacing: Space.sm) {
+                ProgressView().tint(outlined ? t.text : t.accentTextOn)
+                Text(title)
+            }
+        } else if let systemImage { Label(title, systemImage: systemImage) } else { Text(title) }
+    }
     var body: some View {
         Button(action: action) {
-            Group {
-                if busy {
-                    HStack(spacing: Space.sm) {
-                        ProgressView().tint(outlined ? t.text : t.accentTextOn)
-                        Text(title)
-                    }
-                } else if let systemImage { Label(title, systemImage: systemImage) } else { Text(title) }
-            }
+            words
             .font(.headline)
             .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             .foregroundStyle(outlined ? t.text.opacity(live ? 1 : 0.55) : label)

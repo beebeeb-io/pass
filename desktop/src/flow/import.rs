@@ -4,8 +4,10 @@
 use super::*;
 use crate::net::block_on;
 use crate::session::Brought;
+use beebeeb_pass::api::{BulkEntry, BulkRequest, PassTransport, BULK_MAX_BYTES, BULK_MAX_ITEMS};
 use beebeeb_pass::attach;
 use beebeeb_pass::entry_guard::is_protected;
+use beebeeb_pass::patient;
 use beebeeb_pass_import::ImportFile;
 use std::collections::{HashMap, HashSet};
 
@@ -52,6 +54,8 @@ fn content_of(item: &Item, vault_name: &str) -> Vec<u8> {
         beebeeb_pass_import::IMPORTED_FROM,
         beebeeb_pass_import::SOURCE_ID,
         beebeeb_pass_import::SOURCE_TAGS,
+        beebeeb_pass_import::IMPORT_KEY,
+        "import_updated",
     ] {
         plain.extra.remove(mark);
     }
@@ -233,9 +237,24 @@ fn add_files(
     (added, failed)
 }
 
+/// What one item of the file is on its way to be, decided from what the vault holds now.
+#[allow(clippy::large_enum_variant)]
+enum Plan {
+    /// The key entry was left out (the reason is in `left_out`).
+    LeftOut,
+    /// The item is here already and stays as it is; its files still go up.
+    Here { id: Uuid },
+    /// The item is written now (new, changed, or out of Trash).
+    Write { id: Uuid, item: Item },
+}
+
+/// How many items are dealt with and how many there are; `waiting` while Pass waits for the server.
+type Progress<'a> = &'a (dyn Fn(usize, usize, bool) + Send + Sync);
+
 /// Save many items, then add their files (`files`: one list per item, or none at all). A 429 is retried with core's
 /// backoff; nothing is skipped silently: the result counts what went through and what did not. Ids are stable per item,
 /// so a second import adds no duplicates.
+#[cfg(test)]
 pub fn import(
     s: &Shared,
     dir: &Path,
@@ -245,9 +264,24 @@ pub fn import(
 ) -> Imported {
     import_with(s, dir, vault, items, files, &|ms| {
         std::thread::sleep(std::time::Duration::from_millis(ms))
-    })
+    }, &|_: usize, _: usize, _: bool| {})
 }
 
+/// `import`, telling `progress` after each part and while it waits for the server.
+#[allow(clippy::too_many_arguments)]
+pub fn import_counted(
+    s: &Shared,
+    dir: &Path,
+    vault: Uuid,
+    items: Vec<Item>,
+    files: Vec<Vec<ImportFile>>,
+    wait: &dyn Fn(u64),
+    progress: Progress<'_>,
+) -> Imported {
+    import_with(s, dir, vault, items, files, wait, progress)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn import_with(
     s: &Shared,
     dir: &Path,
@@ -255,6 +289,7 @@ fn import_with(
     items: Vec<Item>,
     files: Vec<Vec<ImportFile>>,
     wait: &dyn Fn(u64),
+    progress: Progress<'_>,
 ) -> Imported {
     let mut sess = lock(s);
     let (mut added, mut here, mut failed) = (0, 0, 0);
@@ -295,11 +330,17 @@ fn import_with(
         ids.sort();
     }
     let mut left_out = Vec::new();
-    // A local vault is written once for the whole import, not once per item.
+    // A local vault is written once for the whole import, not once per item; an account vault goes up in bulk parts.
     let batched = sess.with_parts(|_, c| match c.transport().local() {
         Some(l) => l.begin_batch().is_ok(),
         None => false,
     });
+    let account = sess.with_parts(|_, c| c.transport().local().is_none());
+
+    // Step 1, with the session: where each item goes, by the rules of `put_imported`. Nothing is sent here yet.
+    let mut steps: Vec<(Plan, Vec<ImportFile>)> = Vec::with_capacity(items.len());
+    // What a step before this one writes already.
+    let mut planned: HashSet<Uuid> = HashSet::new();
     for item in items {
         let its_files = files.next().unwrap_or_default();
         if is_protected(&item)
@@ -308,10 +349,7 @@ fn import_with(
             if !left_out.contains(&why) {
                 left_out.push(why);
             }
-            continue;
-        }
-        if offline {
-            failed += 1;
+            steps.push((Plan::LeftOut, its_files));
             continue;
         }
         let mut own = import_id(&vault, &item);
@@ -326,6 +364,7 @@ fn import_with(
         let says = content_of(&item, &vault_name);
         let by_own = is_protected(&item)
             || fresh.contains(&own)
+            || planned.contains(&own)
             || match sess.full_item(&vault, &own) {
                 // In Trash, while the vault holds another that says the same: that one is it, and this stays in Trash.
                 Ok(Some(o)) => {
@@ -346,21 +385,81 @@ fn import_with(
                 None => own,
             }
         };
-        match with_backoff(wait, || sess.put_imported(&vault, id, item.clone())) {
-            // The file names it twice: the second is no item that was here before.
-            Ok(Brought::Here) if !fresh.contains(&id) => here += 1,
-            Ok(_) => {
-                fresh.insert(id);
-                added += 1;
-            }
-            Err(e) => {
-                offline = is_offline(&e) || e.plan_refusal().is_some();
-                failed += 1;
+        // The file names it twice: the second is no item that was here before, and it is not sent again.
+        if fresh.contains(&id) || planned.contains(&id) {
+            added += 1;
+            steps.push((Plan::Here { id }, its_files));
+            continue;
+        }
+        // Here and not in Trash: it stays as it is. In Trash: it comes back, with what it had.
+        let mut item = item;
+        match sess.full_item(&vault, &id) {
+            Ok(Some(here_item))
+                if is_protected(&here_item)
+                    || here_item.trashed.is_none()
+                    || item.trashed.is_some() =>
+            {
+                here += 1;
+                steps.push((Plan::Here { id }, its_files));
                 continue;
             }
+            Ok(Some(here_item)) => {
+                let mut back = here_item;
+                back.trashed = None;
+                back.updated = item.updated;
+                item = back;
+            }
+            _ => {}
         }
-        if !its_files.is_empty() {
-            with_files.push((id, its_files));
+        planned.insert(id);
+        steps.push((Plan::Write { id, item }, its_files));
+    }
+
+    if account {
+        // It takes the session itself, part by part.
+        drop(sess);
+        import_account(
+            s,
+            &vault,
+            &vault_name,
+            steps,
+            &mut added,
+            &mut here,
+            &mut failed,
+            &mut fresh,
+            &mut with_files,
+            &mut offline,
+            wait,
+            progress,
+        );
+        sess = lock(s);
+    } else {
+        for (plan, its_files) in steps {
+            let (id, item) = match plan {
+                Plan::Write { id, item } => (id, item),
+                Plan::Here { id } => {
+                    if !its_files.is_empty() {
+                        with_files.push((id, its_files));
+                    }
+                    continue;
+                }
+                Plan::LeftOut => continue,
+            };
+            let wrote = write_one(
+                &mut sess,
+                &vault,
+                id,
+                &item,
+                &mut fresh,
+                &mut added,
+                &mut here,
+                &mut failed,
+                &mut offline,
+                wait,
+            );
+            if wrote && !its_files.is_empty() {
+                with_files.push((id, its_files));
+            }
         }
     }
     if batched {
@@ -406,13 +505,501 @@ fn import_with(
     }
 }
 
+/// Whether the server has no bulk route: not there (404), not on POST (405), or not at all (501).
+fn no_bulk_route(e: &TransportError) -> bool {
+    matches!(e, TransportError::Http { status: 404 | 405 | 501, .. })
+}
+
+/// One item written on its own: `put_imported`, a 429 waited out. True when its files may go up too.
+#[allow(clippy::too_many_arguments)]
+fn write_one(
+    sess: &mut Session,
+    vault: &Uuid,
+    id: Uuid,
+    item: &Item,
+    fresh: &mut HashSet<Uuid>,
+    added: &mut usize,
+    here: &mut usize,
+    failed: &mut usize,
+    offline: &mut bool,
+    wait: &dyn Fn(u64),
+) -> bool {
+    if *offline {
+        *failed += 1;
+        return false;
+    }
+    match with_backoff(wait, || sess.put_imported(vault, id, item.clone())) {
+        // The file names it twice: the second is no item that was here before.
+        Ok(Brought::Here) if !fresh.contains(&id) => {
+            *here += 1;
+            true
+        }
+        Ok(_) => {
+            fresh.insert(id);
+            *added += 1;
+            true
+        }
+        Err(e) => {
+            *offline = is_offline(&e) || e.plan_refusal().is_some();
+            *failed += 1;
+            false
+        }
+    }
+}
+
+/// An account vault: parts of at most `BULK_MAX_ITEMS` and `BULK_MAX_BYTES`, each sent as one `items/bulk` request.
+#[allow(clippy::too_many_arguments)]
+fn import_account(
+    s: &Shared,
+    vault: &Uuid,
+    vault_name: &str,
+    steps: Vec<(Plan, Vec<ImportFile>)>,
+    added: &mut usize,
+    here: &mut usize,
+    failed: &mut usize,
+    fresh: &mut HashSet<Uuid>,
+    with_files: &mut Vec<(Uuid, Vec<ImportFile>)>,
+    offline: &mut bool,
+    wait: &dyn Fn(u64),
+    progress: Progress<'_>,
+) {
+    let total = steps.len();
+    let mut queue: Vec<(Uuid, Item, Vec<ImportFile>)> = Vec::new();
+    for (plan, its_files) in steps {
+        match plan {
+            Plan::LeftOut => {}
+            Plan::Here { id } => {
+                if !its_files.is_empty() {
+                    with_files.push((id, its_files));
+                }
+            }
+            Plan::Write { id, item } => queue.push((id, item, its_files)),
+        }
+    }
+    if queue.is_empty() {
+        return;
+    }
+    let mut sess = lock(s);
+    let mut at = 0usize;
+    let mut one_by_one = false;
+    let mut refusals = 0u32;
+    // Whichever way it goes, the session is let go after each part and while it waits.
+    let done = |added: usize, here: usize, failed: usize| added + here + failed;
+    'parts: while at < queue.len() {
+        if !sess.is_unlocked() {
+            *failed += queue.len() - at;
+            break;
+        }
+        if one_by_one {
+            let (id, item, its_files) = queue[at].clone();
+            let wrote = write_one(
+                &mut sess,
+                vault,
+                id,
+                &item,
+                fresh,
+                added,
+                here,
+                failed,
+                offline,
+                wait,
+            );
+            at += 1;
+            if wrote && !its_files.is_empty() {
+                with_files.push((id, its_files));
+            }
+            drop(sess);
+            progress(done(*added, *here, *failed), total, false);
+            sess = lock(s);
+            continue;
+        }
+        // Build one part with the session.
+        let mut part: Vec<BulkEntry> = Vec::new();
+        // The queue indexes whose entry is in `part`.
+        let mut sent: Vec<usize> = Vec::new();
+        let mut size = 16usize;
+        let mut halted = false;
+        while at < queue.len() {
+            let (id, item, _) = &queue[at];
+            match sess.with_parts(|_, c| c.bulk_entry(vault, id, item)) {
+                Ok(entry) => {
+                    let n = entry.ciphertext.len() + 96;
+                    if !part.is_empty()
+                        && (size + n > BULK_MAX_BYTES || part.len() >= BULK_MAX_ITEMS)
+                    {
+                        break;
+                    }
+                    size += n;
+                    part.push(entry);
+                    sent.push(at);
+                    at += 1;
+                }
+                Err(PassError::Locked) => {
+                    halted = true;
+                    break;
+                }
+                Err(_) => {
+                    *failed += 1;
+                    at += 1;
+                }
+            }
+        }
+        if halted {
+            *failed += sent.len() + queue.len() - at;
+            break;
+        }
+        if part.is_empty() {
+            continue;
+        }
+        // Send the part.
+        loop {
+            if !sess.is_unlocked() {
+                *failed += sent.len() + queue.len() - at;
+                break 'parts;
+            }
+            let req = BulkRequest {
+                items: part.clone(),
+            };
+            let answer = sess.with_parts(|_, c| block_on(c.transport().put_items_bulk(vault, &req)));
+            match answer {
+                Ok(resp) => {
+                    refusals = 0;
+                    let mut locked = false;
+                    for (n, &idx) in sent.iter().enumerate() {
+                        let (id, item, its_files) = queue[idx].clone();
+                        let mut saved = false;
+                        let mut conflict = false;
+                        if let Some(r) = resp.results.iter().find(|r| r.id == id) {
+                            match r.status.as_str() {
+                                "created" | "updated" | "unchanged" => {
+                                    let rev = r.revision.unwrap_or(resp.revision);
+                                    match sess.with_parts(|_, c| {
+                                        c.bulk_saved(vault, &id, item.clone(), rev)
+                                    }) {
+                                        Ok(()) => saved = true,
+                                        Err(PassError::Locked) => locked = true,
+                                        Err(_) => {}
+                                    }
+                                }
+                                _ => {}
+                            }
+                            conflict = r.error.as_deref() == Some("revision_conflict");
+                        }
+                        if !saved && !locked && conflict {
+                            // One item the server would not take on top of what it has: saved on its own,
+                            // which asks the server first what is there.
+                            let one = with_backoff(wait, || {
+                                sess.with_parts(|_, c| {
+                                    block_on(c.save_item(vault, &id, item.clone()))
+                                })
+                            });
+                            match one {
+                                Ok(_) => saved = true,
+                                Err(PassError::Locked) => locked = true,
+                                Err(_) => {}
+                            }
+                        }
+                        if saved {
+                            fresh.insert(id);
+                            *added += 1;
+                            if !its_files.is_empty() {
+                                with_files.push((id, its_files));
+                            }
+                        } else if locked || !sess.is_unlocked() {
+                            // Locked meanwhile: this one and the rest count as not added.
+                            *failed += sent.len() - n + queue.len() - at;
+                            drop(sess);
+                            progress(done(*added, *here, *failed), total, false);
+                            return;
+                        } else {
+                            *failed += 1;
+                        }
+                    }
+                    if locked {
+                        *failed += queue.len() - at;
+                        break 'parts;
+                    }
+                    break;
+                }
+                Err(e) => {
+                    if matches!(e, TransportError::Network(_)) {
+                        *offline = true;
+                        *failed += sent.len() + queue.len() - at;
+                        break 'parts;
+                    }
+                    if no_bulk_route(&e) {
+                        // No bulk route: this part and the rest go one by one, as before.
+                        one_by_one = true;
+                        for (n, &idx) in sent.iter().enumerate() {
+                            let (id, item, its_files) = queue[idx].clone();
+                            let wrote = write_one(
+                                &mut sess,
+                                vault,
+                                id,
+                                &item,
+                                fresh,
+                                added,
+                                here,
+                                failed,
+                                offline,
+                                wait,
+                            );
+                            if wrote && !its_files.is_empty() {
+                                with_files.push((id, its_files));
+                            }
+                            if *offline {
+                                *failed += sent.len() - n - 1 + queue.len() - at;
+                                at = queue.len();
+                                break;
+                            }
+                        }
+                        drop(sess);
+                        progress(done(*added, *here, *failed), total, false);
+                        sess = lock(s);
+                        break;
+                    }
+                    let (status, body) = match &e {
+                        TransportError::Http { status, body } => (*status, body.clone()),
+                        _ => (0, String::new()),
+                    };
+                    if status == 429 || (500..=599).contains(&status) {
+                        refusals += 1;
+                        if refusals >= 6 {
+                            *failed += sent.len() + queue.len() - at;
+                            break 'parts;
+                        }
+                        let ms = if status == 429 {
+                            patient::retry_after(&body) * 1000
+                        } else {
+                            5000
+                        };
+                        drop(sess);
+                        progress(done(*added, *here, *failed), total, true);
+                        wait(ms);
+                        sess = lock(s);
+                        if !sess.is_unlocked() {
+                            *failed += sent.len() + queue.len() - at;
+                            break 'parts;
+                        }
+                        // Ask first what is there, then compare: never send an item twice after an unclear answer.
+                        let _ = sess.with_parts(|_, c| block_on(c.pull(vault)));
+                        let mut rebuilt: Vec<BulkEntry> = Vec::new();
+                        let mut still: Vec<usize> = Vec::new();
+                        let mut halted = false;
+                        for (n, &idx) in sent.iter().enumerate() {
+                            let (id, item, its_files) = queue[idx].clone();
+                            match sess.full_item(vault, &id) {
+                                Ok(Some(now))
+                                    if content_of(&now, vault_name)
+                                        == content_of(&item, vault_name) =>
+                                {
+                                    fresh.insert(id);
+                                    *added += 1;
+                                    if !its_files.is_empty() {
+                                        with_files.push((id, its_files));
+                                    }
+                                }
+                                _ => match sess.with_parts(|_, c| c.bulk_entry(vault, &id, &item)) {
+                                    Ok(entry) => {
+                                        rebuilt.push(entry);
+                                        still.push(idx);
+                                    }
+                                    Err(PassError::Locked) => {
+                                        *failed += still.len() + sent.len() - n;
+                                        halted = true;
+                                        break;
+                                    }
+                                    Err(_) => *failed += 1,
+                                },
+                            }
+                        }
+                        if halted {
+                            *failed += queue.len() - at;
+                            break 'parts;
+                        }
+                        if rebuilt.is_empty() {
+                            drop(sess);
+                            progress(done(*added, *here, *failed), total, false);
+                            sess = lock(s);
+                            break;
+                        }
+                        part = rebuilt;
+                        sent = still;
+                        continue;
+                    }
+                    // Another refusal of the whole part: that part goes one by one.
+                    for (n, &idx) in sent.iter().enumerate() {
+                        let (id, item, its_files) = queue[idx].clone();
+                        let wrote = write_one(
+                            &mut sess,
+                            vault,
+                            id,
+                            &item,
+                            fresh,
+                            added,
+                            here,
+                            failed,
+                            offline,
+                            wait,
+                        );
+                        if wrote && !its_files.is_empty() {
+                            with_files.push((id, its_files));
+                        }
+                        if *offline {
+                            *failed += sent.len() - n - 1 + queue.len() - at;
+                            at = queue.len();
+                            break;
+                        }
+                    }
+                    drop(sess);
+                    progress(done(*added, *here, *failed), total, false);
+                    sess = lock(s);
+                    break;
+                }
+            }
+        }
+        drop(sess);
+        progress(done(*added, *here, *failed), total, false);
+        sess = lock(s);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use beebeeb_pass::api::{BulkResponse, BulkResult};
     use beebeeb_pass::model::ItemType;
+    use crate::net::fake::Server;
+    use crate::net::{Backend, Net};
+    use beebeeb_core::recovery::{generate_recovery_phrase, recover_from_phrase};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     fn item(title: &str, at: i64) -> Item {
         Item::new(ItemType::Note, title, at)
+    }
+
+    /// The fake server with a bulk route: each entry forwards to the single-item PUT of the same fake, so the
+    /// stored rows and the counts stay the fake's own.
+    #[derive(Clone, Default)]
+    struct BulkServer {
+        inner: Server,
+        bulk_calls: Arc<AtomicUsize>,
+        entries_sent: Arc<AtomicUsize>,
+        /// Single-item PUTs the client sent itself; `inner.puts()` also counts the entries of a bulk request.
+        single_puts: Arc<AtomicUsize>,
+        conflicts: Arc<AtomicUsize>,
+        no_bulk: Arc<AtomicBool>,
+        conflict_once: Arc<AtomicBool>,
+    }
+
+    impl Backend for BulkServer {
+        fn call(
+            &self,
+            method: &str,
+            path: &str,
+            body: Option<String>,
+        ) -> Result<(u16, String), TransportError> {
+            if method == "POST" && path.ends_with("/items/bulk") {
+                if self.no_bulk.load(Ordering::SeqCst) {
+                    return Ok((404, "{}".into()));
+                }
+                self.bulk_calls.fetch_add(1, Ordering::SeqCst);
+                let req: BulkRequest = serde_json::from_str(body.as_deref().unwrap_or("{}"))
+                    .unwrap_or(BulkRequest { items: vec![] });
+                self.entries_sent.fetch_add(req.items.len(), Ordering::SeqCst);
+                let seg: Vec<&str> = path.split('/').collect();
+                let vid = seg[4];
+                let mut results = Vec::new();
+                let mut revision = 1u64;
+                for e in &req.items {
+                    let put_path = format!("/v1/pass/vaults/{vid}/items/{}", e.id);
+                    // One item the server already holds at another revision: the bulk refuses that one.
+                    if self.conflict_once.swap(false, Ordering::SeqCst) {
+                        self.conflicts.fetch_add(1, Ordering::SeqCst);
+                        results.push(BulkResult {
+                            id: e.id,
+                            status: "rejected".into(),
+                            revision: None,
+                            error: Some("revision_conflict".into()),
+                            current_revision: Some(1),
+                        });
+                        continue;
+                    }
+                    let put = serde_json::json!({
+                        "ciphertext": e.ciphertext,
+                        "base_revision": e.base_revision,
+                    })
+                    .to_string();
+                    let (status, text) = self.inner.call("PUT", &put_path, Some(put))?;
+                    let v: serde_json::Value =
+                        serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+                    let rev = v.get("revision").and_then(|x| x.as_u64());
+                    if let Some(r) = rev {
+                        revision = r;
+                    }
+                    let result = match status {
+                        200 => {
+                            let status = if e.base_revision == 0 {
+                                "created"
+                            } else {
+                                "updated"
+                            };
+                            BulkResult {
+                                id: e.id,
+                                status: status.into(),
+                                revision: rev,
+                                error: None,
+                                current_revision: None,
+                            }
+                        }
+                        409 => BulkResult {
+                            id: e.id,
+                            status: "rejected".into(),
+                            revision: None,
+                            error: Some("revision_conflict".into()),
+                            current_revision: v.get("current_revision").and_then(|x| x.as_u64()),
+                        },
+                        _ => BulkResult {
+                            id: e.id,
+                            status: "rejected".into(),
+                            revision: None,
+                            error: Some("refused".into()),
+                            current_revision: None,
+                        },
+                    };
+                    results.push(result);
+                }
+                let resp = BulkResponse { revision, results };
+                return Ok((
+                    200,
+                    serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into()),
+                ));
+            }
+            if method == "PUT" && path.contains("/items/") {
+                self.single_puts.fetch_add(1, Ordering::SeqCst);
+            }
+            self.inner.call(method, path, body)
+        }
+        fn set_token(&self, t: Option<&str>) {
+            self.inner.set_token(t);
+        }
+    }
+
+    fn account(server: BulkServer) -> (Shared, Uuid, std::path::PathBuf) {
+        let mut sess = Session::new(Net::new(server));
+        sess.adopt_session("tok-1");
+        let (phrase, _) = generate_recovery_phrase().unwrap();
+        sess.unlock(&recover_from_phrase(&phrase).unwrap()).unwrap();
+        let (vault, snap) = sess.load_online().unwrap();
+        let dir = std::env::temp_dir().join(format!("bbpass-import-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        snap.save(&dir).unwrap();
+        (
+            Arc::new(Mutex::new(sess)),
+            vault.vault_id,
+            dir,
+        )
     }
 
     #[test]
@@ -720,6 +1307,83 @@ mod tests {
             .with_parts(|_, c| block_on(c.fetch_live(&v, 0)))
             .unwrap();
         assert_eq!(on_disk.1.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 1,500 items go up in parts of at most 200: 8 bulk requests instead of 1,500 single writes.
+    #[test]
+    fn an_import_goes_in_parts() {
+        let server = BulkServer::default();
+        let (s, vault, dir) = account(server.clone());
+        let items: Vec<Item> = (0..1_500).map(|n| item(&format!("Item {n}"), 1)).collect();
+        let r = import(&s, &dir, vault, items, vec![]);
+        assert_eq!((r.added, r.here, r.failed), (1_500, 0, 0));
+        assert_eq!(server.bulk_calls.load(Ordering::SeqCst), 8);
+        assert_eq!(server.entries_sent.load(Ordering::SeqCst), 1_500);
+        assert_eq!(server.single_puts.load(Ordering::SeqCst), 0);
+        assert_eq!(server.inner.item_rows(), 1_500);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A server without the bulk route takes the rest one by one, as before.
+    #[test]
+    fn without_the_bulk_route_it_goes_one_by_one() {
+        let server = BulkServer::default();
+        server.no_bulk.store(true, Ordering::SeqCst);
+        let (s, vault, dir) = account(server.clone());
+        let items: Vec<Item> = (0..5).map(|n| item(&format!("Item {n}"), 1)).collect();
+        let r = import(&s, &dir, vault, items, vec![]);
+        assert_eq!((r.added, r.failed), (5, 0));
+        assert_eq!(server.bulk_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(server.single_puts.load(Ordering::SeqCst), 5);
+        assert_eq!(server.inner.item_rows(), 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The server refuses one entry of a part for a revision conflict: that one is saved on its own.
+    #[test]
+    fn a_conflict_saves_that_one_item() {
+        let server = BulkServer::default();
+        server.conflict_once.store(true, Ordering::SeqCst);
+        let (s, vault, dir) = account(server.clone());
+        let items: Vec<Item> = (0..3).map(|n| item(&format!("Item {n}"), 1)).collect();
+        let r = import(&s, &dir, vault, items, vec![]);
+        assert_eq!((r.added, r.failed), (3, 0));
+        assert_eq!(server.conflicts.load(Ordering::SeqCst), 1);
+        assert_eq!(server.inner.item_rows(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same item twice in the file is counted twice and sent once.
+    #[test]
+    fn the_same_item_twice_is_sent_once() {
+        let server = BulkServer::default();
+        let (s, vault, dir) = account(server.clone());
+        let items = vec![item("Mail", 1), item("Mail", 1)];
+        let r = import(&s, &dir, vault, items, vec![]);
+        assert_eq!((r.added, r.here, r.failed), (2, 0, 0));
+        assert_eq!(server.entries_sent.load(Ordering::SeqCst), 1);
+        assert_eq!(server.inner.item_rows(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Pass locks after the first part: the import stops and the rest counts as not added.
+    #[test]
+    fn a_lock_stops_the_import_and_counts_the_rest() {
+        let server = BulkServer::default();
+        let (s, vault, dir) = account(server.clone());
+        let items: Vec<Item> = (0..450).map(|n| item(&format!("Item {n}"), 1)).collect();
+        let x = s.clone();
+        let once = AtomicBool::new(true);
+        let p = move |done: usize, total: usize, waiting: bool| {
+            if done == 200 && total == 450 && !waiting && once.swap(false, Ordering::SeqCst) {
+                x.lock().unwrap().lock();
+            }
+        };
+        let r = import_counted(&s, &dir, vault, items, vec![], &|_| {}, &p);
+        assert_eq!(r.added, 200);
+        assert_eq!(r.failed, 250);
+        assert!(r.vault.is_err() || r.vault.as_ref().is_ok_and(|v| v.items.is_empty()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

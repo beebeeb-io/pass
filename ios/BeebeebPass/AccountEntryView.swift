@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 
 /// The words fields of the Beebeeb Pass entry.
@@ -32,10 +33,15 @@ struct WordsGrid: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let words: [String]
     var shown = true
+    @Environment(\.bbWidth) private var width
     static func columns(_ size: DynamicTypeSize) -> Int { size.isAccessibilitySize ? 1 : size > .large ? 2 : 3 }
     var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: Self.columns(typeSize)), spacing: 8) {
-            ForEach(Array(words.enumerated()), id: \.offset) { i, w in
+        // In a wide window two columns, read down as on paper: 1 to 6, then 7 to 12.
+        let down = width != .narrow && !typeSize.isAccessibilitySize, half = (words.count + 1) / 2
+        let order = down ? (0..<half).flatMap { [$0, $0 + half] }.filter { $0 < words.count } : Array(words.indices)
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: down ? 2 : Self.columns(typeSize)), spacing: 8) {
+            ForEach(order, id: \.self) { i in
+                let w = words[i]
                 HStack(spacing: 4) {
                     Text(verbatim: "\(i + 1)").font(.caption2.monospaced()).foregroundStyle(t.textTertiary)
                         .frame(minWidth: 14, alignment: .trailing)
@@ -91,7 +97,7 @@ struct AccountEntryView: View {
     /// Words can be added unless they are locked here and another entry of this account has a "Master key".
     private var canAdd: Bool { !isLocked || !isOthers && app.ownEntries.allSatisfy { $0.id == itemId || EntryWords.of($0.item).isEmpty } }
     private var missingCopy: String {
-        if !isLocked { return String(localized: "Your 12 words are not on this iPhone. They were shown when the vault was made; Beebeeb cannot show them.") }
+        if !isLocked { return String(localized: "Your 12 words are not on this \(BBDevice.word). They were shown when the vault was made; Beebeeb cannot show them.") }
         return isOthers ? String(localized: "These 12 words are locked with another person's account. You can't see them here.")
             : String(localized: "The 12 words in this entry are locked. They open only in the account they belong to.")
     }
@@ -148,7 +154,7 @@ struct AccountEntryView: View {
             }
         } header: { Text("Master key") } footer: {
             if !(words.isEmpty && isLocked) {
-                Text("These 12 words open your vault if you forget your password. Keep them on paper, away from this iPhone.").sectionText()
+                Text("These 12 words open your vault if you forget your password. Keep them on paper, away from this \(BBDevice.word).").sectionText()
             }
         }
     }
@@ -296,7 +302,7 @@ struct AccountEntryView: View {
             }
             if !app.localUnlocked {
             Section {
-                NavigationLink { AccountView() } label: {
+                BBLink { AccountView() } label: {
                     HStack(spacing: 12) {
                         Image(systemName: "gearshape").foregroundStyle(t.text)
                         VStack(alignment: .leading, spacing: 2) {
@@ -321,12 +327,12 @@ struct AccountEntryView: View {
                     .foregroundStyle(t.textSecondary).listRowBackground(Color.clear)
             }
         }
-        .bbList(t)
+        .bbList(t).bbColumn()
         .navigationTitle(Text("Beebeeb Pass")).navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("beebeeb-account-screen")
         .remaskOnBackground { reveal = false; wordsShown = false; earlierShown = []; fieldsShown = [] }
         .identityGate($gate)
-        .sheet(isPresented: $addWords) { AddWordsSheet().environmentObject(app) }
+        .bbSheet(isPresented: $addWords) { AddWordsSheet().environmentObject(app).bbSheetSize() }
         .onAppear {
             // PI-A57-words: coming from "See your 12 words first", ask who you are once, as the Show tap does.
             // If the person cancels, the entry stays open with dots.

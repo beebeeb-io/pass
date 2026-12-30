@@ -45,12 +45,16 @@ const pause = (ms: number, stop: AbortSignal) => new Promise<void>((done) => {
 const orGone = (r: Promise<ImportResult>): Promise<ImportResult> => r.catch((e: unknown) => {
   throw /\bimport_gone\b/.test(msgOf(e)) ? Object.assign(new Error(t('import.err.gone')), { code: 'unreachable' }) : e
 })
+/** Another own vault could not be read: nothing was added. One sentence for the app and the extension's set-up. */
+const otherVault = (e: unknown): never => {
+  throw /other_vault_unread/.test(msgOf(e)) ? Object.assign(new Error(t('import.err.otherVault')), { code: 'unreachable' }) : e
+}
 async function waitOut(pass: PassApi, commit: () => Promise<ImportResult>, onWait: (secondsLeft: number) => void, stop: AbortSignal): Promise<ImportResult> {
   // The rest of an import goes on only while this page is open: the browser asks before the tab closes.
   const stay = (e: Event) => e.preventDefault()
   globalThis.addEventListener?.('beforeunload', stay)
   try {
-    let r = await commit()
+    let r = await commit().catch(otherVault)
     while (r.wait && r.job) {
       const end = Date.now() + r.wait * 1000 // by the clock, not by counted ticks: a tab in the background ticks late
       for (let ms = end - Date.now(); ms > 0 && !stop.aborted; ms = end - Date.now()) {
@@ -61,7 +65,7 @@ async function waitOut(pass: PassApi, commit: () => Promise<ImportResult>, onWai
       }
       if (stop.aborted) return await orGone(pass.importCancel(r.job))
       onWait(0)
-      r = await orGone(pass.importContinue(r.job))
+      r = await orGone(pass.importContinue(r.job).catch(otherVault))
     }
     return r
   } finally { globalThis.removeEventListener?.('beforeunload', stay) }

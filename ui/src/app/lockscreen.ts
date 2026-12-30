@@ -64,19 +64,30 @@ async function desktopTouch(pass: PassApi, finish: () => Promise<void>): Promise
   const ring = h('button', { class: 'lock-touch', type: 'button', 'aria-label': t('lockscreen.desktop') },
     h('span', { class: 'lock-touch-core' }, icon('fingerprint', 40)))
   let busy = false
+  let poll: ReturnType<typeof setInterval> | undefined
+  const stopPoll = () => { if (poll) clearInterval(poll); poll = undefined }
+  const watch = () => {
+    if (poll) return
+    poll = setInterval(() => {
+      if (ring.isConnected === false) return stopPoll()
+      void pass.state().then((s) => { if (s === 'unlocked') { stopPoll(); void finish() } }).catch(() => undefined)
+    }, 1000)
+  }
   const ask = async () => {
     if (busy) return
     busy = true; ring.classList.add('on'); msg.classList.remove('bad'); msg.textContent = askingText()
-    try { await pass.unlockWithDesktop!(); await finish() } catch (e) {
+    try { await pass.unlockWithDesktop!(); stopPoll(); await finish() } catch (e) {
       ring.classList.remove('on')
       const m = (e as Error)?.message
       if (/refus|cancel|denied|declin/i.test(m ?? '')) { msg.classList.remove('bad'); msg.textContent = t('lockscreen.touchCancelled'); return } // the person's own choice: neutral, like the popup
+      if (m === 'in_window') { msg.classList.remove('bad'); msg.textContent = t('lockscreen.desktopWindow'); watch(); return }
       msg.classList.add('bad')
       msg.textContent = m === 'app_closed' ? t('lockscreen.desktopClosed') : m === 'own_session_unopened' ? t('lockscreen.desktopSignIn') : t('lockscreen.desktopFailed')
     } finally { busy = false }
   }
   ring.addEventListener('click', () => void ask())
-  return { nodes: [ring, msg], start: () => void ask() }
+  const inWindow = !!(st as unknown as { inWindow?: boolean }).inWindow
+  return { nodes: [ring, msg], start: () => { if (!inWindow) void ask() } }
 }
 
 /** Six one-digit boxes: type to advance, Backspace to step back, paste a whole PIN. */

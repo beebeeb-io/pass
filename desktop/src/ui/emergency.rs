@@ -8,8 +8,8 @@ use super::*;
 use crate::app::emergency::{Ask, Mode, Step};
 use crate::app::now_ms;
 use crate::flow::emergency::{
-    WAITS, date_words, days_left, initials, opens_on, safety_rows, shown_name, status_words,
-    sub_words,
+    WAITS, address, date_words, days_left, initials, opens_on, safety_rows, shown_name,
+    status_words, sub_words,
 };
 use beebeeb_pass::emergency::Grant;
 
@@ -191,10 +191,16 @@ fn contact_row(i: usize, g: &Grant, s: &State, t: &Theme) -> El {
             );
         }
         (false, "released") => {
-            first = first.child(
-                small(outline(&format!("{key}-open"), "Open", t))
-                    .on_press(move |s: &mut State| s.emergency_open(id.clone())),
-            );
+            let open = if s.emergency.runs(Step::Open, &g.id) {
+                "Opening…"
+            } else {
+                "Open"
+            };
+            first = first.child(step_button(
+                small(outline(&format!("{key}-open"), open, t)),
+                s,
+                move |s: &mut State| s.emergency_open(id.clone()),
+            ));
         }
         _ => {}
     }
@@ -619,6 +625,7 @@ fn safety(s: &State, g: &Grant, t: &Theme) -> El {
 }
 
 fn number(s: &State, g: &Grant, t: &Theme) -> El {
+    let changed = s.emergency.changed.as_ref().map(|(step, _)| *step);
     let mut numbers = col()
         .key("number-digits")
         .gap(4.0)
@@ -636,17 +643,85 @@ fn number(s: &State, g: &Grant, t: &Theme) -> El {
             ));
         }
     }
-    let body = col()
+    let body = match changed {
+        Some(step) => number_changed(s, g, step, numbers, t),
+        None => col()
+            .gap(12.0)
+            .child(label("number-title", &format!("Your safety number with {}", g.email), type_::BODY_SEMI, t.text).wrap())
+            .child(numbers)
+            .child(label(
+                "number-help",
+                "Read this out loud to them, by phone or in person. They see the same number. If any group differs, don't go on.",
+                type_::BODY,
+                t.text_secondary,
+            ).wrap())
+            .child(problem_line(s, t))
+            .child(row().child(outline("number-back", "Back", t).on_press(|s: &mut State| s.emergency_back()))),
+    };
+    page("emergency", "Compare numbers", None, close(t), body, t)
+}
+
+/// The number of a new key, after an accept or an open that stopped on it: compare it, then go on with that.
+fn number_changed(s: &State, g: &Grant, step: Step, numbers: El, t: &Theme) -> El {
+    let em = &s.emergency;
+    let who = address(g);
+    let whose = who.map_or("This person's".to_string(), |e| format!("{e}'s"));
+    let runs = em.runs(step, &g.id);
+    let go = match (step, runs) {
+        (Step::Open, false) => "Open",
+        (Step::Open, true) => "Opening…",
+        (_, false) => "Accept",
+        (_, true) => "Accepting…",
+    };
+    let id = g.id.clone();
+    // Before "They match" a press says that the number has to be compared first.
+    let go = step_button(primary("number-go-on", go, t), s, move |s: &mut State| {
+        s.emergency_go_on(id.clone())
+    });
+    let back = outline("number-back", "Not now", t);
+    let matches = outline(
+        "number-matches",
+        if em.safety_matched {
+            "They match ✓"
+        } else {
+            "They match"
+        },
+        t,
+    );
+    let leave = |s: &mut State| s.emergency_back();
+    let agree = |s: &mut State| s.emergency_safety_matches();
+    // While it runs there is nothing left to call off.
+    let (back, matches) = if runs {
+        (step_button(back, s, leave), step_button(matches, s, agree))
+    } else {
+        (back.on_press(leave), matches.on_press(agree))
+    };
+    col()
         .gap(12.0)
-        .child(label("number-title", &format!("Your safety number with {}", g.email), type_::BODY_SEMI, t.text).wrap())
+        .child(label(
+            "number-changed",
+            &format!("{whose} key changed since you last compared. Nothing was sent. Compare the new number with them before you go on."),
+            type_::STATUS,
+            crate::tokens::red_text(t.dark),
+        ).wrap())
         .child(numbers)
         .child(label(
             "number-help",
-            "Read this out loud to them, by phone or in person. They see the same number. If any group differs, don't go on.",
+            &format!(
+                "Read this number to {} by phone or in person. Go on only if they see the same 60 digits on their screen.",
+                who.unwrap_or("this person")
+            ),
             type_::BODY,
             t.text_secondary,
         ).wrap())
         .child(problem_line(s, t))
-        .child(row().child(outline("number-back", "Back", t).on_press(|s: &mut State| s.emergency_back())));
-    page("emergency", "Compare numbers", None, close(t), body, t)
+        .child(
+            row()
+                .gap(8.0)
+                .child(back)
+                .child(spacer())
+                .child(matches)
+                // Accepting needs a plan, opening does not: as on the list.
+                .children((step == Step::Open || !s.plan_ended()).then_some(go)),
+        )
 }

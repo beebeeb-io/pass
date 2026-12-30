@@ -1,4 +1,5 @@
 import SwiftUI
+import BeebeebWide
 
 /// PI-21f..21j: the safety-number compare step of the share sheet.
 
@@ -101,12 +102,15 @@ struct StatusPill: View {
 struct FingerprintGroups: View {
     @Environment(\.theme) private var t
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.bbWidth) private var width
+    @Environment(\.bbWindow) private var window
+    @ScaledMetric(relativeTo: .title2) private var grow: CGFloat = 1
     let groups: [String]
     var body: some View {
         // Four across as the frames draw them; two across at the accessibility sizes, so a group is never shrunk or cut.
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: typeSize.isAccessibilitySize ? 2 : 4), alignment: .leading, spacing: 10) {
             ForEach(Array(groups.enumerated()), id: \.offset) { i, g in
-                Text(verbatim: g).font(.system(.callout, design: .monospaced)).foregroundStyle(t.text).lineLimit(1).minimumScaleFactor(0.6)
+                Text(verbatim: g).font(width == .narrow ? .system(.callout, design: .monospaced) : .system(size: (window.fold == nil ? 22 : 20) * grow, design: .monospaced)).foregroundStyle(t.text).lineLimit(1).minimumScaleFactor(0.6)
                     .accessibilityLabel(Text("Group \(i + 1): \(g.map(String.init).joined(separator: " "))",
                                              comment: "VoiceOver: one group of a safety number; the second value is its digits, read one by one"))
             }
@@ -177,7 +181,7 @@ struct CompareCard: View {
                         GlassButton(title: String(localized: "The groups match"), systemImage: "checkmark", id: "compare-match", action: onMatch)
                         Button(action: onMismatch) {
                             Label("They don't match", systemImage: "xmark").font(.headline).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-                        }.buttonStyle(.plain).foregroundStyle(t.text).accessibilityIdentifier("compare-nomatch")
+                        }.buttonStyle(.plain).hoverEffect(.highlight).foregroundStyle(t.text).accessibilityIdentifier("compare-nomatch")
                     }
                 case .matched:
                     Text(vaultName.map { String(localized: "You compared these. Approve to share \($0) with them.", comment: "The value is a vault's name") } ?? String(localized: "You compared these. Pass asks again only if their key changes."))
@@ -225,7 +229,7 @@ struct UnknownRecipientNote: View {
                 .font(.footnote).foregroundStyle(t.redText).padding(.leading, 4).accessibilityIdentifier("share-unknown")
             ShareLink(item: String(localized: "Join me on Beebeeb so I can share with you: https://beebeeb.io", comment: "The message sent to someone without a Beebeeb account")) {
                 Label("Send an invite to Beebeeb", systemImage: "envelope").font(.headline).frame(maxWidth: .infinity, minHeight: 34)
-            }.buttonStyle(.glass).controlSize(.large).accessibilityIdentifier("share-send-invite")
+            }.buttonStyle(.glass).controlSize(.large).hoverEffect(.highlight).accessibilityIdentifier("share-send-invite")
         }
     }
 }

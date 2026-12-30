@@ -109,6 +109,12 @@ impl Browsers {
         self.shared.set_state(app);
     }
 
+    /// The extension asked for an unlock and the lock screen is the way in: every open channel hears `Locked` once
+    /// more, so the browser shows the unlock prompt of the window that just came forward. `st.app` stays as it is.
+    pub fn unlock_in_window(&self) {
+        self.shared.unlock_in_window();
+    }
+
     /// The pairing waiting for the person, once the code is known.
     pub fn pending(&self) -> Option<PairPrompt> {
         let st = lock(&self.shared.st);
@@ -284,6 +290,24 @@ impl<S: Stream> Shared<S> {
         }
     }
 
+    /// Tell every open channel the app is locked, once more, without changing `st.app`: the extension then knows Pass
+    /// asks for the unlock in its own window (the lock screen showed). Same order as `set_state`: the broadcast lock,
+    /// then each channel in turn.
+    fn unlock_in_window(&self) {
+        let _order = lock(&self.bcast);
+        let targets: Vec<_> = {
+            let st = lock(&self.st);
+            st.conns.iter().map(|(id, c)| (*id, c.clone())).collect()
+        };
+        for (_id, conn) in targets {
+            let mut w = lock(&conn);
+            if w.chan.is_none() {
+                continue;
+            }
+            let _ = w.put_inner(&Inner::State(AppState::Locked));
+        }
+    }
+
     fn set_state(&self, app: AppState) {
         let _order = lock(&self.bcast);
         let (targets, skip, cleared) = {
@@ -421,13 +445,13 @@ impl<S: Stream> Shared<S> {
         };
         let app_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
         let host = app_dir.join(trust::HOST_EXE);
-        if !allowed_origin(&origin) && !crate::browsers::firefox_hello_allowed(&origin, &host) {
+        if !allowed_origin(&origin) && !crate::ext_links::firefox_hello_allowed(&origin, &host) {
             return None;
         }
         let peer = stream.peer().ok()?;
         let trusted = trust::check_host(&peer, &app_dir).is_trusted();
-        if trusted && origin == crate::browsers::FIREFOX_ID {
-            crate::browsers::mark_firefox_paired();
+        if trusted && origin == crate::ext_links::FIREFOX_ID {
+            crate::ext_links::mark_firefox_paired();
         }
         trusted.then_some(browser)
     }

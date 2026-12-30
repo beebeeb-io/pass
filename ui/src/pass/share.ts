@@ -38,8 +38,8 @@ interface WasmShare {
   sharedItems(): Promise<{ share_id: string; vault_id: string; item_id: string; role: Role; from_email?: string; from_id?: string; from_compared?: boolean; created_at?: number }[]>
   openSharedItem(shareId: string): Promise<{ id: string; item: SharedItem['item'] }>
 }
-interface WasmOutgoing { share_id: string; vault_id: string; item_id: string; role: Role; status: string; recipient_id: string; recipient_email?: string; recipient_compared?: boolean }
-const outgoing = (x: WasmOutgoing): OutgoingShare => ({ shareId: x.share_id, vaultId: x.vault_id, itemId: x.item_id, role: x.role, status: x.status, recipientId: x.recipient_id, recipientEmail: x.recipient_email ?? '', recipientCompared: !!x.recipient_compared })
+interface WasmOutgoing { share_id: string; vault_id: string; item_id: string; role: Role; status: string; recipient_id: string; recipient_email?: string; recipient_compared?: boolean; shared_by?: string }
+const outgoing = (x: WasmOutgoing): OutgoingShare => ({ shareId: x.share_id, vaultId: x.vault_id, itemId: x.item_id, role: x.role, status: x.status, recipientId: x.recipient_id, recipientEmail: x.recipient_email ?? '', recipientCompared: !!x.recipient_compared, ...(x.shared_by ? { sharedBy: x.shared_by } : {}) })
 /** `quiet`: a poll. Reads the session without `core.s()`, so it does not count as activity and the auto-lock still fires. */
 export function sessionOf(core: PassCore, quiet = false): SessionLike {
   if (!quiet) return core.s()
@@ -225,7 +225,7 @@ export async function removeMember(core: PassCore, vaultId: string, userId: stri
     return []
   }
 }
-/** The item shares I made, with the recipient's address from the pin store. */
+/** Every item share I may see: mine and those a manager shared from a vault I own (with `sharedBy`). */
 export async function myItemShares(core: PassCore, quiet = false): Promise<OutgoingShare[]> { return ((await (await peersReady(core, quiet)).myItemShares()) ?? []).map(outgoing) }
 export async function revokeItemShare(core: PassCore, shareId: string): Promise<void> { await w(core).revokeItemShare(shareId) }
 /** "The numbers match" for `userId`'s number (the one of `keyFp`): marks the pin compared and saves the pin store. */
@@ -266,7 +266,7 @@ type Behind = { vaultId: string; itemId: string; at: number }
 const PUSH_AGAIN_MS = 60_000
 /** Items whose shared copies are behind, and whether the person still has to hear it. */
 const behind = new WeakMap<PassCore, { items: Map<string, Behind>; tell: boolean }>()
-function noteBehind(core: PassCore, vaultId: string, itemId: string, failed?: unknown): void {
+export function noteBehind(core: PassCore, vaultId: string, itemId: string, failed?: unknown): void {
   const b = behind.get(core) ?? { items: new Map<string, Behind>(), tell: false }
   behind.set(core, b)
   if (failed === undefined || planRefusalIn(failed instanceof Error ? failed.message : String(failed))) return void b.items.delete(itemId)
@@ -291,8 +291,9 @@ export function pushAgain(core: PassCore, vaultId: string): void {
   }
 }
 
-export async function pushItemShares(core: PassCore, vaultId: string, itemId: string): Promise<string | undefined> {
-  const s = core.s() as unknown as Partial<WasmShare>
+/** `quiet`: after an import, by itself, so no activity of the person. */
+export async function pushItemShares(core: PassCore, vaultId: string, itemId: string, quiet = false): Promise<string | undefined> {
+  const s = sessionOf(core, quiet) as unknown as Partial<WasmShare>
   if (!s.pushItemShares) return undefined
   try { await s.pushItemShares(vaultId, itemId); noteBehind(core, vaultId, itemId); return undefined } catch (e) {
     noteBehind(core, vaultId, itemId, e)

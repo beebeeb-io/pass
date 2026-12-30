@@ -34,6 +34,11 @@ test('a refusal is the person\'s choice; other failures are told', () => {
   expect(desktopFail(new Error('timeout'))).toBe('failed')
 })
 
+test('in_window is not asked by itself', () => {
+  expect(wantsAutoAsk({ ...paired, inWindow: true }, live, false)).toBe(false)
+  expect(desktopFail(new Error('in_window'))).toBe('in_window')
+})
+
 test('the stay-unlocked line speaks the setting', () => {
   expect([stayWords(1), stayWords(15), stayWords(60), stayWords(120), stayWords(1440), stayWords(43200)]).toEqual(['1 minute', '15 minutes', '1 hour', '2 hours', '1 day', '30 days'])
 })

@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 
 // Health: the PI-25 summary and the PI-25b lists (moved here unchanged from SettingsViews.swift, so Settings > Health
@@ -38,17 +39,39 @@ struct HealthFixView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     let title: String, explain: String
-    let ids: [String]
+    let key: String
+    let symbol: String
+    @Environment(\.bbWidth) private var width
+    @Environment(\.bbWindow) private var window
+    @Environment(\.openPage) private var openPage
     @ObservedObject private var index = VaultIndex.shared
+    @ObservedObject private var store = HealthStore.shared
     @StateObject private var shares = ShareModel()
     /// PI-25b: the amber "Generate new passwords" button under the rows.
     var generate = false
     @State private var changing: VaultItem?
     @Environment(\.dynamicTypeSize) private var typeSize
+    private var ids: [String] { store.summary?.ids(key) ?? [] }
+    private var newest: Int64 { index.all.lazy.map(\.item.updated).max() ?? 0 }
     var body: some View {
         let rows = ids.compactMap { index.item(id: $0) }.filter { $0.item.type != "account" }
             .sorted { $0.item.title.localizedStandardCompare($1.item.title) == .orderedAscending }
         List {
+            if width == .upright {
+                Section {
+                    VStack(spacing: Space.lg) {
+                        Image(systemName: symbol).font(.system(size: 40, weight: .semibold))
+                            .frame(width: 96, height: 96).background(t.accentTint, in: RoundedRectangle(cornerRadius: 26)).accessibilityHidden(true)
+                        VStack(spacing: Space.sm) {
+                            Text(verbatim: title).font(.largeTitle.weight(.bold)).accessibilityAddTraits(.isHeader)
+                            Text(verbatim: explain).foregroundStyle(t.textSecondary).frame(maxWidth: 440)
+                        }
+                        .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity).padding(.top, window.fold == nil ? 40 : 8).accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("health-fix-banner").listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                }
+            } else {
             Section {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Image(systemName: "heart").font(.subheadline).accessibilityHidden(true)
@@ -59,10 +82,11 @@ struct HealthFixView: View {
                 }.padding(.vertical, 2).listRowBackground(t.selection).accessibilityElement(children: .combine)
                     .accessibilityIdentifier("health-fix-banner")
             }
+            }
             Section {
                 if rows.isEmpty { Text("Nothing to fix here.").foregroundStyle(.secondary).frame(maxWidth: .infinity) }
                 ForEach(rows, id: \.id) { r in
-                    NavigationLink { FocusedItemView(row: r).environmentObject(shares) } label: {
+                    PassLink("item:\(r.id)", vault: r.vaultId, chevron: false) { FocusedItemView(row: r).environmentObject(shares) } label: {
                         HStack(spacing: Space.sm) {
                             ItemMonogram(row: r)
                             VStack(alignment: .leading, spacing: 2) {
@@ -71,20 +95,54 @@ struct HealthFixView: View {
                                     .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                             }
                             Spacer(minLength: 0)
-                            if app.mayWrite { Text("Change").font(.footnote.weight(.semibold)).foregroundStyle(.secondary) }
+                            if app.mayWrite, index.vault(of: r)?.canWrite ?? true {
+                                Text("Change").font(.footnote.weight(.semibold)).foregroundStyle(width == .narrow ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                                    .padding(.horizontal, width == .narrow ? 0 : 14).padding(.vertical, width == .narrow ? 0 : 8)
+                                    .background(width == .narrow ? .clear : t.badge, in: Capsule())
+                            }
                         }
-                    }.navigationLinkIndicatorVisibility(.hidden).accessibilityIdentifier("health-item-\(r.item.title)")
+                    }.accessibilityIdentifier("health-item-\(r.item.title)")
                 }
             }
-            if generate, app.mayWrite, let first = rows.first {
+            if generate, app.mayWrite, let first = rows.first(where: { index.vault(of: $0)?.canWrite ?? true }) {
                 Section {
-                    PrimaryButton(title: String(localized: "Generate new passwords"), systemImage: "arrow.clockwise", id: "health-generate") { changing = first }
+                    PrimaryButton(title: String(localized: "Generate new passwords"), systemImage: "arrow.clockwise", id: "health-generate") { if let openPage { openPage.open(.item(first, shares)) } else { changing = first } }
                         .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 }
             }
         }
-        .navigationDestination(item: $changing) { FocusedItemView(row: $0).environmentObject(shares) }
-        .navigationTitle(Text(verbatim: title)).navigationBarTitleDisplayMode(.inline)
+        .onChange(of: newest) { _, n in Task { await store.refreshIfNeeded(app: app, count: index.all.count, newest: n) } }
+        .bbDestination(item: $changing) { FocusedItemView(row: $0).environmentObject(shares) }
+        .bbColumn(width == .upright ? 600 : 560)   // the list keeps 20 at each side of its cards
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle(Text(verbatim: width == .upright ? "" : title)).navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// A kind of the Health list, with what the last report says of it: the page of its row, and what stands beside the list when nothing is open.
+struct HealthKindView: View {
+    @ObservedObject private var store = HealthStore.shared
+    let key: String
+
+    var body: some View {
+        if let r = HealthTabView.rows.first(where: { $0.key == key }) {
+            HealthFixView(title: String(localized: r.title), explain: HealthTabView.explain(r, store.summary?.itemCount(key) ?? 0), key: key, symbol: r.symbol, generate: key == "reused")
+        }
+    }
+}
+
+/// Beside Health with nothing open: the first kind that has something to fix. Not an open page, so folding shows Health itself.
+struct HealthFirstView: View {
+    @ObservedObject private var store = HealthStore.shared
+    @ObservedObject private var index = VaultIndex.shared
+    @Environment(\.appHandle) private var handle
+
+    var body: some View {
+        if let key = HealthTabView.firstKey(store.summary, offline: handle.model?.localUnlocked == true) { HealthKindView(key: key).id(key) }
+        else if store.summary != nil { ContentUnavailableView("Nothing to fix here.", systemImage: "checkmark.shield") }
+        else if store.failed { ContentUnavailableView("Could not check your passwords. Pull down to try again.", systemImage: "exclamationmark.shield") }
+        else if index.loading || !index.all.isEmpty { ProgressView() }
+        else { Color.clear }
     }
 }
 
@@ -101,28 +159,94 @@ final class HealthStore: ObservableObject {
     private var generation = 0
     private var running = false
     private var rerun = false
+    private var rerunAgain = false
     private var reportedCount = -1
+    private var reportedNewest: Int64 = -1
 
-    /// The Health tab opens often; the report syncs every vault and holds the core session for 120-300 ms, so it runs only
-    /// when none is held, the item count changed, or the report is older than 10 minutes. Pull to refresh forces one.
-    func refreshIfNeeded(app: AppModel, count: Int) async {
-        if summary != nil, reportedCount == count, let at = checkedAt, Date().timeIntervalSince(at) < 600 { return }
-        await refresh(app: app)
-        reportedCount = count
+    /// What was looked up before, sealed with a vault key: a property list with the vault and, per note, its item id and
+    /// blob. The `notes` of each hold a part of the JSON list of `Checked`. Removed on sign-out with the copies (`ItemCache.root`).
+    private struct Kept: Codable, Sendable {
+        var vault: String
+        var items: [String]
+        var blobs: [Data]
     }
 
-    /// Runs `healthReport` over every listed vault off the main actor. Never on a locked session.
-    func refresh(app: AppModel) async {
+    nonisolated private static var fileURL: URL? { ItemCache.root?.appendingPathComponent("health.known") }
+
+    /// The kept `known` JSON, opened with the session's vault key. Anything that does not open counts as nothing.
+    nonisolated private static func loadKnown(session s: PassSession) -> String? {
+        guard let u = fileURL, let d = try? Data(contentsOf: u),
+              let k = try? PropertyListDecoder().decode(Kept.self, from: d), k.items.count == k.blobs.count else { return nil }
+        var all: [Any] = []
+        for (id, blob) in zip(k.items, k.blobs) {
+            guard let item = try? s.openItem(vaultId: k.vault, itemId: id, envelope: blob),
+                  let obj = try? JSONSerialization.jsonObject(with: Data(item.utf8)) as? [String: Any],
+                  let notes = obj["notes"] as? String,
+                  let part = try? JSONSerialization.jsonObject(with: Data(notes.utf8)) as? [Any] else { return nil }
+            all += part
+        }
+        return (try? JSONSerialization.data(withJSONObject: all)).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    /// Two lists of answers as one; of an item in both the first counts.
+    nonisolated private static func joined(_ first: String, _ second: String) -> String? {
+        guard let a = (try? JSONSerialization.jsonObject(with: Data(first.utf8))) as? [Any],
+              let b = (try? JSONSerialization.jsonObject(with: Data(second.utf8))) as? [Any],
+              let all = try? JSONSerialization.data(withJSONObject: a + b) else { return nil }
+        return String(data: all, encoding: .utf8)
+    }
+
+    /// Seals `known` as notes in the first own vault and writes them off the main actor. No own vault: nothing is kept.
+    nonisolated private static func saveKnown(session s: PassSession, vault: String, known: String) {
+        guard let u = fileURL, let all = (try? JSONSerialization.jsonObject(with: Data(known.utf8))) as? [Any] else { return }
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        var ids: [String] = [], blobs: [Data] = []
+        for start in stride(from: 0, to: all.count, by: 300) {   // one sealed note holds at most 64 KB
+            let part = Array(all[start..<min(start + 300, all.count)])
+            guard let partData = try? JSONSerialization.data(withJSONObject: part),
+                  let notes = String(data: partData, encoding: .utf8) else { return }
+            let note: [String: Any] = ["v": 2, "type": "note", "title": "", "notes": notes, "created": now, "updated": now]
+            guard let noteData = try? JSONSerialization.data(withJSONObject: note, options: [.sortedKeys]),
+                  let noteJson = String(data: noteData, encoding: .utf8) else { return }
+            let id = newId()
+            guard let blob = try? s.sealItem(vaultId: vault, itemId: id, itemJson: noteJson) else { return }
+            ids.append(id)
+            blobs.append(blob)
+        }
+        guard let data = try? PropertyListEncoder().encode(Kept(vault: vault, items: ids, blobs: blobs)) else { return }
+        try? data.write(to: u, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    /// The Health tab opens often; the report syncs every vault and holds the core session for 120-300 ms, so it runs only
+    /// when none is held, or the item count or the newest change time of an item changed. Pull to refresh forces one.
+    func refreshIfNeeded(app: AppModel, count: Int, newest: Int64) async {
+        if summary != nil || running, reportedCount == count, reportedNewest == newest { return }
+        // Set before the wait, so two pages that ask together run it once.
+        reportedCount = count
+        reportedNewest = newest
+        await refresh(app: app)
+    }
+
+    /// Runs `healthReportKnown` over every listed vault off the main actor. Never on a locked session. `again`: check
+    /// every item again, also those looked up less than 7 days ago.
+    func refresh(app: AppModel, again: Bool = false) async {
         guard VaultIndex.canRefresh(stage: app.stage) else { return }
         // One report at a time; a request that arrives meanwhile (the item count changed) runs once more after it.
-        if running { rerun = true; return }
+        if running { rerun = true; if again { rerunAgain = true }; return }
         running = true
-        repeat { rerun = false; await run(app: app) } while rerun
+        var force = again
+        repeat {
+            rerun = false
+            await run(app: app, again: force)
+            force = rerunAgain
+            rerunAgain = false
+        } while rerun
         running = false
     }
 
-    private func run(app: AppModel) async {
+    private func run(app: AppModel, again: Bool) async {
         let s = app.session, ids = app.vaults.map(\.id), gen = generation
+        let own = app.vaults.first(where: \.isOwn)?.id
         // Right after an unlock no vault is listed yet: a report over nothing says all is healthy. The last vault gone (travel
         // mode): its numbers go too.
         guard !ids.isEmpty else { if summary != nil || failed { clear() }; return }
@@ -130,6 +254,9 @@ final class HealthStore: ObservableObject {
         // Health slow: the local lists (weak, reused, old, ...) come from the copies at once; the breach lookups follow.
         if stopped || summary == nil && !app.localUnlocked {
             let json = await Task.detached(priority: .userInitiated) { () -> String? in
+                if ids.allSatisfy({ ItemCache.hold(session: s, vaultId: $0) }) {
+                    return try? s.healthReportLocal(vaultIds: ids)
+                }
                 var list: [HealthItem] = []
                 for id in ids { list += (ItemCache.rawItems(session: s, vaultId: id) ?? []).map { HealthItem(vaultId: id, itemId: $0.id, item: $0.json) } }
                 return list.isEmpty ? nil : try? s.healthReportOf(items: list)
@@ -143,16 +270,29 @@ final class HealthStore: ObservableObject {
             }
             if summary == nil, let json { summary = HealthSummary(json: json); breachPending = true }
         }
-        let json = await Perf.time("health.report") { try? await Task.detached(priority: .utility, operation: { try s.healthReport(vaultIds: ids) }).value }
+        let done = await Perf.time("health.report") {
+            try? await Task.detached(priority: .utility, operation: { () -> HealthDone? in
+                let kept = HealthStore.loadKnown(session: s)
+                guard var d = try? s.healthReportKnown(vaultIds: ids, known: again ? nil : kept) else { return nil }
+                // Not everything was answered when all was asked again: what has no new answer keeps the one it had.
+                if again, let kept, let new = d.known, HealthSummary(json: d.report).breachUnavailable,
+                   let joined = HealthStore.joined(new, kept), let whole = try? s.healthReportKnown(vaultIds: ids, known: joined) { d = whole }
+                if let own, let k = d.known { HealthStore.saveKnown(session: s, vault: own, known: k) }
+                return d
+            }).value
+        }
         guard gen == generation, app.session === s, VaultIndex.canRefresh(stage: app.stage) else { return }
         breachPending = false
-        guard let json else { failed = summary == nil; if summary != nil { summary = summary.map { $0.breachFailed() } }; return }
+        // A report that did not come, or came without every breach answer: the next opening of the page asks again.
+        defer { if summary?.breachUnavailable ?? true { reportedCount = -1; reportedNewest = -1 } }
+        guard let json = done?.report else { failed = summary == nil; if summary != nil { summary = summary.map { $0.breachFailed() } }; return }
         failed = false; summary = HealthSummary(json: json); checkedAt = Date()
     }
 
     func clear() {
         generation += 1
         reportedCount = -1
+        reportedNewest = -1
         summary = nil; checkedAt = nil; failed = false; breachPending = false
     }
 }
@@ -177,13 +317,17 @@ struct HealthTabView: View {
     @ObservedObject private var access = PassAccessStore.shared
     @ScaledMetric(relativeTo: .body) private var tile: CGFloat = 36
     @ScaledMetric(relativeTo: .largeTitle) private var gauge: CGFloat = 64
+    @Environment(\.bbWidth) private var width
+    @Environment(\.openPage) private var openPage
+    private var up: Bool { width == .upright }
+    private var newest: Int64 { index.all.lazy.map(\.item.updated).max() ?? 0 }
     /// The tab shows the avatar; Settings > Health keeps its back button.
     var showsAccount = true
 
-    private struct Row { let key: String, symbol: String, title: LocalizedStringResource, sub: LocalizedStringResource, explain: LocalizedStringResource }
+    struct Row { let key: String, symbol: String, title: LocalizedStringResource, sub: LocalizedStringResource, explain: LocalizedStringResource }
     /// Static: a stored array of LocalizedStringResource is not comparable, so as a property it made SwiftUI re-run this body
     /// every time MainTabs rebuilt it (once per tab switch, measured).
-    private static let rows: [Row] = [
+    static let rows: [Row] = [
         Row(key: "breached", symbol: "exclamationmark.shield", title: "Breached sites", sub: "Change these first", explain: "These passwords appeared in a known breach. Change them first."),
         Row(key: "weak", symbol: "exclamationmark.circle", title: "Weak passwords", sub: "Short or easy to guess", explain: "These passwords are easy to guess. Change them to something stronger."),
         Row(key: "reused", symbol: "heart", title: "Reused passwords", sub: "Same password, several sites", explain: "These items use the same password. If one site leaks it, they are all open."),
@@ -229,13 +373,23 @@ struct HealthTabView: View {
                 }
             }
         }
+        .listStyle(.insetGrouped)   // the first column of a split view has another look by itself
         .navigationTitle("Health")
         .navigationBarTitleDisplayMode(showsAccount ? .large : .inline)
-        .toolbar { if showsAccount { ToolbarItem(placement: .topBarLeading) { AccountMenuButton() } } }
-        .refreshable { await store.refresh(app: app) }
-        .task { await store.refreshIfNeeded(app: app, count: index.all.count) }
+        .toolbar {
+            if showsAccount { AccountItem() }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button { Task { await store.refresh(app: app, again: true) } } label: {
+                    Label("Check again", systemImage: "arrow.clockwise")
+                }
+                .accessibilityIdentifier("health-check-again")
+            }
+        }
+        .refreshable { await store.refresh(app: app, again: true) }
+        .task { await store.refreshIfNeeded(app: app, count: index.all.count, newest: newest) }
+        .onChange(of: newest) { _, n in Task { await store.refreshIfNeeded(app: app, count: index.all.count, newest: n) } }
         .onChange(of: index.all.isEmpty) { _, empty in
-            if empty { Task { await store.refreshIfNeeded(app: app, count: 0) } }
+            if empty { Task { await store.refreshIfNeeded(app: app, count: 0, newest: 0) } }
         }
     }
 
@@ -245,27 +399,28 @@ struct HealthTabView: View {
         let offline = app.localUnlocked
         let issues = sum.total + (offline ? 0 : sum.count("breached"))
         Section {
-            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.md)) : AnyLayout(HStackLayout(spacing: Space.md))
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.md)) : AnyLayout(HStackLayout(spacing: up ? 28 : Space.md))
             layout {
                 ZStack {
                     Circle().stroke(t.green.opacity(0.2), lineWidth: 8)
                     Circle().trim(from: 0, to: Double(score) / 100).stroke(t.green, style: StrokeStyle(lineWidth: 8, lineCap: .round))
                         .rotationEffect(.degrees(-90))
-                    Text(verbatim: "\(score)").font(.title2.weight(.semibold)).minimumScaleFactor(0.5).lineLimit(1)
+                    Text(verbatim: "\(score)").font(up ? .largeTitle.weight(.semibold) : .title2.weight(.semibold)).minimumScaleFactor(0.5).lineLimit(1)
                 }
-                .padding(4).frame(width: min(gauge, 96), height: min(gauge, 96))
+                .padding(4).frame(width: up ? 116 : min(gauge, 96), height: up ? 116 : min(gauge, 96))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verdict(issues, score)).font(.headline)
-                    Text("Checked on this iPhone · \(index.all.filter { $0.item.type != "account" }.count) items").font(.subheadline).foregroundStyle(.secondary)
+                    Text(verdict(issues, score)).font(up ? .title2.weight(.semibold) : .headline)
+                    Text("Checked on this \(BBDevice.word) · ^[\(index.all.filter { $0.item.type != "account" }.count) item](inflect: true)").font(.subheadline).foregroundStyle(.secondary)
                 }
             }
+            .padding(.vertical, up ? 12 : 0)
             .accessibilityElement(children: .ignore).accessibilityLabel(Text("Health score \(score) of 100"))
             .accessibilityIdentifier("health-tab-score")
         }
         Section {
             ForEach(Self.rows, id: \.key) { r in row(r, sum, offline: offline) }
         } header: { Text("To fix") } footer: {
-            Text("Breach checks send only the first 5 characters of a hash. Nothing readable about a password leaves this iPhone.")
+            Text("Breach checks send only the first 5 characters of a hash. Nothing readable about a password leaves this \(BBDevice.word).")
         }
     }
 
@@ -273,7 +428,7 @@ struct HealthTabView: View {
         let noCheck = r.key == "breached" && offline
         let unavailable = r.key == "breached" && !offline && sum.breachUnavailable
         let pending = r.key == "breached" && !offline && store.breachPending
-        let n = sum.itemCount(r.key), c = tint(r.key)
+        let n = sum.itemCount(r.key), c = tint(r.key), tile = up ? tile * 44 / 36 : tile
         let label: some View = HStack(spacing: 12) {
             Image(systemName: noCheck || unavailable ? "icloud.slash" : r.symbol).font(.body.weight(.semibold))
                 .foregroundStyle(noCheck || unavailable ? t.textSecondary : c.text).frame(width: tile, height: tile)
@@ -290,14 +445,19 @@ struct HealthTabView: View {
         if noCheck || pending || (unavailable && n == 0) {
             label.accessibilityElement(children: .combine).accessibilityIdentifier("health-tab-breached")
         } else {
-            NavigationLink {
-                HealthFixView(title: String(localized: r.title), explain: Self.explain(r, n), ids: sum.ids(r.key), generate: r.key == "reused")
-            } label: { label }
+            PassLink("health:\(r.key)", marked: showsAccount && openPage?.openId == nil && r.key == Self.firstKey(sum, offline: offline)) {
+                HealthKindView(key: r.key)
+            } label: { label.padding(.vertical, up ? 12 : 0) }
                 .accessibilityValue(Text(verbatim: "\(n)")).accessibilityIdentifier("health-tab-\(r.key)")
         }
     }
 
-    private static func explain(_ r: Row, _ n: Int) -> String {
+    static func firstKey(_ sum: HealthSummary?, offline: Bool) -> String? {
+        guard let sum else { return nil }
+        return rows.first { !($0.key == "breached" && offline) && sum.itemCount($0.key) > 0 }?.key
+    }
+
+    static func explain(_ r: Row, _ n: Int) -> String {
         guard r.key == "reused", n == 2 else { return String(localized: r.explain) }
         return String(localized: "These two items use the same password. If one site leaks it, both are open.")
     }

@@ -15,6 +15,13 @@ pub struct HealthItem {
     pub item: String,
 }
 
+/// The report JSON and what was looked up, to hand back with the next call. `known` is `None` for the offline vault.
+#[derive(uniffi::Record)]
+pub struct HealthDone {
+    pub report: String,
+    pub known: Option<String>,
+}
+
 #[uniffi::export]
 impl PassSession {
     /// Syncs the vaults, then JSON `{weak, reused, http, missing_2fa, old, breached}`.
@@ -65,6 +72,65 @@ impl PassSession {
         drop(items);
         match report {
             Some(r) => json(&r),
+            None => Err(beebeeb_pass::PassError::Locked.into()),
+        }
+    }
+
+    /// As [`Self::health_report`], told what was looked up before: `known` is the JSON of the last [`HealthDone`]'s
+    /// `known` (a `known` that is no JSON counts as empty). Answers less than 7 days old for an unchanged item are
+    /// not looked up again. Returns the report and the next `known`; the offline vault keeps no `known`.
+    pub fn health_report_known(&self, vault_ids: Vec<String>, known: Option<String>) -> R<HealthDone> {
+        let ids = vault_ids
+            .iter()
+            .map(|s| uuid(s))
+            .collect::<Result<Vec<_>, _>>()?;
+        if self.g().is_local() {
+            let mut g = self.g();
+            let g = &mut *g;
+            if g.local.is_none() {
+                return Err(beebeeb_pass::PassError::Locked.into());
+            }
+            for id in &ids {
+                block_on(g.client.pull(id))?;
+            }
+            return Ok(HealthDone {
+                report: json(&core::local_report_from_cache(
+                    g.client.cache(),
+                    &ids,
+                    now_ms(),
+                )?)?,
+                known: None,
+            });
+        }
+        let prev: Vec<core::Checked> = known
+            .and_then(|s| serde_json::from_str::<Vec<core::Checked>>(&s).ok())
+            .unwrap_or_default();
+        let (driver, items, epoch) = {
+            let mut g = self.ga()?;
+            let g = &mut *g;
+            for id in &ids {
+                block_on(g.client.pull(id))?;
+            }
+            (
+                g.auth.driver().clone(),
+                core::collect_items(g.client.cache(), &ids)?,
+                core::lock_epoch(),
+            )
+        };
+        let done = core::health_report_with(
+            &driver,
+            &items,
+            now_ms(),
+            epoch,
+            core::LOOKUPS_IN_FLIGHT,
+            &prev,
+        );
+        drop(items);
+        match done {
+            Some((report, kept)) => Ok(HealthDone {
+                report: json(&report)?,
+                known: Some(json(&kept)?),
+            }),
             None => Err(beebeeb_pass::PassError::Locked.into()),
         }
     }

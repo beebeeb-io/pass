@@ -3,7 +3,7 @@
 #[allow(unused_imports)]
 use super::*;
 
-use beebeeb_pass::account::{DeleteOptions, plan_state, request_delete_with, step_up_with};
+use beebeeb_pass::account::{DeleteOptions, plan_state, request_delete_named, step_up_with};
 use beebeeb_pass::devices::{self, SessionInfo};
 
 use crate::net::block_on;
@@ -41,10 +41,14 @@ pub enum NoDelete {
     WrongCode,
     /// Apple bills the plan and the person has not said yet that they know it goes on: they may, with the same token.
     StoreRenewal,
+    /// Google Play bills the plan and the person has not said yet that they know it goes on: they may, with the same token.
+    StoreRenewalGoogle,
     /// The token of that answer is too old by now: the password again.
     AskAgain,
     /// A subscription Apple bills; it is cancelled with Apple.
     AppleSubscription,
+    /// A subscription Google Play bills; it is cancelled with Google Play.
+    GoogleSubscription,
     /// A subscription billed on the web.
     Subscription,
     JustSent,
@@ -65,9 +69,15 @@ impl NoDelete {
             NoDelete::StoreRenewal => {
                 "Your plan is paid through Apple. Deleting your account doesn't stop it: only you can, in your App Store subscriptions. Until you do, Apple keeps charging you."
             }
+            NoDelete::StoreRenewalGoogle => {
+                "Your plan is paid through Google Play. Deleting your account doesn't stop it: only you can, in your Google Play subscriptions. Until you do, Google keeps charging you."
+            }
             NoDelete::AskAgain => "Enter your password again. Nothing was deleted.",
             NoDelete::AppleSubscription => {
                 "Your plan is billed by Apple. Cancel it in your App Store subscriptions, then come back here. Nothing was deleted."
+            }
+            NoDelete::GoogleSubscription => {
+                "Your plan is billed by Google Play. Cancel it in your Google Play subscriptions, then come back here. Nothing was deleted."
             }
             NoDelete::Subscription => {
                 "Your plan is managed on the web. Sign in on the web to cancel it, then come back here. Nothing was deleted."
@@ -122,7 +132,9 @@ impl NoDelete {
                 "second_factor_required" => NoDelete::NeedsCode,
                 "invalid_totp_code" => NoDelete::WrongCode,
                 "store_renewal_unconfirmed" => NoDelete::StoreRenewal,
+                "store_renewal_unconfirmed_google" => NoDelete::StoreRenewalGoogle,
                 "managed_by_apple" => NoDelete::AppleSubscription,
+                "managed_by_google" => NoDelete::GoogleSubscription,
                 "delete_subscription_active" => NoDelete::Subscription,
                 "delete_request_rate_limited" => NoDelete::JustSent,
                 "delete_already_scheduled" => NoDelete::Scheduled,
@@ -147,7 +159,8 @@ pub struct DeleteTry {
 
 /// Ask the server to email the delete link. Nothing is deleted or signed out: that starts only once the link is
 /// opened. The confirm token is single use (the server spends it before it looks at anything else, so also when
-/// it answers "I need the code"), so every try makes a fresh one with the password. Only `NoDelete::StoreRenewal` comes
+/// it answers "I need the code"), so every try makes a fresh one with the password. Only `NoDelete::StoreRenewal`
+/// and `NoDelete::StoreRenewalGoogle` come
 /// before that: its token goes into `ask.token` and is good for the try after it.
 pub fn request_delete(s: &Shared, password: &str, ask: &mut DeleteTry) -> Result<(), NoDelete> {
     let sess = lock(s);
@@ -169,10 +182,35 @@ pub fn request_delete(s: &Shared, password: &str, ask: &mut DeleteTry) -> Result
         code: ask.code.as_ref().map(|c| c.as_str()),
         store_renewal_known: ask.store_renewal_known,
     };
-    let sent = block_on(request_delete_with(driver, &token, options));
+    let sent = block_on(request_delete_named(driver, &token, options));
     let result = sent.map(|_| ()).map_err(|e| NoDelete::from_error(&e));
-    if matches!(result, Err(NoDelete::StoreRenewal)) {
+    if matches!(result, Err(NoDelete::StoreRenewal | NoDelete::StoreRenewalGoogle)) {
         ask.token = Some(token);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_store_codes_become_their_own_step() {
+        assert_eq!(
+            NoDelete::from_error(&PassError::Auth("store_renewal_unconfirmed_google".into())),
+            NoDelete::StoreRenewalGoogle
+        );
+        assert_eq!(
+            NoDelete::from_error(&PassError::Auth("managed_by_google".into())),
+            NoDelete::GoogleSubscription
+        );
+        assert_eq!(
+            NoDelete::from_error(&PassError::Auth("store_renewal_unconfirmed".into())),
+            NoDelete::StoreRenewal
+        );
+        assert_eq!(
+            NoDelete::from_error(&PassError::Auth("managed_by_apple".into())),
+            NoDelete::AppleSubscription
+        );
+    }
 }

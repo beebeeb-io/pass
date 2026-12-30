@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 
 /// Emergency access (PI-24, PI-24b, PI-L08..L10b): trusted contacts, people who trust you, the invite, the safety-number
@@ -96,9 +97,18 @@ final class EmergencyModel: ObservableObject {
     @Published var loaded = false
     @Published var error: String?
     @Published var notice: InviteNotice?
-    /// Grant id -> the address typed on this device. The server hides the address of a pending invite, and core has
-    /// no place to keep it, so it lasts as long as the app runs.
-    private static var typed: [String: String] = [:]
+    /// `kept` + grant id -> the address typed on this device, a copy of what KeyStore holds. The server hides the address
+    /// of a pending invite, so it is kept where the addresses of vault invites are, until sign-out.
+    @Published private var typed: [String: String] = [:]
+    private static let kept = "emergency:"
+
+    /// Keeps or drops the address of one grant. The other keys in the store belong to vault invites and stay.
+    private static func keep(_ id: String, _ address: String?) {
+        let store = KeyStore(), before = store.sentTo
+        var now = before
+        now[kept + id] = address
+        if now != before { store.saveSentTo(now) }
+    }
 
     var granted: [EmergencyGrant] { grants.filter(\.mine) }
     var received: [EmergencyGrant] { grants.filter { !$0.mine } }
@@ -107,10 +117,10 @@ final class EmergencyModel: ObservableObject {
     /// The other person as shown: their address, or a plain label while the server keeps it back.
     func who(_ g: EmergencyGrant) -> String {
         if !g.email.isEmpty { return g.email }
-        return Self.typed[g.id] ?? String(localized: "Invited contact")
+        return typed[Self.kept + g.id] ?? String(localized: "Invited contact")
     }
     /// Their address, nil while it is not known here.
-    func address(_ g: EmergencyGrant) -> String? { g.email.isEmpty ? Self.typed[g.id] : g.email }
+    func address(_ g: EmergencyGrant) -> String? { g.email.isEmpty ? typed[Self.kept + g.id] : g.email }
 
     nonisolated static func raw(_ e: Error) -> String {
         switch e {
@@ -127,23 +137,36 @@ final class EmergencyModel: ObservableObject {
     }
 
     func refresh(app: AppModel) async {
-        switch await list(app.session) {
-        case .success(let l): grants = l; error = nil
+        let s = app.session
+        // Only what was kept before the read may go: an invite sent meanwhile is not in this list yet.
+        let before = KeyStore().sentTo.keys.filter { $0.hasPrefix(Self.kept) }.map { String($0.dropFirst(Self.kept.count)) }
+        switch await list(s) {
+        case .success(let l):
+            grants = l; error = nil
+            if app.session === s {
+                let hidden = Set(l.filter { $0.email.isEmpty }.map(\.id))
+                for id in before where !hidden.contains(id) { Self.keep(id, nil) }
+            }
         case .failure(let e): error = Self.sentence(e)
         }
+        typed = KeyStore().sentTo
         loaded = true
     }
 
     func invite(app: AppModel, email: String, waitDays: Int) async -> String? {
-        let s = app.session, before = Set(grants.map(\.id))
+        let s = app.session
+        if !loaded || error != nil { await refresh(app: app) }   // an unread list would make every old contact look new
+        let before = Set(grants.map(\.id))
         let address = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let err: String? = await Task.detached {
             do { try s.emergencyInvite(email: address, waitDays: UInt32(waitDays)); return nil } catch { return Self.sentence(error) }
         }.value
         if let err { return err }
         await refresh(app: app)
-        for g in granted where !before.contains(g.id) && g.email.isEmpty { Self.typed[g.id] = address }
-        objectWillChange.send()
+        guard app.session === s else { return nil }   // signed out meanwhile: nothing is kept for the next account
+        let new = granted.filter { !before.contains($0.id) && $0.email.isEmpty && typed[Self.kept + $0.id] == nil }
+        if new.count == 1 { Self.keep(new[0].id, address) }
+        typed = KeyStore().sentTo
         return nil
     }
 
@@ -177,7 +200,7 @@ final class EmergencyModel: ObservableObject {
                 return .failed(Self.sentence(error))
             }
         }.value
-        app.savePeersIfDirty()
+        await app.savePeersIfDirty()
         if case .done = out {
             await refresh(app: app)
             if app.session === s { await app.loadVaults() }   // the revision of the vaults' own data moved on
@@ -188,7 +211,7 @@ final class EmergencyModel: ObservableObject {
     private func act(app: AppModel, _ work: @escaping @Sendable (PassSession) throws -> Void) async -> String? {
         let s = app.session
         let err: String? = await Task.detached { do { try work(s); return nil } catch { return Self.sentence(error) } }.value
-        app.savePeersIfDirty()
+        await app.savePeersIfDirty()
         await refresh(app: app)
         return err
     }
@@ -216,7 +239,7 @@ final class EmergencyModel: ObservableObject {
     /// Takes an ended grant out of the lists, whatever the next read says, and reads them again.
     func forget(app: AppModel, _ g: EmergencyGrant) async {
         grants.removeAll { $0.id == g.id }
-        Self.typed[g.id] = nil
+        Self.keep(g.id, nil)
         await refresh(app: app)
     }
 
@@ -410,16 +433,16 @@ struct EmergencyAccessView: View {
                 } header: { Text("People who trust you").sectionText() }
             }
         }
-        .bbList(t)
+        .bbList(t).bbColumn(680)
         .navigationTitle("Emergency access").navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("emergency-access-screen")
         .refreshable { await model.refresh(app: app) }
         .task { await model.refresh(app: app) }
-        .sheet(isPresented: $adding) { AddContactSheet(model: model) }
+        .bbSheet(isPresented: $adding) { AddContactSheet(model: model).bbSheetSize() }
     }
 
     private func link(_ g: EmergencyGrant) -> some View {
-        NavigationLink { EmergencyGrantView(model: model, grantId: g.id) } label: { GrantRow(grant: g, who: model.who(g)) }
+        BBLink { EmergencyGrantView(model: model, grantId: g.id) } label: { GrantRow(grant: g, who: model.who(g)) }
             .accessibilityIdentifier("emergency-row-\(g.mine ? "mine" : "theirs")-\(g.status)")
     }
 }
@@ -470,7 +493,7 @@ private struct AddContactSheet: View {
             .navigationTitle("Add a trusted contact").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("emergency-add-cancel") } }
         }
-        .presentationDetents([.large]).bbSheet(t)
+        .presentationDetents([.large]).bbSheet(t).bbSheetSize()
         .interactiveDismissDisabled(working)
     }
 
@@ -537,6 +560,7 @@ struct EmergencyGrantView: View {
             .padding(.horizontal, Space.lg).padding(.vertical, Space.md)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .bbColumn()
         .background(t.bg)
         .navigationTitle("Emergency access").navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("emergency-grant-screen")
@@ -940,7 +964,7 @@ struct EmergencyVaultView: View {
                 } header: { Text(v.name) }
             }
         }
-        .bbList(t)
+        .bbList(t).bbColumn(680)
         .navigationTitle("Emergency access").navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("emergency-vault-screen")
     }
@@ -981,6 +1005,13 @@ struct EmergencyItemView: View {
                     if beebeebAccount, notePlace == nil { accountNote }
                 }
             }
+            // The core already took out what is held back, in the groups too.
+            ForEach(Array(item.sections.enumerated()), id: \.offset) { _, s in
+                let filled = s.fields.filter { !$0.value.isEmpty }
+                if !filled.isEmpty {
+                    Section { ForEach(filled) { f in fieldRow(f) } } header: { if !s.name.isEmpty { Text(verbatim: s.name) } }
+                }
+            }
             if let secret = item.totp, !secret.isEmpty { Section { codeRow(secret) } }
             else if codeHeld { Section { EmergencyNote(text: EmergencyNote.codeHeld(owner: owner), id: "emergency-code-held") } }
             if !item.urls.isEmpty {
@@ -993,7 +1024,7 @@ struct EmergencyItemView: View {
                 Section {} footer: { Text(verbatim: missing).sectionText().accessibilityIdentifier("emergency-missing") }
             }
         }
-        .bbList(t)
+        .bbList(t).bbColumn(680)
         .navigationTitle("Emergency access").navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("emergency-item-screen")
         .remaskOnBackground { revealed = [] }
@@ -1047,12 +1078,8 @@ struct EmergencyItemView: View {
         Task { try? await Task.sleep(for: .seconds(2)); copied = false }
     }
 
-    private func isSecret(_ f: ItemField) -> Bool {
-        f.kind == "hidden" || f.kind == "pin" || f.kind == "otp"   // as in the item screen; a card's number and CVC are hidden fields
-    }
-
     private func fieldRow(_ f: ItemField) -> some View {
-        let secret = isSecret(f), shown = !secret || revealed.contains(f.id)
+        let secret = f.isSecret, shown = !secret || revealed.contains(f.id)
         return HStack(spacing: Space.md) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(f.name.capitalized).font(.footnote).foregroundStyle(t.textSecondary)

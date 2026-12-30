@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 
 /// pass-ios-items-autofill 22: an otpauth:// link (a tapped link, or the one iOS hands the app chosen under Settings >
@@ -42,7 +43,10 @@ struct AddCodeHost: ViewModifier {
             .onAppear { if let s = UserDefaults.standard.string(forKey: "BBDebugOtpauth"), let u = URL(string: s) { inbox.receive(u) } }
             #endif
             .sheet(isPresented: Binding(get: { inbox.link != nil && model.stage == .unlocked }, set: { if !$0 { inbox.link = nil } })) {
-                if let link = inbox.link { AddCodeFlow(link: link).environmentObject(model) }
+                Group {
+                    if let link = inbox.link { AddCodeFlow(link: link).environmentObject(model) }
+                }
+                .bbSheetSize()
             }
     }
 }
@@ -62,13 +66,25 @@ struct AddCodeFlow: View {
     @State private var showNew = false
     /// The paywall is on top of this sheet: "Couldn't save" waits until it is gone, two at once would lose one.
     @State private var paywallUp = false
+    /// The row whose login is being read or written now; the rows wait while it is set.
+    @State private var working: String?
+    @ObservedObject private var index = VaultIndex.shared
 
     private var state: TotpState? { app.totp(link) }
+    private var vaults: [VaultInfo] { index.vaults.isEmpty ? app.vaults : index.vaults }
+    private var all: [VaultItem] { index.all.isEmpty ? app.items : index.all }
     private var rows: [(row: VaultItem, score: Int)] {
-        let st = state
-        return app.items.filter { $0.item.type == "login" }
+        let st = state, vs = vaults
+        return all.filter { r in r.item.type == "login" && (vs.first { $0.id == r.vaultId }?.canWrite ?? true) }
             .map { ($0, AddCodeMatch.score($0.item, issuer: st?.issuer, account: st?.account)) }
             .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.item.title.localizedCaseInsensitiveCompare($1.0.item.title) == .orderedAscending }
+    }
+    /// The subtitle, with the vault's name when this account has more than one vault.
+    private func sub(_ r: (row: VaultItem, score: Int)) -> String {
+        let base = r.row.item.totp?.isEmpty == false ? "\(r.row.subtitle) \u{00B7} has a code" : r.row.subtitle
+        let vs = vaults
+        guard vs.count > 1, let v = vs.first(where: { $0.id == r.row.vaultId }) else { return base }
+        return "\(base) \u{00B7} \(v.name)"
     }
 
     var body: some View {
@@ -134,18 +150,22 @@ struct AddCodeFlow: View {
                     Button {
                         if r.row.item.totp?.isEmpty == false { replacing = r.row } else { Task { await attach(r.row) } }
                     } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                Text(r.row.item.title).foregroundStyle(t.text)
-                                if r.score >= 4 { Text("Best match").font(.caption2.weight(.semibold)).foregroundStyle(t.textSecondary) }
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text(r.row.item.title).foregroundStyle(t.text)
+                                    if r.score >= 4 { Text("Best match").font(.caption2.weight(.semibold)).foregroundStyle(t.textSecondary) }
+                                }
+                                Text(sub(r))
+                                    .font(.footnote).foregroundStyle(t.textSecondary)
                             }
-                            Text(r.row.item.totp?.isEmpty == false ? "\(r.row.subtitle) \u{00B7} has a code" : r.row.subtitle)
-                                .font(.footnote).foregroundStyle(t.textSecondary)
+                            Spacer(minLength: 0)
+                            if working == r.row.id { ProgressView() }
                         }
                     }.accessibilityIdentifier("addcode-row-\(r.row.item.title)")
                 }
                 Button { startNew(st) } label: { Label("New login", systemImage: "plus") }.accessibilityIdentifier("addcode-new")
-            }
+            }.disabled(working != nil)
         }
     }
 
@@ -176,6 +196,9 @@ struct AddCodeFlow: View {
     /// `replace`: the person agreed to replace the login's code. The stored copy decides whether there is one to ask about:
     /// a code added on another device may not be in this iPhone's list yet.
     private func attach(_ row: VaultItem, replace: Bool = false) async {
+        guard working == nil else { return }
+        working = row.id
+        defer { working = nil }
         guard let d = await app.draft(for: row) else { deleted = app.error == nil; return }   // nil without an error: deleted for good
         if !replace, !d.totp.isEmpty, d.totp != link { replacing = row; return }
         if d.raw["trashed"] is NSNumber { inTrash = (row, d); return }
@@ -184,6 +207,9 @@ struct AddCodeFlow: View {
 
     /// Takes the login out of Trash with the code in it, in one write.
     private func restore(_ row: VaultItem, _ draft: Draft) async {
+        guard working == nil else { return }
+        working = row.id
+        defer { working = nil }
         var d = draft
         d.raw.removeValue(forKey: "trashed")
         await store(d, in: row)

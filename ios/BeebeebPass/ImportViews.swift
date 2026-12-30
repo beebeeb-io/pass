@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -7,7 +8,8 @@ enum ImportEntry { case setup, settings }
 /// Import. The setup entry is the existing step (PI-K14); the Settings entry lists every source.
 struct ImportView: View {
     let entry: ImportEntry
-    var body: some View { LocalImportView(entry: entry) }
+    var model: @MainActor () -> ImportModel = { ImportModel() }
+    var body: some View { LocalImportView(entry: entry, model: model) }
 }
 
 // MARK: import (PI-K14, PI-O60..O62c)
@@ -159,10 +161,10 @@ enum ImportCopy {
         }
         if !said.isEmpty { return said.joined(separator: " ") }
         let out = d.skipped.count
-        if out == 1 { return String(localized: "They're encrypted in your vault on this iPhone. The skipped item is in the report.") }
-        if out > 1 { return String(localized: "They're encrypted in your vault on this iPhone. The \(out) skipped items are in the report.") }
-        if d.imported == 1 && d.updated == 0 { return String(localized: "It's encrypted in your vault on this iPhone.") }
-        return String(localized: "They're encrypted in your vault on this iPhone.")
+        if out == 1 { return String(localized: "They're encrypted in your vault on this \(BBDevice.word). The skipped item is in the report.") }
+        if out > 1 { return String(localized: "They're encrypted in your vault on this \(BBDevice.word). The \(out) skipped items are in the report.") }
+        if d.imported == 1 && d.updated == 0 { return String(localized: "It's encrypted in your vault on this \(BBDevice.word).") }
+        return String(localized: "They're encrypted in your vault on this \(BBDevice.word).")
     }
 }
 
@@ -276,10 +278,18 @@ enum ImportScreen {
 @MainActor
 final class ImportModel: ObservableObject {
     @Published var screen: ImportScreen = .offer
+    /// A picked file is being read or previewed: the picker page waits and takes no second tap.
+    @Published private(set) var opening = false
     /// Progress of the import on the running screen.
     @Published var run = ImportRun()
     /// A lock stopped the last import before all of it was saved: its page is gone then.
     private(set) var cutOff = false
+    /// Its page is on screen.
+    var isShown = false
+    /// Done was pressed: the next import begins at the sources.
+    var isRead = false
+    /// An import runs, or nobody read yet how it ended: who comes back to the page finds it again.
+    var isKept: Bool { switch screen { case .running: true; case .done: !isRead; case .failed: run.total > 0; default: false } }
     /// The vault the import writes into: one of their own (set by the view), or the one picked.
     @Published var targetVaultId: String? { didSet { if oldValue != targetVaultId { refreshPlan() } } }
     /// Set by the view; the plan is worked out against this session's vault.
@@ -297,12 +307,20 @@ final class ImportModel: ObservableObject {
 
     /// A picked or debug-supplied file: the preview runs off the main thread, nothing is stored.
     func load(_ url: URL, source: ImportSource) async {
+        guard !opening else { return }
+        opening = true
+        defer { opening = false }
         lastSource = source
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let name = url.lastPathComponent
         let data: Data
-        do { data = try Data(contentsOf: url) } catch { screen = .failed(source, String(localized: "That file couldn't be read. Choose another file, or pick another source.")); return }
+        do {
+            // Reading a file that is still in iCloud can take long: off the main thread, with the security scope in that task.
+            data = try await Task.detached {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                return try Data(contentsOf: url)
+            }.value
+        } catch { screen = .failed(source, String(localized: "That file couldn't be read. Choose another file, or pick another source.")); return }
         await preview(ImportLocked(source: source, format: source.format(fileName: name, head: data.prefix(4096)), fileName: name, data: data), password: nil)
     }
 
@@ -322,6 +340,8 @@ final class ImportModel: ObservableObject {
 
     /// Previews `f`; a password-protected file asks for its password (again, marked wrong, when it did not open).
     func preview(_ f: ImportLocked, password: String?) async {
+        opening = true
+        defer { opening = false }
         let fmt = f.format, data = f.data
         let r: Result<ImportPreview, Error> = await Task.detached {
             do { return .success(try importPreview(format: fmt, data: data, password: password)) } catch { return .failure(error) }
@@ -411,6 +431,8 @@ final class ImportModel: ObservableObject {
 
     /// Writes into the chosen vault off the main thread. A thrown commit shows the failed screen with the error as body.
     func commit(_ p: ImportPending, session: PassSession, vaultId: String) async {
+        guard case .preview = screen else { return }
+        let job = LongJob.begin("pass-import"); defer { LongJob.end(job) }
         TrashSweep.shared.pause()   // the import plans with items it read before
         defer { TrashSweep.shared.resume() }
         run = ImportRun(total: p.preview.total); cutOff = false
@@ -501,11 +523,13 @@ final class ImportModel: ObservableObject {
 }
 
 struct LocalImportView: View {
-    var entry: ImportEntry = .setup
+    let entry: ImportEntry
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var model = ImportModel()
+    @Environment(\.closePage) private var closePage
+    @Environment(\.bbWidth) private var width
+    @StateObject private var model: ImportModel
     @State private var shared: SharedFile?
     @State private var showAll = false
     @State private var filePassword = ""
@@ -513,20 +537,24 @@ struct LocalImportView: View {
     @State private var reportFailed = false
     @ObservedObject private var exchange = CredentialExchangeInbox.shared
     @ObservedObject private var backup = BackupEngine.shared
+    init(entry: ImportEntry = .setup, model: @escaping @MainActor () -> ImportModel = { ImportModel() }) {
+        self.entry = entry
+        _model = StateObject(wrappedValue: model())
+    }
     private var inSettings: Bool { entry == .settings }
     /// Setup is always the offline vault, also before it is opened.
     private var offline: Bool { !inSettings || app.localUnlocked }
 
     /// Where an imported file and its items go. "Nothing is sent" only for an offline vault without a running backup.
     private var readNote: String {
-        if !offline { return String(localized: "The file is read and encrypted on this iPhone. The items then sync to your Beebeeb account.") }
-        if backup.status.isOn { return String(localized: "The file is read and encrypted on this iPhone. Your iCloud backup gets the items, encrypted.") }
-        return String(localized: "The file is read and encrypted on this iPhone. Nothing is sent anywhere.")
+        if !offline { return String(localized: "The file is read and encrypted on this \(BBDevice.word). The items then sync to your Beebeeb account.") }
+        if backup.status.isOn { return String(localized: "The file is read and encrypted on this \(BBDevice.word). Your iCloud backup gets the items, encrypted.") }
+        return String(localized: "The file is read and encrypted on this \(BBDevice.word). Nothing is sent anywhere.")
     }
     private var runNote: String {
         if !offline { return String(localized: "Items are encrypted here, then synced to your Beebeeb account.") }
         if backup.status.isOn { return String(localized: "Items are encrypted here. Your iCloud backup gets them, encrypted.") }
-        return String(localized: "Everything stays on this iPhone. Nothing is sent anywhere.")
+        return String(localized: "Everything stays on this \(BBDevice.word). Nothing is sent anywhere.")
     }
 
     /// Debug builds only: `-BBDebugImportFile <path>` is the file for any pick; `-BBDebugImportDir <dir>` holds one file per
@@ -574,7 +602,7 @@ struct LocalImportView: View {
                       allowedContentTypes: [.item]) { result in
             model.finishPick(result)
         }
-        .sheet(item: $shared) { f in ShareFileSheet(url: f.url) { try? FileManager.default.removeItem(at: f.url); shared = nil } }
+        .bbSheet(item: $shared) { f in ShareFileSheet(url: f.url) { try? FileManager.default.removeItem(at: f.url); shared = nil } }
         .alert("Move from another app", isPresented: $showDirect) {
             Button("OK", role: .cancel) {}
         } message: { Text("In Passwords, Proton Pass or another app that supports it, choose Export Data to Another App, then pick Pass. No file is made.") }
@@ -587,7 +615,13 @@ struct LocalImportView: View {
                                            if case .done = model.screen { Task { await app.loadVaults(); await VaultIndex.shared.refresh(app: app) } }
                                            model.screen = .offer
                                        }))
+        // Beside the list another page can take its place: the import goes on, and what came in still gets into the lists.
+        .onDisappear {
+            model.isShown = false
+            if case .done = model.screen, inSettings, width != .narrow { Task { await showInLists(app) } }
+        }
         .onAppear {
+            model.isShown = true
             model.session = app.session
             if model.targetVaultId == nil { model.targetVaultId = app.ownVaultId }   // coming back keeps the vault that was picked
             takeExchange()
@@ -612,7 +646,7 @@ struct LocalImportView: View {
                     Spacer()
                     Image(systemName: "chevron.right").font(.footnote).foregroundStyle(t.textQuaternary).accessibilityHidden(true)
                 }.padding(.horizontal, 16).padding(.vertical, 12).contentShape(Rectangle())
-            }.buttonStyle(.plain).foregroundStyle(t.text).accessibilityIdentifier("import-source-\(s.slug)")
+            }.buttonStyle(.plain).hoverEffect(.highlight).foregroundStyle(t.text).accessibilityIdentifier("import-source-\(s.slug)")
             if inSettings && s != .appleDirect {
                 Link(destination: s.help) {
                     Text("How to export from \(s.name)").font(.footnote).underline().foregroundStyle(t.textSecondary)
@@ -631,9 +665,16 @@ struct LocalImportView: View {
             VStack(spacing: 0) {
                 ForEach(Array(shownSources.enumerated()), id: \.element) { i, s in
                     if i > 0 { Divider().padding(.leading, 70) }
-                    sourceRow(s)
+                    sourceRow(s).disabled(model.opening)
                 }
             }.card(t)
+            if model.opening {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Opening the file…")
+                }.font(.subheadline).foregroundStyle(t.textTertiary).frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("import-opening")
+            }
             if !inSettings && !showAll {
                 TextAction(title: String(localized: "More sources"), id: "import-more-sources") { showAll = true }
             }
@@ -642,13 +683,13 @@ struct LocalImportView: View {
         }
         return Group {
             if inSettings {
-                ScrollView { list.padding(.horizontal, 20).padding(.bottom, 12) }
+                ScrollView { list.padding(.horizontal, 20).padding(.bottom, 12) }.bbColumn(680)
             } else {
                 VStack(alignment: .leading, spacing: Space.lg) {
                     ScrollView { list }
                     PrimaryButton(title: String(localized: "Open my vault"), busy: app.busy, id: "open-vault") { Task { await app.localOpenVault() } }
                     Text("You can import later from Settings > Data.").font(.subheadline).foregroundStyle(t.textTertiary).frame(maxWidth: .infinity)
-                }.padding(.horizontal, 20).padding(.bottom, 12)
+                }.padding(.horizontal, 20).padding(.bottom, 12).bbColumn(680)
             }
         }
     }
@@ -658,18 +699,20 @@ struct LocalImportView: View {
         VStack(alignment: .leading, spacing: Space.lg) {
             if !inSettings { LocalHeader(lit: 6, name: "Import") }
             ScreenTitle(title: String(localized: "This file has a password"),
-                        sub: String(localized: "Enter the password you set when you exported \(f.fileName). It is used on this iPhone only."))
+                        sub: String(localized: "Enter the password you set when you exported \(f.fileName). It is used on this \(BBDevice.word) only."))
             BBField(label: String(localized: "File password"), icon: "lock", text: $filePassword, secure: true, id: "import-file-password",
                     onSubmit: { Task { await openLocked(f) } }) { EmptyView() }
             if f.wrong { Text("That password didn't open the file. Check it and try again.").font(.subheadline).foregroundStyle(t.redText).accessibilityIdentifier("import-wrong-password") }
             Spacer(minLength: 0)
-            PrimaryButton(title: String(localized: "Open file"), busy: false, id: "import-open-file") { Task { await openLocked(f) } }
+            PrimaryButton(title: String(localized: "Open file"), busy: model.opening, id: "import-open-file") { Task { await openLocked(f) } }
+                .modifier(SaveKey(name: "Open file") { Task { await openLocked(f) } })
                 .disabled(filePassword.isEmpty)
-        }.padding(.horizontal, 20).padding(.bottom, 12)
+        }.padding(.horizontal, 20).padding(.bottom, 12).bbColumn()
         .modifier(SetupBack(active: !inSettings) { filePassword = ""; model.screen = .offer })
     }
 
     private func openLocked(_ f: ImportLocked) async {
+        guard !model.opening else { return }
         let pw = filePassword
         guard !pw.isEmpty else { return }
         await model.preview(f, password: pw)
@@ -751,20 +794,25 @@ struct LocalImportView: View {
         }
         return VStack(alignment: .leading, spacing: Space.lg) {
             ScrollView { content }
-            PrimaryButton(title: "Import \(p.preview.total) \(p.preview.total == 1 ? "item" : "items")", busy: p.checking, id: "import-commit") {
-                guard let vid = target?.id else {
-                    model.screen = .failed(p.source, String(localized: "There is no vault on this iPhone now that you can add items to."))
-                    return
-                }
-                let s = app.session, offline = app.localUnlocked, m = app, job = model
-                Task {
-                    await job.commit(p, session: s, vaultId: vid)
-                    // A sign-out also stops it, but gives the app another session: the next one to open Pass can be somebody else.
-                    if job.cutOff, offline || m.session === s { m.importStopped() }
-                }
-            }.disabled(p.checking || (target == nil && !writable.isEmpty))
-        }.padding(.horizontal, 20).padding(.bottom, 12)
+            PrimaryButton(title: "Import \(p.preview.total) \(p.preview.total == 1 ? "item" : "items")", busy: p.checking, id: "import-commit") { commit(p) }
+                .modifier(SaveKey(name: "Import") { commit(p) })
+                .disabled(p.checking || (target == nil && !writable.isEmpty))
+        }.padding(.horizontal, 20).padding(.bottom, 12).bbColumn(680)
         .modifier(SetupBack(active: !inSettings) { model.screen = .offer })
+    }
+
+    private func commit(_ p: ImportPending) {
+        guard let vid = target?.id else {
+            model.screen = .failed(p.source, String(localized: "There is no vault on this \(BBDevice.word) now that you can add items to."))
+            return
+        }
+        let s = app.session, offline = app.localUnlocked, m = app, job = model
+        Task {
+            await job.commit(p, session: s, vaultId: vid)
+            // A sign-out also stops it, but gives the app another session: the next one to open Pass can be somebody else.
+            if job.cutOff, offline || m.session === s { m.importStopped() }
+            if !job.isShown, m.session === s { await showInLists(m) }
+        }
     }
 
     /// Why something stays out, whole: the reason can be a sentence.
@@ -868,7 +916,7 @@ struct LocalImportView: View {
             Text(runNote).font(.subheadline).foregroundStyle(t.textTertiary)
                 .multilineTextAlignment(.center).padding(.top, 4)
             Spacer(); Spacer()
-        }.padding(.horizontal, 20)
+        }.padding(.horizontal, 20).bbColumn()
     }
 
     // PI-O62 / PI-O62b
@@ -918,9 +966,9 @@ struct LocalImportView: View {
                         Spacer()
                         Image(systemName: "chevron.right").font(.footnote).foregroundStyle(t.textQuaternary)
                     }.padding(.horizontal, 16).padding(.vertical, 12).card(t)
-                }.buttonStyle(.plain).foregroundStyle(t.text).accessibilityIdentifier("skipped-report")
+                }.buttonStyle(.plain).hoverEffect(.highlight).foregroundStyle(t.text).accessibilityIdentifier("skipped-report")
                 if reportFailed {
-                    ErrorLine(text: String(localized: "The report couldn't be made. Check that this iPhone has free space, then try again."))
+                    ErrorLine(text: String(localized: "The report couldn't be made. Check that this \(BBDevice.word) has free space, then try again."))
                 }
             }
             if !d.vaults.isEmpty {
@@ -950,11 +998,17 @@ struct LocalImportView: View {
         return VStack(spacing: Space.lg) {
             ScrollView { content }
             if inSettings {
-                PrimaryButton(title: String(localized: "Done"), busy: false, id: "import-done") { Task { await app.loadVaults(); await VaultIndex.shared.refresh(app: app); dismiss() } }
+                PrimaryButton(title: String(localized: "Done"), busy: false, id: "import-done") { model.isRead = true; Task { await app.loadVaults(); await VaultIndex.shared.refresh(app: app); if !closePage("settings:import") { dismiss() } } }
             } else {
                 PrimaryButton(title: String(localized: "Open my vault"), busy: app.busy, id: "open-vault") { Task { await app.localOpenVault() } }
             }
-        }.padding(.horizontal, 20).padding(.bottom, 12)
+        }.padding(.horizontal, 20).padding(.bottom, 12).bbColumn()
+    }
+
+    private func showInLists(_ app: AppModel) async {
+        guard app.stage == .unlocked else { return }
+        await app.loadVaults()
+        await VaultIndex.shared.refresh(app: app)
     }
 
     // PI-O62c
@@ -972,7 +1026,7 @@ struct LocalImportView: View {
                 model.picking = s
             }
             TextAction(title: "Pick another source", id: "pick-another") { model.screen = .offer }
-        }.padding(.horizontal, 20).padding(.bottom, 12)
+        }.padding(.horizontal, 20).padding(.bottom, 12).bbColumn()
     }
 
     private func tile(_ icon: String, fill: Color, tint: Color) -> some View {
@@ -1019,6 +1073,7 @@ private struct SetupBack: ViewModifier {
 
 /// Settings > Import is pushed: a system title, and a back button that steps back to the source list from the later screens.
 private struct SettingsImportChrome: ViewModifier {
+    @Environment(\.bbWidth) private var width
     let active: Bool
     let atOffer: Bool
     let running: Bool   // items are being written: there is no way back until it says what came in
@@ -1027,7 +1082,7 @@ private struct SettingsImportChrome: ViewModifier {
         if active {
             content
                 .navigationTitle("Import").navigationBarTitleDisplayMode(.inline)
-                .toolbar(.hidden, for: .tabBar)   // the bottom button sits where the floating bar is
+                .toolbar(width == .side ? .automatic : .hidden, for: .tabBar)   // the bottom button sits where the floating bar is
                 .navigationBarBackButtonHidden(!atOffer)
                 .toolbar {
                     if !atOffer && !running {

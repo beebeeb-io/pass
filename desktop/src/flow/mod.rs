@@ -18,6 +18,8 @@ use crate::session::{Session, Snapshot, is_offline, is_unauthorized};
 use crate::store::OpenVault;
 use beebeeb_pass::error::TransportError;
 
+pub mod pull;
+
 mod account;
 mod attachments;
 mod auth;
@@ -55,6 +57,7 @@ pub use item::*;
 pub use list::*;
 pub use lock::*;
 pub use plan::*;
+pub use pull::*;
 
 pub type Shared = Arc<Mutex<Session>>;
 

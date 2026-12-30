@@ -26,13 +26,41 @@ import * as desktop from './desktop.ts'
 import * as pwcopy from './password.ts'
 import * as plan from './plan.ts'
 import * as snapshotA from './snapshot.ts'
-import type { DesktopPairLike, ErasedItem, FillData, GenOptions, LoginMatch, PassApi, SaveDecision, SettingKey, Settings } from './types.ts'
+import type { DesktopPairLike, ErasedItem, FillData, GenOptions, ImportResult, LoginMatch, PassApi, SaveDecision, SettingKey, Settings } from './types.ts'
 
 export * from './types.ts'
 export * from './plan-state.ts'
 export { errMessage } from './core.ts'
 export { credFields, loginCreds, decideSave, isKeyEntry, ownFirst, ownVault, startVault } from './items.ts'
 export { onVaultChanged } from './live.ts'
+
+/** After an answer of an import: the copy of each item it names that is shared is refreshed for the people it is shared
+ *  with. It runs beside the import, one queue slot per step, and is no activity of the person. Best effort: a copy that
+ *  could not be refreshed is noted for `missedShares` and tried again by `pushAgain`, never thrown back at the import. */
+async function refreshShared(core: PassCore, r: ImportResult | undefined): Promise<void> {
+  const pairs = new Map<string, [string, string]>()
+  for (const x of Array.isArray(r?.updated_items) ? r.updated_items : []) {
+    if (Array.isArray(x) && typeof x[0] === 'string' && typeof x[1] === 'string') pairs.set(`${x[0]}/${x[1]}`, [x[0], x[1]])
+  }
+  if (!pairs.size) return
+  const s = core.session
+  let known = false
+  try { // one question for the whole import: which of these items are shared
+    const shared = new Set((await items.inSlot(() => share.myItemShares(core, true))).map((o) => `${o.vaultId}/${o.itemId}`))
+    for (const k of [...pairs.keys()]) if (!shared.has(k)) pairs.delete(k)
+    known = true
+  } catch { /* not known which are shared: one by one, until one fails too */ }
+  for (const [v, i] of pairs.values()) {
+    try {
+      if (core.session !== s) throw new Error('locked')
+      const failed = await items.inSlot(() => share.pushItemShares(core, v, i, true))
+      if (failed && !known) return // no answer again: most of the rest is not shared, so it is not noted
+    } catch (e) {
+      if (!known) return
+      share.noteBehind(core, v, i, e) // pushAgain tries it after the next unlock
+    }
+  }
+}
 
 /** Lives in the service worker (extension) or the page (web). The session is the wasm object in memory:
  *  lock, sign-out or worker stop drops it. Nothing secret is written to storage unsealed. */
@@ -109,9 +137,21 @@ export class Pass implements PassApi {
   generate(...a: Parameters<PassApi['generate']>): ReturnType<PassApi['generate']> { return items.generate(this.core, ...a) }
   entropy(...a: Parameters<PassApi['entropy']>): ReturnType<PassApi['entropy']> { return items.entropy(this.core, ...a) }
   importPreview(...a: Parameters<PassApi['importPreview']>): ReturnType<PassApi['importPreview']> { return importA.importPreview(this.core, ...a) }
-  importCommit(...a: Parameters<PassApi['importCommit']>): ReturnType<PassApi['importCommit']> { return importA.importCommit(this.core, ...a) }
-  importContinue(...a: Parameters<PassApi['importContinue']>): ReturnType<PassApi['importContinue']> { return importA.importContinue(this.core, ...a) }
-  importCancel(...a: Parameters<PassApi['importCancel']>): ReturnType<PassApi['importCancel']> { return importA.importCancel(this.core, ...a) }
+  async importCommit(...a: Parameters<PassApi['importCommit']>): ReturnType<PassApi['importCommit']> {
+    const r = await importA.importCommit(this.core, ...a)
+    void refreshShared(this.core, r).catch(() => undefined)
+    return r
+  }
+  async importContinue(...a: Parameters<PassApi['importContinue']>): ReturnType<PassApi['importContinue']> {
+    const r = await importA.importContinue(this.core, ...a)
+    void refreshShared(this.core, r).catch(() => undefined)
+    return r
+  }
+  async importCancel(...a: Parameters<PassApi['importCancel']>): ReturnType<PassApi['importCancel']> {
+    const r = await importA.importCancel(this.core, ...a)
+    void refreshShared(this.core, r).catch(() => undefined)
+    return r
+  }
   autoLockMinutes(...a: Parameters<PassApi['autoLockMinutes']>): ReturnType<PassApi['autoLockMinutes']> { return settings.autoLockMinutes(this.core, ...a) }
   setAutoLockMinutes(...a: Parameters<PassApi['setAutoLockMinutes']>): ReturnType<PassApi['setAutoLockMinutes']> { return settings.setAutoLockMinutes(this.core, ...a) }
   neverOfferList(...a: Parameters<PassApi['neverOfferList']>): ReturnType<PassApi['neverOfferList']> { return settings.neverOfferList(this.core, ...a) }

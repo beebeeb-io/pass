@@ -1,3 +1,4 @@
+import BeebeebWide
 import AVFoundation
 import SwiftUI
 import UIKit
@@ -8,17 +9,77 @@ struct DeviceLinkView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
 
+    private var wayBack: (label: String, go: @MainActor () -> Void)? {
+        let app = app
+        return (label: String(localized: "Sign in"), go: { Task { await app.leaveLink() } })
+    }
+
     var body: some View {
         if let l = app.link {
-            Group {
-                switch l.phase {
-                case .approved: approved
-                case .denied: denied
-                default: code(l)
-                }
-            }
+            ByWindow { blockPage(l) } phone: { phonePage(l) }
             .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
             .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        }
+    }
+
+    private func blockPage(_ l: LinkInfo) -> some View {
+        let approved = l.phase == .approved
+        let denied = l.phase == .denied
+        return PassBlock(ground: t.surface, back: approved ? nil : wayBack) {
+            if approved {
+                approvedParts
+            } else if denied {
+                deniedParts
+            } else {
+                codeParts(l)
+            }
+        }
+    }
+
+    @ViewBuilder private func codeParts(_ l: LinkInfo) -> some View {
+        let expired = l.phase == .expired
+        codeTitle.blockPart(.head)
+        if expired {
+            LinkBanner(tone: .red, icon: "exclamationmark.circle", title: "This code expired", text: "Nothing was signed in. Ask for a new code.")
+        }
+        codeBox(l)
+        askingAs.blockPart(.aside)
+        ErrorLine(text: app.error)
+        if expired {
+            PrimaryButton(title: String(localized: "Get a new code"), systemImage: "arrow.clockwise", busy: app.busy, id: "link-new-code") { Task { await app.beginLink() } }
+        }
+        instead
+    }
+
+    @ViewBuilder private var approvedParts: some View {
+        ResultTile(symbol: "checkmark", tint: t.green, fill: t.green.opacity(0.18)).blockPart(.head).blockCentred()
+        Text("Approved").font(.largeTitle.bold()).blockPart(.head).blockCentred()
+        Text("Your other device approved this \(BBDevice.word). Pass is opening with your account. Nothing was typed, and your password stayed with you.")
+            .font(.callout).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true).blockPart(.head).blockCentred()
+        LinkBanner(tone: .amber, icon: "lock", title: "Keys arrived encrypted for this device only",
+                   text: "Beebeeb relayed them without being able to read them.").blockPart(.aside)
+        PrimaryButton(title: "Open Pass", id: "link-open") { app.openAfterLink() }
+    }
+
+    @ViewBuilder private var deniedParts: some View {
+        ResultTile(symbol: "xmark", tint: t.textSecondary, fill: t.tile).blockPart(.head).blockCentred()
+        Text("Denied").font(.largeTitle.bold()).blockPart(.head).blockCentred()
+        Text("Your other device said no. Nothing was signed in on this \(BBDevice.word), and no keys were shared.")
+            .font(.callout).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true).blockPart(.head).blockCentred()
+        ErrorLine(text: app.error)
+        PrimaryButton(title: String(localized: "Ask again"), systemImage: "arrow.clockwise", busy: app.busy, id: "link-ask-again") { Task { await app.beginLink() } }
+        instead
+    }
+
+    private func phonePage(_ l: LinkInfo) -> some View {
+        Group {
+            switch l.phase {
+            case .approved: approved
+            case .denied: denied
+            default: code(l)
+            }
         }
     }
 
@@ -35,53 +96,66 @@ struct DeviceLinkView: View {
         }.accessibilityIdentifier("link-instead")
     }
 
+    private var codeTitle: some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            Text("Sign in with another device").font(.largeTitle.bold())
+                .fixedSize(horizontal: false, vertical: true)
+            Text("On a phone or computer where you're signed in to Pass, open Settings and choose Sign in a new device. Scan this code or type the pairing code, then type the code below.")
+                .font(.subheadline).foregroundStyle(t.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func codeBox(_ l: LinkInfo) -> some View {
+        let expired = l.phase == .expired
+        return VStack(spacing: Space.sm) {
+            QRPathView(path: l.qrPath, size: CGFloat(l.size)).frame(width: 156, height: 156)
+                .padding(12).background(Color.white, in: RoundedRectangle(cornerRadius: 18))
+                .opacity(expired ? 0.35 : 1)
+                .accessibilityLabel("QR code to scan on the approving device")
+            if !l.pairing.isEmpty {
+                VStack(spacing: 2) {
+                    Text("Pairing code").font(.caption).foregroundStyle(t.textTertiary)
+                    Text(l.pairing).font(.title3.weight(.medium).monospaced()).tracking(2)
+                        .foregroundStyle(expired ? t.textQuaternary : t.text).accessibilityIdentifier("link-pairing")
+                }
+                Text("Code to type").font(.caption).foregroundStyle(t.textTertiary)
+            }
+            Text(l.code).font(.title.weight(.medium).monospaced()).tracking(3)
+                .foregroundStyle(expired ? t.textQuaternary : t.text).accessibilityIdentifier("link-code")
+            if expired {
+                LinkPill(text: "Expired", dot: false)
+            } else {
+                HStack(spacing: 8) {
+                    Countdown(deadline: l.deadline)
+                    LinkPill(text: "Waiting for approval", dot: true)
+                }
+            }
+        }.frame(maxWidth: .infinity)
+    }
+
+    private var askingAs: some View {
+        HStack {
+            Image(systemName: "iphone").frame(width: 18).foregroundStyle(t.textSecondary)
+            Text("Asking as").font(.body)
+            Spacer()
+            Text(UIDevice.current.name).font(.body).foregroundStyle(t.textTertiary)
+        }
+        .padding(.horizontal, 14).frame(height: 46)
+        .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+    }
+
     private func code(_ l: LinkInfo) -> some View {
         let expired = l.phase == .expired
         return VStack(alignment: .leading, spacing: Space.lg) {
             back
-            VStack(alignment: .leading, spacing: Space.sm) {
-                Text("Sign in with another device").font(.largeTitle.bold())
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("On a phone or computer where you're signed in to Pass, open Settings and choose Sign in a new device. Scan this code or type the pairing code, then type the code below.")
-                    .font(.subheadline).foregroundStyle(t.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            codeTitle
             if expired {
                 LinkBanner(tone: .red, icon: "exclamationmark.circle", title: "This code expired", text: "Nothing was signed in. Ask for a new code.")
             }
-            VStack(spacing: Space.sm) {
-                QRPathView(path: l.qrPath, size: CGFloat(l.size)).frame(width: 156, height: 156)
-                    .padding(12).background(Color.white, in: RoundedRectangle(cornerRadius: 18))
-                    .opacity(expired ? 0.35 : 1)
-                    .accessibilityLabel("QR code to scan on the approving device")
-                if !l.pairing.isEmpty {
-                    VStack(spacing: 2) {
-                        Text("Pairing code").font(.caption).foregroundStyle(t.textTertiary)
-                        Text(l.pairing).font(.title3.weight(.medium).monospaced()).tracking(2)
-                            .foregroundStyle(expired ? t.textQuaternary : t.text).accessibilityIdentifier("link-pairing")
-                    }
-                    Text("Code to type").font(.caption).foregroundStyle(t.textTertiary)
-                }
-                Text(l.code).font(.title.weight(.medium).monospaced()).tracking(3)
-                    .foregroundStyle(expired ? t.textQuaternary : t.text).accessibilityIdentifier("link-code")
-                if expired {
-                    LinkPill(text: "Expired", dot: false)
-                } else {
-                    HStack(spacing: 8) {
-                        Countdown(deadline: l.deadline)
-                        LinkPill(text: "Waiting for approval", dot: true)
-                    }
-                }
-            }.frame(maxWidth: .infinity)
-            HStack {
-                Image(systemName: "iphone").frame(width: 18).foregroundStyle(t.textSecondary)
-                Text("Asking as").font(.body)
-                Spacer()
-                Text(UIDevice.current.name).font(.body).foregroundStyle(t.textTertiary)
-            }
-            .padding(.horizontal, 14).frame(height: 46)
-            .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-            .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+            codeBox(l)
+            askingAs
             ErrorLine(text: app.error)
             Spacer(minLength: 0)
             VStack(spacing: 0) {
@@ -94,12 +168,11 @@ struct DeviceLinkView: View {
         .padding(.horizontal, 20).padding(.bottom, 2)
     }
 
-    // PI-A08: tile 21 pt under the status bar, title, text right under it (the frame's callout size), banner, button low.
     private var approved: some View {
         VStack(spacing: 0) {
             ResultTile(symbol: "checkmark", tint: t.green, fill: t.green.opacity(0.18)).padding(.top, 21)
             Text("Approved").font(.largeTitle.bold()).padding(.top, Space.lg)
-            Text("Your other device approved this iPhone. Pass is opening with your account. Nothing was typed, and your password stayed with you.")
+            Text("Your other device approved this \(BBDevice.word). Pass is opening with your account. Nothing was typed, and your password stayed with you.")
                 .font(.callout).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 4)
             LinkBanner(tone: .amber, icon: "lock", title: "Keys arrived encrypted for this device only",
@@ -110,13 +183,12 @@ struct DeviceLinkView: View {
         .padding(.horizontal, 20).padding(.bottom, 2)
     }
 
-    // PI-A09: back row, tile, title, text right under it; "Ask again" sits directly on the link, as on PI-A10.
     private var denied: some View {
         VStack(spacing: 0) {
             HStack { back; Spacer() }
             ResultTile(symbol: "xmark", tint: t.textSecondary, fill: t.tile).padding(.top, 10)
             Text("Denied").font(.largeTitle.bold()).padding(.top, Space.lg)
-            Text("Your other device said no. Nothing was signed in on this iPhone, and no keys were shared.")
+            Text("Your other device said no. Nothing was signed in on this \(BBDevice.word), and no keys were shared.")
                 .font(.callout).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 4)
             Spacer(minLength: Space.lg)
@@ -157,7 +229,7 @@ struct LinkBanner: View {
     let tone: Tone, icon: String, title: String, text: String
     var body: some View {
         let c = tone == .red ? t.red : t.accentDeep
-        HStack(alignment: .top, spacing: 10) {
+        return HStack(alignment: .top, spacing: 10) {
             Image(systemName: icon).foregroundStyle(c).font(.subheadline).padding(.top, 1)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.footnote.weight(.semibold))
@@ -301,11 +373,13 @@ struct ApproveFlowView: View {
                 }
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }
+        .bbColumn(560)
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
             PrimaryButton(title: "Continue", busy: m.working, id: "approve-continue", action: go)
                 .disabled(pairing.filter { $0.isLetter || $0.isNumber }.count < 10)
                 .padding(.horizontal, 20).padding(.vertical, 10).background(t.bg)
+                .bbColumn(560)
         }
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -378,6 +452,7 @@ struct ApproveFlowView: View {
                 ErrorLine(text: m.error)
             }.padding(.horizontal, 20).padding(.bottom, 12)
         }
+        .bbColumn(560)
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 8) {
@@ -399,6 +474,7 @@ struct ApproveFlowView: View {
                 Button { Task { await m.deny(r) } } label: { Text("Deny").font(.headline).frame(maxWidth: .infinity) }
                     .buttonStyle(OutlineButtonStyle()).tint(t.text).disabled(m.working).accessibilityIdentifier("approve-deny")
             }.padding(.horizontal, 20).padding(.vertical, 10).background(t.bg)
+            .bbColumn(560)
         }
         .navigationTitle("Sign in a new device").navigationBarTitleDisplayMode(.inline)
         .identityGate($gate)
@@ -423,6 +499,7 @@ struct ApproveFlowView: View {
         }
         .padding(.horizontal, 20).padding(.bottom, 8)
         .navigationBarBackButtonHidden()
+        .bbColumn(560)
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -568,15 +645,19 @@ struct PhraseGrid: View {
         focus.wrappedValue = 11
     }
 
+    private func input(_ i: Int) -> some View {
+        TextField("", text: Binding(get: { words[i] }, set: { spread(i, $0) })).id("\(i)-\(boxGen)")
+            .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(i == 11 ? .go : .next)
+            .focused(focus, equals: i)
+            .onSubmit { if i < 11 { focus.wrappedValue = i + 1 } else if complete { onDone() } }
+            .accessibilityLabel(String(localized: "Word \(i + 1)"))
+            .accessibilityIdentifier(i == 0 ? "phrase" : "word-\(i + 1)")
+    }
+
     private func box(_ i: Int) -> some View {
         HStack(spacing: 8) {
             Text("\(i + 1)").font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textQuaternary).fixedSize().frame(minWidth: 16, alignment: .trailing)
-            TextField("", text: Binding(get: { words[i] }, set: { spread(i, $0) })).id("\(i)-\(boxGen)")
-                .font(.bbMono).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(i == 11 ? .go : .next)
-                .focused(focus, equals: i)
-                .onSubmit { if i < 11 { focus.wrappedValue = i + 1 } else if complete { onDone() } }
-                .accessibilityLabel(String(localized: "Word \(i + 1)"))
-                .accessibilityIdentifier(i == 0 ? "phrase" : "word-\(i + 1)")
+            input(i).font(.bbMono)
         }
         .padding(.horizontal, 10).frame(minHeight: 44)
         .background(t.field, in: RoundedRectangle(cornerRadius: Radius.xl))
@@ -606,7 +687,60 @@ struct LostKeyView: View {
     @Environment(\.theme) private var t
     /// The delete flow, pushed the way Sign-in and security does it, so Done on its last screen comes back here.
     @State private var deleting = false
-    /// Apple's own subscriptions page. No web billing link in the iOS app (App Store rules).
+    @Environment(\.bbWindow) private var window
+    /// The form while the delete flow is open: the other form is another NavigationStack and would drop what is typed there.
+    @State private var held: Bool?
+    var body: some View {
+        Group { if held ?? BlockWindow.fits(window.size) { blockPage } else { phonePage } }
+            .onChange(of: deleting) { _, on in held = on ? BlockWindow.fits(window.size) : nil }
+    }
+
+    private var blockPage: some View {
+        PassBlock(ground: t.surface, back: (label: String(localized: "Set up this device"), go: { dismiss() })) {
+            Text("We can't restore your keys").font(.largeTitle.bold()).fixedSize(horizontal: false, vertical: true).blockPart(.head)
+            Text("Beebeeb never holds your keys, so without your master key nothing here can be opened. This is what we can do.")
+                .font(.body).foregroundStyle(t.textSecondary).blockPart(.head)
+            lostCard.blockPart(.aside)
+            LinkBanner(tone: .amber, icon: "envelope", title: String(localized: "Questions about billing or closing the account"),
+                       text: String(localized: "Write to support@beebeeb.io with the account email. Never send your master key."))
+                .blockPart(.aside)
+            Button { dismiss() } label: { Text("I found my master key").font(.headline).frame(maxWidth: .infinity) }
+                .buttonStyle(OutlineButtonStyle()).tint(t.text)
+                .accessibilityIdentifier("lost-found")
+        }
+    }
+
+    private var lostCard: some View {
+        VStack(spacing: 0) {
+            manageRow()
+            Divider()
+            NavigationLink(isActive: $deleting) { DeleteInfoView(close: { deleting = false }, canExport: false) } label: {
+                phoneRow("xmark", String(localized: "Delete the account"), String(localized: "By an emailed link. Then you have 30 days to change your mind."), red: true)
+            }.accessibilityIdentifier("lost-delete")
+        }
+        .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
+        .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
+    }
+
+    private var phonePage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.md) {
+                Text("We can't restore your keys").font(.largeTitle.bold()).fixedSize(horizontal: false, vertical: true)
+                Text("Beebeeb never holds your keys, so without your master key nothing here can be opened. This is what we can do.")
+                    .font(.body).foregroundStyle(t.textSecondary)
+                lostCard
+                LinkBanner(tone: .amber, icon: "envelope", title: String(localized: "Questions about billing or closing the account"),
+                           text: String(localized: "Write to support@beebeeb.io with the account email. Never send your master key."))
+            }.padding(.horizontal, 20).padding(.bottom, 12)
+        }
+        .safeAreaInset(edge: .bottom) {
+            Button { dismiss() } label: { Text("I found my master key").font(.headline).frame(maxWidth: .infinity) }
+                .buttonStyle(OutlineButtonStyle()).tint(t.text).padding(.horizontal, 20).padding(.vertical, 10)
+                .accessibilityIdentifier("lost-found")
+        }
+        .authBack("Set up this device", id: "lost-back") { dismiss() }
+    }
+
     private func manageRow() -> some View {
         Button { if let u = URL(string: "https://apps.apple.com/account/subscriptions") { UIApplication.shared.open(u) } } label: {
             HStack(spacing: 12) {
@@ -620,7 +754,8 @@ struct LostKeyView: View {
             }.foregroundStyle(t.text).padding(14)
         }
     }
-    private func row(_ symbol: String, _ title: String, _ text: String, red: Bool) -> some View {
+
+    private func phoneRow(_ symbol: String, _ title: String, _ text: String, red: Bool) -> some View {
         HStack(spacing: 12) {
             Image(systemName: symbol).frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
@@ -630,32 +765,5 @@ struct LostKeyView: View {
             Spacer(minLength: 0)
             Image(systemName: "chevron.right").font(.footnote).foregroundStyle(t.textQuaternary)
         }.foregroundStyle(red ? t.redText : t.text).padding(14)
-    }
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.md) {
-                Text("We can't restore your keys").font(.largeTitle.bold()).fixedSize(horizontal: false, vertical: true)
-                Text("Beebeeb never holds your keys, so without your master key nothing here can be opened. This is what we can do.")
-                    .font(.body).foregroundStyle(t.textSecondary)
-                VStack(spacing: 0) {
-                    manageRow()
-                    Divider()
-                    // The app's own flow: it needs the session and the password, not the master key.
-                    NavigationLink(isActive: $deleting) { DeleteInfoView(close: { deleting = false }, canExport: false) } label: {
-                        row("xmark", String(localized: "Delete the account"), String(localized: "By an emailed link. Then you have 30 days to change your mind."), red: true)
-                    }.accessibilityIdentifier("lost-delete")
-                }
-                .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
-                .overlay(RoundedRectangle(cornerRadius: Radius.xl).stroke(t.cardBorder, lineWidth: 0.5))
-                LinkBanner(tone: .amber, icon: "envelope", title: String(localized: "Questions about billing or closing the account"),
-                           text: String(localized: "Write to support@beebeeb.io with the account email. Never send your master key."))
-            }.padding(.horizontal, 20).padding(.bottom, 12)
-        }
-        .safeAreaInset(edge: .bottom) {
-            Button { dismiss() } label: { Text("I found my master key").font(.headline).frame(maxWidth: .infinity) }
-                .buttonStyle(OutlineButtonStyle()).tint(t.text).padding(.horizontal, 20).padding(.vertical, 10)
-                .accessibilityIdentifier("lost-found")
-        }
-        .authBack("Set up this device", id: "lost-back") { dismiss() }
     }
 }

@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 
 extension PassSession {
@@ -40,10 +41,11 @@ struct NoVaultsView<Content: View>: View {
             } actions: {
                 Button("Turn travel mode off") { settings = true }.buttonStyle(.main(wide: false)).accessibilityIdentifier("no-vaults-travel")
             }
-            .sheet(isPresented: $settings, onDismiss: again) {
+            .bbSheet(isPresented: $settings, onDismiss: again) {
                 NavigationStack {
                     TravelView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { settings = false } } }
                 }.environmentObject(app).toggleStyle(BBSwitchStyle())
+                .bbSheetSize()
             }
         case .unknown:
             ContentUnavailableView {
@@ -92,10 +94,11 @@ struct GoneVaultView: View {
             } actions: {
                 Button("Turn travel mode off") { settings = true }.buttonStyle(.main(wide: false)).accessibilityIdentifier("gone-vault-travel")
             }
-            .sheet(isPresented: $settings, onDismiss: again) {
+            .bbSheet(isPresented: $settings, onDismiss: again) {
                 NavigationStack {
                     TravelView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { settings = false } } }
                 }.environmentObject(app).toggleStyle(BBSwitchStyle())
+                .bbSheetSize()
             }
         case .off:
             ContentUnavailableView("This vault isn't here any more", systemImage: "lock.slash",
@@ -104,7 +107,7 @@ struct GoneVaultView: View {
                 .accessibilityIdentifier("gone-vault")
         case .unknown:
             ContentUnavailableView {
-                Label("This vault isn't on this iPhone now", systemImage: "exclamationmark.triangle")
+                Label("This vault isn't on this \(BBDevice.word) now", systemImage: "exclamationmark.triangle")
             } description: {
                 Text("Pass could not check if travel mode hides it. Try again.")
             } actions: {
@@ -136,13 +139,10 @@ struct VaultsTabView: View {
     private var app: AppModel { handle.model! }
     @ObservedObject private var index = VaultIndex.shared
     @ObservedObject private var access = PassAccessStore.shared
+    @EnvironmentObject private var router: PassRouter
     @Environment(\.theme) private var t
-    @State private var creating = false
     /// The travel mode check before "New vault" runs; its answer when no vault may be made.
     @State private var checking = false
-    @State private var refusal: String?
-    @State private var editing: VaultInfo?
-    @State private var deleting: VaultInfo?
         /// Vault id -> member count, for the vaults that have other members (shared with me, or mine with a second member).
     @State private var members: [String: Int] = [:]
         @ScaledMetric(relativeTo: .body) private var badge: CGFloat = 52
@@ -160,7 +160,7 @@ struct VaultsTabView: View {
         List {
             if app.planLine { Section { PlanLine().listRowInsets(EdgeInsets()).listRowBackground(Color.clear) } }
             Section {
-                NavigationLink { VaultListView(scope: .allVaults(type: nil)) } label: {
+                PlaceRow(place: .all(type: nil)) {
                     HStack(spacing: Space.md) {
                         Image(systemName: "tray.full").font(.title3).foregroundStyle(.primary)
                             .frame(width: badge, height: badge)
@@ -176,7 +176,7 @@ struct VaultsTabView: View {
             }
             // Favorites (Guus on 2064): a filtered list here and a token in Search, no longer a Home section.
             Section {
-                NavigationLink { VaultListView(scope: .allVaults(type: "favorite")) } label: {
+                PlaceRow(place: .all(type: "favorite")) {
                     HStack(spacing: Space.md) {
                         Image(systemName: "star.fill").foregroundStyle(.yellow).frame(width: 28).accessibilityHidden(true)
                         Text("Favorites")
@@ -208,7 +208,7 @@ struct VaultsTabView: View {
             }
             Section("Types") {
                 ForEach(typeCounts, id: \.key) { ty in
-                    NavigationLink { VaultListView(scope: .allVaults(type: ty.key)) } label: {
+                    PlaceRow(place: .all(type: ty.key)) {
                         HStack(spacing: Space.md) {
                             Image(systemName: Self.symbol(ty.key)).foregroundStyle(.secondary).frame(width: 28).accessibilityHidden(true)
                             Text(ty.title)
@@ -221,7 +221,7 @@ struct VaultsTabView: View {
                 }
             }
             Section {
-                NavigationLink { TrashView() } label: {
+                PlaceRow(place: .trash) {
                     HStack(spacing: Space.md) {
                         Image(systemName: "trash").foregroundStyle(.secondary).frame(width: 28).accessibilityHidden(true)
                         Text("Trash")
@@ -235,7 +235,7 @@ struct VaultsTabView: View {
         .navigationTitle("Vaults")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { AccountMenuButton() }
+            AccountItem()
             ToolbarItem(placement: .primaryAction) {
                 if app.mayWrite {
                     Button(action: newVault) { Label("New vault", systemImage: "plus") }
@@ -250,19 +250,17 @@ struct VaultsTabView: View {
                 await index.refresh(app: app)
             }
         }
-        .sheet(isPresented: $creating) { VaultEditor(vault: nil) }
-        .alert("No new vault now", isPresented: refused, presenting: refusal) { _ in
-            Button("OK", role: .cancel) {}.accessibilityIdentifier("new-vault-refused-ok")
-        } message: { Text(verbatim: $0) }
-        .sheet(item: $editing) { v in VaultEditor(vault: v) }
-        .vaultDeleteFlow($deleting)
+        // Settings stands in the same column: the place waits under it and is there again when it closes.
+        .navigationDestination(item: Binding(get: { router.account[.vaults] == nil ? router.place : nil },
+                                             set: { if router.account[.vaults] == nil { router.place = $0 } })) {
+            VaultPlaceView(place: $0).modifier(ListPage(tab: .vaults))
+        }
         .task(id: index.vaults.map(\.id)) { await loadMembers() }
         .accessibilityIdentifier("vaults-tab")
             }
         }
     }
 
-    private var refused: Binding<Bool> { Binding(get: { refusal != nil }, set: { if !$0 { refusal = nil } }) }
     private func newVault() {
         guard !checking else { return }
         checking = true
@@ -271,7 +269,7 @@ struct VaultsTabView: View {
             let no = await Task.detached { s.newVaultRefusal() }.value
             checking = false
             guard app.session === s else { return }
-            if let no { refusal = no } else { creating = true }
+            if let no { router.newVaultRefusal = no } else { router.sheet = .newVault }
         }
     }
 
@@ -290,19 +288,7 @@ struct VaultsTabView: View {
 
     private func vaultRow(_ v: VaultInfo) -> some View {
         let n = members[v.id] ?? 0
-        // Destination links (not values): 2064's value links with a tap gesture opened nothing. The vault becomes the
-        // selected one as its list appears, so the list, its search and "New item" work on it.
-        return NavigationLink {
-            VaultListView(scope: .selectedVault, opened: v)
-                .task {
-                    // Back on this page after the vault went (left, or hidden by travel mode): it is not opened again.
-                    guard app.vaults.contains(where: { $0.id == v.id }) else { return }
-                    app.pickedVaultId = v.id
-                    guard app.selected?.id != v.id else { return }
-                    app.selected = v
-                    await app.loadItems()
-                }
-        } label: {
+        return PlaceRow(place: .vault(v)) {
             HStack(spacing: Space.md) {
                 VaultBadge(vault: v, size: badge)
                 VStack(alignment: .leading, spacing: 2) {
@@ -321,17 +307,17 @@ struct VaultsTabView: View {
             // No `role: .destructive`: that role removes the row at once, before the dialog; the list then no longer
             // matches the data and UICollectionView aborts on the next reload (invalid number of items, rc4 leg D).
             switch VaultDeletion.block(v, in: index.vaults) {
-            case nil: if app.mayWrite { Button("Delete", systemImage: "trash") { deleting = v }.tint(.red) }
-            case .shared?: Button("Leave", systemImage: "rectangle.portrait.and.arrow.right") { deleting = v }.tint(.red)
+            case nil: if app.mayWrite { Button("Delete", systemImage: "trash") { router.deletingVault = v }.tint(.red) }
+            case .shared?: Button("Leave", systemImage: "rectangle.portrait.and.arrow.right") { router.deletingVault = v }.tint(.red)
             case .lastVault?: EmptyView()
             }
-            if canEdit(v) && app.mayWrite { Button("Edit", systemImage: "pencil") { editing = v }.tint(.blue) }
+            if canEdit(v) && app.mayWrite { Button("Edit", systemImage: "pencil") { router.sheet = .editVault(v) }.tint(.blue) }
         }
         .contextMenu {
-            if canEdit(v) && app.mayWrite { Button("Edit Vault", systemImage: "pencil") { editing = v } }
+            if canEdit(v) && app.mayWrite { Button("Edit Vault", systemImage: "pencil") { router.sheet = .editVault(v) } }
             switch VaultDeletion.block(v, in: index.vaults) {
-            case nil: if app.mayWrite { Button("Delete Vault…", systemImage: "trash", role: .destructive) { deleting = v } }
-            case .shared?: Button("Leave Vault…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { deleting = v }
+            case nil: if app.mayWrite { Button("Delete Vault…", systemImage: "trash", role: .destructive) { router.deletingVault = v } }
+            case .shared?: Button("Leave Vault…", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { router.deletingVault = v }
             case .lastVault?:
                 // Shown, but off: the menu says why there is no delete here.
                 Button("Delete Vault…", systemImage: "trash", role: .destructive) {}.disabled(true)
@@ -363,5 +349,62 @@ struct VaultsTabView: View {
             }
             return out
         }.value
+    }
+}
+
+/// The list behind a row of the Vaults tab, or behind a name in the sidebar.
+struct VaultPlaceView: View {
+    @EnvironmentObject private var app: AppModel
+    @EnvironmentObject private var router: PassRouter
+    @Environment(\.bbWidth) private var width
+    let place: VaultPlace
+
+    var body: some View {
+        switch place {
+        case .all(let type): VaultListView(scope: .allVaults(type: type), memory: router.memory(.place(place))).id(place)
+        case .trash: TrashView()
+        case .shared: SharedPlaceView()
+        case .vault(let v):
+            // The vault becomes the selected one as its list appears, so the list, its search and "New item" work on it.
+            VaultListView(scope: .selectedVault, opened: v, memory: router.memory(.place(place)))
+                .task {
+                    let id = width == .narrow ? v.id : router.picked ?? v.id
+                    // Back on this page after the vault went (left, or hidden by travel mode): it is not opened again.
+                    guard let now = app.vaults.first(where: { $0.id == id }) else { return }
+                    app.pickedVaultId = id
+                    guard app.selected?.id != id else { return }
+                    app.selected = width == .narrow ? v : now
+                    await app.loadItems()
+                }
+                .id(v.id)
+        }
+    }
+}
+
+/// "Shared with me" as a list of its own.
+private struct SharedPlaceView: View {
+    @StateObject private var shares = ShareModel()
+    var body: some View { SharedWithMeView().environmentObject(shares) }
+}
+
+/// A row that goes to a list in the same column.
+private struct PlaceRow<Label: View>: View {
+    @EnvironmentObject private var router: PassRouter
+    @Environment(\.bbWidth) private var width
+    @Environment(\.theme) private var t
+    let place: VaultPlace
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        Button { router.place = place } label: {
+            HStack(spacing: Space.sm) {
+                label().frame(maxWidth: .infinity, alignment: .leading)
+                if width != .side { RowChevron() }
+            }
+            .padding(.vertical, width == .upright ? 5 : 0)
+            .contentShape(Rectangle())
+        }
+        .foregroundStyle(.primary).tint(t.text)
+        .hoverEffect(.highlight)
     }
 }

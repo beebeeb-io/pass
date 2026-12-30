@@ -7,6 +7,7 @@ use super::*;
 
 use beebeeb_pass::devices::SessionInfo;
 
+pub use super::local::Store;
 use super::settings::Prefs;
 
 /// A page of the settings window. The first three live on `Screen::Settings`, the rest on `Screen::Account`.
@@ -54,10 +55,10 @@ pub enum DeleteStep {
     Password,
     /// Two-factor authentication is on: the authenticator or a backup code. The code sits in `State::code`.
     Code,
-    /// Apple bills the plan and goes on charging after the delete: the person says that they know.
-    StoreRenewal,
-    /// A subscription has to be cancelled first; true when Apple bills it.
-    Subscription(bool),
+    /// Apple or Google Play bills the plan and goes on charging after the delete: the person says that they know.
+    StoreRenewal(Store),
+    /// A subscription has to be cancelled first; `None` is our own web subscription.
+    Subscription(Option<Store>),
     /// The link is on its way. Nothing is deleted and nobody is signed out.
     Emailed,
 }
@@ -395,7 +396,7 @@ impl State {
     /// "I know, go on" on the card about the App Store plan: the same request again, with the token that was not used.
     pub fn go_on_with_store_plan(&mut self) {
         self.touch();
-        if self.busy || self.acct.step != Some(DeleteStep::StoreRenewal) {
+        if self.busy || !matches!(self.acct.step, Some(DeleteStep::StoreRenewal(_))) {
             return;
         }
         self.acct.renewal_known = true;
@@ -456,30 +457,40 @@ impl State {
         };
         let step = match refused {
             NoDelete::NeedsCode => DeleteStep::Code,
-            NoDelete::StoreRenewal => DeleteStep::StoreRenewal,
-            NoDelete::AppleSubscription => DeleteStep::Subscription(true),
-            NoDelete::Subscription => DeleteStep::Subscription(false),
+            NoDelete::StoreRenewal => DeleteStep::StoreRenewal(Store::Apple),
+            NoDelete::StoreRenewalGoogle => DeleteStep::StoreRenewal(Store::Google),
+            NoDelete::AppleSubscription => DeleteStep::Subscription(Some(Store::Apple)),
+            NoDelete::GoogleSubscription => DeleteStep::Subscription(Some(Store::Google)),
+            NoDelete::Subscription => DeleteStep::Subscription(None),
             NoDelete::WrongPassword | NoDelete::AskAgain => DeleteStep::Password,
-            // The token of the App Store card is used now, unless it never left.
-            _ if self.acct.step == Some(DeleteStep::StoreRenewal) && token.is_none() => {
+            // The token of the store card is used now, unless it never left.
+            _ if matches!(self.acct.step, Some(DeleteStep::StoreRenewal(_)))
+                && token.is_none() =>
+            {
                 DeleteStep::Password
             }
             // The rest leaves the person on the step they are on.
             _ => self.acct.step.unwrap_or(DeleteStep::Password),
         };
-        if matches!(step, DeleteStep::Code | DeleteStep::StoreRenewal) {
+        if matches!(
+            step,
+            DeleteStep::Code | DeleteStep::StoreRenewal(_)
+        ) {
             self.acct.held_pw = Some(password);
         }
         if step != DeleteStep::Code {
             self.clear_delete_code();
         }
-        self.acct.held_token = token.filter(|_| step == DeleteStep::StoreRenewal);
+        self.acct.held_token =
+            token.filter(|_| matches!(step, DeleteStep::StoreRenewal(_)));
         self.acct.step = Some(step);
         // The code step and the cards about a plan say it themselves.
         self.acct.problem = match refused {
             NoDelete::NeedsCode
             | NoDelete::StoreRenewal
+            | NoDelete::StoreRenewalGoogle
             | NoDelete::AppleSubscription
+            | NoDelete::GoogleSubscription
             | NoDelete::Subscription => None,
             r if self.acct.sent_backup => Some(r.words_after_backup()),
             r => Some(r.words()),
@@ -553,6 +564,7 @@ pub fn demo(s: &mut State, page: &str, vault: crate::store::OpenVault) {
         | "delete-backup"
         | "delete-code-wrong"
         | "delete-store-plan"
+        | "delete-store-plan-google"
         | "delete-subscription"
         | "delete-subscription-apple"
         | "delete-emailed" => (Section::DeleteType, "DELETE"),
@@ -575,9 +587,12 @@ pub fn demo(s: &mut State, page: &str, vault: crate::store::OpenVault) {
             s.acct.step = Some(DeleteStep::Code);
             State::set_code_backup(page == "delete-backup");
         }
-        "delete-store-plan" => s.acct.step = Some(DeleteStep::StoreRenewal),
-        "delete-subscription" => s.acct.step = Some(DeleteStep::Subscription(false)),
-        "delete-subscription-apple" => s.acct.step = Some(DeleteStep::Subscription(true)),
+        "delete-store-plan" => s.acct.step = Some(DeleteStep::StoreRenewal(Store::Apple)),
+        "delete-store-plan-google" => s.acct.step = Some(DeleteStep::StoreRenewal(Store::Google)),
+        "delete-subscription" => s.acct.step = Some(DeleteStep::Subscription(None)),
+        "delete-subscription-apple" => {
+            s.acct.step = Some(DeleteStep::Subscription(Some(Store::Apple)))
+        }
         "delete-emailed" => s.acct.step = Some(DeleteStep::Emailed),
         "signout" => s.acct.confirm = Some(Confirm::ThisApp),
         "signout-device" | "devices-confirm" => {

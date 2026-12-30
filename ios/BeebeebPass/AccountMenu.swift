@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 
 /// Where the account menu sends the user: a screen pushed on the current tab's stack (Search is a tab with its own stack).
@@ -27,7 +28,7 @@ struct AccountMenuButton: View {
     @ObservedObject private var index = VaultIndex.shared
     @Environment(\.accountPush) private var push
     @Environment(\.colorScheme) private var colorScheme
-    @State private var newVault = false
+    @EnvironmentObject private var router: PassRouter
     /// Home and Search pass true; Vaults and Health have no use for the filter.
     var showsVaultFilter = false
 
@@ -46,9 +47,31 @@ struct AccountMenuButton: View {
     var body: some View {
         AccountMenu(initial: initial, accountName: accountName, mayWrite: app.mayWrite, vaults: rows, scope: index.listedScope,
                     dark: colorScheme == .dark,
-                    pick: { [index] in index.scope = $0 }, newVault: { newVault = true }, push: push, lock: { [app] in app.lock() })
+                    pick: { [index] in index.scope = $0 }, newVault: { [router] in router.sheet = .newVault }, push: push, lock: { [app] in app.lock() })
             .equatable()
-            .sheet(isPresented: $newVault) { VaultEditor(vault: nil) }
+    }
+}
+
+/// The account button in the bar of a tab. The sidebar has it on top, so the lists beside an open sidebar have none.
+struct AccountItem: ToolbarContent {
+    @Environment(\.tabBarPlacement) private var placement
+    var showsVaultFilter = false
+
+    var body: some ToolbarContent {
+        if placement != .sidebar {
+            ToolbarItem(placement: .topBarLeading) { AccountMenuButton(showsVaultFilter: showsVaultFilter) }
+        }
+    }
+}
+
+extension AccountRoute {
+    /// Beside an account page from which nothing is open: its own name, and nothing of the tab under it.
+    @ViewBuilder var empty: some View {
+        switch self {
+        case .settings: ContentUnavailableView("Settings", systemImage: "gearshape")
+        case .activity: ContentUnavailableView("Activity", systemImage: "waveform.path.ecg")
+        case .export: ContentUnavailableView("Export", systemImage: "square.and.arrow.up")
+        }
     }
 }
 

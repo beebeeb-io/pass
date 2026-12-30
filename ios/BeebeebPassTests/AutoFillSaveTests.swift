@@ -281,13 +281,15 @@ final class SaveSignUpTests: XCTestCase {
         }
     }
 
-    private func assertSavedMoment(_ run: Run, user: String, line: UInt = #line) {
+    private func assertSavedMoment(_ run: Run, user: String, line: UInt = #line) async throws {
         XCTAssertEqual(run.model.phase, .ready, line: line)
         XCTAssertEqual(run.model.saveStep, .saved, "the sheet must show Saved", line: line)
         XCTAssertEqual(run.model.savedEntry?.title, host, line: line)
         XCTAssertEqual(run.model.savedEntry?.user, user, line: line)
         XCTAssertEqual(run.ended, 0, "the request ends when the Saved moment closes, not before it shows", line: line)
         run.model.endSave()
+        // The work after the save gets until 3 seconds after its start; then the request ends, once.
+        for _ in 0..<100 where run.ended == 0 { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertEqual(run.ended, 1, line: line)
     }
 
@@ -295,9 +297,9 @@ final class SaveSignUpTests: XCTestCase {
 
     func testEmptyUserNameSignUpShowsSavedOnceAndAsksNothingAgain() async throws {
         let filled = request("", event: .generatedPasswordFilled)
-        assertSavedMoment(try await sheet(filled), user: "")
-        assertSavedMoment(try await sheet(request("")), user: "")
-        assertSavedMoment(try await sheet(request("", path: "/welcome")), user: "")   // the page moved on after the submit
+        try await assertSavedMoment(sheet(filled), user: "")
+        try await assertSavedMoment(sheet(request("")), user: "")
+        try await assertSavedMoment(sheet(request("", path: "/welcome")), user: "")   // the page moved on after the submit
         let l = try logins()
         XCTAssertEqual(l.map(\.user), [""])
         XCTAssertEqual(l.map(\.password), [password])
@@ -311,11 +313,11 @@ final class SaveSignUpTests: XCTestCase {
         let item = AutoFillModel.newLoginItem(req: AFSaveRequest(user: "anna", password: "anna-old-made-up", title: nil), page: SitePage(host: host, path: ""), now: 1)
         _ = try s.saveItemMerged(vaultId: vault, itemId: newId(), itemJson: try XCTUnwrap(PasskeyModel.json(item)))
         s.lock()
-        assertSavedMoment(try await sheet(request("", event: .generatedPasswordFilled), cached: cached), user: "")
+        try await assertSavedMoment(sheet(request("", event: .generatedPasswordFilled), cached: cached), user: "")
         let l = try logins().sorted { $0.user < $1.user }
         XCTAssertEqual(l.map(\.user), ["", "anna"])
         XCTAssertEqual(l.map(\.password), [password, "anna-old-made-up"], "anna's password is not overwritten")
-        assertSavedMoment(try await sheet(request("bob"), cached: cached), user: "bob")
+        try await assertSavedMoment(sheet(request("bob"), cached: cached), user: "bob")
         XCTAssertEqual(try logins().map(\.user).sorted(), ["anna", "bob"])
     }
 
@@ -329,7 +331,7 @@ final class SaveSignUpTests: XCTestCase {
         let item = AutoFillModel.newLoginItem(req: AFSaveRequest(user: "anna", password: password, title: nil), page: SitePage(host: host, path: ""), now: 1)
         _ = try s.saveItemMerged(vaultId: vault, itemId: newId(), itemJson: try XCTUnwrap(PasskeyModel.json(item)))
         s.lock()
-        assertSavedMoment(try await sheet(request("anna")), user: "anna")
+        try await assertSavedMoment(sheet(request("anna")), user: "anna")
         XCTAssertEqual(try logins().count, 1)
     }
 
@@ -344,7 +346,7 @@ final class SaveSignUpTests: XCTestCase {
         }
         let first = try await sheet(request("", event: .generatedPasswordFilled), cached: cached)
         first.model.endSave()
-        assertSavedMoment(try await sheet(request("anna@example.com"), cached: cached), user: "anna@example.com")
+        try await assertSavedMoment(sheet(request("anna@example.com"), cached: cached), user: "anna@example.com")
         let l = try logins()
         XCTAssertEqual(l.map(\.user), ["anna@example.com"], "one login, with the user name")
         XCTAssertEqual(l.map(\.password), [password])
@@ -363,8 +365,8 @@ final class SaveSignUpTests: XCTestCase {
         let form = try XCTUnwrap(first.model.saveForm), draft = try XCTUnwrap(first.model.saveDraft)
         let ok = await form.editorSave(draft)
         XCTAssertTrue(ok)
-        assertSavedMoment(first, user: "")
-        assertSavedMoment(try await sheet(request("anna"), cached: true), user: "anna")
+        try await assertSavedMoment(first, user: "")
+        try await assertSavedMoment(sheet(request("anna"), cached: true), user: "anna")
         XCTAssertEqual(try logins().map(\.user), ["anna"])
     }
 
@@ -404,5 +406,150 @@ final class SaveSignUpTests: XCTestCase {
         let all = String(describing: UserDefaults(suiteName: GroupStorage.groupId)?.dictionaryRepresentation() ?? [:])
         XCTAssertFalse(all.contains(password))
         XCTAssertFalse(all.contains("zz-user-name"))
+    }
+}
+
+/// How many requests a save makes after the tap: a new login 3, an update 4, none of them the whole vault.
+@MainActor
+final class SaveRequestCountTests: XCTestCase {
+    /// `FakePassServer` plus what an account session asks beside the vaults: who it is, the key proof, the members of a
+    /// vault, and the past versions of a login.
+    private final class Server: HttpFetch, @unchecked Sendable {
+        let vaults = FakePassServer()
+
+        func request(method: String, path: String, body: String?, token: String?) throws -> HttpReply {
+            func ok(_ s: String) -> HttpReply { HttpReply(status: 200, body: s) }
+            let id = "00000000-0000-4000-8000-000000000001"
+            if method == "GET", path.hasSuffix("/history") { return ok("[]") }
+            switch path {
+            case "/v1/auth/me": return ok(#"{"user_id":"\#(id)","email":"anna@beebeeb.io"}"#)
+            case "/v1/auth/key-proof/start":
+                let nonce = Data(repeating: 5, count: 32).base64EncodedString(), point = Data([9] + [UInt8](repeating: 0, count: 31)).base64EncodedString()
+                return ok(#"{"session_id":"\#(id)","account_id":"\#(id)","nonce":"\#(nonce)","server_public_key":"\#(point)"}"#)
+            case "/v1/auth/key-proof/finish": return ok("{}")
+            case _ where path.hasSuffix("/members"): return ok(#"{"members":[],"invites":[]}"#)
+            default: return try vaults.request(method: method, path: path, body: body, token: token)
+            }
+        }
+        func requestWithHeaders(method: String, path: String, body: String?, token: String?, headers: [String: String]) throws -> HttpReply {
+            try request(method: method, path: path, body: body, token: token)
+        }
+        func requestBytes(method: String, path: String, body: Data?, contentType: String?, token: String?) throws -> HttpBytesReply {
+            throw FetchError.Network(message: "unused")
+        }
+    }
+
+    private var dir: URL!
+    private var oldRoot: URL?
+    private var srv: Server!
+    private var vault = ""
+    private let host = "save-count.example"
+    private let master = Data(repeating: 7, count: 32)
+
+    override func setUp() async throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("save-request-count-" + UUID().uuidString, isDirectory: true)
+        oldRoot = ItemCache.root
+        ItemCache.root = dir.appendingPathComponent("item-cache", isDirectory: true)
+        srv = Server()
+        let s = try PassSession.withMasterKey(fetch: srv, masterKey: master)
+        vault = try s.createVault(name: "Count", icon: "").id
+        _ = try s.listVaults()
+        try ItemCache.pull(session: s, vaultId: vault, shown: nil).persist()
+        s.lock()
+    }
+
+    override func tearDown() async throws {
+        ItemCache.root = oldRoot
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private func session() throws -> PassSession {
+        let s = try PassSession.withMasterKey(fetch: srv, masterKey: master)
+        _ = try s.listVaults()
+        return s
+    }
+
+    private func itemJSON(password: String, updated: Int64) -> String {
+        let item: [String: Any] = ["type": "login", "title": host, "urls": ["https://\(host)"], "created": 1, "updated": updated,
+                                   "fields": [["id": "u", "name": "username", "kind": "text", "value": "anna"],
+                                              ["id": "p", "name": "password", "kind": "hidden", "value": password]]]
+        return String(data: try! JSONSerialization.data(withJSONObject: item), encoding: .utf8)!
+    }
+
+    private func newLoginJSON(_ req: AFSaveRequest) throws -> String {
+        let item = AutoFillModel.newLoginItem(req: req, page: SitePage(host: host, path: ""), now: Int64(Date().timeIntervalSince1970 * 1000))
+        return try XCTUnwrap(PasskeyModel.json(item))
+    }
+
+    private func request(_ password: String) -> AFSaveRequest {
+        AFSaveRequest(user: "anna", password: password, title: nil, interactive: true, origin: "https://\(host)")
+    }
+
+    private func serverPassword(_ s: PassSession, _ id: String) throws -> String {
+        let items = try Decode.items(try s.pullItems(vaultId: vault, since: 0), vault: vault)
+        let item = try XCTUnwrap(items.first { $0.id == id }?.item)
+        return try XCTUnwrap(item.password)
+    }
+
+    // MARK: what a save asks the server
+
+    func testANewLoginTakesThreeRequests() throws {
+        let s = try session()
+        defer { s.lock() }
+        let req = request("new-made-up-pw")
+        let login = try XCTUnwrap(UnsavedLogins.keep(session: s, vaultId: vault, itemId: newId(), json: try newLoginJSON(req), before: nil, asked: true))
+        let mark = srv.vaults.log.count
+        let id = try UnsavedLogins.write(session: s, vaultId: vault, login: login)
+        let made = Array(srv.vaults.log.dropFirst(mark))
+        XCTAssertEqual(made.count, 3, "one pull, the write, one read back: \(made)")
+        XCTAssertEqual(made.filter { $0.hasPrefix("PUT ") }.count, 1)
+        XCTAssertFalse(made.contains { $0.contains("since=0") }, "no whole vault: \(made)")
+        XCTAssertEqual(try serverPassword(s, id), "new-made-up-pw")
+    }
+
+    func testAnUpdateTakesFourRequestsAndNoWholeVault() throws {
+        let s = try session()
+        defer { s.lock() }
+        let id = newId(), now = Int64(Date().timeIntervalSince1970 * 1000)
+        let old = itemJSON(password: "one-made-up-pw", updated: now)
+        _ = try s.saveItemMerged(vaultId: vault, itemId: id, itemJson: old)
+        let login = try XCTUnwrap(UnsavedLogins.keep(session: s, vaultId: vault, itemId: id,
+                                                     json: itemJSON(password: "two-made-up-pw", updated: now + 1), before: old, asked: true))
+        let mark = srv.vaults.log.count
+        _ = try ItemCache.row(session: s, vaultId: vault, itemId: id)   // what the change reads before the write
+        _ = try UnsavedLogins.write(session: s, vaultId: vault, login: login)
+        let made = Array(srv.vaults.log.dropFirst(mark))
+        XCTAssertEqual(made.count, 4, "read, read, write, read back: \(made)")
+        XCTAssertEqual(made.filter { $0.hasPrefix("PUT ") }.count, 1)
+        XCTAssertFalse(made.contains { $0.contains("since=0") }, "no whole vault: \(made)")
+        XCTAssertEqual(try serverPassword(s, id), "two-made-up-pw")
+    }
+
+    func testAPasswordSetElsewhereMeanwhileStaysTheNewest() throws {
+        let s = try session()
+        defer { s.lock() }
+        let id = newId(), now = Int64(Date().timeIntervalSince1970 * 1000)
+        let old = itemJSON(password: "one-made-up-pw", updated: now)
+        let rev = try s.saveItemMerged(vaultId: vault, itemId: id, itemJson: old)
+        let login = try XCTUnwrap(UnsavedLogins.keep(session: s, vaultId: vault, itemId: id,
+                                                     json: itemJSON(password: "form-made-up-pw", updated: now + 1), before: old, asked: true))
+        // Another device sets a newer password while the form waits.
+        let other = try session()
+        _ = try other.saveItemEdit(vaultId: vault, itemId: id, itemJson: itemJSON(password: "elsewhere-made-up-pw", updated: now + 5000),
+                                   baseJson: old, baseRevision: rev.revision)
+        other.lock()
+        _ = try? UnsavedLogins.write(session: s, vaultId: vault, login: login)
+        XCTAssertEqual(try serverPassword(s, id), "elsewhere-made-up-pw", "the newer password set elsewhere is not overwritten")
+    }
+
+    func testAnEntryStaysWhenTheReadBackFails() throws {
+        let s = try session()
+        defer { s.lock() }
+        let login = try XCTUnwrap(UnsavedLogins.keep(session: s, vaultId: vault, itemId: newId(),
+                                                     json: try newLoginJSON(request("kept-made-up-pw")), before: nil, asked: true))
+        srv.vaults.mode = .offline
+        XCTAssertThrowsError(try UnsavedLogins.write(session: s, vaultId: vault, login: login))
+        XCTAssertFalse(UnsavedLogins.waiting(session: s, vaultId: vault, login: login).isEmpty,
+                       "the entry is kept until the password was read back from the vault")
     }
 }

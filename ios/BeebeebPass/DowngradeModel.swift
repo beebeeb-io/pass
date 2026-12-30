@@ -1,3 +1,4 @@
+import BeebeebWide
 import Foundation
 import SwiftUI
 
@@ -31,7 +32,7 @@ final class DowngradeModel: ObservableObject {
     /// Owned vaults copied; shared vaults are never in the run.
     private(set) var copiedIds: [String] = []
     private let session: PassSession
-    private let note = String(localized: "The copy failed and nothing was kept on this iPhone. Your account is unchanged. Try again.")
+    private let note = String(localized: "The copy failed and nothing was kept on this \(BBDevice.word). Your account is unchanged. Try again.")
 
     init(session: PassSession) { self.session = session }
 
@@ -56,6 +57,7 @@ final class DowngradeModel: ObservableObject {
         // A second tap can land before the button leaves the screen. Its run would fail on the vault the first one made
         // and bring back this step, over the new master key.
         guard step == .password, let p = plan, !p.vaults.isEmpty else { return }
+        let job = LongJob.begin("pass-downgrade"); defer { LongJob.end(job) }
         error = nil; step = .running; done = 0; total = UInt64(itemsPlanned)
         let ids = p.vaults.map(\.id), s = session
         let sink = Progress { [weak self] d, t in Task { @MainActor in self?.done = d; self?.total = max(t, 1) } }
@@ -93,7 +95,7 @@ final class DowngradeModel: ObservableObject {
             let shown = AppModel.message(error)
             var code = ""
             if case PassFfiError.Failed(let m) = error, m == shown { code = m }
-            self.error = code.contains("already_exists") ? String(localized: "This iPhone already has an offline vault.")
+            self.error = code.contains("already_exists") ? String(localized: "This \(BBDevice.word) already has an offline vault.")
                 : code.contains("verify") ? note : Self.sentence(error)
             step = .password
             UnsavedLogins.forgetLockedInCopy()

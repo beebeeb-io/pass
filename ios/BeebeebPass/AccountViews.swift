@@ -1,3 +1,4 @@
+import BeebeebWide
 import BeebeebAccountKit
 import Security
 import StoreKit
@@ -69,8 +70,8 @@ struct AccountView: View {
                 AcctRow(icon: "key", title: "Master key", sub: "12 words that open your vault", tile: true).listRowBackground(t.card)
             } header: { head("Recovery") } footer: {
                 (app.entryWords.words != nil
-                    ? Text("You can see your 12 words in Settings, Master key. Keep them on paper too, away from this iPhone.")
-                    : Text("Your 12 words are not on this iPhone, and Beebeeb can't show them. Keep them on paper."))
+                    ? Text("You can see your 12 words in Settings, Master key. Keep them on paper too, away from this \(BBDevice.word).")
+                    : Text("Your 12 words are not on this \(BBDevice.word), and Beebeeb can't show them. Keep them on paper."))
                     .sectionText().accessibilityIdentifier("account-words-note")
             }
             Section {
@@ -80,25 +81,28 @@ struct AccountView: View {
                         .padding(.horizontal, 8).padding(.vertical, 4).background(t.badge, in: Capsule())
                 }.frame(minHeight: 44).listRowBackground(t.card).accessibilityElement(children: .combine)
             } header: { head("This account uses") } footer: {
-                Text("State on this iPhone. One account and one master key for every product; each keeps its own encryption keys.").sectionText()
+                Text("State on this \(BBDevice.word). One account and one master key for every product; each keeps its own encryption keys.").sectionText()
             }
             PlanSection(store: app.plans, plan: plan)
             Section {
-                NavigationLink { SecurityView() } label: { AcctRow(icon: "lock.shield", title: "Sign-in and security") }
+                BBLink { SecurityView() } label: { AcctRow(icon: "lock.shield", title: "Sign-in and security") }
                     .accessibilityIdentifier("account-security").listRowBackground(t.card)
-                NavigationLink { ApproveFlowView(app: app) } label: { AcctRow(icon: "iphone.badge.checkmark", title: "Sign in a new device", sub: "Let another device in") }
+                BBLink { ApproveFlowView(app: app) } label: { AcctRow(icon: "iphone.badge.checkmark", title: "Sign in a new device", sub: "Let another device in") }
                     .accessibilityIdentifier("account-approve").listRowBackground(t.card)
             } header: { head("Pass") }
         }
         .modifier(PlanHost(store: app.plans, plan: plan))
-        .accountList(t).navigationTitle("Account").navigationBarTitleDisplayMode(.large)
+        .accountList(t).bbColumn(680).navigationTitle("Account").navigationBarTitleDisplayMode(.large)
     }
 }
 
 /// What the server says about the plan and who bills it (`PassSession.applePlanState()`).
 struct PlanState: Equatable {
     /// `unknown`: the server named no source, or one this version does not know. Nothing is sold, and no biller is named.
-    enum Source: String { case apple, web, none, unknown }
+    enum Source: String { case apple, web, google = "google_play", none, unknown
+        /// Where a Google Play subscription is changed or cancelled.
+        static let googleStoreURL = URL(string: "https://play.google.com/store/account/subscriptions")
+    }
     var plan: String
     var source: Source
     var productID: String?
@@ -172,6 +176,10 @@ struct PlanState: Equatable {
             // Apple's page, not the in-app sheet: it lists the subscriptions of every app.
             return HeldPlan(planID: shownPlan ?? "", name: planName, note: note, manageURL: URL(string: "https://apps.apple.com/account/subscriptions"),
                             hasSync: !paymentFailed, boughtInApp: boughtInPass, paymentFailed: paymentFailed)
+        case .google:
+            return HeldPlan(planID: plan, name: planName,
+                            note: String(localized: "This plan is paid through Google Play. Change or cancel it in your Google Play subscriptions."),
+                            manageURL: Source.googleStoreURL, hasSync: hasSync)
         }
     }
 
@@ -190,6 +198,9 @@ struct PlanState: Equatable {
             guard let expires else { return nil }
             return renews ? String(localized: "Renews \(format(expires))") : String(localized: "Ends \(format(expires))")
         case .web: return String(localized: "Managed on the web")
+        case .google:
+            guard let expires else { return nil }
+            return renews ? String(localized: "Renews \(format(expires))") : String(localized: "Ends \(format(expires))")
         case .none: return isTrial ? String(localized: "Trial") : nil
         case .unknown: return nil
         }
@@ -285,7 +296,7 @@ struct PendingAccountRows: View {
                     Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
                 }.contentShape(Rectangle()).frame(minHeight: 44)
             }
-            .buttonStyle(.plain).accessibilityIdentifier("settings-finish-setup")
+            .buttonStyle(.plain).hoverEffect(.highlight).accessibilityIdentifier("settings-finish-setup")
             Button(role: .destructive) { confirmSignOut = true } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "rectangle.portrait.and.arrow.right").frame(width: 28).accessibilityHidden(true)
@@ -293,12 +304,12 @@ struct PendingAccountRows: View {
                     Spacer(minLength: 0)
                 }.foregroundStyle(t.redText).contentShape(Rectangle()).frame(minHeight: 44)
             }
-            .buttonStyle(.plain).accessibilityIdentifier("settings-pending-sign-out")
+            .buttonStyle(.plain).hoverEffect(.highlight).accessibilityIdentifier("settings-pending-sign-out")
             .alert("Sign out?", isPresented: $confirmSignOut) {
                 Button("Sign out", role: .destructive) { signOut() }.accessibilityIdentifier("settings-pending-sign-out-confirm")
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Your offline vault stays on this iPhone. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device.")
+                Text("Your offline vault stays on this \(BBDevice.word). To sign in again on this \(BBDevice.word) you need your password and either your 12 words or another signed-in device.")
             }
         }
         .task { let s = app.session; signedIn = await Task.detached { s.isSignedIn() }.value }
@@ -393,8 +404,12 @@ private struct PlanSection: View {
                         }.disabled(store.buying != nil || waiting && !store.askedEarlier).accessibilityIdentifier("account-plan-\(u.plan)").listRowBackground(t.card)
                     }
                 }
+                if state.source == .google {
+                    Button { if let url = plan.held?.manageURL ?? PlanState.Source.googleStoreURL { openURL(url) } } label: { AcctRow(icon: "gearshape", title: "Manage subscription") }
+                        .accessibilityIdentifier("account-plan-manage").listRowBackground(t.card)
+                }
                 // A plan on the web and one that Apple still renews: the message below says so, this is where it is cancelled.
-                if store.chargedTwice, state.source != .apple {
+                if store.chargedTwice, state.source != .apple, state.source != .google {
                     Button { plan.manage = true } label: { AcctRow(icon: "gearshape", title: "Manage subscription") }
                         .accessibilityIdentifier("account-plan-charged-manage").listRowBackground(t.card)
                 }
@@ -451,7 +466,7 @@ struct SecurityView: View {
     var body: some View {
         List {
             Section {
-                NavigationLink { DevicesView() } label: {
+                BBLink { DevicesView() } label: {
                     AcctRow(icon: "iphone", title: "Devices and sessions", value: count.map { $0.formatted() })
                 }.accessibilityIdentifier("security-devices").listRowBackground(t.card)
             } header: { head("Devices") }
@@ -459,11 +474,11 @@ struct SecurityView: View {
                 Button { confirm = .pass } label: { AcctRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out of Pass", red: true) }
                     .accessibilityIdentifier("security-sign-out").listRowBackground(t.card)
                 Button { confirm = .all } label: {
-                    AcctRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out of all Beebeeb apps", sub: "On this iPhone, with this account", red: true)
+                    AcctRow(icon: "rectangle.portrait.and.arrow.right", title: "Sign out of all Beebeeb apps", sub: "On this \(BBDevice.word), with this account", red: true)
                 }.accessibilityIdentifier("security-sign-out-all").listRowBackground(t.card)
             } header: { head("Sign out") } footer: {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Signing out of Pass signs out Pass on this iPhone only. The other Beebeeb apps stay signed in.").sectionText()
+                    Text("Signing out of Pass signs out Pass on this \(BBDevice.word) only. The other Beebeeb apps stay signed in.").sectionText()
                     ErrorLine(text: err)
                 }
             }
@@ -474,10 +489,10 @@ struct SecurityView: View {
                 Text(deletePromise).sectionText()
             }
         }
-        .accountList(t).navigationTitle("Sign-in and security").navigationBarTitleDisplayMode(.large)
+        .accountList(t).bbColumn(680).navigationTitle("Sign-in and security").navigationBarTitleDisplayMode(.large)
         // PI-A57-words: with the entry that holds the words, Pass's own card at the bottom; without it, the system alert stays.
         .alert(
-            confirm == .all ? Text("Sign out of all Beebeeb apps on this iPhone?") : Text("Sign out of Pass?"),
+            confirm == .all ? Text("Sign out of all Beebeeb apps on this \(BBDevice.word)?") : Text("Sign out of Pass?"),
             isPresented: Binding(get: { confirm != nil && wordsEntry == nil }, set: { if !$0 { confirm = nil } }), presenting: confirm
         ) { c in
             Button(role: .destructive) { runSignOut(c) } label: { c == .all ? Text("Sign out of all") : Text("Sign out") }.accessibilityIdentifier("security-confirm-confirm")
@@ -488,7 +503,7 @@ struct SecurityView: View {
         .overlay {
             if let c = confirm, let entry = wordsEntry {
                 SignOutQuestionCard(
-                    title: c == .all ? String(localized: "Sign out of all Beebeeb apps on this iPhone?") : String(localized: "Sign out of Pass?"),
+                    title: c == .all ? String(localized: "Sign out of all Beebeeb apps on this \(BBDevice.word)?") : String(localized: "Sign out of Pass?"),
                     text: signOutSentence(c),
                     note: UnsavedLogins.signOutNote,
                     confirmTitle: c == .all ? String(localized: "Sign out of all") : String(localized: "Sign out"),
@@ -516,8 +531,8 @@ struct SecurityView: View {
     /// Whole sentences per case: a translator cannot reorder a text that is put together from parts.
     private func signOutSentence(_ c: Confirm) -> String {
         c == .pass
-            ? app.signOutText(String(localized: "This signs out Pass on this iPhone only. Drive, VPN, Chat and Mail stay signed in. Pass removes its copy of your vaults from this iPhone; they stay in your account. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device."))
-            : String(localized: "This signs out Pass and the Beebeeb apps it finds on this iPhone with the same account. Check your other apps after this: one it doesn't find stays signed in. Pass removes its copy of your vaults from this iPhone; they stay in your account. To sign in again on this iPhone you need your password and either your 12 words or another signed-in device. Your other devices stay signed in.")
+            ? app.signOutText(String(localized: "This signs out Pass on this \(BBDevice.word) only. Drive, VPN, Chat and Mail stay signed in. Pass removes its copy of your vaults from this \(BBDevice.word); they stay in your account. To sign in again on this \(BBDevice.word) you need your password and either your 12 words or another signed-in device."))
+            : String(localized: "This signs out Pass and the Beebeeb apps it finds on this \(BBDevice.word) with the same account. Check your other apps after this: one it doesn't find stays signed in. Pass removes its copy of your vaults from this \(BBDevice.word); they stay in your account. To sign in again on this \(BBDevice.word) you need your password and either your 12 words or another signed-in device. Your other devices stay signed in.")
     }
 
     private func runSignOut(_ c: Confirm) {
@@ -562,7 +577,7 @@ struct DevicesView: View {
     private var thisIPhonePill: some View {
         HStack(spacing: 5) {
             Circle().fill(t.green).frame(width: 6, height: 6)
-            Text("This iPhone")
+            Text("This \(BBDevice.word)")
         }.font(.caption.weight(.semibold)).foregroundStyle(t.greenText)
             .padding(.horizontal, 8).padding(.vertical, 4).background(t.greenTint, in: Capsule())
     }
@@ -613,6 +628,7 @@ struct DevicesView: View {
                     .padding(.horizontal, 16).padding(.bottom, 8)
             }
         }
+        .bbColumn(680)
         .alert("Sign out everywhere else?", isPresented: $others) {
             Button("Sign out", role: .destructive) {
                 let s = app.session
@@ -669,6 +685,7 @@ struct DevicesView: View {
 
 /// PI-A58: what deleting the account removes.
 struct DeleteInfoView: View {
+    @Environment(\.bbWidth) private var width
     @Environment(\.theme) private var t
     @Environment(\.dismiss) private var dismiss
     /// Pops the whole flow from the screen that pushed it; without it the environment's dismiss is used.
@@ -725,7 +742,7 @@ struct DeleteInfoView: View {
             }
         }
         .accountList(t).listSectionSpacing(.compact).navigationTitle("").navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .tabBar)
+        .toolbar(width == .side ? .automatic : .hidden, for: .tabBar)
         // Done on the emailed screen closes the whole flow, back to Sign-in and security.
         .navigationDestination(isPresented: $next) { DeleteConfirmView(onDone: { if let close { close() } else { dismiss() } }) }
         .safeAreaInset(edge: .bottom) {
@@ -735,6 +752,7 @@ struct DeleteInfoView: View {
                     .background(t.bg)   // text that scrolls under the buttons is covered, not drawn through them
             }
         }
+        .bbColumn(680)
     }
 }
 
@@ -767,6 +785,7 @@ private struct DeleteButton: View {
 
 /// PI-A59: type DELETE, tick that the data is gone after the 30 days, then the password step-up on the next screen.
 struct DeleteConfirmView: View {
+    @Environment(\.bbWidth) private var width
     @Environment(\.theme) private var t
     var onDone: () -> Void = {}
     @State private var typed = ""
@@ -804,7 +823,7 @@ struct DeleteConfirmView: View {
         }
         .scrollDismissesKeyboard(typeSize.isAccessibilitySize ? .immediately : .interactively)   // the button below the keyboard is reached by scrolling
         .background(t.bg.ignoresSafeArea())
-        .navigationTitle("Type DELETE to confirm").navigationBarTitleDisplayMode(.large).toolbar(.hidden, for: .tabBar)
+        .navigationTitle("Type DELETE to confirm").navigationBarTitleDisplayMode(.large).toolbar(width == .side ? .automatic : .hidden, for: .tabBar)
         .navigationDestination(isPresented: $step2) { DeletePasswordView(onDone: onDone) }
         .safeAreaInset(edge: .bottom) {
             if !typeSize.isAccessibilitySize {
@@ -813,6 +832,7 @@ struct DeleteConfirmView: View {
                     .background(t.bg)   // text that scrolls under the button is covered, not drawn through it
             }
         }
+        .bbColumn()
         .onAppear { focus = true }
     }
 }
@@ -824,6 +844,7 @@ struct DeleteConfirmView: View {
 /// Apple first says that deleting does not stop it, and the person may go on. The server decides both.
 /// NEEDS DATA PI-A60: "Confirm with Face ID instead": the app has no step-up by Face ID (stepUp takes the password).
 struct DeletePasswordView: View {
+    @Environment(\.bbWidth) private var width
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
     var onDone: () -> Void = {}
@@ -837,6 +858,8 @@ struct DeletePasswordView: View {
     @State private var manage = false
     /// "I know, go on" was tapped: true for the rest of this one delete, false again when the flow is reopened.
     @State private var storeRenewalKnown = false
+    /// The store plan is billed through Google Play: the page says so and opens Google Play subscriptions.
+    @State private var billedByGoogle = false
     /// The confirm token the server did not use: only its question about the Apple plan leaves one.
     @State private var unusedToken: String?
     @FocusState private var focus: Bool
@@ -853,7 +876,7 @@ struct DeletePasswordView: View {
         }
             .background(t.bg.ignoresSafeArea())
             .navigationBarBackButtonHidden(stage == .emailed).toolbar(stage == .emailed ? .hidden : .automatic, for: .navigationBar)
-            .toolbar(.hidden, for: .tabBar)
+            .toolbar(width == .side ? .automatic : .hidden, for: .tabBar)
             .manageSubscriptionsSheet(isPresented: $manage)
             // Back from Apple's sheet: the flow asks the server again.
             .onChange(of: manage) { _, open in if !open { Task { await go() } } }
@@ -880,6 +903,7 @@ struct DeletePasswordView: View {
                     .background(t.bg)   // text that scrolls under the button is covered, not drawn through it
             }
         }
+        .bbColumn()
         .onAppear { focus = true }
     }
     private var passwordStep: some View {
@@ -947,6 +971,7 @@ struct DeletePasswordView: View {
             page
             ScrollView { page }.scrollBounceBehavior(.basedOnSize)
         }
+        .bbColumn()
     }
     private func cardButton(_ title: LocalizedStringResource, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -979,13 +1004,21 @@ struct DeletePasswordView: View {
             }
         }
     }
-    /// The plan is paid through Apple and goes on after the delete: only the person can stop it.
+    /// The plan is paid through a store and goes on after the delete: only the person can stop it.
     private var storeRenewalView: some View {
         outcome(icon: "creditcard", title: "Your account is not deleted yet.", id: "delete-store-title",
-                text: "Your plan is paid through Apple. Deleting your account doesn't stop it: only you can, in your App Store subscriptions. Until you do, Apple keeps charging you.") {
+                text: billedByGoogle
+                    ? "Your plan is paid through Google Play. Deleting your account doesn't stop it: only you can, in your Google Play subscriptions. Until you do, Google keeps charging you."
+                    : "Your plan is paid through Apple. Deleting your account doesn't stop it: only you can, in your App Store subscriptions. Until you do, Apple keeps charging you.") {
             VStack(spacing: 8) {
-                TextAction(title: String(localized: "Open App Store subscriptions"), id: "delete-store-open", color: t.accentDeep) {
-                    if let u = URL(string: "https://apps.apple.com/account/subscriptions") { UIApplication.shared.open(u) }
+                if billedByGoogle {
+                    TextAction(title: String(localized: "Open Google Play subscriptions"), id: "delete-store-open", color: t.accentDeep) {
+                        if let u = PlanState.Source.googleStoreURL { UIApplication.shared.open(u) }
+                    }
+                } else {
+                    TextAction(title: String(localized: "Open App Store subscriptions"), id: "delete-store-open", color: t.accentDeep) {
+                        if let u = URL(string: "https://apps.apple.com/account/subscriptions") { UIApplication.shared.open(u) }
+                    }
                 }
                 PrimaryButton(title: String(localized: "I know, go on"), busy: busy, danger: true, id: "delete-store-continue") {
                     storeRenewalKnown = true; Task { await go() }
@@ -1025,7 +1058,10 @@ struct DeletePasswordView: View {
         } catch {
             let raw = Self.raw(error)
             if raw.contains("store_renewal_unconfirmed") {
-                unusedToken = token; err = nil; stage = .storeRenewal
+                unusedToken = token; err = nil
+                let planState = await Task.detached { try? s.applePlanState() }.value
+                billedByGoogle = planState.flatMap(PlanState.parse)?.source == .google
+                stage = .storeRenewal
             } else if kept != nil, raw.contains("confirmation_required") {
                 // The token ran out while the question was open.
                 password = ""; err = String(localized: "Enter your password again. Nothing was deleted."); stage = .password
@@ -1074,11 +1110,11 @@ struct HealthItemsView: View {
             Section {
                 if rows.isEmpty { Text("Nothing to fix here.").foregroundStyle(t.textSecondary).frame(maxWidth: .infinity).listRowBackground(t.card) }
                 ForEach(rows, id: \.id) { r in
-                    NavigationLink { ItemView(row: r) } label: { ItemRow(row: r) }
+                    BBLink { ItemView(row: r) } label: { ItemRow(row: r) }
                         .accessibilityIdentifier("health-item-\(r.item.title)").listRowBackground(t.card)
                 }
             }
         }
-        .accountList(t).navigationTitle(Text(verbatim: title)).navigationBarTitleDisplayMode(.inline)
+        .accountList(t).bbColumn(680).navigationTitle(Text(verbatim: title)).navigationBarTitleDisplayMode(.inline)
     }
 }

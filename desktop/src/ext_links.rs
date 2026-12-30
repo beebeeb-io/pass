@@ -1,6 +1,10 @@
 //! The default browser and the Beebeeb Pass browser extension: which browser the person uses, whether the
 //! extension is already in it, and where its store page is. Nothing here reads a page, a profile's data or a secret;
 //! it looks at one registry value and at folder names.
+//!
+//! Do not call this module `browsers`: XProtect on the Mac looks for words in a program, and its older rules (seen in
+//! 5287, gone in 5380) took that name, together with a module of the file dialog library and a word of the word list,
+//! for known malware and moved the app to the trash.
 
 use std::path::{Path, PathBuf};
 
@@ -40,7 +44,10 @@ pub const EDGE_ID: &str = or(
         EDGE_STORE_ID
     },
 );
-pub const EDGE_URL: &str = or(option_env!("PASS_EXT_EDGE_URL"), "");
+pub const EDGE_URL: &str = or(
+    option_env!("PASS_EXT_EDGE_URL"),
+    "https://microsoftedge.microsoft.com/addons/detail/hkcbdgjbhpicekpkhdagjpbjbjmneobo",
+);
 /// Firefox has no store ID the app checks; the add-on id is fixed by the extension's manifest.
 pub const FIREFOX_ID: &str = beebeeb_pass_nm::trust::FIREFOX_EXTENSION_ID;
 /// The Firefox add-on page (placeholder until the listing exists; set `PASS_EXT_FIREFOX_URL` at build time).
@@ -532,13 +539,31 @@ fn safe_url(url: &str) -> bool {
             .any(|c| c.is_whitespace() || matches!(c, '"' | '^' | '%' | '<' | '>' | '|'))
 }
 
-/// Open the store page in `b`. Windows only; elsewhere nothing happens.
+/// Open the store page in `b`; on a Mac without that browser, in the one it has. Linux: Firefox only.
 pub fn open_store(b: Browser) {
     #[cfg(target_os = "macos")]
-    if b == Browser::Firefox && safe_url(b.url()) {
-        let _ = std::process::Command::new("open")
-            .args(["-b", "org.mozilla.firefox", b.url()])
-            .spawn();
+    {
+        let bundle = match b {
+            Browser::Chrome => "com.google.chrome",
+            Browser::Edge => "com.microsoft.edgemac",
+            Browser::Firefox => "org.mozilla.firefox",
+            Browser::Other => return,
+        };
+        let url = b.url();
+        if !safe_url(url) {
+            return;
+        }
+        std::thread::spawn(move || {
+            let open = |args: &[&str]| {
+                std::process::Command::new("open")
+                    .args(args)
+                    .status()
+                    .is_ok_and(|s| s.success())
+            };
+            if !open(&["-b", bundle, url]) {
+                open(&[url]);
+            }
+        });
     }
     #[cfg(target_os = "linux")]
     if b == Browser::Firefox && safe_url(b.url()) {

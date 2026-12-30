@@ -26,6 +26,7 @@ export const en: Record<string, string> = {
   'import.err.locked': 'Pass is locked. Unlock it and try again.',
   'import.err.gone': 'The import stopped before everything was in. Import the file again: what is already in your vault does not come in twice.',
   'import.err.other': 'Another import is still running in another tab. Wait until it is done, then import this file.',
+  'import.err.otherVault': "Pass couldn't read all your vaults, so it can't tell what you already have. Nothing was added. Try again.",
   'import.err.away': 'Your import stopped. {line}',
   'import.parsing': 'Reading your file...',
   'import.back': 'Back',

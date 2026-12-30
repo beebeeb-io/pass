@@ -5,12 +5,13 @@ use std::collections::{HashMap, VecDeque};
 use beebeeb_pass::PassError;
 use beebeeb_pass::TransportError;
 use beebeeb_pass::access::PassState;
+use beebeeb_pass::api::{BULK_MAX_BYTES, BULK_MAX_ITEMS, BulkRequest, PassTransport, Role};
 use beebeeb_pass::cache::PassCache;
 use beebeeb_pass::entry_guard::{guard_write, is_protected, keep_entries_out};
 use beebeeb_pass::merge::{MergePolicy, merge_items};
 use beebeeb_pass::model::{Item, key_entry_protected};
 use beebeeb_pass::trash::{TrashTime, TrashWatch};
-use beebeeb_pass_import::{Action, Skipped, plan};
+use beebeeb_pass_import::{Action, Existing, Matcher, Skipped};
 use js_sys::{Object, Reflect, Uint8Array};
 use uuid::Uuid;
 use wasm_bindgen::prelude::*;
@@ -31,11 +32,23 @@ fn retry_after(body: &str) -> u64 {
         .clamp(1, 300)
 }
 
+/// Another vault of the account gave no answer: the network dropped or the server failed (5xx). Matching
+/// without it could add an item twice, so the import stops before writing anything.
+fn no_answer(e: &PassError) -> bool {
+    match e {
+        PassError::Transport(TransportError::Network(_)) => true,
+        PassError::Transport(TransportError::Http { status, .. }) => *status >= 500,
+        _ => false,
+    }
+}
+
 /// An import: what is still to be written and what was done so far. It is kept in the session when the server says
 /// "too many" (`importContinue`). It holds items in the clear, so it lives only there, where a lock drops it
 /// (`reset_client`).
 pub(crate) struct ImportJob {
     id: String,
+    /// The vault the import was aimed at (for the Beebeeb Pass entry check). A write carries its own vault: an
+    /// item that sits in another own vault is updated there.
     vault: Uuid,
     left: VecDeque<Write>,
     imported: usize,
@@ -45,14 +58,22 @@ pub(crate) struct ImportJob {
     failed: Vec<serde_json::Value>,
     preview: serde_json::Value,
     refusals: u32,
+    /// False once the server says it has no bulk route (404/405/501): the rest goes one by one.
+    bulk: bool,
+    /// The items this import updated, or found already the same (vault, item), since the last answer: the host refreshes
+    /// their shared copies afterwards.
+    updated_items: Vec<(Uuid, Uuid)>,
 }
 
 /// One item still to be written. Its id is fixed here, so sending it again cannot make a second one.
 struct Write {
+    vault: Uuid,
     id: Uuid,
     item: Item,
     /// The copy and the revision an update was planned from; `None`: a new item.
     from: Option<(Option<Item>, u64)>,
+    /// True once a bulk answer refused it or did not line up: it goes one by one from then on.
+    single: bool,
 }
 
 impl ImportJob {
@@ -64,10 +85,15 @@ impl ImportJob {
         }
     }
 
-    fn answer(&self, wait: Option<u64>) -> Result<JsValue, JsError> {
+    fn answer(&mut self, wait: Option<u64>) -> Result<JsValue, JsError> {
+        // Each answer names only what is new since the last one.
+        let updated = std::mem::take(&mut self.updated_items);
         let mut out = serde_json::json!({
             "imported": self.imported, "updated": self.updated, "here": self.here, "twice": self.twice,
             "failed": self.failed, "preview": self.preview,
+            "updated_items": updated.iter()
+                .map(|(vault, id)| serde_json::json!([vault.to_string(), id.to_string()]))
+                .collect::<Vec<_>>(),
         });
         if let Some(wait) = wait {
             out["wait"] = wait.into();
@@ -84,21 +110,339 @@ impl PassSession {
             .ok_or_else(|| JsError::new("import_gone"))
     }
 
+    /// Whether a write may join a bulk batch: never the Beebeeb Pass entry, and an update only while the
+    /// cached revision is the one it was planned from.
+    fn can_bulk(&self, w: &Write) -> bool {
+        if w.single || is_protected(&w.item) {
+            return false;
+        }
+        match &w.from {
+            None => true,
+            Some((_, rev)) => matches!(
+                self.client.cache().get_item(&w.vault, &w.id),
+                Ok(Some(c)) if c.revision == *rev
+            ),
+        }
+    }
+
+    /// Before an update is written: the item's own key, learned from the server as the iPhone learns it before a save.
+    /// A session that only listed, or came from a copy that did not say which rows hold their own key, does not have
+    /// it yet; writing without it would give the item a new key, and the people it is shared with could not open the
+    /// next copy.
+    async fn learn_update_key(
+        &mut self,
+        vault: &Uuid,
+        item: &Uuid,
+        base: u64,
+    ) -> Result<(), PassError> {
+        if self.client.item_key(vault, item).is_some() {
+            return Ok(());
+        }
+        if base > 0 {
+            return self.client.learn_key(vault, item, base).await;
+        }
+        let held = self.client.cache().vault_revision(vault)?;
+        self.client.cache_mut().set_vault_revision(vault, 0)?;
+        match self.client.pull(vault).await {
+            // No answer: the write would not get one either.
+            Err(e @ PassError::Transport(_)) => {
+                self.client.cache_mut().set_vault_revision(vault, held)?;
+                Err(e)
+            }
+            // Another item of the vault that does not open is no reason to refuse this save.
+            _ => Ok(()),
+        }
+    }
+
     /// Writes what is left of `job`. At the server's write limit the job stays in the session and the answer says how
     /// long to wait. A refused write leaves nothing in the cache, only the new item's key, which the next try uses.
+    /// Writes going to one vault go in bulk batches when the server has the route; the rest one by one as before.
     async fn run_import(&mut self, mut job: ImportJob) -> Result<JsValue, JsError> {
-        while let Some(w) = job.left.pop_front() {
+        // Learn the item's own key for every update before anything is written.
+        let updates: Vec<(Uuid, Uuid, u64)> = job
+            .left
+            .iter()
+            .filter_map(|w| match &w.from {
+                Some((_, rev)) if self.client.item_key(&w.vault, &w.id).is_none() => {
+                    Some((w.vault, w.id, *rev))
+                }
+                _ => None,
+            })
+            .collect();
+        // Many updates of one vault: one full listing teaches all their keys.
+        let mut per_vault: HashMap<Uuid, usize> = HashMap::new();
+        for (v, _, _) in &updates {
+            *per_vault.entry(*v).or_default() += 1;
+        }
+        let mut listed: Vec<Uuid> = Vec::new();
+        for (v, n) in per_vault {
+            if n <= 3 {
+                continue;
+            }
+            let held = self.client.cache().vault_revision(&v).map_err(pe)?;
+            let cache = self.client.cache_mut();
+            cache.set_vault_revision(&v, 0).map_err(pe)?;
+            match self.client.pull(&v).await {
+                Ok(_) => listed.push(v),
+                // Not listed: the loop below asks per item, and says why when that fails too.
+                Err(_) => {
+                    let cache = self.client.cache_mut();
+                    cache.set_vault_revision(&v, held).map_err(pe)?;
+                }
+            }
+        }
+        let mut unkeyed: Vec<((Uuid, Uuid), String)> = Vec::new();
+        for (vault, id, rev) in updates {
+            if listed.contains(&vault) {
+                continue;
+            }
+            let Err(e) = self.learn_update_key(&vault, &id, rev).await else {
+                continue;
+            };
+            // The server's write limit or a lost session: the same answers as for a write below.
+            if let PassError::Transport(TransportError::Http { status: 429, body }) = &e {
+                job.refusals += 1;
+                if job.refusals < MAX_REFUSALS {
+                    let answer = job.answer(Some(retry_after(body)));
+                    self.import_job = Some(job);
+                    return answer;
+                }
+                job.leave(&e.to_string());
+                return job.answer(None);
+            }
+            if matches!(
+                &e,
+                PassError::Transport(TransportError::Http { status: 401, .. })
+            ) {
+                return Err(pe(e));
+            }
+            // The vault, the access to it or the plan is gone: every item after this one gets the same answer.
+            if matches!(
+                &e,
+                PassError::UnknownVault(_)
+                    | PassError::Transport(TransportError::Http {
+                        status: 403 | 404,
+                        ..
+                    })
+            ) {
+                job.leave(&e.to_string());
+                return job.answer(None);
+            }
+            unkeyed.push(((vault, id), e.to_string()));
+        }
+        if !unkeyed.is_empty() {
+            let mut left = VecDeque::new();
+            for w in job.left.drain(..) {
+                match unkeyed.iter().find(|((v, i), _)| *v == w.vault && *i == w.id) {
+                    Some((_, why)) => job
+                        .failed
+                        .push(serde_json::json!({"label": w.item.title, "reason": why})),
+                    None => left.push_back(w),
+                }
+            }
+            job.left = left;
+        }
+        let mut force_single = 0usize;
+        while !job.left.is_empty() {
+            let take_bulk = job.bulk
+                && force_single == 0
+                && job.left.front().is_some_and(|w| self.can_bulk(w));
+            if take_bulk {
+                let batch_vault = job.left.front().map(|w| w.vault).unwrap();
+                let mut entries = Vec::new();
+                let mut batch: Vec<Write> = Vec::new();
+                let mut size = 16usize;
+                while batch.len() < BULK_MAX_ITEMS {
+                    let fits = job
+                        .left
+                        .front()
+                        .is_some_and(|w| w.vault == batch_vault && self.can_bulk(w));
+                    if !fits {
+                        break;
+                    }
+                    let w = job.left.pop_front().unwrap();
+                    match self.client.bulk_entry(&w.vault, &w.id, &w.item) {
+                        Ok(entry) => {
+                            let n = entry.ciphertext.len() + 96;
+                            if !batch.is_empty() && size + n > BULK_MAX_BYTES {
+                                job.left.push_front(w);
+                                break;
+                            }
+                            size += n;
+                            entries.push(entry);
+                            batch.push(w);
+                        }
+                        Err(e) => {
+                            let line =
+                                serde_json::json!({"label": w.item.title, "reason": e.to_string()});
+                            job.failed.push(line);
+                        }
+                    }
+                }
+                if batch.is_empty() {
+                    continue;
+                }
+                let reply = self
+                    .client
+                    .transport()
+                    .put_items_bulk(&batch_vault, &BulkRequest { items: entries })
+                    .await;
+                match reply {
+                    Ok(resp) => {
+                        let mut results = resp.results.into_iter();
+                        let mut redo: Vec<Write> = Vec::new();
+                        let mut misaligned = false;
+                        for w in batch {
+                            if misaligned {
+                                redo.push(w);
+                                continue;
+                            }
+                            match results.next() {
+                                Some(x) if x.id == w.id => {
+                                    if matches!(
+                                        x.status.as_str(),
+                                        "created" | "updated" | "unchanged"
+                                    ) {
+                                        match self.client.bulk_saved(
+                                            &w.vault,
+                                            &w.id,
+                                            w.item.clone(),
+                                            x.revision.unwrap_or(0),
+                                        ) {
+                                            Ok(()) => {
+                                                job.refusals = 0;
+                                                match w.from {
+                                                    None => job.imported += 1,
+                                                    Some(_) => {
+                                                        job.updated += 1;
+                                                        job.updated_items.push((w.vault, w.id));
+                                                    }
+                                                }
+                                            }
+                                            Err(e) => {
+                                                let line = serde_json::json!({
+                                                    "label": w.item.title, "reason": e.to_string(),
+                                                });
+                                                job.failed.push(line);
+                                            }
+                                        }
+                                    } else if x.error.as_deref() == Some("revision_conflict") {
+                                        redo.push(w);
+                                    } else if x.error.as_deref() == Some("limit_reached") {
+                                        let line = serde_json::json!({
+                                            "label": w.item.title,
+                                            "reason": "limit exceeded: this vault is full",
+                                        });
+                                        job.failed.push(line);
+                                    } else {
+                                        let why = x.error.unwrap_or(x.status);
+                                        let line = serde_json::json!({
+                                            "label": w.item.title,
+                                            "reason": format!("not imported: {why}"),
+                                        });
+                                        job.failed.push(line);
+                                    }
+                                }
+                                _ => {
+                                    misaligned = true;
+                                    redo.push(w);
+                                }
+                            }
+                        }
+                        if !redo.is_empty() {
+                            force_single = redo.len();
+                            for mut w in redo.into_iter().rev() {
+                                w.single = true;
+                                job.left.push_front(w);
+                            }
+                        }
+                    }
+                    Err(TransportError::Http { status: 429, body }) => {
+                        job.refusals += 1;
+                        let again = job.refusals < MAX_REFUSALS;
+                        for w in batch.into_iter().rev() {
+                            job.left.push_front(w);
+                        }
+                        if again {
+                            let answer = job.answer(Some(retry_after(&body)));
+                            self.import_job = Some(job);
+                            return answer;
+                        }
+                        job.leave(&format!("http 429: {body}"));
+                        break;
+                    }
+                    Err(TransportError::Http { status: 401, body }) => {
+                        return Err(pe(PassError::Transport(TransportError::Http {
+                            status: 401,
+                            body,
+                        })));
+                    }
+                    Err(TransportError::Http { status: 404, body }) => {
+                        let listed = match self.auth.pass_root() {
+                            Ok(root) => self
+                                .client
+                                .list_vaults(root)
+                                .await
+                                .ok()
+                                .map(|vs| vs.iter().any(|v| v.id == batch_vault)),
+                            Err(_) => None,
+                        };
+                        for w in batch.into_iter().rev() {
+                            job.left.push_front(w);
+                        }
+                        match listed {
+                            Some(false) => {
+                                job.leave(&format!("http 404: {body}"));
+                                break;
+                            }
+                            // An older server has no bulk route; the vault is there (or could not be checked).
+                            Some(true) | None => job.bulk = false,
+                        }
+                    }
+                    Err(TransportError::Http { status: 403, body }) => {
+                        for w in batch.into_iter().rev() {
+                            job.left.push_front(w);
+                        }
+                        job.leave(&format!("http 403: {body}"));
+                        break;
+                    }
+                    Err(TransportError::Http {
+                        status: 405 | 501, ..
+                    }) => {
+                        job.bulk = false;
+                        for w in batch.into_iter().rev() {
+                            job.left.push_front(w);
+                        }
+                    }
+                    Err(_) => {
+                        // A 5xx, a dropped connection or anything else: some entries may have landed. Send
+                        // these one by one; a landed one comes back as a conflict and joins.
+                        force_single = batch.len();
+                        for mut w in batch.into_iter().rev() {
+                            w.single = true;
+                            job.left.push_front(w);
+                        }
+                    }
+                }
+                continue;
+            }
+            let Some(w) = job.left.pop_front() else {
+                break;
+            };
+            if force_single > 0 {
+                force_single -= 1;
+            }
             let saved = match &w.from {
                 None => {
                     let item = w.item.clone();
-                    self.client.save_item(&job.vault, &w.id, item).await
+                    self.client.save_item(&w.vault, &w.id, item).await
                 }
                 // Against the copy it was planned from: what another device saves during the import is joined, not undone.
                 Some((base, revision)) => {
                     let (item, base) = (w.item.clone(), base.clone());
                     let policy = MergePolicy::LastWriterWins;
                     self.client
-                        .save_item_from(&job.vault, &w.id, item, base, *revision, policy)
+                        .save_item_from(&w.vault, &w.id, item, base, *revision, policy)
                         .await
                 }
             };
@@ -107,7 +451,10 @@ impl PassSession {
                     job.refusals = 0;
                     match w.from {
                         None => job.imported += 1,
-                        Some(_) => job.updated += 1,
+                        Some(_) => {
+                            job.updated += 1;
+                            job.updated_items.push((w.vault, w.id));
+                        }
                     }
                     continue;
                 }
@@ -170,6 +517,20 @@ impl PassSession {
         to_js(&serde_json::json!({"revision": revision, "items": items}))
     }
 
+    /// Cached pull since `since`: the session cache keeps what it reads (a later pull only fetches changes), and the
+    /// JSON is the same as `pullItems`. Offline it gives what is held here.
+    #[wasm_bindgen(js_name = pullRows)]
+    pub async fn pull_rows(&mut self, vault_id: &str, since: f64) -> Result<JsValue, JsError> {
+        let vid = uuid(vault_id)?;
+        let (revision, items) = self
+            .client
+            .pull_rows(&vid, since as u64)
+            .await
+            .map_err(pe)?;
+        let items = self.rows_to_js(&vid, &items)?;
+        to_js(&serde_json::json!({"revision": revision, "items": items}))
+    }
+
     /// Mirrors a full `pullItems` answer (JSON text) into the session cache, so the offline snapshot has the items.
     /// Synchronous on purpose: no borrow is held across an await, so it never collides with a running upload.
     #[wasm_bindgen(js_name = cacheFetched)]
@@ -222,7 +583,7 @@ impl PassSession {
     /// Of the Beebeeb Pass entry only the flags and tags are written (see `entry_guard::guard_write`).
     #[wasm_bindgen(js_name = saveItem)]
     pub async fn save_item(
-        &self,
+        &mut self,
         vault_id: &str,
         item_id: &str,
         item: JsValue,
@@ -233,7 +594,7 @@ impl PassSession {
         let item = guard_write(stored.as_ref(), item_from_js(&item)?).map_err(pe)?;
         let rev = self
             .client
-            .put_at(&vid, &iid, &item, base)
+            .put_kept(&vid, &iid, item.clone(), base)
             .await
             .map_err(pe)?;
         self.keep_entry(&vid, &iid, rev, &item);
@@ -243,7 +604,7 @@ impl PassSession {
     /// Deletes an item for good. The Beebeeb Pass entry is refused (`key_entry_protected`).
     #[wasm_bindgen(js_name = deleteItem)]
     pub async fn delete_item(
-        &self,
+        &mut self,
         vault_id: &str,
         item_id: &str,
         base_revision: f64,
@@ -259,6 +620,7 @@ impl PassSession {
             return Err(pe(key_entry_protected()));
         }
         let rev = self.client.delete_at(&vid, &iid, base).await.map_err(pe)?;
+        self.client.deleted(&vid, &iid, rev).map_err(pe)?;
         Ok(rev as f64)
     }
 
@@ -347,11 +709,14 @@ impl PassSession {
     /// Writes an import into `vault_id`. Pulls first, so the vault limit holds and the items that are there are known:
     /// `beebeeb_pass_import::plan` matches the file with them. A new item gets a fresh id, one that is there gets what is
     /// new in the file (nothing is taken away), one that is the same is left alone. So a second run adds nothing twice.
+    /// The items of the account's other own vaults are matched too: an item an earlier import put in another vault is
+    /// updated there, never added again.
     /// Returns `{imported, updated, here, twice, failed: [{label, reason}], preview}`: added, updated, there already,
     /// and left out because the file holds them twice. One failing item does not stop the rest.
     /// The Beebeeb Pass entry of a Beebeeb backup stays out, as a `failed` line, while travel mode is on, in a shared vault, when the
     /// account has one already, or when its words are for another account.
     /// `password` (optional) is the file password of a format with `needsPassword`.
+    /// When another own vault cannot be read (network or 5xx), rejects with `other_vault_unread` and writes nothing.
     /// When the server says "too many", the answer so far also has `wait` (seconds) and `job`: call `importContinue(job)`
     /// after the wait, or `importCancel(job)`. A new import drops an earlier job.
     #[wasm_bindgen(js_name = importCommit)]
@@ -367,37 +732,85 @@ impl PassSession {
         let stamp = now_ms();
         let mut import = parse_import(format, data, stamp, password.as_deref())?;
         let mut failed = Vec::new();
+        let root = self.auth.pass_root().map_err(pe)?;
         let entries: Vec<Item> = import.key_entries().cloned().collect();
         if !entries.is_empty() {
-            let root = self.auth.pass_root().map_err(pe)?;
             let auth = Some(&self.auth);
             let why = keep_entries_out(auth, &mut self.client, root, &vid, &entries).await;
             let left = import.leave_key_entries(&why);
             let line = |s: Skipped| serde_json::json!({"label": s.label, "reason": s.reason, "kept": s.kept});
             failed.extend(left.into_iter().map(line));
         }
-        self.client.pull(&vid).await.map_err(pe)?;
-        let mut revisions: HashMap<Uuid, u64> = HashMap::new();
-        let mut existing: Vec<(Uuid, Item)> = self
-            .client
-            .cache()
-            .list_items(&vid)
-            .map_err(pe)?
-            .into_iter()
-            .filter(|(_, c)| !is_protected(&c.item))
-            .map(|(id, c)| {
-                revisions.insert(id, c.revision);
-                (id, c.item)
-            })
-            .collect();
-        existing.sort_by_key(|(id, i)| (i.created, *id));
+        let listed = match self.client.list_vaults(root).await {
+            Ok(l) => l,
+            Err(e) => {
+                if no_answer(&e) {
+                    return Err(JsError::new("other_vault_unread"));
+                }
+                return Err(pe(e));
+            }
+        };
+        let mut vaults: Vec<Uuid> = vec![vid];
+        for v in listed.iter().filter(|v| v.role == Role::Owner) {
+            if !vaults.contains(&v.id) {
+                vaults.push(v.id);
+            }
+        }
+        let mut pool: Vec<Existing> = Vec::new();
+        let mut revisions: HashMap<(Uuid, Uuid), u64> = HashMap::new();
+        let mut bases: HashMap<(Uuid, Uuid), Item> = HashMap::new();
+        for v in vaults {
+            match self.client.pull(&v).await {
+                Ok(_) => {}
+                Err(e) => {
+                    if v == vid {
+                        return Err(pe(e));
+                    }
+                    if no_answer(&e) {
+                        return Err(JsError::new("other_vault_unread"));
+                    }
+                    if matches!(
+                        &e,
+                        PassError::Transport(TransportError::Http {
+                            status: 401 | 429,
+                            ..
+                        })
+                    ) {
+                        return Err(pe(e));
+                    }
+                    // A vault that does not open here (no key, gone, no access) is left out.
+                    continue;
+                }
+            }
+            let mut rows: Vec<(Uuid, Item)> = self
+                .client
+                .cache()
+                .list_items(&v)
+                .map_err(pe)?
+                .into_iter()
+                .filter(|(_, c)| !is_protected(&c.item))
+                .map(|(id, c)| {
+                    revisions.insert((v, id), c.revision);
+                    (id, c.item)
+                })
+                .collect();
+            rows.sort_by_key(|(id, i)| (i.created, *id));
+            for (id, item) in rows {
+                bases.insert((v, id), item.clone());
+                pool.push((v, id, item));
+            }
+        }
+        // Oldest first, across every vault: "the first match" is the first in the pool.
+        pool.sort_by_key(|(v, id, item)| (item.created, *id, *v));
         // A Beebeeb Pass entry that may come in is never matched with another item: it is added as it is.
         let (entries, items): (Vec<Item>, Vec<Item>) = std::mem::take(&mut import.items)
             .into_iter()
             .partition(is_protected);
         import.items = items;
-        let plan = plan(&existing, &import, true, stamp);
+        let mut matcher = Matcher::new(pool);
+        let plan = matcher.plan(&vid, &import.items, true, stamp);
         let mut left = VecDeque::new();
+        let mut updated_items: Vec<(Uuid, Uuid)> = Vec::new();
         for action in entries.into_iter().map(Action::Add).chain(plan.actions) {
             left.push_back(match action {
                 Action::Add(mut item) => {
@@ -405,19 +818,31 @@ impl PassSession {
                     item.updated = stamp;
                     let id = Uuid::new_v4();
                     Write {
+                        vault: vid,
                         id,
                         item,
                         from: None,
+                        single: false,
                     }
                 }
                 Action::Update { id, item } => {
-                    let base = existing.iter().find(|(e, _)| *e == id);
-                    let base = base.map(|(_, i)| i.clone());
-                    let revision = revisions.get(&id).copied().unwrap_or(0);
+                    let vault = matcher.vault_of(&id).unwrap_or(vid);
+                    let base = bases.get(&(vault, id)).cloned();
+                    let revision = revisions.get(&(vault, id)).copied().unwrap_or(0);
                     let from = Some((base, revision));
-                    Write { id, item, from }
+                    Write {
+                        vault,
+                        id,
+                        item,
+                        from,
+                        single: false,
+                    }
                 }
-                Action::Unchanged(_) => continue,
+                // An import that a lock cut off may have written it without refreshing its shared copies.
+                Action::Unchanged(id) => {
+                    updated_items.push((matcher.vault_of(&id).unwrap_or(vid), id));
+                    continue;
+                }
             });
         }
         let job = ImportJob {
@@ -431,6 +856,8 @@ impl PassSession {
             failed,
             preview: preview_json(&import),
             refusals: 0,
+            bulk: true,
+            updated_items,
         };
         self.run_import(job).await
     }
@@ -441,12 +868,24 @@ impl PassSession {
     pub async fn import_continue(&mut self, job: &str) -> Result<JsValue, JsError> {
         let mut job = self.take_import(job)?;
         // What another device deleted or moved during the wait stays that way: an update of it is left out. Without an
-        // answer nobody knows, and the writes below say why.
-        if self.client.pull(&job.vault).await.is_ok() {
+        // answer nobody knows, and the writes below say why. Every vault that still has writes is pulled.
+        let mut vaults: Vec<Uuid> = Vec::new();
+        for w in &job.left {
+            if !vaults.contains(&w.vault) {
+                vaults.push(w.vault);
+            }
+        }
+        let mut pulled: Vec<Uuid> = Vec::new();
+        for v in vaults {
+            if self.client.pull(&v).await.is_ok() {
+                pulled.push(v);
+            }
+        }
+        if !pulled.is_empty() {
             let mut left = VecDeque::new();
             for w in job.left.drain(..) {
-                let there = self.client.cache().get_item(&job.vault, &w.id);
-                if w.from.is_some() && matches!(there, Ok(None)) {
+                let there = self.client.cache().get_item(&w.vault, &w.id);
+                if w.from.is_some() && pulled.contains(&w.vault) && matches!(there, Ok(None)) {
                     job.failed.push(serde_json::json!({
                         "label": w.item.title,
                         "reason": "not imported: the item was deleted or moved on another device",

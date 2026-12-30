@@ -354,12 +354,13 @@ impl PassSession {
         r
     }
 
-    /// The item shares I made: `[{share_id, vault_id, item_id, role, status: pending|active, recipient_id, recipient_email,
-    /// recipient_compared}]` (the address comes from the pin store).
+    /// Every item share this account may see: its own and those a manager shared from a vault it owns (rows carry
+    /// `shared_by`): `[{share_id, vault_id, item_id, role, status: pending|active, recipient_id, recipient_email,
+    /// recipient_compared, shared_by?}]` (the address comes from the pin store).
     #[wasm_bindgen(js_name = myItemShares)]
     pub async fn my_item_shares(&self) -> Result<JsValue, JsError> {
         to_js(
-            &share::my_item_shares(&self.auth, &self.peers_copy())
+            &share::all_item_shares(&self.auth, &self.peers_copy())
                 .await
                 .map_err(pe)?,
         )
@@ -395,23 +396,31 @@ impl PassSession {
         item_id: &str,
     ) -> Result<f64, JsError> {
         let (vid, iid) = (uuid(vault_id)?, uuid(item_id)?);
-        // Learn the key and the saved body: a pull from the cached revision sees the new one; from 0 if the key is unknown.
-        if self.client.item_key(&vid, &iid).is_none() {
+        // The key and the saved body are in the cache after a save; pull only when either is missing.
+        let known = self.client.item_key(&vid, &iid).is_some()
+            && self.client.cache().get_item(&vid, &iid).map_err(pe)?.is_some();
+        if !known {
             self.client
                 .cache_mut()
                 .set_vault_revision(&vid, 0)
                 .map_err(pe)?;
+            self.client.pull(&vid).await.map_err(pe)?;
         }
-        self.client.pull(&vid).await.map_err(pe)?;
         // The Beebeeb Pass entry never leaves through a share, not even one an old client made.
         if let Some(c) = self.client.cache().get_item(&vid, &iid).map_err(pe)?
             && is_protected(&c.item)
         {
             return Ok(0.0);
         }
-        let n = share::push_item_shares(&self.auth, &self.client, &vid, &iid)
-            .await
-            .map_err(pe)?;
+        let n = share::push_item_shares_with(
+            &self.auth,
+            &self.client,
+            &self.peers_copy(),
+            &vid,
+            &iid,
+        )
+        .await
+        .map_err(pe)?;
         Ok(n as f64)
     }
 

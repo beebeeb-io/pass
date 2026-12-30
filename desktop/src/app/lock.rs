@@ -20,8 +20,20 @@ pub enum Step {
     Unavailable,
 }
 
+/// An unlock press that arrived while an older job was still ending, kept for right after it.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Press {
+    Password,
+    Pin,
+    Hello,
+}
+
 /// What only the lock screen knows.
 pub struct LockUi {
+    /// An unlock job of Pass itself is running ("Unlocking…" shows; a press meanwhile is kept).
+    pub opening: bool,
+    /// A press made while an older job was ending, done once it has.
+    pub then: Option<Press>,
     /// Failed Hello checks since the last good unlock.
     pub hello_fails: u8,
     /// The server ended the session: only the password (a full sign-in) opens the vault now.
@@ -52,6 +64,8 @@ pub struct LockUi {
 impl Default for LockUi {
     fn default() -> Self {
         Self {
+            opening: false,
+            then: None,
             hello_fails: 0,
             ended: false,
             step: None,
@@ -109,6 +123,11 @@ impl LockUi {
             ..Self::default()
         };
     }
+
+    /// A kept press, done now that the job before it ended. Cleared before it runs: a failure does not press again.
+    pub fn take_then(&mut self) -> Option<Press> {
+        self.then.take()
+    }
 }
 
 /// An offline vault opened (or not): `root.json` may have changed on disk (platform unlock added, password
@@ -138,12 +157,40 @@ fn local_opened(session: &Shared, generation: u64, dir: &Path, r: Result<Opened,
 
 /// An unlock job's answer, with the lock it started under (`State::live_gen`, raised on every lock and sign-out).
 fn since(generation: u64, done: Done) -> Done {
+    // The job's own quiet ending checks its generation itself (`caught_up`).
+    if let Done::Quiet(f) = done {
+        return Done::Quiet(f);
+    }
     Done::Apply(Box::new(move |s: &mut State| match done {
         Done::Opened(r) => s.unlocked(generation, r),
         Done::Apply(f) if s.live_gen == generation => f(s),
         // The code step for an unlock that is over: the half sign-in ends, and the password with it.
         Done::Apply(_) => s.cancel_lock_code(),
         _ => {}
+    }))
+}
+
+/// The quiet end of an unlock whose copy showed first: `caught_up` with the result. The code step (a changed-
+/// elsewhere sign-in with the password at hand) needs the typed password, which lives no longer than this job.
+fn finished(
+    generation: u64,
+    r: Result<Opened, Fail>,
+    code: Option<(Zeroizing<String>, bool)>,
+) -> Done {
+    Done::Quiet(Box::new(move |s: &mut State| {
+        if generation != s.live_gen {
+            return s.answer_too_late(&r);
+        }
+        if let (Some((pw, hello)), Err(f @ (Fail::NeedsCode | Fail::CodeAgain))) = (code, &r) {
+            s.live_running = false;
+            s.lock();
+            s.lock_ui.code_again = matches!(f, Fail::CodeAgain);
+            s.lock_ui.code_pw = Some((pw, hello));
+            s.lock_ui.code.clear();
+            s.problem = None;
+            return;
+        }
+        s.caught_up(generation, r);
     }))
 }
 
@@ -190,10 +237,134 @@ fn ensure_copy_after(session: &Shared, r: &Result<Opened, Fail>, password: Zeroi
 }
 
 impl State {
+    /// The `show` of an unlock: swaps in the vault the person had chosen (from the copy, `behind`) and hands it to
+    /// `unlocked` under this lock's generation. The flag says `show` ran.
+    fn copy_show(
+        &self,
+        generation: u64,
+    ) -> (
+        Box<dyn FnMut(Opened) + Send>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        let chosen = self.list.vault;
+        let (session, inbox, waker) =
+            (self.session.clone(), self.inbox.clone(), self.waker.clone());
+        let showed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = showed.clone();
+        let show = move |o: Opened| {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            let mut vault = chosen
+                .and_then(|id| {
+                    let sess = session
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    sess.view_vault(&id).ok()
+                })
+                .unwrap_or(o.vault);
+            vault.behind = true;
+            vault.online = true;
+            let done = since(
+                generation,
+                Done::Opened(Ok(Opened {
+                    vault,
+                    keybag: None,
+                    note: None,
+                })),
+            );
+            inbox
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(done);
+            if let Some(w) = &waker {
+                w();
+            }
+        };
+        (Box::new(show), showed)
+    }
+
+    /// An unlock's last answer after a lock or a sign-out. The job may have written a keybag: after a sign-out it goes
+    /// again, after a lock it is the one to go on with.
+    fn answer_too_late(&mut self, r: &Result<Opened, Fail>) {
+        if self.keybag.is_none() {
+            // This job did not get to write a keybag: one on disk is of a sign-in that came after it.
+            if matches!(r, Err(Fail::Expired)) {
+                return self.left_behind();
+            }
+            // It held the session until now, so no new sign-in wrote anything yet.
+            if !self.is_local() {
+                Keybag::erase(&self.dir);
+                crate::pins::erase_in(&self.dir);
+                Snapshot::erase(&self.dir);
+            }
+            return;
+        }
+        if let Some(now) = Keybag::load(&self.dir)
+            && self
+                .keybag
+                .as_ref()
+                .is_some_and(|b| b.email.eq_ignore_ascii_case(&now.email))
+        {
+            self.keybag = Some(now);
+        }
+    }
+
+    /// The server's answer after the copy showed first.
+    fn caught_up(&mut self, generation: u64, r: Result<Opened, Fail>) {
+        // Locked or signed out meanwhile: never lock or unlock here.
+        if generation != self.live_gen {
+            return self.answer_too_late(&r);
+        }
+        self.live_running = false;
+        let o = match r {
+            Ok(o) => o,
+            Err(f) => {
+                self.lock();
+                if matches!(f, Fail::NeedsCode | Fail::CodeAgain) {
+                    self.lock_ui.code_again = matches!(f, Fail::CodeAgain);
+                    self.lock_ui.code.clear();
+                    self.problem = None;
+                    return;
+                }
+                return self.unlock_failed(&f);
+            }
+        };
+        if o.keybag.is_some() {
+            self.keybag = o.keybag;
+        }
+        // What `opened` said already stays, also when the answer has nothing to add.
+        let missed = self.lock_ui.missed.take().or_else(|| self.note.take());
+        let note = o.note;
+        let online = o.vault.online;
+        let vault = o.vault;
+        match self.open.as_ref().map(|v| v.vault_id) {
+            Some(open_id) => self.live_landed(open_id, list::LivePulled::Items(vault)),
+            None => self.open = Some(vault),
+        }
+        if let Some(words) = missed.or_else(|| note.map(str::to_string)) {
+            self.note = Some(words);
+        }
+        self.offline_why = note;
+        if let Some(open) = self.open.as_mut() {
+            open.online = online && note.is_none();
+        }
+        self.browsers_open();
+        self.leave_account();
+        self.live_start();
+        self.trash_next = list::TRASH_JUST_OPENED;
+        self.plan_opened();
+    }
+
     /// Run an unlock job. Its answer only opens the vault when nobody locked or signed out while it ran.
     fn spawn_unlock(&mut self, work: impl FnOnce() -> Done + Send + 'static) {
         let generation = self.live_gen;
-        self.spawn(move || since(generation, work()));
+        let ending = self.lock_ending.take();
+        self.lock_ui.opening = true;
+        self.spawn(move || {
+            if let Some(b) = ending {
+                let _ = b.recv();
+            }
+            since(generation, work())
+        });
     }
 
     /// A job that opens the vault came back. After a lock the vault stays closed: the keys the job put in the
@@ -233,6 +404,7 @@ impl State {
     /// An unlock (or the Hello step) failed: say why, and count it.
     pub fn unlock_failed(&mut self, f: &Fail) {
         let asked = std::mem::take(&mut self.lock_ui.from_browser);
+        self.lock_ui.opening = false;
         self.lock_ui.code_pw = None;
         self.lock_ui.code.clear();
         self.lock_ui.code_again = false;
@@ -256,14 +428,28 @@ impl State {
         let Some(bag) = self.keybag.clone() else {
             return;
         };
-        if self.busy || !pin_ok(&self.lock_ui.pin.text) {
+        if self.busy {
+            if !self.lock_ui.opening {
+                self.lock_ui.then = Some(Press::Pin);
+            }
+            return;
+        }
+        if !pin_ok(&self.lock_ui.pin.text) {
             return;
         }
         let pin = Zeroizing::new(self.lock_ui.pin.text.clone());
         self.lock_ui.pin.clear();
         self.problem = None;
         let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.spawn_unlock(move || Done::Opened(flow::unlock(&session, &dir, &bag, How::Pin(pin))));
+        let generation = self.live_gen;
+        let (mut show, showed) = self.copy_show(generation);
+        self.spawn_unlock(move || {
+            let r = flow::unlock(&session, &dir, &bag, How::Pin(pin), &mut *show);
+            if showed.load(std::sync::atomic::Ordering::SeqCst) {
+                return finished(generation, r, None);
+            }
+            Done::Opened(r)
+        });
     }
 
     pub fn toggle_pin_mode(&mut self) {
@@ -299,10 +485,21 @@ impl State {
         self.password.clear();
         self.problem = None;
         let (session, dir) = (self.session.clone(), self.dir.clone());
+        let generation = self.live_gen;
+        let (mut show, showed) = self.copy_show(generation);
         self.spawn_unlock(move || {
             let again = pw.clone();
-            let r = flow::unlock(&session, &dir, &bag, How::PasswordTurnOnHello(pw));
+            let r = flow::unlock(
+                &session,
+                &dir,
+                &bag,
+                How::PasswordTurnOnHello(pw),
+                &mut *show,
+            );
             ensure_copy_after(&session, &r, again.clone());
+            if showed.load(std::sync::atomic::Ordering::SeqCst) {
+                return finished(generation, r, Some((again, true)));
+            }
             needs_code(r, again, true)
         });
     }
@@ -326,22 +523,36 @@ impl State {
     /// Unlock: the typed password opens the keybag and is wiped at once.
     pub fn submit_unlock(&mut self) {
         if self.is_local() {
+            if self.busy {
+                if !self.lock_ui.opening {
+                    self.lock_ui.then = Some(Press::Password);
+                }
+                return;
+            }
             return self.local_unlock(How::Password);
         }
         let Some(bag) = self.keybag.clone() else {
             return;
         };
         if self.busy {
+            if !self.lock_ui.opening {
+                self.lock_ui.then = Some(Press::Password);
+            }
             return;
         }
         let pw = Zeroizing::new(self.password.text.clone());
         self.password.clear();
         self.problem = None;
         let (session, dir) = (self.session.clone(), self.dir.clone());
+        let generation = self.live_gen;
+        let (mut show, showed) = self.copy_show(generation);
         self.spawn_unlock(move || {
             let again = pw.clone();
-            let r = flow::unlock(&session, &dir, &bag, How::Password(pw));
+            let r = flow::unlock(&session, &dir, &bag, How::Password(pw), &mut *show);
             ensure_copy_after(&session, &r, again.clone());
+            if showed.load(std::sync::atomic::Ordering::SeqCst) {
+                return finished(generation, r, Some((again, false)));
+            }
             needs_code(r, again, false)
         });
     }
@@ -365,7 +576,12 @@ impl State {
         self.lock_ui.code.clear();
         self.problem = None;
         let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.spawn_unlock(move || {
+        self.lock_ui.opening = true;
+        let ending = self.lock_ending.take();
+        self.spawn(move || {
+            if let Some(b) = ending {
+                let _ = b.recv();
+            }
             let r = flow::unlock_with_code(&session, &dir, &bag, &pw, &code, hello);
             ensure_copy_after(&session, &r, pw.clone());
             match r {
@@ -427,19 +643,32 @@ impl State {
             return self.cancel_lock_code();
         };
         let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.spawn_unlock(move || Done::Opened(flow::open_copy(&session, &dir, &bag, &pw)));
+        self.spawn_unlock(move || {
+            Done::Opened(flow::open_copy(&session, &dir, &bag, &pw))
+        });
     }
 
     /// Unlock with the platform unlock: the prompt runs on the worker, the key is bound to the credential.
     pub fn unlock_hello(&mut self) {
         if self.is_local() {
-            if self.busy || !self.local_hello_on() {
+            if self.busy {
+                if !self.lock_ui.opening {
+                    self.lock_ui.then = Some(Press::Hello);
+                }
+                return;
+            }
+            if !self.local_hello_on() {
                 return;
             }
             self.problem = None;
             let (session, dir, generation) =
                 (self.session.clone(), self.dir.clone(), self.live_gen);
+            self.lock_ui.opening = true;
+            let ending = self.lock_ending.take();
             self.spawn(move || {
+                if let Some(b) = ending {
+                    let _ = b.recv();
+                }
                 let r = flow::unlock_local(&session, &dir, How::Hello);
                 local_opened(&session, generation, &dir, r)
             });
@@ -449,6 +678,9 @@ impl State {
             return;
         };
         if self.busy {
+            if !self.lock_ui.opening {
+                self.lock_ui.then = Some(Press::Hello);
+            }
             return;
         }
         self.problem = None;
@@ -459,7 +691,15 @@ impl State {
             return;
         }
         let (session, dir) = (self.session.clone(), self.dir.clone());
-        self.spawn_unlock(move || Done::Opened(flow::unlock(&session, &dir, &bag, How::Hello)));
+        let generation = self.live_gen;
+        let (mut show, showed) = self.copy_show(generation);
+        self.spawn_unlock(move || {
+            let r = flow::unlock(&session, &dir, &bag, How::Hello, &mut *show);
+            if showed.load(std::sync::atomic::Ordering::SeqCst) {
+                return finished(generation, r, None);
+            }
+            Done::Opened(r)
+        });
     }
 
     /// The offline vault has a platform unlock sealed in `root.json`, and this device can use it.
@@ -475,13 +715,21 @@ impl State {
     /// Offline vault: the typed password opens `root.json` on a worker and is wiped at once.
     fn local_unlock(&mut self, how: impl FnOnce(Zeroizing<String>) -> How + Send + 'static) {
         if self.busy {
+            if !self.lock_ui.opening {
+                self.lock_ui.then = Some(Press::Password);
+            }
             return;
         }
         let pw = Zeroizing::new(self.password.text.clone());
         self.password.clear();
         self.problem = None;
         let (session, dir, generation) = (self.session.clone(), self.dir.clone(), self.live_gen);
+        self.lock_ui.opening = true;
+        let ending = self.lock_ending.take();
         self.spawn(move || {
+            if let Some(b) = ending {
+                let _ = b.recv();
+            }
             let r = flow::unlock_local(&session, &dir, how(pw));
             local_opened(&session, generation, &dir, r)
         });
@@ -512,7 +760,12 @@ impl State {
         self.lock_ui.new_password.clear();
         self.problem = None;
         let (session, dir, generation) = (self.session.clone(), self.dir.clone(), self.live_gen);
+        self.lock_ui.opening = true;
+        let ending = self.lock_ending.take();
         self.spawn(move || {
+            if let Some(b) = ending {
+                let _ = b.recv();
+            }
             let r = flow::local::recover(&session, &dir, &phrase, pw);
             local_opened(&session, generation, &dir, r)
         });
@@ -546,12 +799,24 @@ impl State {
         } else {
             flow::lock_session
         };
-        let started = rune::task::spawn("pass-lock", move || end(&session)).is_ok();
-        if !started && !flow::try_lock_session(&self.session) {
-            self.problem = Some(
-                "Beebeeb couldn't lock the vault. It is still open; close the app to be safe.",
-            );
-            return;
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let before = self.lock_ending.replace(rx);
+        let started = rune::task::spawn("pass-lock", move || {
+            if let Some(b) = before {
+                let _ = b.recv();
+            }
+            end(&session);
+            drop(tx);
+        })
+        .is_ok();
+        if !started {
+            // The closure and its `tx` are gone: `recv` of this lock's channel returns at once.
+            if !flow::try_lock_session(&self.session) {
+                self.problem = Some(
+                    "Beebeeb couldn't lock the vault. It is still open; close the app to be safe.",
+                );
+                return;
+            }
         }
         self.open = None;
         self.selected = None;
@@ -571,6 +836,8 @@ impl State {
         self.problem = None;
         self.note = None;
         self.clear_clip = true;
+        self.lock_ui.opening = false;
+        self.lock_ui.then = None;
         self.lock_ui.pin.clear();
         self.lock_ui.pin_mode = false;
         if self.lock_ui.code_pw.is_some() && !self.busy {
@@ -689,9 +956,9 @@ impl State {
             self.print = print;
             self.touch();
         }
-        // A running worker job (import, export, upgrade, backup) counts as activity; the idle clock restarts
-        // when it ends (the clock runs every second meanwhile, see `next_due`).
-        if self.busy {
+        // A running worker job (import, export, upgrade, backup) or file transfer counts as activity; the idle clock
+        // restarts when it ends (the clock runs every second meanwhile, see `next_due`).
+        if self.busy || self.files.busy() {
             self.touch();
         }
         if self.open.is_some()
@@ -714,7 +981,9 @@ impl State {
             .auto_lock_secs()
             // Never far away: the wait itself stands still while the computer sleeps.
             .map(|l| (l - (self.now - self.last_activity)).clamp(0.1, 30.0));
-        let code = (self.totp_shown() || (self.busy && lock.is_some())).then_some(1.0);
+        // Every second for a code on screen, and while a job or a file transfer holds off the lock.
+        let working = self.busy || self.files.busy();
+        let code = (self.totp_shown() || (working && lock.is_some())).then_some(1.0);
         // The trash is looked at every few hours, also in a window nobody touches.
         let trash = self
             .open
@@ -964,6 +1233,231 @@ mod tests {
         ));
     }
 
+    /// A local vault locked and ready, the lock's own thread given a moment to let go.
+    fn locked_local() -> State {
+        use crate::net::{Net, fake::Server};
+        let dir = std::env::temp_dir().join(format!("bbpass-lock-{}", Uuid::new_v4()));
+        let mut s = State::with(
+            dir,
+            Net::new(Server::default()),
+            "http://test/api".into(),
+            false,
+        );
+        s.test_make_local("correct horse battery staple 42!");
+        s.lock();
+        for _ in 0..100 {
+            s.drain();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(s.screen, Screen::Locked);
+        s
+    }
+
+    fn wait_done(s: &mut State) {
+        for _ in 0..1200 {
+            s.drain();
+            if !s.busy && !s.live_running && s.open.is_some() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the vault never opened: {:?}", s.problem);
+    }
+
+    #[test]
+    fn a_press_while_an_older_job_ends_unlocks_after_it() {
+        let mut s = locked_local();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        s.spawn(move || {
+            let _ = rx.recv();
+            Done::Apply(Box::new(|_| {}))
+        });
+        s.lock();
+        assert_eq!(s.screen, Screen::Locked);
+        s.password.replace_text("correct horse battery staple 42!");
+        s.submit_unlock();
+        assert!(s.busy && s.lock_ui.then == Some(Press::Password));
+        assert_eq!(
+            s.password.text, "correct horse battery staple 42!",
+            "what was typed stays in its field"
+        );
+        tx.send(()).unwrap();
+        wait_done(&mut s);
+        assert_eq!(s.screen, Screen::Vault);
+        assert!(s.password.text.is_empty());
+    }
+
+    #[test]
+    fn the_older_job_does_not_read_as_unlocking() {
+        let mut s = locked_local();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        s.spawn(move || {
+            let _ = rx.recv();
+            Done::Apply(Box::new(|_| {}))
+        });
+        s.lock();
+        assert!(s.busy && !s.lock_ui.opening);
+        tx.send(()).unwrap();
+        for _ in 0..200 {
+            s.drain();
+            if !s.busy {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!s.busy);
+        assert!(s.open.is_none());
+    }
+
+    #[test]
+    fn an_unlock_right_after_a_lock_stays_open() {
+        let mut s = locked_local();
+        s.password.replace_text("correct horse battery staple 42!");
+        s.submit_unlock();
+        wait_done(&mut s);
+        assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
+        assert!(s.open.is_some());
+    }
+
+    /// An account with a copy on disk and its keybag, locked.
+    fn locked_account(server: &crate::net::fake::Server) -> (State, PathBuf) {
+        use beebeeb_core::recovery::generate_recovery_phrase;
+        use beebeeb_pass::access::{PassAccess, PassState};
+        use beebeeb_pass::auth::master_from_phrase;
+        let dir = std::env::temp_dir().join(format!("bbpass-lock-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (phrase, _) = generate_recovery_phrase().unwrap();
+        let master = master_from_phrase(&phrase).unwrap();
+        server.seed_proof(&master);
+        crate::access::save(
+            &dir,
+            "guus@beebeeb.io",
+            Some(&PassAccess {
+                state: PassState::Full,
+                sync_ends_at: None,
+            }),
+        );
+        let mut s = State::with(
+            dir.clone(),
+            Net::new(server.clone()),
+            "http://test/api".into(),
+            false,
+        );
+        {
+            let mut sess = s.session.lock().unwrap();
+            let net = sess.auth().driver().clone();
+            net.set_access(crate::access::load(&dir, "guus@beebeeb.io"));
+            sess.adopt_session("tok-1");
+            sess.unlock(&master).unwrap();
+            let (_, snap) = sess.load_online().unwrap();
+            snap.save(&dir).unwrap();
+        }
+        let bag = Keybag::create(
+            "http://test/api",
+            "guus@beebeeb.io",
+            &master,
+            "tok-1",
+            "hunter2",
+            None,
+        )
+        .unwrap();
+        bag.save(&dir).unwrap();
+        s.keybag = Some(bag);
+        s.email.text = "guus@beebeeb.io".into();
+        s.screen = Screen::Locked;
+        s.problem = None;
+        (s, dir)
+    }
+
+    fn wait_settled(s: &mut State) {
+        for _ in 0..1200 {
+            s.drain();
+            if !s.busy && !s.live_running {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the unlock never settled: {:?}", s.problem);
+    }
+
+    #[test]
+    fn an_ended_sign_in_locks_again_after_the_copy() {
+        use crate::net::fake::Server;
+        let (mut s, dir) = locked_account(&Server::default());
+        let vault = {
+            let sess = s.session.lock().unwrap();
+            let mut v = sess.view(true).unwrap();
+            v.behind = true;
+            v
+        };
+        s.opened(Opened {
+            vault,
+            keybag: None,
+            note: None,
+        });
+        assert_eq!(s.screen, Screen::Vault);
+        let generation = s.live_gen;
+        s.caught_up(generation, Err(Fail::Expired));
+        assert!(s.open.is_none());
+        assert_eq!(s.screen, Screen::Locked);
+        assert!(s.problem.is_none(), "the ended notice says it, not a problem line");
+        assert!(s.lock_ui.ended);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dead_line_leaves_the_copy_open_with_the_offline_line() {
+        use crate::net::fake::Server;
+        let server = Server::default();
+        let (mut s, dir) = locked_account(&server);
+        server.offline.store(true, std::sync::atomic::Ordering::SeqCst);
+        s.password.replace_text("hunter2");
+        s.submit_unlock();
+        wait_settled(&mut s);
+        assert_eq!(s.screen, Screen::Vault, "{:?}", s.problem);
+        let open = s.open.as_ref().expect("the copy stays open");
+        assert!(!open.online);
+        assert!(
+            s.note.as_deref().is_some_and(|n| n.contains("offline")),
+            "{:?}",
+            s.note
+        );
+        assert!(!s.live_running);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_lock_before_the_answer_stays_locked() {
+        use crate::net::fake::Server;
+        let (mut s, dir) = locked_account(&Server::default());
+        // The answer was read before the lock (the lock empties the session) and lands after it.
+        let (vault, late) = {
+            let sess = s.session.lock().unwrap();
+            let mut v = sess.view(true).unwrap();
+            v.behind = true;
+            (v, sess.view(true).unwrap())
+        };
+        s.opened(Opened {
+            vault,
+            keybag: None,
+            note: None,
+        });
+        assert_eq!(s.screen, Screen::Vault);
+        let generation = s.live_gen;
+        s.lock();
+        s.caught_up(
+            generation,
+            Ok(Opened {
+                vault: late,
+                keybag: None,
+                note: None,
+            }),
+        );
+        assert!(s.open.is_none());
+        assert_eq!(s.screen, Screen::Locked);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     mod local {
         use super::*;
         use crate::net::fake::Server;
@@ -974,7 +1468,7 @@ mod tests {
             for _ in 0..1200 {
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 s.drain();
-                if !s.busy {
+                if !s.busy && !s.live_running {
                     return;
                 }
             }

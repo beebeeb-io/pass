@@ -70,8 +70,8 @@ pub use lock::{AttemptState, pin_valid};
 pub use prove::AccountEntry;
 pub use send::send_open;
 pub use session::{
-    CleanupOutcome, CleanupScan, ImportOutcome, ImportPlanCounts, PassSession, SavedItem,
-    SignInResult, SyncResult, VaultCreated, new_id,
+    CleanupOutcome, CleanupScan, CopyItem, CopyRow, ImportOutcome, ImportPlanCounts, ItemNow,
+    PassSession, SavedItem, SignInResult, SyncResult, VaultCreated, new_id,
 };
 pub use tools::*;
 pub use trash::{TrashErased, TrashSweepAsk, TrashSweepHost, TrashSweepOutcome, trash_watch_pause};

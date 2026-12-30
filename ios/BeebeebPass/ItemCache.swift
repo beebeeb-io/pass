@@ -1,3 +1,4 @@
+import BeebeebWide
 import Foundation
 
 /// A ciphertext-only copy of each account vault's item list, so an unlock shows the list at once and then pulls only
@@ -12,6 +13,10 @@ enum ItemCache {
         let id: String
         let deleted: Bool
         let json: String?
+        /// The item's own revision; 0 when not known (an earlier file, a write without one).
+        var revision: UInt64 = 0
+        /// It is sealed with a key of its own (for the copy's `keyed` list).
+        var keyed = false
     }
 
     /// The result of `pull`. `persist()` writes the cache; call it after the list is on screen.
@@ -33,6 +38,10 @@ enum ItemCache {
         /// The vault key as the server lists it, wrapped under the account root (ciphertext): with it one item opens before
         /// any request. nil in a file written before pass-ios-launch 145.
         var key: String?
+        /// Per item, its revision and whether it is sealed with a key of its own, in the order of `ids`. nil in a file
+        /// written before pass-022 (the copy then sends revision 0 and `keyed: false`).
+        var revs: [UInt64]? = nil
+        var keyed: [Bool]? = nil
     }
 
     /// One item of a vault's copy, still sealed: it can be read from the file before the unlock.
@@ -54,6 +63,8 @@ enum ItemCache {
     nonisolated(unsafe) private static var generation = 0
     /// The vault keys (wrapped) this process has seen in the files (`keepKey`).
     nonisolated(unsafe) private static var keys: [String: String] = [:]
+    /// The vaults whose file was seen with every item's revision: `renew` does not read the file again for them.
+    nonisolated(unsafe) private static var renewed: Set<String> = []
 
     // MARK: the three calls of the epic's interface
 
@@ -73,7 +84,7 @@ enum ItemCache {
     /// Sign-out: no cache file stays in the app group.
     static func clear() {
         gate.lock(); defer { gate.unlock() }
-        generation += 1; keys = [:]
+        generation += 1; keys = [:]; renewed = []
         UnsavedLogins.forgetAccount()
         if let root { try? FileManager.default.removeItem(at: root) }
         if let u = PassKnown.fileURL { try? FileManager.default.removeItem(at: u) }
@@ -115,7 +126,7 @@ enum ItemCache {
     /// A vault this account left: its copy goes.
     static func forget(vaultId: String) {
         gate.lock(); defer { gate.unlock() }
-        keys[vaultId] = nil
+        keys[vaultId] = nil; renewed.remove(vaultId)
         if let u = fileURL(vaultId) { try? FileManager.default.removeItem(at: u) }
     }
 
@@ -132,10 +143,20 @@ enum ItemCache {
 
     /// An item this iPhone just saved goes into the copy at once, so the next fill has it. The copy's revision stays: the next
     /// pull still brings everything after it. Without a copy there is nothing to do: the vault is read whole then.
-    static func put(session s: PassSession, vaultId: String, itemId: String, json: String) {
+    static func put(session s: PassSession, vaultId: String, itemId: String, json: String, revision: UInt64 = 0) {
         let g = currentGeneration()
-        guard var st = read(vaultId), isId(itemId), let sealed = try? s.sealItem(vaultId: vaultId, itemId: itemId, itemJson: json) else { return }
-        if let i = st.ids.firstIndex(of: itemId) { st.blobs[i] = sealed } else { st.ids.append(itemId); st.blobs.append(sealed) }
+        guard var st = read(vaultId), isId(itemId), revision == 0 || revision > st.revision,   // the file holds everything up to its revision, also that an item is gone
+              let row = sealed(s, vaultId, [Row(id: itemId, deleted: false, json: json, revision: revision)])?.first else { return }
+        if let i = st.ids.firstIndex(of: itemId) {
+            if revision > 0, let have = st.revs?[i], have > revision { return }   // a pull brought a newer one meanwhile
+            st.blobs[i] = row.envelope
+            if st.revs != nil { st.revs![i] = revision }
+            if st.keyed != nil { st.keyed![i] = row.keyed }
+        } else {
+            st.ids.append(itemId); st.blobs.append(row.envelope)
+            if st.revs != nil { st.revs!.append(revision) }
+            if st.keyed != nil { st.keyed!.append(row.keyed) }
+        }
         write(st, generation: g)
     }
 
@@ -149,8 +170,28 @@ enum ItemCache {
         let stay = st.ids.indices.filter { !itemIds.contains(st.ids[$0]) }
         guard stay.count < st.ids.count else { return }
         let ids = stay.map { st.ids[$0] }, blobs = stay.map { st.blobs[$0] }
+        let revs = st.revs, keyed = st.keyed
         st.ids = ids; st.blobs = blobs
+        if let revs = revs { st.revs = stay.map { revs[$0] } }
+        if let keyed = keyed { st.keyed = stay.map { keyed[$0] } }
         write(st, generation: g)
+    }
+
+    /// Makes the copy the session's own, so one item can be read without listing the whole vault: true when the session
+    /// has the copy's revision now. False for an offline vault; true when the session's cache already holds the vault.
+    /// Else the file is read and, when it has every item's revision, loaded without a list; false when that fails.
+    @discardableResult
+    static func hold(session s: PassSession, vaultId: String) -> Bool {
+        if s.isLocal() { return false }
+        if ((try? s.copyRevision(vaultId: vaultId)) ?? 0) > 0 { return true }
+        guard let st = read(vaultId), st.revs != nil else { return false }
+        let rows: [CopyRow] = st.ids.indices.map { i in
+            CopyRow(id: st.ids[i], revision: st.revs?[i] ?? 0, keyed: st.keyed?[i] ?? false, envelope: st.blobs[i])
+        }
+        do {
+            _ = try s.loadCopy(vaultId: st.vault, revision: st.revision, rows: rows, list: false)
+            return true
+        } catch { return false }
     }
 
     /// The item's JSON as the server has it now; with no network or a server that is down, as the copy has it.
@@ -161,11 +202,12 @@ enum ItemCache {
 
     /// The same as a row: nil when it was never there; deleted or in the trash is `deleted`, without `json`.
     /// `live`: only the server's answer counts, no network and a server that is down throw.
-    fileprivate static func row(session s: PassSession, vaultId: String, itemId: String, live: Bool = false) throws -> Row? {
+    static func row(session s: PassSession, vaultId: String, itemId: String, live: Bool = false) throws -> Row? {
         let copy = read(vaultId)
         var found: Row?
-        if let copy, let blob = zip(copy.ids, copy.blobs).first(where: { $0.0 == itemId })?.1 {
-            found = Row(id: itemId, deleted: false, json: try s.openItem(vaultId: vaultId, itemId: itemId, envelope: blob))
+        if let copy, let i = copy.ids.firstIndex(of: itemId) {
+            found = Row(id: itemId, deleted: false, json: try s.openItem(vaultId: vaultId, itemId: itemId, envelope: copy.blobs[i]),
+                        revision: copy.revs?[i] ?? 0, keyed: copy.keyed?[i] ?? false)
         }
         do {
             let news = try rows(try reply(s, vaultId, since: copy?.revision ?? 0, live: live)).rows
@@ -175,6 +217,28 @@ enum ItemCache {
             let trashed = r.json.flatMap { try? JSONDecoder().decode(PassItem.self, from: Data($0.utf8)) }?.trashed != nil
             return r.deleted || trashed ? Row(id: itemId, deleted: true, json: nil) : r
         }
+    }
+
+    /// One live pull since the copy's revision answers both questions about a login: is it there (`row`), and is it
+    /// there under another id (`items`)? The copy's items are the base; the reply's changes come on top. The file stays at
+    /// its revision, so whoever shows a list from it still gets these changes with the next pull.
+    static func look(session s: PassSession, vaultId: String, itemId: String) throws -> (row: Row?, items: [VaultItem]) {
+        let copy = read(vaultId)
+        var base: [VaultItem] = []
+        if let copy { base = (try? open(copy, session: s)) ?? [] }
+        let json = try reply(s, vaultId, since: copy?.revision ?? 0, live: true)
+        let d = try rows(json)
+        let live = try Decode.items(json, vault: vaultId)
+        let items = merge(base, changed: Set(d.rows.map(\.id)), live: live)
+        var found: Row?
+        if let r = d.rows.first(where: { $0.id == itemId }) { found = r }
+        else if let copy, let i = copy.ids.firstIndex(of: itemId) {
+            found = Row(id: itemId, deleted: false, json: try s.openItem(vaultId: vaultId, itemId: itemId, envelope: copy.blobs[i]),
+                        revision: copy.revs?[i] ?? 0, keyed: copy.keyed?[i] ?? false)
+        }
+        guard let found else { return (nil, items) }
+        let trashed = found.json.flatMap { try? JSONDecoder().decode(PassItem.self, from: Data($0.utf8)) }?.trashed != nil
+        return (found.deleted || trashed ? Row(id: itemId, deleted: true, json: nil) : found, items)
     }
 
     /// The changes since a revision. `live`: no network throws; else the crate can say "nothing new" then.
@@ -231,10 +295,14 @@ enum ItemCache {
                 return Pulled(revision: base.revision, items: base.items, changed: shown == nil) {}
             }
             let d = try rows(json)
-            if d.rows.isEmpty { return Pulled(revision: base.revision, items: base.items, changed: shown == nil) { keepKey(session: s, vaultId: vaultId, generation: g) } }
+            if d.rows.isEmpty { return Pulled(revision: base.revision, items: base.items, changed: shown == nil) {
+                keepKey(session: s, vaultId: vaultId, generation: g)
+                renew(session: s, vaultId: vaultId)
+            } }
             let items = merge(base.items, changed: Set(d.rows.map(\.id)), live: try Decode.items(json, vault: vaultId))
             return Pulled(revision: d.revision, items: items, changed: true) {
                 update(session: s, vaultId: vaultId, from: base.revision, to: d.revision, rows: d.rows, generation: g)
+                renew(session: s, vaultId: vaultId)
             }
         }
         return try full(session: s, vaultId: vaultId, cache: true, live: live, generation: g)
@@ -285,9 +353,17 @@ enum ItemCache {
             if !deleted, let it = e["item"] as? [String: Any] {
                 item = String(data: try JSONSerialization.data(withJSONObject: it, options: [.withoutEscapingSlashes]), encoding: .utf8)
             }
-            return Row(id: id, deleted: deleted, json: item)
+            return Row(id: id, deleted: deleted, json: item, revision: (e["revision"] as? NSNumber)?.uint64Value ?? 0)
         }
         return ((o["revision"] as? NSNumber)?.uint64Value ?? 0, rows)
+    }
+
+    /// An earlier version's file has no per-item revision: one full pull writes them, behind the list and once per vault.
+    private static func renew(session s: PassSession, vaultId: String) {
+        gate.lock(); let done = renewed.contains(vaultId); gate.unlock()
+        guard !done, !Bundle.main.bundlePath.hasSuffix(".appex"), !s.isLocal() else { return }
+        if read(vaultId)?.revs != nil { gate.lock(); renewed.insert(vaultId); gate.unlock(); return }
+        try? everything(session: s, vaultId: vaultId).persist()
     }
 
     private struct RevisionOnly: Decodable { let revision: UInt64 }
@@ -312,50 +388,84 @@ enum ItemCache {
 
     private static func read(_ vaultId: String) -> Stored? {
         guard let u = fileURL(vaultId), let data = try? Data(contentsOf: u),
-              let st = try? PropertyListDecoder().decode(Stored.self, from: data),
+              var st = try? PropertyListDecoder().decode(Stored.self, from: data),
               st.v == 1, st.vault == vaultId, st.ids.count == st.blobs.count, st.ids.allSatisfy(isId) else { return nil }
+        if st.revs?.count != st.ids.count || st.keyed?.count != st.ids.count { st.revs = nil; st.keyed = nil }
         return st
     }
 
-    /// Opens every sealed item and decodes the list like a pull reply. Throws when one item does not open (foreign key, locked session).
-    private static func open(_ st: Stored, session s: PassSession) throws -> [VaultItem] {
-        var json = "{\"items\":["
-        for (i, id) in st.ids.enumerated() {
-            let item = try s.openItem(vaultId: st.vault, itemId: id, envelope: st.blobs[i])
-            if i > 0 { json += "," }
-            json += "{\"id\":\"\(id)\",\"deleted\":false,\"item\":\(item)}"
+    /// One call seals a vault's live rows with the crate's item seal; nil when one cannot be sealed (the session locked
+    /// meanwhile, or a row is not a UUID), which drops the whole write.
+    private static func sealed(_ s: PassSession, _ vaultId: String, _ rows: [Row]) -> [CopyRow]? {
+        var items: [CopyItem] = []
+        for r in rows where !r.deleted {
+            guard let j = r.json, isId(r.id) else { return nil }
+            items.append(CopyItem(id: r.id, revision: r.revision, item: j))
         }
-        json += "]}"
+        return try? s.sealCopy(vaultId: vaultId, items: items)
+    }
+
+    /// Opens every sealed item with one call to the crate and decodes the list like a pull reply. Throws when the crate
+    /// refuses (foreign key, locked session). A file without `revs` sends revision 0 and `keyed: false` for every row.
+    private static func open(_ st: Stored, session s: PassSession) throws -> [VaultItem] {
+        let rows: [CopyRow] = st.ids.indices.map { i in
+            CopyRow(id: st.ids[i], revision: st.revs?[i] ?? 0, keyed: st.keyed?[i] ?? false, envelope: st.blobs[i])
+        }
+        guard let json = try s.loadCopy(vaultId: st.vault, revision: st.revision, rows: rows, list: true) else { return [] }
         return sorted(try Decode.items(json, vault: st.vault))
     }
 
     private static func save(session s: PassSession, vaultId: String, revision: UInt64, rows: [Row], generation g: Int) {
-        var st = Stored(vault: vaultId, revision: revision, ids: [], blobs: [], key: listedKey(s, vaultId))
-        for r in rows where !r.deleted {
-            guard let j = r.json, isId(r.id), let sealed = try? s.sealItem(vaultId: vaultId, itemId: r.id, itemJson: j) else { return }
-            st.ids.append(r.id); st.blobs.append(sealed)
-        }
+        guard let out = sealed(s, vaultId, rows) else { return }
+        var st = Stored(vault: vaultId, revision: revision, ids: out.map(\.id), blobs: out.map(\.envelope), key: listedKey(s, vaultId))
+        st.revs = out.map(\.revision)
+        st.keyed = out.map(\.keyed)
         write(st, generation: g)
     }
 
-    /// Applies a later pull to the file: seals the changed rows, drops the tombstones. Skipped when the file is not at `from` any more.
+    /// Applies a later pull to the file: seals the changed rows, drops the tombstones. The file may have
+    /// moved on since `from`, not past `to`: the rows hold everything after `from`. Skipped otherwise.
     private static func update(session s: PassSession, vaultId: String, from: UInt64, to: UInt64, rows: [Row], generation g: Int) {
-        guard var st = read(vaultId), st.revision == from else { return }
+        guard var st = read(vaultId), st.revision == from || st.revision > from && st.revision < to else { return }
         var at: [String: Int] = [:]
         for (i, id) in st.ids.enumerated() { at[id] = i }
         var gone = Set<Int>()
+        var live: [Row] = []
         for r in rows {
+            // An item saved here after that pull was asked stays as it is (`put`): the next pull brings what came after `to`.
+            if let i = at[r.id], let have = st.revs?[i], have > r.revision, r.revision > 0 { continue }
             if r.deleted || r.json == nil {
                 if let i = at[r.id] { gone.insert(i) }
                 continue
             }
-            guard let j = r.json, isId(r.id), let sealed = try? s.sealItem(vaultId: vaultId, itemId: r.id, itemJson: j) else { return }
-            if let i = at[r.id] { st.blobs[i] = sealed; gone.remove(i) } else { at[r.id] = st.ids.count; st.ids.append(r.id); st.blobs.append(sealed) }
+            guard r.json != nil, isId(r.id) else { return }
+            live.append(r)
+        }
+        var byId: [String: CopyRow] = [:]
+        if !live.isEmpty {
+            guard let out = sealed(s, vaultId, live) else { return }
+            for r in out { byId[r.id] = r }
+        }
+        let hadRevs = st.revs != nil && st.keyed != nil
+        var revs = st.revs ?? [], keyed = st.keyed ?? []
+        for r in live {
+            guard let one = byId[r.id] else { return }
+            if let i = at[r.id] {
+                st.blobs[i] = one.envelope
+                if hadRevs { revs[i] = one.revision; keyed[i] = one.keyed }
+                gone.remove(i)
+            } else {
+                at[r.id] = st.ids.count; st.ids.append(r.id); st.blobs.append(one.envelope)
+                if hadRevs { revs.append(one.revision); keyed.append(one.keyed) }
+            }
         }
         if !gone.isEmpty {
-            st.ids = st.ids.enumerated().filter { !gone.contains($0.offset) }.map(\.element)
-            st.blobs = st.blobs.enumerated().filter { !gone.contains($0.offset) }.map(\.element)
+            let keep = st.ids.indices.filter { !gone.contains($0) }
+            st.ids = keep.map { st.ids[$0] }
+            st.blobs = keep.map { st.blobs[$0] }
+            if hadRevs { revs = keep.map { revs[$0] }; keyed = keep.map { keyed[$0] } }
         }
+        if hadRevs { st.revs = revs; st.keyed = keyed }
         st.revision = to
         st.key = listedKey(s, vaultId) ?? st.key
         write(st, generation: g)
@@ -669,8 +779,8 @@ enum UnsavedLogins {
     static var signOutNote: String? {
         let own = Set(ItemCache.vaults()), n = Set(all().filter { own.contains($0.vault) }.map(\.login)).count
         if n == 0 { return nil }
-        return n == 1 ? String(localized: "1 login is not in your vault yet. It stays locked on this iPhone, and Pass saves it when you sign in to this account again.")
-            : String(localized: "\(n) logins are not in your vault yet. They stay locked on this iPhone, and Pass saves them when you sign in to this account again.")
+        return n == 1 ? String(localized: "1 login is not in your vault yet. It stays locked on this \(BBDevice.word), and Pass saves it when you sign in to this account again.")
+            : String(localized: "\(n) logins are not in your vault yet. They stay locked on this \(BBDevice.word), and Pass saves them when you sign in to this account again.")
     }
 
     // MARK: Go offline
@@ -689,7 +799,7 @@ enum UnsavedLogins {
         guard !new.isEmpty else { return nil }
         let mine = Set(list(session: s).map(\.id))
         guard s.isUnlocked(), new.subtracting(mine).contains(where: has) else { return nil }
-        return String(localized: "A password saved during the copy stays locked on this iPhone until you sign in to your account again.")
+        return String(localized: "A password saved during the copy stays locked on this \(BBDevice.word) until you sign in to your account again.")
     }
 
     /// The copy failed, or its offline vault is gone or replaced. An account that opens next is asked at once, as after a sign-in.
@@ -770,7 +880,7 @@ enum UnsavedLogins {
                 if rank(e) == 2 { for n in kept where n.stored.login == e.stored.login { if try taken(n, vaults, session: s) { forget(n.id) } } }
                 let waits = has(e.id)
                 let login = try put(e.stored.login, vaultId: e.vaultId, listed: vaults.contains { $0.id == e.vaultId }, session: s)
-                if waits, e.isUpdate { _ = try? s.pushItemShares(vaultId: e.vaultId, itemId: login) }   // for whoever it was shared with
+                if waits, e.isUpdate { _ = try? URLSessionFetch.sharing { try s.pushItemShares(vaultId: e.vaultId, itemId: login) } }   // for whoever it was shared with
                 // Its password was submitted at the capture: that use could not be recorded then. One website: that is the site.
                 if waits, let sent = kept.last(where: { $0.vaultId == e.vaultId && $0.login == e.login && $0.stored.submitted == true }),
                    sent.item.urls.count == 1, let host = Site.host(of: sent.item.urls[0]) {
@@ -808,22 +918,34 @@ enum UnsavedLogins {
         for _ in 0..<4 {
             let waiting = waiting(session: s, vaultId: vaultId, login: login)
             guard let first = waiting.first, let last = waiting.last(where: { $0.item.password != nil }) ?? waiting.last else { return login }
-            let row = listed ? try ItemCache.row(session: s, vaultId: vaultId, itemId: login, live: true) : nil
-            guard let json = row?.json else {
-                let gone = !listed || row != nil || !waiting.contains(where: { $0.stored.began == 0 })
+            // A new login asks both questions about the vault with one pull: is it there, and is it there under another id.
+            let fresh = listed && waiting.contains { $0.stored.began == 0 }
+            var knownItems: [VaultItem]?
+            let read: ItemCache.Row?
+            if fresh {
+                let l = try ItemCache.look(session: s, vaultId: vaultId, itemId: login)
+                read = l.row; knownItems = l.items
+            } else {
+                read = listed ? try ItemCache.row(session: s, vaultId: vaultId, itemId: login, live: true) : nil
+            }
+            guard let read, let json = read.json else {
+                let gone = !listed || read != nil || !waiting.contains(where: { $0.stored.began == 0 })
                 // It was moved: the entries go after it, never back into the vault it left (others may read that one).
                 if gone, let there = try vault(with: login, besides: vaultId, session: s) {
                     guard move(waiting, to: there, asNew: false, session: s) else { throw failed }
                     return try put(login, vaultId: there, session: s)
                 }
                 // The vault has this login under another id: the person saved it again. Asked of the server: after a sign-in there is no copy.
-                if listed, let twin = try ItemCache.pull(session: s, vaultId: vaultId, shown: nil, live: true).items.first(where: {
-                    $0.id != login && (last.item.username == nil || sameUser($0.item, last.item)) && isSameSignUp($0.item, last.item)
-                        && isSamePlace($0.item, last.item)
-                }) {
-                    login = twin.id
-                    try mark(waiting, login: login, began: twin.item.updated)
-                    continue
+                if listed {
+                    if knownItems == nil { knownItems = try ItemCache.pull(session: s, vaultId: vaultId, shown: nil, live: true).items }
+                    if let twin = knownItems?.first(where: {
+                        $0.id != login && (last.item.username == nil || sameUser($0.item, last.item)) && isSameSignUp($0.item, last.item)
+                            && isSamePlace($0.item, last.item)
+                    }) {
+                        login = twin.id
+                        try mark(waiting, login: login, began: twin.item.updated)
+                        continue
+                    }
                 }
                 // Travel mode hides vaults: the login can be in one of those, so nothing is known to be gone.
                 if gone, try askTravel(s) { throw failed }
@@ -847,23 +969,31 @@ enum UnsavedLogins {
                     try mark(waiting, login: login, began: 0)
                 }
                 let made = try s.saveItemMerged(vaultId: vaultId, itemId: login, itemJson: first.json)
-                ItemCache.put(session: s, vaultId: vaultId, itemId: login, json: made.itemJson)
+                ItemCache.put(session: s, vaultId: vaultId, itemId: login, json: made.itemJson, revision: made.revision)
                 continue
             }
             guard let now = decode(json) else { throw PassFfiError.Failed(message: "bad format: item") }
-            // Newest first, the login as it is now included.
-            let known = [now] + (try Decode.revisions(try s.itemHistory(vaultId: vaultId, itemId: login))).map(\.item)
+            // Newest first, the login as it is now included. The history is read only when it can say something: with
+            // one entry waiting, and nobody changed the login
+            // after the form was sent (its `updated` is not later than the capture).
+            let known: [PassItem]
+            if waiting.count == 1, now.updated <= last.stored.time {
+                known = [now]
+            } else {
+                known = [now] + (try Decode.revisions(try s.itemHistory(vaultId: vaultId, itemId: login))).map(\.item)
+            }
             let had = Set(known.compactMap(\.password)), mine = Set(waiting.map(\.item.password))
             let began = waiting.compactMap(\.stored.began).min() ?? now.updated
             // The login's own password is the newest one a flush did not put there. It stays when another device set it after the
             // last capture: by the revision that brought it, not by a later note or passkey. A flush dates what it writes at the last
             // capture or just after the login as it found it (`item`): the same password with a later date is another device's.
             var newest = last.item.password ?? now.password
-            let flushed = max(last.stored.time, began) + 100
             var rest = known[...]
             while let own = rest.first?.password {
                 let run = rest.prefix { $0.password == own }, since = run.last?.updated ?? 0
                 rest = rest.dropFirst(run.count)
+                // `began` is of the first try: another device may have changed the login since, and a flush that was cut off wrote over that.
+                let flushed = max(last.stored.time, rest.first?.updated ?? began) + 100
                 if mine.contains(own), since > began, since <= flushed { continue }
                 if !(rest.isEmpty && own == last.before?.password), since > last.stored.time { newest = own }
                 break
@@ -872,14 +1002,17 @@ enum UnsavedLogins {
             var steps: [String] = []
             for p in waiting.compactMap(\.item.password) where p != newest && !had.contains(p) && !steps.contains(p) { steps.append(p) }
             if let newest, (steps.last ?? now.password) != newest || steps.isEmpty { steps.append(newest) }
-            var at = json, wrote = false
+            var at = json, wrote = false, revision = read.revision
+            // The session holds the vault's copy first, so it knows the item's key and reads no whole vault.
+            if !steps.isEmpty { ItemCache.hold(session: s, vaultId: vaultId) }
             for p in steps {
                 guard let next = item(at, with: p, waiting) else { continue }
                 if !wrote { try mark(waiting, login: login, began: began); wrote = true }
-                // Revision 0 is always stale, so the write always merges with what the vault has by then.
-                at = try s.saveItemEdit(vaultId: vaultId, itemId: login, itemJson: next, baseJson: at, baseRevision: 0).itemJson
+                // The first step is based on the revision the login was read at, each next one on the step before.
+                let saved = try s.saveItemEdit(vaultId: vaultId, itemId: login, itemJson: next, baseJson: at, baseRevision: revision)
+                at = saved.itemJson; revision = saved.revision
             }
-            ItemCache.put(session: s, vaultId: vaultId, itemId: login, json: at)
+            ItemCache.put(session: s, vaultId: vaultId, itemId: login, json: at, revision: revision)
             if wrote { continue }
             let proven = waiting.filter { $0.item.password.map(had.contains) ?? true }
             proven.forEach { forget($0.id) }

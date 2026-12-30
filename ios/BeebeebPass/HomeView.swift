@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 
 /// Which items were used lately, for Home's "Recently used": the uses core keeps (`lastUsed` per vault, written by AutoFill
@@ -68,17 +69,18 @@ struct HomeView: View {
     @Environment(\.theme) private var t
     /// The ids of `app.vaults`, kept like `appItems`: Home does not observe the AppModel.
     @State private var appVaultIds: [String] = []
-    @State private var adding = false
+    let router: PassRouter   // not observed: only called from actions
+    @ObservedObject var memory: ListMemory
     @State private var importing = false
     @State private var healthStarted = false
     /// The question about the backup of before Turn on sync; asked once per unlock, as the tabs are built anew for each.
     @State private var askOldBackup = false
     @State private var askedOldBackup = false
     @State private var reported = 0
-    @State private var query = ""
+    private var query: String { memory.query }
     /// The query the list filters by: `query` after a 100 ms pause in typing (pass-ios-launch 90: every key rebuilt up to 1243 rows, so a fast
     /// typist ran one rebuild per key). Cleared at once when the field empties, so the full list is back without a wait.
-    @State private var applied = ""
+    private var applied: String { memory.applied }
     @State private var pause: Task<Void, Never>?
 
     /// The one vault Home shows, when the account menu picked one; nil for All vaults.
@@ -120,8 +122,8 @@ struct HomeView: View {
                 Label("No items yet", systemImage: "key")
             } description: {
                 if app.mayWrite {
-                    Text(app.localUnlocked ? "Add your first item, or import your passwords from another password manager. Everything is encrypted on this iPhone."
-                                           : "Add your first item, or import your passwords from another password manager. Everything is encrypted on this iPhone before it syncs.")
+                    Text(app.localUnlocked ? "Add your first item, or import your passwords from another password manager. Everything is encrypted on this \(BBDevice.word)."
+                                           : "Add your first item, or import your passwords from another password manager. Everything is encrypted on this \(BBDevice.word) before it syncs.")
                 }
             } actions: {
                 if app.mayWrite {
@@ -157,7 +159,7 @@ struct HomeView: View {
         .navigationSubtitle(empty ? "" : scopeName ?? "")
         .navigationDestination(isPresented: $importing) { ImportView(entry: .settings) }
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { AccountMenuButton(showsVaultFilter: true) }
+            AccountItem(showsVaultFilter: true)
             ToolbarItem(placement: .primaryAction) {
                 if app.mayWrite {
                     Button { addItem() } label: { Label("Add item", systemImage: "plus") }
@@ -165,7 +167,6 @@ struct HomeView: View {
                 }
             }
         }
-        .sheet(isPresented: $adding) { NewItemFlow(vault: scopeVault?.id).presentationDetents([.medium, .large]) }
         .task { await oldBackupQuestion() }
         .deleteCopiesAsk(isPresented: $askOldBackup) { delete in
             let backup = BackupEngine.shared
@@ -201,14 +202,19 @@ struct HomeView: View {
             guard !healthStarted, health.summary == nil, VaultIndex.canRefresh(stage: app.stage) else { return }
             healthStarted = true
             reported = index.all.count
-            await health.refresh(app: app)
+            await healthReport()
         }
         // The report was made over fewer items (the first pull ends after Home appears, or an item was added): once more.
         .onChange(of: index.all.count) { _, n in
             guard healthStarted, n != reported else { return }
             reported = n
-            Task { await health.refresh(app: app) }
+            Task { await healthReport() }
         }
+    }
+
+    /// Health asks for the same report with the same numbers, so it is made once.
+    private func healthReport() async {
+        await health.refreshIfNeeded(app: app, count: index.all.count, newest: index.all.lazy.map(\.item.updated).max() ?? 0)
     }
 
     /// Pass locked before the last page of Turn on sync had its answer. The tabs can be built behind the lock screen, and
@@ -226,7 +232,7 @@ struct HomeView: View {
 
     private func refreshOnReturn() async {
         guard VaultIndex.canRefresh(stage: app.stage) else { return }
-        await index.refresh(app: app)
+        await app.freshen()
         let ids = index.vaults.map(\.id)
         ids.forEach(recentUse.forget)
         await recentUse.load(app: app, vaults: ids)
@@ -246,7 +252,7 @@ struct HomeView: View {
                 .font(.subheadline.weight(.medium)).padding(.horizontal, Space.md).padding(.vertical, 8)
                 .background(.thinMaterial, in: Capsule()).padding(.horizontal, Space.md).padding(.vertical, 4)
             }
-            .buttonStyle(.plain).accessibilityIdentifier("home-filter-chip")
+            .buttonStyle(.plain).hoverEffect(.highlight).accessibilityIdentifier("home-filter-chip")
             .accessibilityLabel(Text("Showing only \(name). Show all vaults"))
         }
     }
@@ -263,9 +269,9 @@ struct HomeView: View {
         let complete = appVaultIds.allSatisfy(listed.contains)
         // The rows are a separate Equatable view that does not observe the AppModel: Home's body re-ran 8 to 20 times around an
         // unlock or an item open (every AppModel publish), and each run diffed all 1000 rows (measured, pass-ios-items-autofill 07).
-        return HomeList(items: items, recent: recent, hits: hits, sharedHits: sharedHits, complete: complete, query: applied, searching: searching, loading: loading, app: app, shares: shares, mayWrite: app.mayWrite, planLine: app.planLine)
+        return HomeList(items: items, recent: recent, hits: hits, sharedHits: sharedHits, complete: complete, query: applied, searching: searching, loading: loading, app: app, router: router, shares: shares, mayWrite: app.mayWrite, planLine: app.planLine)
             .equatable()
-            .searchable(text: $query, prompt: Text("Search \(caption)"))
+            .searchable(text: $memory.query, prompt: Text("Search \(caption)"))
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .overlay {
@@ -275,12 +281,12 @@ struct HomeView: View {
             }
             .onChange(of: query) { _, q in
                 pause?.cancel()
-                if q.trimmingCharacters(in: .whitespaces).isEmpty { applied = q; return }
+                if q.trimmingCharacters(in: .whitespaces).isEmpty { memory.applied = q; return }
                 Signpost.begin("search-key")
                 pause = Task {
                     try? await Task.sleep(for: .milliseconds(100))
                     guard !Task.isCancelled else { return }
-                    applied = q
+                    memory.applied = q
                 }
             }
             .scrollDismissesKeyboard(.interactively)
@@ -296,7 +302,7 @@ struct HomeView: View {
             app.selected = v
             Task { await app.loadItems() }
         }
-        adding = true
+        router.sheet = .newItem(vault: scopeVault?.id, ground: false)
     }
 
     /// The password of a login, else the username; nil when the item has neither.
@@ -331,10 +337,10 @@ private struct HomeList: View, Equatable {
     let searching: Bool
     let loading: Bool
     let app: AppModel          // not observed: only called from actions
+    let router: PassRouter     // nor this
     let shares: ShareModel
     let mayWrite: Bool
     let planLine: Bool
-    @State private var movingRow: VaultItem?
 
     static func == (a: HomeList, b: HomeList) -> Bool {
         a.query == b.query && a.searching == b.searching && a.loading == b.loading && a.items == b.items && a.recent == b.recent && a.hits == b.hits
@@ -344,6 +350,7 @@ private struct HomeList: View, Equatable {
     var body: some View {
         let _ = Perf.body("HomeList", items.count)
         let _ = searching ? Signpost.end("search-key") : ()
+        ScrollViewReader { proxy in
         List {
             if searching {
                 if items.isEmpty && loading { loadingRow }
@@ -373,7 +380,17 @@ private struct HomeList: View, Equatable {
             }
         }
         .listStyle(.insetGrouped)
-        .sheet(item: $movingRow) { MoveToVaultSheet(row: $0).environmentObject(app) }
+        .modifier(ListSteps {
+            searching ? hits.map(page) + sharedHits.map { OpenPage.shared($0.share, $0.row, shares) } : items.map(page)
+        } scroll: { p in
+            // A row that is under "Recently used" too has the same name twice.
+            if !recent.contains(where: { "item:\($0.id)" == p.id }) { proxy.scrollTo(p.id.split(separator: ":").last.map(String.init) ?? "") }
+        })
+        }
+    }
+
+    private func page(_ row: VaultItem) -> OpenPage {
+        .item(row, shares) { Signpost.begin("item-open"); RecentUse.shared.touch(row.id) }
     }
 
     private var loadingRow: some View {
@@ -384,14 +401,10 @@ private struct HomeList: View, Equatable {
 
     private func itemRow(_ row: VaultItem, recent: Bool = false) -> some View {
         let secret = HomeView.copyValue(row)
-        return NavigationLink {
-            FocusedItemView(row: row).environmentObject(shares)
-                .onAppear { Signpost.begin("item-open"); RecentUse.shared.touch(row.id) }
-        } label: {
+        return PassLink(page(row)) {
             HStack(spacing: Space.md) {
                 ItemMonogram(row: row)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: row.item.title)
+                RowWords { Text(verbatim: row.item.title) } second: {
                     Text(verbatim: row.subtitle).font(.subheadline).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -417,7 +430,7 @@ private struct HomeList: View, Equatable {
             if let p = row.item.password, !p.isEmpty { Button("Copy password", systemImage: "key") { copy(row, p) } }
             if mayWrite, row.canFavorite(app.vaults) { favoriteButton(row) }
             if mayWrite, row.item.type != "account", VaultIndex.shared.vaults.filter(\.canWrite).count > 1 {
-                Button("Move to vault...", systemImage: "folder") { movingRow = row }.accessibilityIdentifier("move-row")
+                Button("Move to vault...", systemImage: "folder") { router.sheet = .move(row) }.accessibilityIdentifier("move-row")
             }
         }
     }

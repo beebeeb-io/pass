@@ -802,7 +802,7 @@ async fn read_root<B: LocalBackend>(b: &B) -> Result<RootMark, PassError> {
 
 /// One vault of a batch over the other writer's `t`: the batch's items go on top with fresh revisions. The other
 /// writer's version of an item the batch also wrote goes into its history, and an item the batch deleted but the
-/// other writer edited stays.
+/// other writer edited stays, with a fresh revision too: the client that ran the batch holds the batch's tombstone.
 fn merge_vault(
     st: &mut State,
     b: &BaseVault,
@@ -845,6 +845,10 @@ fn merge_vault(
         let now = t.items.get(&id);
         if now.map(|n| &n.revision) != was {
             if it.deleted && now.is_some_and(|n| !n.deleted) {
+                next += 1;
+                if let Some(kept) = t.items.get_mut(&id) {
+                    kept.revision = next;
+                }
                 continue;
             }
             record_current(t, &id);

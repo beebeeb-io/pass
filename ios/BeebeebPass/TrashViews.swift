@@ -1,3 +1,4 @@
+import BeebeebWide
 import SwiftUI
 
 // pass-ios-launch 150: Vaults > Trash. What Delete, "Delete imported items" and "Find duplicates" moved to Trash, per
@@ -45,12 +46,19 @@ struct TrashVault: Identifiable, Equatable {
 
     /// Reads the Trash of every vault this person can change; a viewer can neither restore nor delete.
     func load(_ app: AppModel) async {
-        let s = app.session, ids = Set(DuplicatesModel.writable(app.vaults)), list = app.vaults.filter { ids.contains($0.id) }
+        let s = app.session, local = app.localUnlocked, ids = Set(DuplicatesModel.writable(app.vaults)), list = app.vaults.filter { ids.contains($0.id) }
         let got: (vaults: [TrashVault], error: String?) = await Task.detached(priority: .userInitiated) { () -> (vaults: [TrashVault], error: String?) in
             var out: [TrashVault] = [], err: String?
             for v in list {
                 do {
-                    let items = try Decode.trashed(try s.pullItems(vaultId: v.id, since: 0), vault: v.id)
+                    let json: String
+                    if local { json = try s.pullItems(vaultId: v.id, since: 0) }
+                    else {
+                        ItemCache.hold(session: s, vaultId: v.id)
+                        do { json = try s.itemsNow(vaultId: v.id) }
+                        catch where ItemCache.keepsCopy(error) { json = try s.pullItems(vaultId: v.id, since: 0) }
+                    }
+                    let items = try Decode.trashed(json, vault: v.id)
                     if !items.isEmpty { out.append(TrashVault(vault: v, items: items)) }
                 } catch { err = AppModel.message(error) }
             }
@@ -179,11 +187,12 @@ struct TrashView: View {
         .task { await m.load(app) }
         .refreshable { await m.load(app) }
         .onChange(of: sweep.swept) { if !busy { Task { await m.load(app) } } }
-        .sheet(item: $question, onDismiss: { if let q = confirmed { confirmed = nil; delete(q) } }) { q in
+        .bbSheet(item: $question, onDismiss: { if let q = confirmed { confirmed = nil; delete(q) } }) { q in
             DeleteSheet(title: title(q), message: message(q),
                         action: String(localized: "Delete for good"), id: "trash-delete-confirm") {
                 confirmed = q; question = nil
             } cancel: { question = nil }
+            .bbSheetSize()
         }
         .identityGate($gate)
     }
@@ -275,8 +284,8 @@ struct TrashView: View {
     private func message(_ q: Question) -> String {
         guard q.rows.count > 1 else { return "\(VaultDeletion.reach(local: app.localUnlocked)) " + String(localized: "This cannot be undone.") }
         return app.localUnlocked
-            ? String(localized: "They are deleted on this iPhone. This cannot be undone.")
-            : String(localized: "They are deleted on this iPhone and on Beebeeb, so on every device signed in to your account. This cannot be undone.")
+            ? String(localized: "They are deleted on this \(BBDevice.word). This cannot be undone.")
+            : String(localized: "They are deleted on this \(BBDevice.word) and on Beebeeb, so on every device signed in to your account. This cannot be undone.")
     }
 
     /// Emptying the whole Trash asks who is there first, as Erase all items does.
@@ -294,6 +303,6 @@ struct TrashView: View {
 /// "Open Trash", under what moved items there.
 struct OpenTrashLink: View {
     var body: some View {
-        NavigationLink { TrashView() } label: { Label("Open Trash", systemImage: "trash") }.accessibilityIdentifier("open-trash")
+        BBLink { TrashView() } label: { Label("Open Trash", systemImage: "trash") }.accessibilityIdentifier("open-trash")
     }
 }

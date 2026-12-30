@@ -7,7 +7,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY desktop ./desktop
-RUN wasm-pack build crates/beebeeb-pass-wasm --release --target web
+RUN CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 wasm-pack build crates/beebeeb-pass-wasm --release --target web
 
 FROM oven/bun:1 AS web
 WORKDIR /src

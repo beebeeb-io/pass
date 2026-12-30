@@ -83,6 +83,21 @@ struct Server {
     shares: Vec<Share_>,
     /// The owner's address as the server's `from_email` (None: an older server that omits it).
     from_email: Option<String>,
+    /// Item shares a manager made from a vault the caller owns, as the `from_my_vaults` rows.
+    vault_shares: Vec<Value>,
+    /// Whether the server sends `from_my_vaults` at all (false: an older server).
+    with_vault_shares: bool,
+    /// How many times a share's copy was written through `PUT`.
+    puts: usize,
+}
+
+impl Server {
+    fn vault_shares_on() -> Self {
+        Self {
+            with_vault_shares: true,
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -224,17 +239,32 @@ impl Fake {
                 let out: Vec<_> = s.shares.iter().filter(|x| x.from == me).map(|x| json!({
                     "share_id": x.id, "vault_id": x.vault, "item_id": x.item, "recipient_id": x.to, "role": "viewer",
                     "status": if x.wrapped.is_some() { "active" } else { "pending" }})).collect();
-                ok(json!({"items": l, "outgoing": out}))
+                let mut answer = json!({"items": l, "outgoing": out});
+                if s.with_vault_shares {
+                    answer["from_my_vaults"] = json!(s.vault_shares);
+                }
+                ok(answer)
             }
             ("DELETE", ["v1", "pass", "shared-items", id]) => {
                 s.shares.retain(|x| x.id != u(id));
+                s.vault_shares
+                    .retain(|x| x["share_id"].as_str() != Some(id));
                 (204, String::new())
+            }
+            ("PUT", ["v1", "pass", "shared-items", id]) => {
+                s.shares
+                    .iter_mut()
+                    .find(|x| x.id == u(id))
+                    .unwrap()
+                    .ciphertext = v["ciphertext"].as_str().unwrap().into();
+                s.puts += 1;
+                ok(json!({"revision": 1}))
             }
             ("GET", ["v1", "pass", "shared-items", id]) => {
                 let x = s
                     .shares
                     .iter()
-                    .find(|x| x.id == u(id) && x.to == me)
+                    .find(|x| x.id == u(id) && (x.to == me || x.from == me))
                     .unwrap();
                 ok(
                     json!({"vault_id": x.vault, "item_id": x.item, "from_id": x.from, "wrapped_key": x.wrapped, "ciphertext": x.ciphertext}),
@@ -1496,5 +1526,229 @@ fn owner_cancel_removes_a_pending_invite_and_a_plain_member_is_forbidden() {
                 .unwrap()
                 .is_empty()
         );
+    });
+}
+
+#[test]
+fn an_owner_sees_and_ends_what_a_manager_shared() {
+    let server = Rc::new(RefCell::new(Server::vault_shares_on()));
+    let alice = user(&server, 1, "alice@x.eu");
+    let bob = user(&server, 2, "bob@x.eu");
+    let carol = user(&server, 3, "carol@x.eu");
+    let vault = Uuid::new_v4();
+    let item = Uuid::new_v4();
+    let share_id = Uuid::new_v4();
+    {
+        let mut s = server.borrow_mut();
+        s.members.push((vault, alice.id, "owner".into()));
+        s.members.push((vault, bob.id, "manager".into()));
+        s.vault_shares.push(json!({
+            "share_id": share_id, "vault_id": vault, "item_id": item, "shared_by": bob.id,
+            "recipient_id": carol.id, "role": "viewer", "status": "active"
+        }));
+    }
+    let mut astore = PeerStore::new();
+    block_on(async {
+        let fp = safety(&alice.auth, &carol.id.to_string()).await.unwrap().key_fp;
+        repin(
+            &alice.auth,
+            &mut astore,
+            "carol@x.eu",
+            &carol.id.to_string(),
+            true,
+            &fp,
+        )
+        .await
+        .unwrap();
+        assert!(my_item_shares(&alice.auth, &astore).await.unwrap().is_empty());
+        let all = all_item_shares(&alice.auth, &astore).await.unwrap();
+        assert_eq!(
+            (
+                all.len(),
+                all[0].share_id.clone(),
+                all[0].vault_id,
+                all[0].item_id,
+                all[0].shared_by.clone(),
+                all[0].recipient_email.clone(),
+                all[0].recipient_compared
+            ),
+            (
+                1,
+                share_id.to_string(),
+                vault,
+                item,
+                bob.id.to_string(),
+                "carol@x.eu".into(),
+                true
+            )
+        );
+        let of_member =
+            member_item_shares(&alice.auth, &astore, &vault, &carol.id.to_string())
+                .await
+                .unwrap();
+        assert_eq!(of_member.len(), 1);
+        assert_eq!(of_member[0].shared_by, bob.id.to_string());
+        revoke_item_share(&alice.auth, &share_id.to_string())
+            .await
+            .unwrap();
+        assert!(
+            all_item_shares(&alice.auth, &astore)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    });
+}
+
+#[test]
+fn an_answer_without_that_list_works() {
+    let server = Rc::new(RefCell::new(Server::default()));
+    let alice = user(&server, 1, "alice@x.eu");
+    let carol = user(&server, 3, "carol@x.eu");
+    let vault = Uuid::new_v4();
+    let a = Uuid::new_v4();
+    let mut cache = MemoryCache::new();
+    cache
+        .put_item(
+            &vault,
+            &a,
+            CachedItem {
+                revision: 1,
+                item: login_item("One"),
+            },
+        )
+        .unwrap();
+    let mut client = SyncClient::new(NoTransport, cache, MergePolicy::LastWriterWins);
+    client.set_item_key(vault, a, ItemKey::generate());
+    let mut astore = PeerStore::new();
+    block_on(async {
+        let fp = safety(&alice.auth, &carol.id.to_string()).await.unwrap().key_fp;
+        share_item(
+            &alice.auth,
+            &mut client,
+            &mut astore,
+            &vault,
+            &a,
+            "carol@x.eu",
+            Role::Viewer,
+            true,
+            &fp,
+        )
+        .await
+        .unwrap();
+        let all = all_item_shares(&alice.auth, &astore).await.unwrap();
+        assert_eq!(all.len(), 1);
+        assert!(all[0].shared_by.is_empty());
+    });
+}
+
+#[test]
+fn an_item_with_another_key_reaches_a_compared_person() {
+    let server = Rc::new(RefCell::new(Server::vault_shares_on()));
+    let alice = user(&server, 1, "alice@x.eu");
+    let carol = user(&server, 3, "carol@x.eu");
+    let vault = Uuid::new_v4();
+    let a = Uuid::new_v4();
+    let mut cache = MemoryCache::new();
+    cache
+        .put_item(
+            &vault,
+            &a,
+            CachedItem {
+                revision: 1,
+                item: login_item("One"),
+            },
+        )
+        .unwrap();
+    let mut client = SyncClient::new(NoTransport, cache, MergePolicy::LastWriterWins);
+    client.set_item_key(vault, a, ItemKey::generate());
+    let mut astore = PeerStore::new();
+    let cstore = PeerStore::new();
+    block_on(async {
+        let fp = safety(&alice.auth, &carol.id.to_string()).await.unwrap().key_fp;
+        share_item(
+            &alice.auth,
+            &mut client,
+            &mut astore,
+            &vault,
+            &a,
+            "carol@x.eu",
+            Role::Viewer,
+            true,
+            &fp,
+        )
+        .await
+        .unwrap();
+        let sid = my_item_shares(&alice.auth, &astore).await.unwrap()[0]
+            .share_id
+            .clone();
+        // The saved item got a new key: the recipient's copy no longer opens with it.
+        client.set_item_key(vault, a, ItemKey::generate());
+        let e = push_item_shares(&alice.auth, &client, &vault, &a)
+            .await
+            .unwrap_err();
+        assert_eq!((e.to_string(), server.borrow().puts), ("bad format: share_key_changed".into(), 0));
+        let n = push_item_shares_with(&alice.auth, &client, &astore, &vault, &a)
+            .await
+            .unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(server.borrow().puts, 1);
+        // The recipient opens the new copy with the key handed over.
+        let (_, item) = open_shared_item(&carol.auth, &cstore, &sid).await.unwrap();
+        assert_eq!(item.title, "One");
+    });
+}
+
+#[test]
+fn a_changed_person_gets_nothing() {
+    let server = Rc::new(RefCell::new(Server::vault_shares_on()));
+    let alice = user(&server, 1, "alice@x.eu");
+    let carol = user(&server, 3, "carol@x.eu");
+    let vault = Uuid::new_v4();
+    let a = Uuid::new_v4();
+    let mut cache = MemoryCache::new();
+    cache
+        .put_item(
+            &vault,
+            &a,
+            CachedItem {
+                revision: 1,
+                item: login_item("One"),
+            },
+        )
+        .unwrap();
+    let mut client = SyncClient::new(NoTransport, cache, MergePolicy::LastWriterWins);
+    client.set_item_key(vault, a, ItemKey::generate());
+    let mut astore = PeerStore::new();
+    block_on(async {
+        let fp = safety(&alice.auth, &carol.id.to_string()).await.unwrap().key_fp;
+        share_item(
+            &alice.auth,
+            &mut client,
+            &mut astore,
+            &vault,
+            &a,
+            "carol@x.eu",
+            Role::Viewer,
+            true,
+            &fp,
+        )
+        .await
+        .unwrap();
+        let wrapped = server.borrow().shares[0].wrapped.clone();
+        client.set_item_key(vault, a, ItemKey::generate());
+        // No pin at all: nothing is handed over.
+        let e = push_item_shares_with(&alice.auth, &client, &PeerStore::new(), &vault, &a)
+            .await
+            .unwrap_err();
+        assert_eq!(e.to_string(), "bad format: share_key_changed");
+        // The pinned person's key changed on the server: nothing is handed over either.
+        swap_key(&server, &carol);
+        let e = push_item_shares_with(&alice.auth, &client, &astore, &vault, &a)
+            .await
+            .unwrap_err();
+        assert_eq!(e.to_string(), "bad format: share_key_changed");
+        let s = server.borrow();
+        assert_eq!((s.puts, s.shares[0].wrapped.clone()), (0, wrapped));
     });
 }
