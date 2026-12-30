@@ -153,7 +153,7 @@ private struct UpgradeFlow: View {
         }
         // The step id sits on a background anchor so children keep their own ids (an id on the root hid every child's).
         .background(Color.clear.accessibilityElement().accessibilityIdentifier("upgrade-\(String(describing: m.step))"))
-        .interactiveDismissDisabled(!m.canCancel)
+        .interactiveDismissDisabled(!m.swipeCloses)
         // Pass locked (`lock` closes the Resume cover): what was typed goes. A copy that runs ends behind it and erases nothing; the next
         // unlock offers Resume on its own session.
         .onChange(of: app.stage) { _, _ in if m.lockedOut { m.wipe() } }
@@ -396,7 +396,7 @@ private struct SignInStep: View {
             Title("Sign in to Pass", "One Beebeeb account for Drive, Pass, VPN, Chat and Mail.")
             Spacer().frame(height: Space.lg)
             VStack(alignment: .leading, spacing: Space.lg) {
-                BBField(label: "Email", icon: "envelope", text: $email, id: "email") { EmptyView() }
+                BBField(label: "Email", icon: "envelope", text: $email, id: "email", onSubmit: submit) { EmptyView() }
                     .keyboardType(.emailAddress).textContentType(.username)
                 BBField(label: "Password", icon: "lock", text: $password, secure: true, reveal: reveal, id: "password", onSubmit: submit) {
                     Button { reveal.toggle() } label: { Image(systemName: reveal ? "eye.slash" : "eye").foregroundStyle(t.textTertiary).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }.accessibilityLabel(reveal ? "Hide" : "Show")
@@ -537,7 +537,10 @@ private struct ProveStep: View {
                 }.padding(.top, Space.sm)
             }
             if m.wrongPhrase {
-                Label("That master key doesn't belong to this account. Check each word and try again.", systemImage: "exclamationmark.circle")
+                Label(typing ? String(localized: "That master key doesn't belong to this account. Check each word and try again.")
+                             : String(localized: "This vault's master key isn't your account's. Choose My account and type your account's 12 words."),
+                      systemImage: "exclamationmark.circle")
+                    .fixedSize(horizontal: false, vertical: true)
                     .font(.subheadline).foregroundStyle(t.redText).padding(.top, Space.md).accessibilityIdentifier("upgrade-wrong-phrase")
             }
             ErrorLine(text: m.error).padding(.top, Space.md)

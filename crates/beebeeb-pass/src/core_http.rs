@@ -58,6 +58,7 @@ impl From<AccountError> for PassError {
     fn from(e: AccountError) -> Self {
         match e {
             AccountError::Auth(code) => PassError::Auth(code),
+            AccountError::KeyEntry(code) => PassError::Auth(code.into()),
             AccountError::Http { status, body } => TransportError::Http { status, body }.into(),
             AccountError::Network(m) => TransportError::Network(m).into(),
             AccountError::Format(m) => PassError::Format(m),

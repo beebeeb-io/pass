@@ -219,7 +219,7 @@ test('a lock that bypassed pass.lock: the next page message drops that tab\'s pe
 test('pf-311: overlapping popup calls run one at a time, and the health report is cached per unlock', async () => {
   let active = 0, peak = 0, reports = 0
   const guard = async <T>(v: T): Promise<T> => { peak = Math.max(peak, ++active); await new Promise((r) => setTimeout(r, 2)); active--; return v }
-  const pass = await unlockedPass({ healthReport: () => guard((reports++, {})) })
+  const pass = await unlockedPass({ healthStart: async () => ({ local: () => ({}), finish: async () => (reports++, {}), free() {} }) })
   ;(pass as any).vaults = () => guard([])
   const { host } = setup()
   const b = createBroker(pass, host, undefined, { healthQuietMs: 0 })
@@ -236,7 +236,7 @@ test('pf-311: overlapping popup calls run one at a time, and the health report i
 
 test('pf-311: a lock that bypasses the broker (auto-lock) clears the health cache', async () => {
   let reports = 0
-  const pass = await unlockedPass({ healthReport: async () => (reports++, {}) })
+  const pass = await unlockedPass({ healthStart: async () => ({ local: () => ({}), finish: async () => (reports++, {}), free() {} }) })
   const { host } = setup()
   const b = createBroker(pass, host, undefined, { healthQuietMs: 0 })
   const ask = () => call(b, { t: 'popup', op: 'healthReport', args: [['v']] }, popup)
@@ -248,6 +248,57 @@ test('pf-311: a lock that bypasses the broker (auto-lock) clears the health cach
   await pass.signIn('a@b.c', 'pw'); await pass.unlockWithPhrase('x', 'pw')
   expect((await ask()).ok).toBe(true)
   expect(reports).toBe(2) // fresh after the unlock
+})
+
+test('Check again asks again', async () => {
+  let reports = 0
+  const again: boolean[] = []
+  const pass = await unlockedPass({ healthStart: async () => ({ local: () => ({}), finish: async (a: boolean) => { again.push(a); reports++; return {} }, free() {} }) })
+  const { host } = setup()
+  const b = createBroker(pass, host, undefined, { healthQuietMs: 60_000 }) // it does not wait for a quiet moment either
+  const ask = () => call(b, { t: 'popup', op: 'healthReport', args: [['v'], true] }, popup)
+  expect((await ask()).ok).toBe(true)
+  expect((await ask()).ok).toBe(true)
+  expect(reports).toBe(2)
+  expect(again).toEqual([true, true])
+})
+
+test('a report that began before a change is not kept', async () => {
+  let reports = 0
+  const ends: Array<() => void> = []
+  const pass = await unlockedPass({ healthStart: async () => ({ local: () => ({}), finish: () => new Promise((r) => { reports++; ends.push(() => r({})) }), free() {} }) })
+  const { host } = setup()
+  const b = createBroker(pass, host, undefined, { healthQuietMs: 0 })
+  const ask = () => call(b, { t: 'popup', op: 'healthReport', args: [['v']] }, popup)
+  const first = ask()
+  while (!ends.length) await Bun.sleep(1)
+  expect((await call(b, { t: 'popup', op: 'deleteItem', args: ['v', 'bank', 1] }, popup)).ok).toBe(true)
+  const second = ask() // joins the check that runs
+  await Bun.sleep(50)
+  expect(reports).toBe(1)
+  ends[0]!()
+  expect([(await first).ok, (await second).ok]).toEqual([true, true])
+  const third = ask()
+  while (ends.length < 2) await Bun.sleep(1)
+  ends[1]!()
+  expect((await third).ok).toBe(true)
+  expect((await ask()).ok).toBe(true) // this one is kept
+  expect(reports).toBe(2)
+})
+
+test('a file on its way does not hold up the vault list', async () => {
+  let started!: () => void
+  const onItsWay = new Promise<void>((r) => { started = r })
+  const pass = await unlockedPass({ attachJob: () => ({ upload: () => { started(); return new Promise(() => {}) }, download: async () => new Uint8Array(), free() {} }) })
+  const { host } = setup()
+  const b = createBroker(pass, host, undefined, { healthQuietMs: 0 })
+  let answered = false
+  void call(b, { t: 'popup', op: 'attachUpload', args: ['v', 'bank', 'a.txt', 'text/plain', 'AAAA'] }, popup).then(() => { answered = true })
+  await onItsWay
+  const r = await call(b, { t: 'popup', op: 'vaults', args: [] }, popup)
+  expect(r.ok).toBe(true)
+  expect(r.value.map((v: { id: string }) => v.id)).toEqual(['v'])
+  expect(answered).toBe(false)
 })
 
 test('leave locks only when unlocked and set to Immediately; lock and leave bypass a stuck queue', async () => {
@@ -405,7 +456,7 @@ test('the health report waits for user requests and starts only after a quiet mo
 
 test('a state poll does not postpone the health report; a user request still does', async () => {
   let reports = 0
-  const pass = await unlockedPass({ healthReport: async () => (reports++, {}) })
+  const pass = await unlockedPass({ healthStart: async () => ({ local: () => ({}), finish: async () => (reports++, {}), free() {} }) })
   const { host } = setup()
   const b = createBroker(pass, host, undefined, { healthQuietMs: 200 })
   const ops = ['state', 'online', 'lastSynced']

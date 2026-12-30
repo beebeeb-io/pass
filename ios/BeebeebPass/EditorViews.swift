@@ -80,6 +80,14 @@ extension AppModel {
         return true
     }
 
+    /// Says why an action without a page of its own failed. It waits until the question it came from has closed: nothing can be
+    /// presented over a sheet that is on its way out. A lock in between has its own words.
+    func tell(_ done: Bool) async {
+        guard !done, let why = error else { return }
+        try? await Task.sleep(for: .milliseconds(600))
+        if stage == .unlocked { actionFailed = why }
+    }
+
     func undoTrash(_ p: UndoToast.Pending) async {
         UndoToast.shared.clear()
         let s = session

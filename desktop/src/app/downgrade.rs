@@ -35,6 +35,9 @@ const PARTLY: &str =
 
 const NOT_OFFLINE: &str = "Going offline isn't finished. Your account was not changed.";
 
+/// A lock ended it before anything changed in the account. The lock screen says it.
+pub(super) const CUT_OFFLINE: &str = "Going offline stopped when Pass locked. Your account was not changed. You can start it again in Settings.";
+
 /// The words of a copy or a finish that stopped. The general ones are about signing in and opening a vault.
 fn stopped_words(f: &Fail, dir: &std::path::Path) -> &'static str {
     match f {
@@ -391,7 +394,10 @@ impl State {
                     token,
                 ),
                 // Locked meanwhile and nothing changed: the account's vault stays the one here.
-                Err(_) if s.locked_since(generation) => flow::downgrade::discard(&s.dir),
+                Err(_) if s.locked_since(generation) => {
+                    flow::downgrade::discard(&s.dir);
+                    s.cut_off(CUT_OFFLINE);
+                }
                 Err(flow::downgrade::Finish::Changed) => {
                     // The account changed after the copy; nothing was deleted. Copy again.
                     flow::downgrade::discard(&s.dir);
@@ -760,6 +766,16 @@ mod tests {
         assert!(!s.dir.join("local").exists());
         assert_eq!(s.screen, Screen::Vault);
         assert!(Keybag::load(&s.dir).is_some());
+    }
+
+    #[test]
+    fn a_lock_during_going_offline_says_so() {
+        let (mut s, _fx, _) = account();
+        to_verified(&mut s);
+        assert!(s.dir.join("local").exists());
+        s.lock();
+        assert_eq!(s.lock_ui.missed.as_deref(), Some(CUT_OFFLINE));
+        assert!(!s.dir.join("local").exists());
     }
 
     #[test]

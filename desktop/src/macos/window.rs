@@ -79,6 +79,17 @@ pub fn set_appearance(dark: Option<bool>) -> bool {
     true
 }
 
+/// The smallest size the person can give the window: the panel's, or the app window's. False when there is no window yet.
+pub fn set_floor(panel: bool) -> bool {
+    let Some(win) = app_window() else {
+        return false;
+    };
+    let (w, h) = if panel { (480.0, 400.0) } else { MIN_SIZE };
+    let size = objc2_foundation::NSSize::new(w as f64, h as f64);
+    let _: () = unsafe { msg_send![win, setContentMinSize: size] };
+    true
+}
+
 /// Make the app window a floating panel (`on`) or a normal window again: floating level, no traffic lights.
 /// The 520x440 size itself goes through `Tx::resize_window`.
 pub fn set_panel(on: bool) {

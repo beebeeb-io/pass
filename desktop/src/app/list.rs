@@ -1068,6 +1068,13 @@ mod tests {
     #[test]
     fn one_vault_has_no_switcher_and_fits() {
         let (s, ..) = account(false);
+        // Right after the sign-in a worker may still hold the session: then the list comes a frame later.
+        for _ in 0..500 {
+            if !s.vault_list().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert_eq!(s.vault_list().len(), 1);
         let (_rt, keys) = layout(s);
         assert!(at(&keys, "side-vault-0").is_none());

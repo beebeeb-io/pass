@@ -1,4 +1,5 @@
 import { mountApp } from '../../ui/src/app/app.ts'
+import { typing } from '../../ui/src/app/editor.ts'
 import { THEME_MIRROR } from '../../ui/src/app/settings.ts'
 import { sendViewer } from '../../ui/src/app/send.ts'
 import { setLocale } from '../../ui/src/i18n.ts'
@@ -43,6 +44,7 @@ if (send) {
     () => { void rawLock().then(redraw) }, // idle timer or another tab locked
     () => { dropWithoutPersist((pass as unknown as { core: PassCore }).core); redraw() }, // another tab signed out: drop the memory session, write nothing (its KV wipe must stay)
     () => { void pass.state().then((s) => { if (s !== 'unlocked') redraw() }) }, // another tab unlocked: refresh the lock screen, never an open vault with something typed in it
+    typing, // another tab asks before a sign-out
   )
   const pass: Pass = new Pass(env)
   pass.onLock(() => { void clearSiteIcons() }) // site icons are session memory: gone with every lock and sign-out (also one seen from another tab)
@@ -65,5 +67,5 @@ if (send) {
   addEventListener('pointerdown', env.activity)
   addEventListener('keydown', env.activity)
   void applySettings(pass)
-  app = mountApp(root, pass, { host: 'web', accountUrl: 'https://app.beebeeb.io', extension })
+  app = mountApp(root, pass, { host: 'web', accountUrl: 'https://app.beebeeb.io', extension, typingElsewhere: () => env.tabs.typing() })
 }

@@ -42,6 +42,8 @@ public struct SecondFactorView: View {
         switch issue {
         case nil: nil
         case .offline: String(localized: "You're offline. Connect and try again. Nothing was sent.")
+        case .expired: String(localized: "That took too long. Go back and sign in with your password again.")
+        case .rateLimited: String(localized: "Too many tries. Wait a moment and try again.")
         default: String(localized: "That code didn't work. Check it and try again.")
         }
     }

@@ -93,6 +93,13 @@ pub fn confirm(
                 Err(e) => return Err(guard_fail(e)),
             }
             drop(sess);
+            // After "Continue as" there is no password here to compare with.
+            if !bag.has_password() {
+                return Err(KeyFail::Other(format!(
+                    "Your password can't be checked right now. Use {}.",
+                    crate::platform::unlock_name()
+                )));
+            }
             bag.open_password(pw)
         }
         Proof::Platform(reason) => bag.open_hello(&*platform_secret(reason)?),

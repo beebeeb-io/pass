@@ -254,12 +254,9 @@ fn finalize_with(
         return Err(Fail::Failed);
     }
     let token = sess.token().ok_or(Fail::Failed)?;
-    // Hello is asked here (its own prompt); a cancelled or failed prompt means no Hello, never a stuck upgrade.
-    let hello = if want_hello { ask_hello() } else { None };
-    let bag = {
+    let mut bag = {
         let master = sess.auth().master_key().ok_or(Fail::Failed)?;
-        Keybag::create(api, email, master, &token, &password, hello.as_deref())
-            .map_err(|_| Fail::Failed)?
+        Keybag::create(api, email, master, &token, &password, None).map_err(|_| Fail::Failed)?
     };
     // A second Pass on this computer has its own session. From here until the local files are gone it cannot write to
     // this vault, and what it wrote since the check above was never copied: then nothing is switched or erased.
@@ -271,8 +268,9 @@ fn finalize_with(
     }
     let had_bag = Keybag::load(dir).is_some();
     bag.save(dir).map_err(|_| Fail::Disk)?;
+    let local = sess.vaults().first().map(|v| v.0);
     // The account client is built and loaded first; the local session is replaced only when that worked.
-    let (vault, snap) = match sess.switch_to_account() {
+    let (mut vault, snap) = match sess.switch_to_account() {
         Ok(v) => v,
         Err(e) => {
             if !had_bag {
@@ -281,6 +279,15 @@ fn finalize_with(
             return Err(fail(&e));
         }
     };
+    // The switch shows the account's first vault; the one that was just uploaded opens instead. Not found: the first
+    // one stays, since nothing may stop here any more.
+    if let (Some(local), Some(target), Ok(root)) = (local, &journal.target, sess.root()) {
+        let copied = up::copied_to(target, root, &local)
+            .iter()
+            .filter_map(|id| sess.view_vault(id).ok())
+            .find(|v| !v.received);
+        vault = copied.unwrap_or(vault);
+    }
     // The account has everything and its session is the open one: a full disk must not stop here. The offline copy is
     // written again at the next sync.
     let saved = snap.save(dir).is_ok();
@@ -290,6 +297,15 @@ fn finalize_with(
         // The local files are gone, so there may be room now.
         Snapshot::erase(dir);
         let _ = snap.save(dir);
+    }
+    // Hello is asked last (its own prompt), when nothing after it can fail: a new secret takes the place of the one the
+    // offline vault opens with. A cancelled or failed prompt means no Hello, never a stuck upgrade.
+    if want_hello
+        && let Some(secret) = ask_hello()
+        && let Some(master) = sess.auth().master_key()
+        && bag.add_hello(master, &secret).is_ok()
+    {
+        let _ = bag.save(dir);
     }
     Ok(Opened {
         vault,
@@ -556,6 +572,60 @@ mod tests {
         assert!(!lock(&r.shared).is_local());
         assert_eq!(titles(&opened.vault), 4);
         assert_eq!(r.server.item_rows(), 4);
+    }
+
+    /// An older vault "Account" in the account, made before anything is uploaded.
+    fn older_vault(r: &Rig) -> Uuid {
+        let mut sess = lock(&r.shared);
+        let mut remote = sess.account_client();
+        let (id, _) = sess.with_parts(|auth, _| {
+            block_on(remote.create_new_vault(
+                auth.pass_root().unwrap(),
+                &beebeeb_pass::model::VaultMeta {
+                    name: "Account".into(),
+                    icon: String::new(),
+                    color: String::new(),
+                },
+            ))
+            .unwrap()
+        });
+        id
+    }
+
+    fn run_and_finalize(r: &Rig, target: Target) -> Opened {
+        run(
+            &r.shared,
+            &r.dir,
+            target,
+            DuplicateRule::KeepBoth,
+            &mut |_| {},
+        )
+        .unwrap();
+        finalize(
+            &r.shared,
+            &r.dir,
+            "http://localhost:3001",
+            "a@b.c",
+            Zeroizing::new(PW.to_string()),
+            false,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_uploaded_vault_opens_and_not_an_older_one() {
+        let r = rig(3, true);
+        assert_eq!(prove(&r.shared, None), Ok(()));
+        let older = older_vault(&r);
+        let opened = run_and_finalize(&r, Target::Separate);
+        assert_ne!(opened.vault.vault_id, older);
+        assert_eq!(opened.vault.items.len(), 3);
+
+        let r = rig(3, true);
+        assert_eq!(prove(&r.shared, None), Ok(()));
+        let into = older_vault(&r);
+        let opened = run_and_finalize(&r, Target::Merge { into });
+        assert_eq!(opened.vault.vault_id, into);
     }
 
     #[test]

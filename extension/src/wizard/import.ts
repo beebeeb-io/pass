@@ -3,12 +3,13 @@
 // import as the app); the file bytes live only in this closure and are dropped after the commit.
 import { h, icon } from '../../../ui/src/app/dom.ts'
 import { travelNow } from '../../../ui/src/app/travel.ts'
-import { importSentences, importTally, importTitle, type Tally } from '../../../ui/src/app/import.ts'
+import { importSentences, importTally, importTitle, importWaiting, waitingLine, type Tally } from '../../../ui/src/app/import.ts'
 import { IMPORT_MAX_BYTES, importCounts, needsPassword, sourceName } from '../../../ui/src/app/model.ts'
 import type { ImportFormatInfo, ImportPreview, PlanState, Vault } from '../../../ui/src/pass/types.ts'
 import { plainError } from '../../../ui/src/app/format.ts'
 import { ownVault } from '../../../ui/src/pass/items.ts'
 import { PLAN_LINE, planRefusalIn } from '../../../ui/src/pass/plan-state.ts'
+import { t } from '../../../ui/src/i18n.ts'
 import { planOf } from '../plan.ts'
 import type { WizardCtx } from './index.ts'
 
@@ -57,6 +58,8 @@ export function step(w: WizardCtx): HTMLElement {
   let prev: ImportPreview | undefined
   let into: Vault | undefined // where it goes: the first vault of this person, never one that somebody shared
   let busy = false
+  let waiting: ReturnType<typeof waitingLine> | undefined // the server's write limit: the import goes on by itself
+  let stop = new AbortController()
   let err = ''
   let out: Tally | undefined // what stayed out, or came in without a part, is told before the next step
   let ended: PlanState = 'full'
@@ -92,21 +95,30 @@ export function step(w: WizardCtx): HTMLElement {
   async function commit(): Promise<void> {
     if (!bytes || !fmt || !prev || !into || busy) return
     const p = prev, vault = into
-    busy = true; err = ''; draw()
+    busy = true; err = ''; stop = new AbortController(); draw()
+    const id = fmt.id, file = bytes
     try {
-      const r = await pass.importCommit(vault.id, fmt.id, bytes)
-      const done = importTally(r.imported, p.skipped, r.failed)
-      forget(); w.summary.import = r.imported
-      if (!done.out.length && !done.parts.length) return w.next()
+      const r = await importWaiting(pass, () => pass.importCommit(vault.id, id, file), (left) => {
+        const had = !!waiting
+        if (!left) waiting = undefined
+        else (waiting ??= waitingLine('wz-note')).set(left)
+        if (had !== !!waiting) draw()
+      }, stop.signal)
+      const done = importTally(r.imported, p.skipped, r.failed, r)
+      forget(); w.summary.import = !done.imported && ((done.here ?? 0) || (done.updated ?? 0)) ? 'here' : done.imported
+      if (!done.out.length && !done.parts.length && done.imported) return w.next()
       out = done
     } catch (e) {
+      if ((e as Error).message === 'locked') forget() // behind a lock this page holds no file
       const refused = planRefusalIn((e as Error).message)
       if (refused) { ended = refused; err = PLAN_LINE[refused] } else err = sentence(e)
     }
-    busy = false; draw()
+    waiting = undefined; busy = false; draw()
   }
 
   function draw(): void {
+    const note = document.querySelector<HTMLElement>('.wz-resume') // "Close this tab and come back any time" is not so while an import runs
+    if (note) note.style.visibility = busy && prev ? 'hidden' : ''
     if (out) {
       const lines = [...out.out, ...out.parts]
       const why = [...new Set(lines.map((f) => f.reason))]
@@ -120,7 +132,7 @@ export function step(w: WizardCtx): HTMLElement {
             return h('p', { class: 'wz-note' }, `${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}: ${r}`)
           }),
           ...(why.length > 5 ? [h('p', { class: 'wz-note' }, `And ${why.length - 5} more reasons.`)] : []),
-          h('p', { class: 'wz-why' }, 'Keep the export file until you have checked these. It is not encrypted.'),
+          ...(lines.length ? [h('p', { class: 'wz-why' }, 'Keep the export file until you have checked these. It is not encrypted.')] : []),
           h('div', { class: 'wz-acts' }, go))),
         h('div', { class: 'wz-vis' }))
       return go.focus()
@@ -140,14 +152,15 @@ export function step(w: WizardCtx): HTMLElement {
         h('div', { class: 'wz-im-file' }, h('span', { class: 'ico' }, icon('file', 18)), h('div', {}, h('b', {}, fileName),
           h('small', {}, 'Read on this device. Nothing is uploaded unencrypted.'))),
         h('div', { class: 'wz-im-sum', 'aria-label': 'What will be added' }, ...summaryRows(prev).map(([k, n]) => h('div', {}, k, h('span', {}, String(n))))),
-        ...(stays.length ? [h('p', { class: 'wz-why' }, stays.length + ' will be skipped: ' + [...new Set(stays.map((s) => s.reason))].slice(0, 2).join('; ') + '.')] : []))
+        ...(stays.length ? [h('p', { class: 'wz-why' }, stays.length + ' will be skipped: ' + [...new Set(stays.map((s) => s.reason))].slice(0, 2).join('. ') + '.')] : []))
       : h('div', { class: 'wz-im-side' })
     main.replaceChildren(
       h('div', { class: 'wz-cl' }, h('div', {},
         h('h1', {}, 'Bring your passwords over.'),
         h('p', { class: 'wz-lead' }, 'Pick the manager you are leaving. Pass reads the export on this device.'),
         ...(ended !== 'full' ? [h('p', { class: 'wz-note', role: 'status' }, PLAN_LINE[ended])] : [h('div', { class: 'wz-im-tiles' }, ...tiles), drop]),
-        ...(busy ? [h('p', { class: 'wz-note', role: 'status' }, prev ? 'Importing...' : 'Reading the file...')] : []),
+        ...(waiting ? [waiting.el, h('button', { class: 'wz-ghost', type: 'button', onclick: () => stop.abort() }, t('import.cancel'))]
+          : busy ? [h('p', { class: 'wz-note', role: 'status' }, prev ? 'Importing...' : 'Reading the file...')] : []),
         ...(err ? [h('div', { class: 'wz-err', role: 'alert' }, err)] : []),
         ...(prev && prev.total === 0 ? [h('p', { class: 'wz-note', role: 'status' }, 'Nothing to import in this file.')] : []),
         ...(ready ? [h('p', { class: 'wz-note' }, `Goes into your vault “${into?.name || 'Vault'}”.`)] : []),

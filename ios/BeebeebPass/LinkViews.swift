@@ -120,6 +120,7 @@ struct DeviceLinkView: View {
                 .font(.callout).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 4)
             Spacer(minLength: Space.lg)
+            ErrorLine(text: app.error)
             PrimaryButton(title: String(localized: "Ask again"), systemImage: "arrow.clockwise", busy: app.busy, id: "link-ask-again") { Task { await app.beginLink() } }
             instead
         }

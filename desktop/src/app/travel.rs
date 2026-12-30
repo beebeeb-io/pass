@@ -122,6 +122,8 @@ impl State {
         self.travel.asking = false;
         self.travel.password.clear();
         self.travel.problem = None;
+        // While another job runs `drain` reads it after that one.
+        self.travel.loaded = false;
         self.screen = Screen::Travel;
         self.load_travel();
     }
@@ -277,7 +279,7 @@ impl State {
                     })
                 }
                 Err(f) => {
-                    let words = f.words().to_string();
+                    let words = f.words();
                     Box::new(move |st| {
                         st.travel.on = true;
                         st.travel.forget_list();
@@ -287,7 +289,8 @@ impl State {
                         st.draft = Draft::blank();
                         st.revealed.clear();
                         st.screen = Screen::Locked;
-                        st.travel.problem = Some(words);
+                        // Said on the lock screen: the travel page is gone.
+                        st.problem = Some(words);
                     })
                 }
             },

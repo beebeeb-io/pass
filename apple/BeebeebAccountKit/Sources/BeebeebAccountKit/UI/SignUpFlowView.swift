@@ -404,9 +404,11 @@ public struct SignUpFlowView: View {
                         Text("The two passwords differ.").font(.footnote).foregroundStyle(t.redText).padding(.leading, Space.xs)
                             .accessibilityIdentifier("password-differ")
                     }
+                    // In the field's block, so the step scrolls both into sight above the keyboard.
+                    Text("Mix upper and lowercase, and add a number or symbol.").font(.footnote).foregroundStyle(t.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true).padding(.top, Space.md - Self.fieldGap)
                 }
             }
-            Text("Mix upper and lowercase, and add a number or symbol.").font(.footnote).foregroundStyle(t.textTertiary)
             errorLine(shownError)
         }
         .onAppear { if autoFocus { focus = .password } }
@@ -495,6 +497,12 @@ public struct SignUpFlowView: View {
         if c.contains("network") || c.contains("offline") { return "You're offline. Check your connection and try again." }
         if c.contains("password_breached") { return "This password is in a data breach. Choose another one." }
         if c.contains("breach_check_failed") { return "We couldn't check this password. Try again in a moment." }
+        if c.contains("region_unavailable") { return "Beebeeb isn't available in your region. No account was made." }
+        if c.contains("disposable_email") { return "Beebeeb doesn't take temporary email addresses. Use an address that you keep." }
+        if c.contains("account_exists") { return "There is already an account with this email address. Go back and sign in with it." }
+        if c.contains("signup_web_only") { return "You can't make an account in this app right now. If you have one already, go back and sign in with it." }
+        if c.contains("invalid_email") { return "Enter a valid email address." }
+        if c.contains("first_password") { return "Your account was already made with the password you typed before. Enter that password to go on." }
         if c.contains("weak") || c.contains("short") { return "That password is too weak. Make it longer." }
         return "That didn't work. Try again in a moment."
     }

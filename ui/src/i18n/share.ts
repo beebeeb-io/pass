@@ -125,6 +125,7 @@ export const en: Record<string, string> = {
   'share.leave.noOpen': "You can't open its {n} items anywhere.",
   'share.leave.noOpenAny': "You can't open its items anywhere.",
   'share.leave.keeps': '{who} keeps it',
+  'share.leave.keepsAll': 'The others keep it',
   'share.leave.stay': 'Items you added stay with them.',
   'share.leave.removed': 'Removed from this browser',
   'share.leave.copy': 'The copy kept here is deleted.',

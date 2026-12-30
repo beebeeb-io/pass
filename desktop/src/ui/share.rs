@@ -153,11 +153,16 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
     }
 }
 
-/// Opened on one item the page is about that item.
+/// The page is about the one item, or about the whole vault.
 fn people_title(s: &State) -> String {
-    match &s.share.target {
-        Some((_, _, name)) => format!("Sharing {name}"),
-        None => "Sharing".to_string(),
+    let name = match (&s.share.target, s.share.whole_vault) {
+        (Some((_, _, name)), false) => name,
+        _ => &s.share.vault_name,
+    };
+    if name.is_empty() {
+        "Sharing".to_string()
+    } else {
+        format!("Sharing {name}")
     }
 }
 
@@ -606,6 +611,7 @@ fn people(s: &State, t: &Theme) -> El {
 
 fn revoke(s: &State, t: &Theme) -> El {
     let sh = &s.share;
+    let typed = s.keybag.as_ref().is_none_or(|k| k.has_password());
     let name = if let Some(id) = &sh.revoking_item {
         sh.item_people
             .iter()
@@ -636,15 +642,18 @@ fn revoke(s: &State, t: &Theme) -> El {
             .wrap_anywhere(),
         )
         .child(label("revoke-body", after, type_::BODY, t.text_secondary).wrap())
-        .child(input_submit(
-            "revoke-password",
-            "Your password",
-            "Your Beebeeb password",
-            &sh.password,
-            t,
-            |s: &mut State| &mut s.share.password,
-            |s: &mut State, _| s.confirm_revoke(),
-        ))
+        // After "Continue as" there is no password here to compare with: the button asks for Touch ID instead.
+        .children(typed.then(|| {
+            input_submit(
+                "revoke-password",
+                "Your password",
+                "Your Beebeeb password",
+                &sh.password,
+                t,
+                |s: &mut State| &mut s.share.password,
+                |s: &mut State, _| s.confirm_revoke(),
+            )
+        }))
         .child(label(
             "revoke-why",
             "We ask again because revoking changes who can read this.",
@@ -655,10 +664,11 @@ fn revoke(s: &State, t: &Theme) -> El {
         .child(
             row()
                 .gap(8.0)
-                .child(
-                    outline("revoke-cancel", "Cancel", t)
-                        .on_press(|s: &mut State| s.cancel_revoke()),
-                )
+                .child(step_button(
+                    outline("revoke-cancel", "Cancel", t),
+                    s,
+                    |s: &mut State| s.cancel_revoke(),
+                ))
                 .child(spacer())
                 .child(step_button(
                     row()

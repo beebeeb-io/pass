@@ -52,15 +52,15 @@ struct DriveContinueCard: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Continue as\n\(card.email)", comment: "Sign-in card; the value is the account's email address, on its own line")
                         .font(.headline).fixedSize(horizontal: false, vertical: true)
-                    Text("Signed in to Drive on this iPhone").font(.caption).foregroundStyle(t.textSecondary)
+                    Text("Signed in to \(card.app) on this iPhone", comment: "Continue as; the value is the name of another Beebeeb app").font(.caption).foregroundStyle(t.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
             }
             .accessibilityElement(children: .ignore).accessibilityLabel(Text("Continue as \(card.email)"))
-            .accessibilityValue(Text("Signed in to Drive on this iPhone"))
+            .accessibilityValue(Text("Signed in to \(card.app) on this iPhone", comment: "Continue as; the value is the name of another Beebeeb app"))
             ContinueButton(title: card.faceID ? String(localized: "Continue with Face ID") : String(localized: "Continue"), icon: card.faceID ? "faceid" : nil, id: "continue-drive") {
-                Task { await app.continueAsDrive() }
+                Task { await app.continueAccount() }
             }
         }
         .padding(14)
@@ -70,19 +70,25 @@ struct DriveContinueCard: View {
     }
 }
 
-/// PI-A04 prompting, PI-A05 failed, PI-A06 cancelled, plus offline and not enabled. Full-screen, no logic: it calls the AppModel.
+/// PI-A04 prompting, PI-A05 failed, PI-A06 cancelled, plus offline, not enabled and why it can't. Full-screen, no logic: it calls the AppModel.
 struct ContinueAsView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
 
-    private var card: DriveCard? { app.driveCard }
+    private var card: DriveCard? { app.continuing ?? app.driveCard }
     private var faceID: Bool { card?.faceID ?? true }
     private var email: String { card?.email ?? "" }
     private var state: ContinueState { app.continueState }
-    private var retry: Bool { state == .failed || state == .cancelled }
+    private var retry: Bool { state == .failed || state == .cancelled || state == .tooOften }
+    /// Trying again changes nothing: only another way to sign in is offered.
+    private var stopped: Bool { [.gone, .notOffered, .notProven, .suspended, .deleted, .wentWrong].contains(state) }
+    /// The ring is closed and grey: nothing is running and no face or passcode was refused.
+    private var still: Bool { state == .offline || state == .notEnabled || state == .tooOften || stopped }
+    private var noQuestion: Bool { state == .notEnabled || stopped }
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var buttonTitle: String {
+        if state == .tooOften { return String(localized: "Try again") }
         if retry { return faceID ? String(localized: "Try Face ID again") : String(localized: "Try again") }
         return faceID ? String(localized: "Continue with Face ID") : String(localized: "Continue")
     }
@@ -96,21 +102,26 @@ struct ContinueAsView: View {
             VStack(spacing: Space.md) {
                 ZStack {
                     Circle().inset(by: 1.5).stroke(t.cardBorder, lineWidth: 3)
-                    Circle().inset(by: 1.5).trim(from: 0, to: state == .failed ? 0.01 : (state == .offline || state == .notEnabled) ? 1 : 0.7)
-                        .stroke(state == .failed ? t.red : (state == .offline || state == .notEnabled) ? t.textSecondary : t.text, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    Circle().inset(by: 1.5).trim(from: 0, to: state == .failed ? 0.01 : still ? 1 : 0.7)
+                        .stroke(state == .failed ? t.red : still ? t.textSecondary : t.text, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                         .rotationEffect(.degrees(-90))
-                    Image(systemName: state == .notEnabled ? "info.circle" : faceID ? "faceid" : "lock").font(.largeTitle.weight(.light)).imageScale(.large).foregroundStyle(t.text)
+                    Image(systemName: noQuestion ? "info.circle" : faceID ? "faceid" : "lock").font(.largeTitle.weight(.light)).imageScale(.large).foregroundStyle(t.text)
                 }.frame(width: 104, height: 104).accessibilityHidden(true).padding(.bottom, 6)
                 VStack(spacing: 6) {
-                Text("Continue as \(email)").font(.largeTitle.bold())
+                Text("Continue as \(card?.person ?? email)").font(.largeTitle.bold())
                     .multilineTextAlignment(.center).minimumScaleFactor(0.5).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader).accessibilityIdentifier("continue-title")
-                Text(state == .notEnabled ? "Pass joins your Beebeeb account on this iPhone."
+                Text(noQuestion ? "Pass joins your Beebeeb account on this iPhone."
                      : faceID ? "Pass joins your Beebeeb account on this iPhone. Confirm with Face ID first: it never happens silently."
                               : "Pass joins your Beebeeb account on this iPhone. Confirm with your iPhone passcode first: it never happens silently.")
                     .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                if card?.person != nil {
+                    Text(verbatim: email).font(.footnote.monospaced()).foregroundStyle(t.text)
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("continue-email")
+                }
                 }
                 banner
             }.frame(maxWidth: .infinity).padding(.top, Space.xl - Space.md)
@@ -126,8 +137,10 @@ struct ContinueAsView: View {
                 }
             } else {
                 VStack(spacing: 6) {
-                    ContinueButton(title: buttonTitle, icon: faceID ? "faceid" : nil, busy: state == .working,
-                                   dimmed: state == .offline, id: "continue-retry") { Task { await app.continueAsDrive() } }
+                    if !stopped {
+                        ContinueButton(title: buttonTitle, icon: faceID && state != .tooOften ? "faceid" : nil, busy: state == .working,
+                                       dimmed: state == .offline, id: "continue-retry") { Task { await app.continueAccount() } }
+                    }
                     Button { app.cancelContinue() } label: {
                         Text("Use another way to sign in").font(.headline).multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity).frame(minHeight: 44)
@@ -151,8 +164,20 @@ struct ContinueAsView: View {
             ContinueNotice(title: String(localized: "You're offline"), text: String(localized: "Connect to sign in. Nothing was sent."), icon: "icloud.slash", id: "continue-notice")
         case .notEnabled:
             ContinueNotice(title: String(localized: "You're signed in to Beebeeb, but Pass sync needs a plan."), text: String(localized: "Choose a plan to sync, or use Pass offline. Nothing was signed in to Pass."), id: "continue-notice")
-        default: EmptyView()
+        case .gone: refused(String(localized: "\(card?.app ?? "") is no longer signed in on this iPhone", comment: "The value is the name of another Beebeeb app"))
+        case .notOffered: refused(String(localized: "You can't continue from \(card?.app ?? "") right now", comment: "The value is the name of another Beebeeb app"))
+        case .notProven: refused(String(localized: "Open \(card?.app ?? "") once, then try again", comment: "The value is the name of another Beebeeb app"))
+        case .suspended: refused(String(localized: "This account is suspended"))
+        case .deleted: refused(String(localized: "This account was deleted"))
+        case .wentWrong: refused(String(localized: "Something went wrong"))
+        case .tooOften:
+            ContinueNotice(title: String(localized: "Too many tries"), text: String(localized: "Nothing was signed in. Wait a moment, then try again."), icon: "clock", id: "continue-notice")
+        case .idle, .prompting, .working: EmptyView()
         }
+    }
+
+    private func refused(_ title: String) -> ContinueNotice {
+        ContinueNotice(title: title, text: String(localized: "Nothing was signed in. Sign in another way."), id: "continue-notice")
     }
 }
 

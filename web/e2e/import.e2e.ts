@@ -33,11 +33,12 @@ test('export then import round trip keeps the count of every type (209)', async 
   const n = TYPES.length
   await expect(page.getByText(t('import.preview.ready', { n }))).toBeVisible()
   await expect(page.getByText(t('import.preview.caption', { n, skip: 0 }), { exact: false })).toBeVisible()
-  // none skipped; the per-type line names a count for each type (11 types, 1 each: "1 logins, 1 cards, ...")
+  // none skipped; the per-type line names a count for each type (11 types, 1 each: "1 login, 1 card, ...")
   await expect(page.getByText(/skipped$/)).toHaveCount(0)
-  const counts = await page.locator('.imp-row small').first().innerText()
-  for (const ty of TYPES) expect(counts, ty).toContain(`1 ${t(`import.count.${ty}`).toLowerCase()}`)
+  const counts = (await page.locator('.imp-row small').first().innerText()).toLowerCase()
+  for (const ty of TYPES) expect(counts, ty).toContain(`1 ${t(`import.count.${ty}.one`).toLowerCase()}`)
   expect(counts.split(',')).toHaveLength(n)
   await page.getByRole('button', { name: new RegExp(`^Import ${n} items`) }).click()
-  await expect(page.getByText(t('import.result.done', { n }))).toBeVisible({ timeout: 60_000 })
+  // It goes back into the vault it came from: every item is found there, none comes in a second time.
+  await expect(page.getByText(t('import.result.updated', { n })).or(page.getByText(t('import.result.here', { n })))).toBeVisible({ timeout: 60_000 })
 })

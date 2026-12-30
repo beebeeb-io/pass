@@ -28,6 +28,8 @@ final class FreshSignUpTests: XCTestCase {
         XCTAssertEqual(PassAuthBackend.code(raw: "email code invalid or expired"), "invalid_code")
         XCTAssertEqual(PassAuthBackend.code(raw: "wrong_password"), "wrong_password")
         XCTAssertEqual(PassAuthBackend.code(raw: "rate_limited"), "rate_limited")
+        XCTAssertEqual(PassAuthBackend.code(raw: "auth: partial_token_expired"), "partial_token_expired")
+        XCTAssertEqual(PassAuthBackend.code(raw: "auth: region_unavailable"), "region_unavailable")
         XCTAssertEqual(PassAuthBackend.code(raw: "http 500: {\"detail\":\"anna@northwind.studio\"}"), "failed")
     }
 }

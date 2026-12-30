@@ -153,7 +153,7 @@ struct NoCopyView: View {
         .sheet(isPresented: $settings, onDismiss: checkTravel) {
             NavigationStack {
                 TravelView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { settings = false } } }
-            }.environmentObject(app)
+            }.environmentObject(app).toggleStyle(BBSwitchStyle())
         }
         .task { await checkTravel() }
         .accessibilityIdentifier("no-copy")

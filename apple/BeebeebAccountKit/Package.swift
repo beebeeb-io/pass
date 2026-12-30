@@ -4,9 +4,14 @@ import PackageDescription
 let package = Package(
     name: "BeebeebAccountKit",
     platforms: [.iOS("26.2")],
-    products: [.library(name: "BeebeebAccountKit", targets: ["BeebeebAccountKit"])],
+    products: [
+        .library(name: "BeebeebAccountKit", targets: ["BeebeebAccountKit"]),
+        // The card of "Continue as": the files of apple-kit, unchanged.
+        .library(name: "BeebeebContinue", targets: ["BeebeebContinue"]),
+    ],
     targets: [
         .target(name: "BeebeebAccountKit"),
+        .target(name: "BeebeebContinue"),
         .testTarget(name: "BeebeebAccountKitTests", dependencies: ["BeebeebAccountKit"]),
         .testTarget(name: "BeebeebAccountKitSnapshots", dependencies: ["BeebeebAccountKit"]),
     ],

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- entitlements.plist plus the restricted Keychain group (Touch ID-protected vault key). Needs a provisioning profile. -->
+<!-- entitlements.plist plus the restricted Keychain groups: our own (Touch ID-protected vault key; first, because an item
+     that names no group goes there) and the one all Beebeeb apps share ("Continue as"). Needs a provisioning profile. -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -10,7 +11,10 @@
     <key>com.apple.application-identifier</key><string>R8352WDJJR.io.beebeeb.pass</string>
     <key>com.apple.developer.team-identifier</key><string>R8352WDJJR</string>
     <key>keychain-access-groups</key>
-    <array><string>R8352WDJJR.io.beebeeb.pass</string></array>
+    <array>
+        <string>R8352WDJJR.io.beebeeb.pass</string>
+        <string>R8352WDJJR.io.beebeeb.shared</string>
+    </array>
     <key>com.apple.security.temporary-exception.files.home-relative-path.read-write</key>
     <array>
         <string>/Library/Application Support/Google/Chrome/NativeMessagingHosts/</string>

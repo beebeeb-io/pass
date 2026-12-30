@@ -7,7 +7,8 @@
 //!   the account, then unlocks. Anything short of that answers `false` and installs nothing.
 //! * [`ensure_password_copy`]: for an unlocked session and the password just used; puts a current copy when the
 //!   server has none, behind a password step-up (which proves the password is the account's current one).
-//! * [`change_password`]: core's `change_password_wrapped`; returns this device's own `sealed` blob.
+//! * [`change_password`]: core's `change_password_wrapped`; returns this device's own `sealed` blob and whether
+//!   the other sessions ended.
 use beebeeb_core::account_flows::{
     AccountFlow, AccountFlowError, AccountOutcome, ApiRequest, ApiResponse, PasswordWrapPutError,
     Step, parse_password_wrap_put, parse_password_wrap_response, password_wrap_get_request,
@@ -180,13 +181,13 @@ pub fn seal_unlocked<D: HttpDriver>(
 /// wrong current password changes nothing. Before the last request this device's own blob is sealed under the
 /// new password in memory, in the `sealed` form (`persist::seal_master`: salt || nonce || ciphertext, what
 /// `unlock_sealed` opens; never the 93-byte wrap, which only goes to the server); after success the new session token is adopted (it never leaves this crate) and the
-/// blob is returned for the host to keep.
+/// blob is returned for the host to keep, with core's `others_ended` (`None`: the server did not say).
 pub async fn change_password<D: HttpDriver>(
     auth: &mut AuthSession<D>,
     current: &str,
     next: &str,
     sign_out_others: bool,
-) -> Result<Vec<u8>, PassError> {
+) -> Result<(Vec<u8>, Option<bool>), PassError> {
     let master = auth.master_key().ok_or(PassError::Locked)?;
     let id = account_id(auth).await?;
     let driver = auth.driver();
@@ -204,10 +205,13 @@ pub async fn change_password<D: HttpDriver>(
     .map_err(flow_err)?;
     let mut blob = None;
     let mut step = flow.start().map_err(flow_err)?;
-    let token = loop {
+    let (token, others_ended) = loop {
         let req = match step {
             Step::Send(req) => req,
-            Step::Done(AccountOutcome::PasswordChanged { session_token }) => break session_token,
+            Step::Done(AccountOutcome::PasswordChanged {
+                session_token,
+                others_ended,
+            }) => break (session_token, others_ended),
             Step::Done(_) => return Err(flow_err(AccountFlowError::Protocol)),
         };
         // Both step-ups have passed when the finish request is built, so the password is the current one:
@@ -215,10 +219,20 @@ pub async fn change_password<D: HttpDriver>(
         if req.path == beebeeb_core::account_flows::PATH_CHANGE_PASSWORD_FINISH {
             blob = Some(crate::persist::seal_master(next, master)?);
         }
-        let resp = send_api(driver, &req).await?;
-        step = flow.resume(resp).map_err(flow_err)?;
+        // The last request may have been carried out although no usable answer came: say so, never "not changed".
+        let last = req.path == beebeeb_core::account_flows::PATH_CHANGE_PASSWORD_FINISH;
+        let unsure = || PassError::Auth("password_change_unsure".into());
+        let resp = match send_api(driver, &req).await {
+            Err(PassError::Transport(TransportError::Network(_))) if last => return Err(unsure()),
+            r => r?,
+        };
+        step = flow.resume(resp).map_err(|e| match e {
+            AccountFlowError::Server(s) if last && s >= 500 => unsure(),
+            AccountFlowError::Protocol if last => unsure(),
+            e => flow_err(e),
+        })?;
     };
     let blob = blob.ok_or_else(|| flow_err(AccountFlowError::OutOfOrder))?;
     auth.adopt_session(&token);
-    Ok(blob)
+    Ok((blob, others_ended))
 }

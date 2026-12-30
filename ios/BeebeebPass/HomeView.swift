@@ -63,8 +63,11 @@ struct HomeView: View {
     @ObservedObject private var index = VaultIndex.shared
     @ObservedObject private var health = HealthStore.shared
     @ObservedObject private var recentUse = RecentUse.shared
+    @ObservedObject private var sharedItems = SharedItems.shared
     @StateObject private var shares = ShareModel()
     @Environment(\.theme) private var t
+    /// The ids of `app.vaults`, kept like `appItems`: Home does not observe the AppModel.
+    @State private var appVaultIds: [String] = []
     @State private var adding = false
     @State private var importing = false
     @State private var healthStarted = false
@@ -181,7 +184,8 @@ struct HomeView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             Task { await refreshOnReturn() }
         }
-        .onAppear { appItems = app.items; appBusy = app.busy }
+        .onAppear { appItems = app.items; appBusy = app.busy; appVaultIds = app.vaults.map(\.id) }
+        .onReceive(app.$vaults) { appVaultIds = $0.map(\.id) }
         .onReceive(app.$items) { appItems = $0 }
         .onReceive(app.$busy.removeDuplicates()) { appBusy = $0 }
         // No `.onReceive(app.$stage)` here (pass-ios-items-autofill 23): SwiftUI resubscribes onReceive on every body run and a
@@ -252,16 +256,20 @@ struct HomeView: View {
         Perf.body("Home", items.count)
         let hits = searching ? homeHits : []
         let recent = searching ? [] : RecentUse.recent(items, used: recentUse.used, limit: 5)
+        let sharedHits = searching ? sharedItems.hits(applied, types: [], hasCode: false, scope: index.listedScope) : []
         let loading = index.loading
+        // False while a vault is still being read (travel mode just went off): the head then shows no count.
+        let listed = Set(index.vaults.map(\.id))
+        let complete = appVaultIds.allSatisfy(listed.contains)
         // The rows are a separate Equatable view that does not observe the AppModel: Home's body re-ran 8 to 20 times around an
         // unlock or an item open (every AppModel publish), and each run diffed all 1000 rows (measured, pass-ios-items-autofill 07).
-        return HomeList(items: items, recent: recent, hits: hits, query: applied, searching: searching, loading: loading, app: app, shares: shares, mayWrite: app.mayWrite, planLine: app.planLine)
+        return HomeList(items: items, recent: recent, hits: hits, sharedHits: sharedHits, complete: complete, query: applied, searching: searching, loading: loading, app: app, shares: shares, mayWrite: app.mayWrite, planLine: app.planLine)
             .equatable()
             .searchable(text: $query, prompt: Text("Search \(caption)"))
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .overlay {
-                if searching && hits.isEmpty && !loading {
+                if searching && hits.isEmpty && sharedHits.isEmpty && !loading {
                     ContentUnavailableView.search(text: applied.trimmingCharacters(in: .whitespaces))
                 }
             }
@@ -276,6 +284,9 @@ struct HomeView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            // Also when a search begins: the tabs can be built behind the lock screen, where nothing is read. At most once a minute.
+            // And when a vault goes or comes during one: the shared items were dropped then.
+            .task(id: searching ? index.vaults.count : -1) { await sharedItems.refresh(app: app) }
             .accessibilityIdentifier("home")
     }
 
@@ -314,6 +325,8 @@ private struct HomeList: View, Equatable {
     let items: [VaultItem]
     let recent: [VaultItem]
     let hits: [VaultItem]
+    let sharedHits: [SharedItems.Entry]
+    let complete: Bool
     let query: String
     let searching: Bool
     let loading: Bool
@@ -325,7 +338,7 @@ private struct HomeList: View, Equatable {
 
     static func == (a: HomeList, b: HomeList) -> Bool {
         a.query == b.query && a.searching == b.searching && a.loading == b.loading && a.items == b.items && a.recent == b.recent && a.hits == b.hits
-            && a.mayWrite == b.mayWrite && a.planLine == b.planLine
+            && a.sharedHits == b.sharedHits && a.complete == b.complete && a.mayWrite == b.mayWrite && a.planLine == b.planLine
     }
 
     var body: some View {
@@ -341,6 +354,9 @@ private struct HomeList: View, Equatable {
                         Text("^[\(hits.count) result](inflect: true)").accessibilityIdentifier("home-search-count")
                     }
                 }
+                if !sharedHits.isEmpty {
+                    Section("Shared with me") { ForEach(sharedHits) { SharedHitRow(entry: $0) } }.environmentObject(shares)
+                }
             } else {
                 if planLine {
                     Section { PlanLine().environmentObject(app).listRowInsets(EdgeInsets()).listRowBackground(Color.clear) }
@@ -352,7 +368,7 @@ private struct HomeList: View, Equatable {
                     if items.isEmpty && loading { loadingRow }
                     ForEach(items) { row in itemRow(row).onAppear { Signpost.end("unlocked-to-list"); Signpost.end("unlock-to-list"); Signpost.end("cold-start-to-list") } }
                 } header: {
-                    Text("All items · \(items.count)").accessibilityIdentifier("home-all-header")
+                    (complete ? Text("All items · \(items.count)") : Text("All items")).accessibilityIdentifier("home-all-header")
                 }
             }
         }
@@ -394,12 +410,12 @@ private struct HomeList: View, Equatable {
             }
         }
         .swipeActions(edge: .trailing) {
-            if mayWrite, !row.isOthersEntry(app.vaults) { favoriteButton(row).tint(.yellow) }
+            if mayWrite, row.canFavorite(app.vaults) { favoriteButton(row).tint(.yellow) }
         }
         .contextMenu {
             if let u = row.item.username, !u.isEmpty { Button("Copy username", systemImage: "person") { copy(row, u) } }
             if let p = row.item.password, !p.isEmpty { Button("Copy password", systemImage: "key") { copy(row, p) } }
-            if mayWrite, !row.isOthersEntry(app.vaults) { favoriteButton(row) }
+            if mayWrite, row.canFavorite(app.vaults) { favoriteButton(row) }
             if mayWrite, row.item.type != "account", VaultIndex.shared.vaults.filter(\.canWrite).count > 1 {
                 Button("Move to vault...", systemImage: "folder") { movingRow = row }.accessibilityIdentifier("move-row")
             }
@@ -408,7 +424,7 @@ private struct HomeList: View, Equatable {
 
     private func favoriteButton(_ row: VaultItem) -> some View {
         Button(row.item.favorite ? "Remove from favorites" : "Add to favorites", systemImage: row.item.favorite ? "star.slash" : "star") {
-            Task { _ = await app.setFavorite(row, on: !row.item.favorite) }
+            Task { await app.tell(await app.setFavorite(row, on: !row.item.favorite)) }
         }
     }
 

@@ -115,16 +115,30 @@ fn invite_row(i: usize, inv: &Invite, s: &State, t: &Theme) -> El {
         "ready" => (Some("Finish"), "Approved: finish to open it"),
         _ => (None, "Shared with you"),
     };
+    // Also when the plan has ended: saying no needs none.
+    let decline = (inv.status == "pending").then(|| {
+        let id = inv.id.clone();
+        let runs = s.share.page.leaving == Some(Leave::Decline(id.clone()));
+        let words = if runs { "Declining…" } else { "Decline" };
+        step_button(
+            outline(&format!("{key}-decline"), words, t)
+                .h(28.0)
+                .px(12.0),
+            s,
+            move |s: &mut State| s.leave_ask(Leave::Decline(id.clone())),
+        )
+    });
     let first = across()
         .child(line(&format!("{key}-name"), name, type_::LIST_ITEM, t.text))
-        .child(pill(&format!("{key}-role"), role_words(inv.role), t))
+        .children(decline)
         .children(action.filter(|_| !s.plan_ended()).map(|a| {
             step_button(
                 primary(&format!("{key}-accept"), a, t).h(28.0).px(12.0),
                 s,
                 move |s: &mut State| s.accept_invite(i),
             )
-        }));
+        }))
+        .child(pill(&format!("{key}-role"), role_words(inv.role), t));
     let accepted = matches!(inv.status.as_str(), "ready" | "accepted");
     let second = across()
         .child(line(
@@ -264,7 +278,7 @@ fn entry_row(i: usize, e: &SharedEntry, t: &Theme) -> El {
                 .w(0.0)
                 .grow(1.0)
                 .gap(2.0)
-                .child(line(&format!("{key}-name"), title, type_::LIST_ITEM, color))
+                .child(across().child(line(&format!("{key}-name"), title, type_::LIST_ITEM, color)))
                 .child(from),
         );
     if e.item.is_none() {
@@ -279,10 +293,20 @@ fn entry_row(i: usize, e: &SharedEntry, t: &Theme) -> El {
         .on_press(move |s: &mut State| s.show_shared(id.clone()))
 }
 
+/// The vaults that are not in the list because they could not be read.
+fn unread_words(n: usize) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some("1 vault that was shared with you can't be read, so it isn't in this list. Ask its owner to share it again.".into()),
+        n => Some(format!("{n} vaults that were shared with you can't be read, so they aren't in this list. Ask their owners to share them again.")),
+    }
+}
+
 fn lists(inc: &Incoming, s: &State, t: &Theme) -> El {
     let invites = inc.invites.iter().enumerate();
     let vaults = inc.vaults.iter().enumerate();
     let items = inc.items.iter().enumerate();
+    let pending = inc.invites.iter().any(|i| i.status == "pending");
     // Only the lists scroll when the card is higher than the window.
     col()
         .key("incoming-lists")
@@ -299,6 +323,15 @@ fn lists(inc: &Incoming, s: &State, t: &Theme) -> El {
             invites.map(|(i, x)| invite_row(i, x, s, t)).collect(),
             t,
         ))
+        .children(pending.then(|| {
+            label(
+                "incoming-accept-note",
+                "Accepting doesn't open the vault yet. The owner compares a safety number with you first, then approves.",
+                type_::BODY_SM,
+                t.text_secondary,
+            )
+            .wrap()
+        }))
         .children(section(
             "incoming-vaults",
             "Vaults",
@@ -357,7 +390,15 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
                 .then(|| label("incoming-wait", "Looking…", type_::BODY, t.text_secondary)),
         );
     };
+    c = c.children(
+        unread_words(inc.vaults_unread)
+            .map(|words| label("incoming-vaults-unread", &words, type_::BODY, t.text).wrap()),
+    );
     if inc.invites.is_empty() && inc.vaults.is_empty() && inc.items.is_empty() {
+        // The line above says what there is: never "nothing" under it.
+        if inc.vaults_unread > 0 && !inc.items_unread {
+            return c;
+        }
         return c.child(if inc.items_unread {
             label(
                 "incoming-unread",
@@ -387,27 +428,64 @@ pub(super) fn view(s: &State, t: &Theme) -> El {
 
 /// The question before leaving, over the dimmed page.
 pub(super) fn question(s: &State, t: &Theme) -> Option<El> {
-    let (title, body) = match s.share.page.asking.as_ref()? {
+    let (title, body, go) = match s.share.page.asking.as_ref()? {
         Leave::Vault { name, .. } => (
             format!("Leave {name}?"),
             format!(
                 "You can't open its items anywhere after this. The owner keeps the vault, with the items you added. The copy on {} is deleted.",
                 crate::platform::device_name()
             ),
+            "Leave",
         ),
         Leave::Invite(_) => (
             "Leave this vault?".to_string(),
             "You won't get access to it. To join later, the owner has to invite you again."
                 .to_string(),
+            "Leave",
         ),
+        Leave::Decline(id) => {
+            let from = s
+                .share
+                .incoming
+                .as_ref()
+                .and_then(|inc| inc.invites.iter().find(|i| i.id == *id))
+                .and_then(|i| known(&i.inviter_email))
+                .map(|a| format!("{a} invited you to a vault. "))
+                .unwrap_or_default();
+            (
+                "Decline this invite?".to_string(),
+                format!(
+                    "{from}You won't get access to it. To join later, they have to invite you again."
+                ),
+                "Decline invite",
+            )
+        }
     };
     Some(ask_dialog(
         title,
         &body,
-        "Leave",
+        go,
         "Cancel",
         State::leave_cancel,
         State::leave_yes,
         t,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_vault_that_cannot_be_read_is_counted() {
+        assert_eq!(unread_words(0), None);
+        assert_eq!(
+            unread_words(1).unwrap(),
+            "1 vault that was shared with you can't be read, so it isn't in this list. Ask its owner to share it again."
+        );
+        assert_eq!(
+            unread_words(2).unwrap(),
+            "2 vaults that were shared with you can't be read, so they aren't in this list. Ask their owners to share them again."
+        );
+    }
 }

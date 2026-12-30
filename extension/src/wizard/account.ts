@@ -2,10 +2,12 @@
 import type { PassApi } from '../../../ui/src/pass.ts'
 import { h, icon } from '../../../ui/src/app/dom.ts'
 import { classify, parsePhrase, phraseFailure } from '../../../ui/src/app/auth.ts'
+import { plainError } from '../../../ui/src/app/format.ts'
 import { tooManyUntil } from '../../../ui/src/rate-limit.ts'
 import { halfSignIn, isWrongCode, verifyCode } from '../../../ui/src/second-factor.ts'
 import { t } from '../../../ui/src/i18n.ts'
-import { askSignOut } from '../../../ui/src/app/signout.ts'
+import { askSignOut, signingOut } from '../../../ui/src/app/signout.ts'
+import { typingInTab } from '../typing.ts'
 import { signupScreen } from '../../../ui/src/app/signup.ts'
 import { linkScreen } from '../../../ui/src/app/link.ts'
 import type { AppOptions } from '../../../ui/src/app/ctx.ts'
@@ -22,7 +24,7 @@ export function signInError(e: unknown): string {
   if (c.kind === 'rate') return tooManyUntil(c.until)
   if (c.kind === 'locked') return 'This account is locked. Unlock it at app.beebeeb.io.'
   if (c.kind === 'deleted') return 'This account was deleted.'
-  return c.text || 'Could not sign in. Try again.'
+  return plainError(e)
 }
 
 const card = (ic: string, title: string, sub: string) =>
@@ -182,7 +184,7 @@ export function step(w: WizardCtx): HTMLElement {
   function signedIn(who: string): void {
     put(column('You are signed in.', 'This browser is signed in as ' + who + '.',
       h('div', { class: 'wz-acts' }, h('button', { class: 'wz-pbtn', type: 'button', onclick: () => void finish(who) }, 'Continue'),
-        h('button', { class: 'wz-ghost', type: 'button', onclick: async () => { if (await askSignOut(pass)) { await pass.signOut(); signIn() } } }, 'Use another account'))), model())
+        h('button', { class: 'wz-ghost', type: 'button', onclick: async () => { if (await askSignOut(pass, undefined, typingInTab())) { await signingOut(() => pass.signOut()); signIn() } } }, 'Use another account'))), model())
   }
 
   // Resuming: a browser that is already signed in does not ask again.

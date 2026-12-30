@@ -79,7 +79,7 @@ export function setLockReason(core: PassCore, r: 'travel' | 'reload'): void { re
 export async function adopt(core: PassCore, s: SessionLike) {
   reasons.delete(core); unlockedOnce.add(core)
   held.delete(core)
-  core.cutWrite = core.cutExport = false // said on the lock screen that was just opened
+  core.cutWrite = core.cutExport = core.cutImport = false // said on the lock screen that was just opened
   if (core.session && core.session !== s) { core.session.free?.() }
   core.session = core.watch(s)
   await core.loadAutoLock()
@@ -105,11 +105,11 @@ export async function endSession(core: PassCore, why: 'revoked' | 'pin' | 'unope
   release(core)
   // Another tab signed in since: that session is a new one and stays.
   const now = why === 'revoked' && core.stored ? (await core.env.local.get(['session'])).session as Uint8Array | undefined : undefined
-  if (now && !same(now, core.stored!)) { if (core.lostWrite) core.cutWrite = true; return }
+  if (now && !same(now, core.stored!)) { if (core.importWaiting) core.cutImport = true; else if (core.lostWrite) core.cutWrite = true; return }
   await core.env.local.remove(why === 'pin' ? ['pin', 'session'] : ['session'])
   if (why !== 'revoked') return
   const was = (await core.env.local.get(['ended'])).ended as Ended | undefined
-  if (!core.leaving) await core.env.local.set({ ended: { at: Date.now(), reason: 'revoked', lost: core.lostWrite || !!was?.lost } satisfies Ended })
+  if (!core.leaving) await core.env.local.set({ ended: { at: Date.now(), reason: 'revoked', lost: core.lostWrite || core.importWaiting || !!was?.lost } satisfies Ended })
 }
 /** A change that failed because the session had just ended: the lock screen says that it was not saved. */
 export async function noteLost(core: PassCore): Promise<void> {
@@ -217,6 +217,7 @@ export async function lockInfo(core: PassCore): Promise<LockInfo> {
     lockReason: reasons.get(core) ?? (unlockedOnce.has(core) || core.droppedUnlocked ? undefined : 'reload'),
     lost: !!ended?.lost, ended: ended?.reason === 'revoked', cut: core.cutWrite && !core.session?.isUnlocked(),
     cutExport: core.cutExport && !core.session?.isUnlocked(),
+    cutImport: core.cutImport && !core.session?.isUnlocked(),
   }
 }
 

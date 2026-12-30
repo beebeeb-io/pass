@@ -143,7 +143,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
   let reusedN = 0
   const pw0 = row?.item.fields.find((f) => f.kind === 'hidden' && /pass/i.test(f.name) && !/key/i.test(f.name))
   const openedId = row?.id
-  if (openedId && pw0?.value) void pass.healthReport([ctx.vault.id]).then((r) => { const g = r.reused.find((x) => x.includes(openedId)); if (g && g.length > 1) { reusedN = g.length - 1; draw() } }).catch(() => undefined)
+  if (openedId && pw0?.value) void pass.healthLocal([ctx.vault.id]).then((r) => { const g = r.reused.find((x) => x.includes(openedId)); if (g && g.length > 1) { reusedN = g.length - 1; draw() } }).catch(() => undefined)
   const generateNew = async () => {
     const f = draft.fields.find((x) => canGenerate(x)); if (!f) return
     try { f.value = await pass.generate(DEFAULT_GEN); shown.add(f.id); reusedN = 0; draw() } catch (e) { showErr(ctx.fail(e)) }
@@ -454,14 +454,13 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
       saving = true; save.setAttribute('disabled', ''); save.textContent = t('editor.saving')
       // The rest of the shell is inert until the save lands: a list click during the write would open the old
       // revision, and the select() below would then redraw it under the user and mask what they just revealed.
-      const around = [...(wrap.closest('.app')?.querySelectorAll('.side, .topbar, .listcol') ?? [])]
-      for (const el of around) el.setAttribute('inert', '')
+      ctx.hold?.(true)
       try {
         const id = row ? row.id : await pass.createItem(into.id, item)
         if (row) await pass.saveItem(into.id, row.id, item, row.revision, row.item)
-        window.removeEventListener('beforeunload', onUnload)
         toast(t('editor.saved'))
         const failed = await uploadPending(id, into.id)
+        window.removeEventListener('beforeunload', onUnload) // not before: a tab that closes takes a file on its way along
         await ctx.load(); ctx.select(id)
         if (failed.length) toast(failed.join(' '))
       } catch (e) {
@@ -469,7 +468,7 @@ export function editPanel(ctx: Ctx, row: ItemRow | undefined, type: ItemType, pr
         if (refusedByPlan(e)) { refused.replaceChildren(...notSaved(ctx)); refused.removeAttribute('hidden'); refused.scrollIntoView?.({ block: 'nearest' }) }
         else showErr(ctx.fail(e))
       }
-      finally { for (const el of around) el.removeAttribute('inert') }
+      finally { ctx.hold?.(false) }
     })
     wrap.replaceChildren(form, live)
     if (focusId) { const el = wrap.querySelector<HTMLElement>(`[data-fid="${CSS.escape(focusId)}"]`); focusId = ''; el?.focus() }

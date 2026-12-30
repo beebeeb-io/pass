@@ -13,6 +13,7 @@ export function doneLines(s: WizardSummary): DoneLine[] {
   out.push(s.autofill ? { on: true, text: s.autofill } : { on: false, text: 'AutoFill', note: 'Set in Settings' })
   out.push(s.desktop === 'paired' ? { on: true, text: 'Desktop app paired' } : { on: false, text: 'Desktop app', note: 'Pair later in Settings' })
   if (typeof s.import === 'number') out.push({ on: true, text: s.import.toLocaleString('en-US') + (s.import === 1 ? ' item' : ' items') + ' imported' })
+  else if (s.import === 'here') out.push({ on: true, text: 'The items in your file were already here' })
   else out.push({ on: false, text: 'Import', note: 'Import any time from Settings' })
   return out
 }

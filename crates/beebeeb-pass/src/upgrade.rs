@@ -498,6 +498,14 @@ fn home<'a>(
     vault_ids(account_root, vault).find_map(|id| account.iter().find(|a| a.id == id))
 }
 
+/// The ids under which the account may hold what the local vault `vault` became, the likeliest first.
+pub fn copied_to(target: &Target, account_root: &ProductKey, vault: &Uuid) -> Vec<Uuid> {
+    match target {
+        Target::Merge { into } => vec![*into],
+        Target::Separate => vault_ids(account_root, vault).collect(),
+    }
+}
+
 /// Where the items of the local vault `vault` go; `None`: into a vault that still has to be made. Always a vault this
 /// account owns: private items never go into someone else's.
 fn vault_for(

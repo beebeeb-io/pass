@@ -6,7 +6,7 @@ import { h, icon } from './dom.ts'
 import { emergencyPanel } from './emergency.ts'
 import { exportPanel } from './export.ts'
 import { openPlans, planNow } from './plan.ts'
-import { askSignOut } from './signout.ts'
+import { askSignOut, signingOut } from './signout.ts'
 import { confirmOff, travelNow } from './travel.ts'
 
 export function noCopyPage(ctx: Ctx): HTMLElement {
@@ -22,8 +22,8 @@ export function noCopyPage(ctx: Ctx): HTMLElement {
       h('button', { class: 'primary wide', type: 'button', onclick: () => openPlans(ctx.opts) }, t('plan.choose')),
       h('button', { class: 'wide', type: 'button', onclick: () => { panel = () => exportPanel(ctx); draw() } }, t('plan.export')),
       h('button', { class: 'link', type: 'button', onclick: async () => {
-        if (!(await askSignOut(ctx.pass))) return
-        try { await ctx.pass.signOut() } catch { /* goes back to sign-in either way */ }
+        if (!(await askSignOut(ctx.pass, undefined, ctx.opts.typingElsewhere?.()))) return
+        try { await signingOut(() => ctx.pass.signOut()) } catch { /* goes back to sign-in either way */ }
         await ctx.render()
       } }, t('account.security.signout')))
     page.replaceChildren(authShell([h('h1', {}, t('plan.none.title')), body, acts]))

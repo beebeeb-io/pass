@@ -474,7 +474,8 @@ pub mod fake {
             let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
             match (method, parts.as_slice()) {
                 ("POST", ["v1", "auth", "key-proof", "start"]) => {
-                    use beebeeb_pass::api::b64;
+                    // Without padding, as the server sends it: core takes nothing else.
+                    let b64 = |b: &[u8]| beebeeb_pass::api::b64(b).trim_end_matches('=').to_string();
                     json(
                         200,
                         &serde_json::json!({

@@ -337,8 +337,8 @@ pub(crate) fn import(
         file.take(ZIP_ENTRY_LIMIT)
             .read_to_end(&mut buf)
             .map_err(|e| ImportError::Format("dashlane csv", e.to_string()))?;
-        if let Err(ImportError::Format(_, why)) = csv_file(&buf, now_ms, &mut b) {
-            b.skip(name, why);
+        if csv_file(&buf, now_ms, &mut b).is_err_and(|e| matches!(e, ImportError::Format(..))) {
+            b.skip(name, "unreadable file");
         }
     }
     Ok(b.finish())

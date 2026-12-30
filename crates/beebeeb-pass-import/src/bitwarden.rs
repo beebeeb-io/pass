@@ -206,6 +206,12 @@ pub(crate) fn import(
                 {
                     add_url(&mut item, s(u, "uri"));
                 }
+                if l.get("fido2Credentials")
+                    .and_then(Value::as_array)
+                    .is_some_and(|p| !p.is_empty())
+                {
+                    b.part(title, "passkey not in this import");
+                }
             }
             ItemType::Card => {
                 let c = e.get("card").cloned().unwrap_or(Value::Null);

@@ -73,13 +73,13 @@ extension AppModel {
 extension AppModel {
     /// pass-drive-signin stages (06 captures with these; 05 keeps them). Demo card for demo@beebeeb.io.
     fileprivate func applyDriveDebugStage(_ n: String) {
-        let card = DriveCard(email: "demo@beebeeb.io", initial: "D", faceID: n != "drive-card-passcode")
-        let stageCard = n == "continue-prompting-passcode" ? DriveCard(email: card.email, initial: card.initial, faceID: false) : card
+        let card = DriveCard(email: "demo@beebeeb.io", initial: "D", faceID: n != "drive-card-passcode", app: "Drive", userId: "demo", holder: nil)
+        let stageCard = n == "continue-prompting-passcode" ? DriveCard(email: card.email, initial: card.initial, faceID: false, app: card.app, userId: card.userId, holder: nil) : card
         switch n {
         case "drive-card", "drive-card-passcode": stage = .signedOut; showSignIn = true; driveCard = card
         case "drive-first-launch": stage = .signedOut; showSignIn = true; driveCard = card   // sign-in with the card instead of Welcome
         case "continue-prompting": stage = .signedOut; showSignIn = true; driveCard = card; continueState = .prompting
-        case "continue-prompting-passcode": stage = .signedOut; showSignIn = true; driveCard = DriveCard(email: card.email, initial: card.initial, faceID: false); continueState = .prompting
+        case "continue-prompting-passcode": stage = .signedOut; showSignIn = true; driveCard = DriveCard(email: card.email, initial: card.initial, faceID: false, app: card.app, userId: card.userId, holder: nil); continueState = .prompting
         case "continue-failed": stage = .signedOut; showSignIn = true; driveCard = card; continueState = .failed
         case "continue-cancelled": stage = .signedOut; showSignIn = true; driveCard = card; continueState = .cancelled
         case "continue-offline": stage = .signedOut; showSignIn = true; driveCard = card; continueState = .offline
@@ -89,7 +89,7 @@ extension AppModel {
         case "linked-gone": stage = .signedOut; showSignIn = true; error = "Sign in again to open Pass"
         default: break
         }
-        // detectDrive() (App.swift .task) clears the card when no Drive is installed (simulator); put it back.
+        // detectAccount() (App.swift .task) clears the card when no other app is signed in (simulator); put it back.
         if n.hasPrefix("drive-") || n.hasPrefix("continue-") {
             Task { @MainActor in try? await Task.sleep(nanoseconds: 1_000_000_000); self.driveCard = self.driveCard ?? stageCard }
         }

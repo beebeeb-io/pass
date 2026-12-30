@@ -50,9 +50,16 @@ struct SignInView: View {
     /// ContinueModel's text, compared as the same localized value so the check holds in every language.
     private static let endedNotice = String(localized: "Sign in again to open Pass", comment: "Notice on the sign-in screen: the Drive link is gone")
 
+    /// Why "Sign in with another device" could not start.
+    @State private var deviceFailed: String?
     private func viaDevice() {
         guard !app.busy else { return }
-        Task { await app.signInWithoutPassword() }
+        Task {
+            await app.signInWithoutPassword()
+            guard app.link == nil, let why = app.error else { return }
+            try? await Task.sleep(for: .milliseconds(600))   // a page this was pressed on may still be closing
+            deviceFailed = why
+        }
     }
 
     var body: some View {
@@ -60,6 +67,9 @@ struct SignInView: View {
             form.fullScreenCover(isPresented: Binding(get: { app.continueState != .idle }, set: { if !$0 { app.cancelContinue() } })) {
                 ContinueAsView()
             }
+            .alert("That didn't work", isPresented: Binding(get: { deviceFailed != nil }, set: { if !$0 { deviceFailed = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(verbatim: deviceFailed ?? "") }
             .fullScreenCover(isPresented: $trouble) {
                 AccountKitThemed {
                     BeebeebAccountKit.RecoverWordsView(backend: PassAuthBackend(app: app), onDone: { trouble = false },
@@ -70,36 +80,40 @@ struct SignInView: View {
         }
     }
 
-    /// The Drive account on this iPhone, as the package's Continue card: its name is the address's local part.
+    /// The account of another app of ours on this iPhone, as the package's Continue card: the person's name, or the address's local part.
     private var continueAs: BeebeebAccountKit.SignInView.ContinueAs? {
         app.driveCard.map { c in
-            .init(name: String(c.email.split(separator: "@").first ?? Substring(c.email)), email: c.email, signedInTo: "Drive")
+            .init(name: c.person ?? String(c.email.split(separator: "@").first ?? Substring(c.email)), email: c.email, signedInTo: c.app, faceID: c.faceID)
         }
     }
 
     private var form: some View {
-        VStack(spacing: 0) {
-            if let notice = app.error, notice == Self.endedNotice {
-                ContinueNotice(title: notice, text: "Your iPhone passcode was turned off. Nothing in your vault was lost.", id: "session-ended")
-                    .padding(.horizontal, 20).padding(.top, 8)
-            } else if let notice = app.error, notice == AppModel.signInForPasswordsCopy {
-                ContinueNotice(title: notice, text: String(localized: "Your session on this iPhone ended, so your passwords can't be opened here. Signing in brings them back."),
-                               icon: "clock", id: "session-ended-sign-in")
-                    .padding(.horizontal, 20).padding(.top, 8)
-            } else if let notice = app.error, notice == AppModel.signedOutElsewhereCopy {
-                ContinueNotice(title: notice, text: String(localized: "This iPhone was signed out from another device, for example because your password was changed there. Sign in with your current password. You may need your 12 words."),
-                               icon: "clock", id: "signed-out-elsewhere")
-                    .padding(.horizontal, 20).padding(.top, 8)
-            }
-            AccountKitThemed {
-                BeebeebAccountKit.SignInView(backend: NotingBackend(PassAuthBackend(app: app), typed), onDone: {}, onTrouble: { app.error = nil; trouble = true },
-                                             appName: "Pass", onOtherDevice: viaDevice, onCreateAccount: app.store.hasAccount ? nil : { app.startSignUp() },
-                                             onSecondFactor: {})
-                    .logo(Image("PassLogo"))
-                    .onEmail { typed.value = $0 }
-                    .continueAs(continueAs) { Task { await app.continueAsDrive() } }
+        FillOrScroll {
+            VStack(spacing: 0) {
+                if let notice = app.error, notice == Self.endedNotice {
+                    ContinueNotice(title: notice, text: "Your iPhone passcode was turned off. Nothing in your vault was lost.", id: "session-ended")
+                        .padding(.horizontal, 20).padding(.top, 8)
+                } else if let notice = app.error, notice == AppModel.signInForPasswordsCopy {
+                    ContinueNotice(title: notice, text: String(localized: "Your session on this iPhone ended, so your passwords can't be opened here. Signing in brings them back."),
+                                   icon: "clock", id: "session-ended-sign-in")
+                        .padding(.horizontal, 20).padding(.top, 8)
+                } else if let notice = app.error, notice == AppModel.signedOutElsewhereCopy {
+                    ContinueNotice(title: notice, text: String(localized: "This iPhone was signed out from another device, for example because your password was changed there. Sign in with your current password. You may need your 12 words."),
+                                   icon: "clock", id: "signed-out-elsewhere")
+                        .padding(.horizontal, 20).padding(.top, 8)
+                }
+                AccountKitThemed {
+                    BeebeebAccountKit.SignInView(backend: NotingBackend(PassAuthBackend(app: app), typed), onDone: {}, onTrouble: { app.error = nil; trouble = true },
+                                                 appName: "Pass", onOtherDevice: viaDevice, onCreateAccount: app.store.hasAccount ? nil : { app.startSignUp() },
+                                                 onSecondFactor: {})
+                        .logo(Image("PassLogo"))
+                        .startingEmail(app.store.hasAccount ? app.store.email ?? "" : "")
+                        .onEmail { typed.value = $0 }
+                        .continueAs(continueAs) { Task { await app.continueAccount() } }
+                }
             }
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
         // Signing in again after an ended session goes back to that account's lock screen.
         .authBack(app.store.hasAccount ? String(localized: "Back") : String(localized: "Welcome"), id: "signin-back") { app.leaveSignIn() }
@@ -214,6 +228,7 @@ struct SessionEndedHost: ViewModifier {
 struct UnlockView: View {
     @EnvironmentObject var app: AppModel
     @Environment(\.theme) private var t
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var password = ""
     @State private var usePassword = false
     @State private var confirmSignOut = false
@@ -242,12 +257,14 @@ struct UnlockView: View {
     }
     private static let headerTop: CGFloat = 92, logoToTitle: CGFloat = 2, titleToSub: CGFloat = 0
     var body: some View {
-        VStack(spacing: Space.lg) {
+        FillOrScroll { VStack(spacing: Space.lg) {
             VStack(spacing: 0) {
                 Wordmark()
-                Text("Pass is locked").font(.largeTitle.bold()).padding(.top, Self.logoToTitle)
+                Text("Pass is locked").font(.largeTitle.bold())
+                    .multilineTextAlignment(.center).padding(.top, Self.logoToTitle)
                 Text("Your vault is encrypted on this iPhone.").font(.subheadline).foregroundStyle(t.textSecondary)
-                    .multilineTextAlignment(.center).padding(.top, Self.titleToSub)
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, Self.titleToSub)
                 if ended {
                     ContinueNotice(title: String(localized: "You were signed out"),
                                    text: String(localized: "Your session on this iPhone ended. The vault is still encrypted here. Sign in to open it."),
@@ -257,8 +274,8 @@ struct UnlockView: View {
                                    text: "Nothing was unlocked. Try again; your iPhone then asks for its passcode.",
                                    red: true, id: "faceid-failed").padding(.top, 28)
                 }
-            }.padding(.top, Self.headerTop)
-            Spacer()
+            }.padding(.top, typeSize.isAccessibilitySize ? 24 : Self.headerTop)
+            Spacer(minLength: Space.lg)
             if !ended, !app.isLinked, app.faceIdFailed {
                 ContinueNotice(title: "Face ID didn't recognize you",
                                text: "Nothing was unlocked. Try again, or use your password.",
@@ -295,7 +312,8 @@ struct UnlockView: View {
                                         UnsavedLogins.signOutNote].compactMap { $0 }.joined(separator: "\n\n"))
                     }
             }
-        }.padding(.horizontal, 20).padding(.bottom, 12)
+        }.padding(.horizontal, 20).padding(.bottom, 12) }
+        .scrollDismissesKeyboard(.interactively)
         .task {
             // PI-02d: the person chooses "Sign in" or "Open without syncing"; only the second one starts Face ID.
             guard !app.sessionEnded else { return }

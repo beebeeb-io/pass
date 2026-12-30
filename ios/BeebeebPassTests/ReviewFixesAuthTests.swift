@@ -42,6 +42,13 @@ final class ReviewFixesAuthTests: XCTestCase {
                        "The entry with your 12 words can't be shared, moved or deleted, and neither can the vault it is in.")
     }
 
+    func testRawWordsNeverReachTheScreen() {
+        func said(_ raw: String) -> String { AppModel.message(PassFfiError.Failed(message: raw)) }
+        XCTAssertEqual(said("auth: invalid master key"), "That didn't open your vault. Check what you typed and try again.")
+        XCTAssertEqual(said("locked"), "Pass is locked. Unlock it and try again.")
+        XCTAssertEqual(said("auth: something_new"), "Something went wrong. Nothing was changed. Try again in a moment.")
+    }
+
     // MARK: the lock screen of a signed-in iPhone
 
     /// The app after a relaunch on an account whose password was `old password 1234` at the sign-in. Simulator only: it writes
@@ -85,5 +92,16 @@ final class ReviewFixesAuthTests: XCTestCase {
         XCTAssertTrue(m.showSignIn)
         XCTAssertEqual(m.error, "You were signed out")
         XCTAssertFalse(KeyStore().hasAccount)
+    }
+
+    @MainActor func testBackDuringASignInEndsIt() async throws {
+        let server = FakePassServer()
+        let m = try lockedAccount(server)
+        m.session = try PassSession.withMasterKey(fetch: server, masterKey: Data(repeating: 7, count: 32))
+        m.leaveSignIn()
+        XCTAssertEqual(m.stage, .locked)
+        for _ in 0..<40 where !server.log.contains("POST /v1/auth/logout") { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(server.log.contains("POST /v1/auth/logout"))
+        XCTAssertTrue(KeyStore().hasAccount, "Back keeps the account on this iPhone")
     }
 }

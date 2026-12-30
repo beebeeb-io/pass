@@ -39,3 +39,11 @@ test('day sections and the site of a tab', () => {
   expect(siteOf('chrome://extensions')).toBe('')
   expect(siteOf('')).toBe('')
 })
+
+test('without a vault the plan is asked first, then the invites', () => {
+  const home = readFileSync(new URL('home.ts', dir), 'utf8')
+  const page = home.slice(home.indexOf('if (!vr.v.length) {'))
+  const at = (s: string) => { const i = page.indexOf(s); expect(i).toBeGreaterThan(-1); return i }
+  expect(at('await freshPlan()')).toBeLessThan(at('canAdd()'))
+  expect(at('canAdd()')).toBeLessThan(at('pass.invites(true)'))
+})

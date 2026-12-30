@@ -230,7 +230,7 @@ export function editScreen(vaultId: string, row: ItemRow | undefined, type: Item
   // Health (frame 24): a password reused on other items shows its banner here, where it can be fixed.
   const pw0 = row?.item.fields.find((f) => f.kind === 'hidden' && /pass/i.test(f.name) && !/key/i.test(f.name))
   const openedId = row?.id
-  if (openedId && pw0?.value) void Promise.resolve(pass.healthReport?.([vaultId])).then((rep) => { const g = rep?.reused.find((x) => x.includes(openedId)); if (g && g.length > 1) { reused = g.length - 1; draw() } }).catch(() => undefined)
+  if (openedId && pw0?.value) void Promise.resolve(pass.healthLocal?.([vaultId])).then((rep) => { const g = rep?.reused.find((x) => x.includes(openedId)); if (g && g.length > 1) { reused = g.length - 1; draw() } }).catch(() => undefined)
   if (vaultId && !vaultName) void Promise.resolve(pass.vaults()).then((vs) => { const n = vs.find((x) => x.id === vaultId)?.name; if (n) { vaultName = n; draw() } }).catch(() => undefined)
   /** To Trash, as in the vault tab: the item as it was read, never what was typed here. Only the Trash there deletes for good. */
   let trashing = false

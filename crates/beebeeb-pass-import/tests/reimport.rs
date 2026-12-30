@@ -1,7 +1,7 @@
 //! "Update matching items": an import never removes a value the file lacks, and never replaces a password without
 //! keeping the old one. All data here is synthetic.
 
-use beebeeb_pass::model::{Field, FieldKind, Item, Passkey, Section};
+use beebeeb_pass::model::{Field, FieldKind, Item, ItemType, Passkey, Section};
 use beebeeb_pass_import::{Action, Format, Import, Plan, import, plan};
 use uuid::Uuid;
 
@@ -20,6 +20,20 @@ fn bitwarden(pass: &str, revised: &str, at: i64) -> Import {
         r#"{{"encrypted":false,"folders":[],"items":[{{"id":"b1","type":1,"name":"GitHub","creationDate":"2020-01-01T00:00:00Z","revisionDate":"{revised}","login":{{"username":"anna","password":"{pass}","uris":[{{"uri":"https://github.example/login"}}]}}}}]}}"#
     );
     import(Format::BitwardenJson, doc.as_bytes(), at, None).unwrap()
+}
+
+/// Bitwarden json with this one item, without dates.
+fn bitwarden_one(item: &str, at: i64) -> Import {
+    let doc = format!(r#"{{"encrypted":false,"folders":[],"items":[{item}]}}"#);
+    import(Format::BitwardenJson, doc.as_bytes(), at, None).unwrap()
+}
+
+/// LastPass csv with this one secure note.
+fn lastpass_one(name: &str, extra: &str, at: i64) -> Import {
+    let csv = format!(
+        "url,username,password,totp,extra,name,grouping,fav\nhttp://sn,,,,\"{extra}\",{name},,0\n"
+    );
+    import(Format::LastpassCsv, csv.as_bytes(), at, None).unwrap()
 }
 
 /// What the session writes: new items are stamped now, updates go in place.
@@ -198,4 +212,136 @@ fn an_item_made_by_hand_that_matches_keeps_its_password_and_tags() {
         assert_eq!(values(&v[0].1, "Old password"), ["from-chrome"]);
         assert_eq!(v[0].1.tags, ["bank"]);
     }
+}
+
+#[test]
+fn the_notes_of_another_app_go_under_the_ones_that_are_there_once() {
+    let bitwarden = |text: &str, at: i64| {
+        bitwarden_one(
+            &format!(r#"{{"id":"n1","type":2,"name":"WiFi","notes":"{text}"}}"#),
+            at,
+        )
+    };
+    let mut mine = Item::new(ItemType::Note, "WiFi", 500);
+    mine.notes = "text A".into();
+    // Typed in Pass, and brought in by an import and not changed since.
+    let mut imported = Vault::new();
+    run(&mut imported, &lastpass_one("WiFi", "text A", 500), 500);
+    for mut v in [vec![(Uuid::new_v4(), mine)], imported] {
+        // The same file a second and a third time adds nothing, also with other line ends.
+        for (at, text, updated) in [
+            (1_000, r"text B\nline two", 1),
+            (2_000, r"text B\nline two", 0),
+            (3_000, r"text B\r\nline two", 0),
+        ] {
+            let p = run(&mut v, &bitwarden(text, at), at);
+            assert_eq!((p.added, p.updated), (0, updated), "at {at}");
+            assert_eq!(v[0].1.notes, "text A\n\ntext B\nline two");
+        }
+        // A second app.
+        for (at, updated) in [(4_000, 1), (5_000, 0)] {
+            let p = run(&mut v, &lastpass_one("WiFi", "text C", at), at);
+            assert_eq!((p.added, p.updated), (0, updated), "at {at}");
+            assert_eq!(v[0].1.notes, "text A\n\ntext B\nline two\n\ntext C");
+        }
+    }
+}
+
+#[test]
+fn a_card_of_another_app_with_the_same_name_keeps_its_plain_fields_too() {
+    let mut mine = Item::new(ItemType::Card, "Visa", 500);
+    mine.fields = vec![
+        Field::new("Cardholder", FieldKind::Text, "A Tester"),
+        Field::new("Number", FieldKind::Hidden, "4111111111111111"),
+        Field::new("Expiry", FieldKind::Month, "2028-01"),
+    ];
+    let mut v = vec![(Uuid::new_v4(), mine)];
+    for (at, updated) in [(1_000, 1), (2_000, 0), (3_000, 0)] {
+        let file = bitwarden_one(
+            r#"{"id":"c1","type":3,"name":"Visa","card":{"cardholderName":"B Tester","number":"5555555555554444","expMonth":"3","expYear":"2030"}}"#,
+            at,
+        );
+        let p = run(&mut v, &file, at);
+        assert_eq!((p.added, p.updated), (0, updated), "at {at}");
+        let i = &v[0].1;
+        assert_eq!(values(i, "Cardholder"), ["A Tester", "B Tester"]);
+        assert_eq!(values(i, "Expiry"), ["2028-01", "3/2030"]);
+        assert_eq!(values(i, "Number"), ["4111111111111111"]);
+        assert_eq!(values(i, "Old Number"), ["5555555555554444"]);
+    }
+    // A second app. A name that differs only in capitals is the same name.
+    for (at, updated) in [(4_000, 1), (5_000, 0)] {
+        let file = lastpass_one(
+            "Visa",
+            "NoteType:Credit Card\nName on Card:a tester\nNumber:378282246310005\nExpiration Date:March,2031",
+            at,
+        );
+        let p = run(&mut v, &file, at);
+        assert_eq!((p.added, p.updated), (0, updated), "at {at}");
+        let i = &v[0].1;
+        assert_eq!(values(i, "Cardholder"), ["A Tester", "B Tester"]);
+        assert_eq!(values(i, "Expiry"), ["2028-01", "3/2030", "2031-03"]);
+        assert_eq!(
+            values(i, "Old Number"),
+            ["5555555555554444", "378282246310005"]
+        );
+    }
+}
+
+/// An own backup of Pass, as the export writes it.
+fn own_backup(items: &[(Uuid, Item)]) -> Import {
+    let json = beebeeb_pass::export::document(&[(Uuid::new_v4(), "", "", items)]).unwrap();
+    let file = beebeeb_pass::export::ArchiveWriter::new("backup-pass-word", &json)
+        .unwrap()
+        .finish()
+        .unwrap();
+    import(Format::Beebeeb, &file, 1_000, Some("backup-pass-word")).unwrap()
+}
+
+#[test]
+fn a_renamed_field_and_the_one_of_the_backup_stay_two() {
+    let mut v = Vault::new();
+    let mut it = Item::new(ItemType::Login, "Club", 500);
+    it.fields.push(Field::new("Username", FieldKind::Text, "anna"));
+    let member = Field::new("Member no", FieldKind::Text, "12");
+    let member_id = member.id.clone();
+    it.fields.push(member);
+    let section = Section {
+        id: "s1".into(),
+        name: "Work".into(),
+        fields: vec![Field::new("Team", FieldKind::Text, "Core")],
+    };
+    it.sections.push(section);
+    v.push((Uuid::new_v4(), it));
+    // The backup was made before the rename.
+    let backup = own_backup(&[(Uuid::new_v4(), v[0].1.clone())]);
+    // In Pass the field is renamed and its value changed; the section is renamed too.
+    {
+        let i = &mut v[0].1;
+        let f = i.fields.iter_mut().find(|f| f.name == "Member no").unwrap();
+        f.name = "Member number".into();
+        f.value = "13".into();
+        i.sections[0].name = "Job".into();
+        i.updated = 1_000;
+    }
+    let p = run(&mut v, &backup, 2_000);
+    assert_eq!(p.updated, 1);
+    let i = &v[0].1;
+    assert_eq!(values(i, "Member number"), ["13"]);
+    assert_eq!(values(i, "Member no"), ["12"]);
+    let renamed = i.fields.iter().find(|f| f.name == "Member number").unwrap();
+    let old = i.fields.iter().find(|f| f.name == "Member no").unwrap();
+    assert_eq!(renamed.id, member_id);
+    assert_ne!(renamed.id, old.id);
+    // Both sections are there under their own ids; the renamed one keeps its first id.
+    assert_eq!(i.sections.len(), 2);
+    assert_eq!(i.sections[0].name, "Job");
+    assert_eq!(i.sections[0].id, "s1");
+    assert_eq!(i.sections[1].name, "Work");
+    assert_ne!(i.sections[0].id, i.sections[1].id);
+    // The same backup once more changes nothing.
+    let before = v[0].1.clone();
+    let p = run(&mut v, &backup, 3_000);
+    assert_eq!((p.updated, p.unchanged), (0, 1));
+    assert_eq!(v[0].1, before);
 }

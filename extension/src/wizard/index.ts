@@ -28,7 +28,8 @@ export interface WizardSummary {
   unlock?: string
   toolbar?: 'pinned' | 'skipped'
   autofill?: string
-  import?: number | 'skipped'
+  /** How many items came in; 'here': none, because this vault had them already. */
+  import?: number | 'here' | 'skipped'
 }
 export interface WizardCtx { pass: PassApi; next(): void; back(): void; skip(): void; summary: WizardSummary }
 

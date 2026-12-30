@@ -43,6 +43,8 @@ struct Store {
     bulk_attempts: usize,
     accepted: usize,
     refused: usize,
+    /// The rows of `create_vault`, as `list_vaults` reads them.
+    vaults: Vec<Value>,
 }
 
 /// A Pass server for one vault: items by id with revisions, the `pass_write` sliding window.
@@ -79,6 +81,16 @@ impl Server {
                 200,
                 json!({"revision": st.revision, "items": items}).to_string(),
             );
+        }
+        if path == "/v1/pass/vaults" {
+            if method == "GET" {
+                return reply(200, json!({"vaults": st.vaults}).to_string());
+            }
+            let mut row: Value = serde_json::from_str(body.unwrap()).unwrap();
+            row["role"] = "owner".into();
+            row["revision"] = 1.into();
+            st.vaults.push(row.clone());
+            return reply(200, row.to_string());
         }
         let is_bulk = method == "POST" && path.ends_with("/items/bulk");
         if is_bulk {
@@ -226,8 +238,7 @@ fn setup_with(limit: usize, bulk: bool) -> (Arc<PassSession>, Server, Clock, Str
     server.st.lock().unwrap().bulk = bulk;
     let s = PassSession::with_master_key(Arc::new(server.clone()), vec![7u8; 32]).unwrap();
     s.set_import_clock(Arc::new(clock.clone()));
-    let vid = new_id();
-    s.new_local_vault(vid.clone()).unwrap();
+    let vid = s.create_vault("Personal".into(), String::new()).unwrap().id;
     (s, server, clock, vid)
 }
 
@@ -508,6 +519,47 @@ fn a_429_on_a_bulk_call_is_waited_out_and_the_same_chunk_is_sent_again() {
     assert_eq!((st.bulk_calls, st.items.len()), (5, 973));
     assert!(clock.now() - t0 >= Duration::from_secs(120));
     assert!(log.0.lock().unwrap().iter().any(|(_, _, w)| *w == 60));
+}
+
+/// Pass is locked, and opened again, while the import waits for the server.
+struct LockMeanwhile(Mutex<Option<Arc<PassSession>>>);
+
+impl ImportProgress for LockMeanwhile {
+    fn on_progress(&self, _: u64, _: u64, waiting_secs: u64) {
+        if waiting_secs == 0 {
+            return;
+        }
+        let Some(s) = self.0.lock().unwrap().take() else {
+            return;
+        };
+        s.lock();
+        s.unlock(vec![7u8; 32]).unwrap();
+        s.list_vaults().unwrap();
+    }
+}
+
+#[test]
+fn an_import_that_a_lock_cut_off_stops_and_the_same_file_again_adds_nothing_twice() {
+    let _g = PROCESS.lock().unwrap_or_else(|e| e.into_inner());
+    // One call a minute: the second half waits.
+    let (s, server, _clock, vid) = setup_with(1, true);
+    let run = |progress: Arc<dyn ImportProgress>| {
+        s.import_commit_progress(
+            vid.clone(),
+            "cxf".into(),
+            cxf(400, "pw"),
+            None,
+            true,
+            progress,
+        )
+        .unwrap()
+    };
+    let o = run(Arc::new(LockMeanwhile(Mutex::new(Some(s.clone())))));
+    assert_eq!((o.imported, o.failed.len(), o.pending.len()), (200, 0, 200));
+    sums_to(&o, 400);
+    let o = run(Arc::new(Log::default()));
+    assert_eq!((o.imported, o.unchanged, o.pending.len()), (200, 200, 0));
+    assert_eq!(server.st.lock().unwrap().items.len(), 400);
 }
 
 #[test]

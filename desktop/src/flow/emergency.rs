@@ -39,17 +39,80 @@ fn em_write(e: &PassError) -> Fail {
 
 /// Both sides' grants; your own contacts with whether one-time codes are included.
 pub fn list(s: &Shared) -> Result<Vec<Grant>, Fail> {
-    lock(s)
+    let grants = lock(s)
         .with_parts(|auth, client| block_on(list_with_codes(auth, client)))
-        .map_err(|e| em_fail(&e))
+        .map_err(|e| em_fail(&e))?;
+    // The session is free again here: `peers_copy` takes it too.
+    Ok(with_addresses(grants, &crate::flow::share::peers_copy(s)))
 }
 
-/// Invite a contact, then read the list again.
-pub fn invite(s: &Shared, email: &str, wait_days: u32) -> Result<Vec<Grant>, Fail> {
+/// Your open invites with the address that was typed for them on this device. Once the person has accepted, the server names
+/// them.
+fn with_addresses(mut grants: Vec<Grant>, store: &beebeeb_pass::peers::PeerStore) -> Vec<Grant> {
+    for g in &mut grants {
+        if g.mine
+            && g.status == "invited"
+            && address(g).is_none()
+            && let Some(email) = store.invited_email(&g.id)
+        {
+            g.email = email.to_string();
+        }
+    }
+    grants
+}
+
+/// The server answers a second invite to the same address like the first one, and sends nothing.
+const ALREADY_INVITED: &str =
+    "You already invited this address, so no new invite was sent. Look at your trusted contacts.";
+
+/// Invites a contact. The server keeps the address of an open invite back, so the grant that is new afterwards is noted on
+/// this device with the one that was typed. `None`: it is sent, but the list could not be read.
+pub fn invite(s: &Shared, email: &str, wait_days: u32) -> Result<Option<Vec<Grant>>, &'static str> {
+    let before = list(s).ok();
     lock(s)
         .with_parts(|auth, _| block_on(crate_em::emergency_invite(auth, email, wait_days)))
-        .map_err(|e| em_write(&e))?;
-    list(s)
+        .map_err(|e| {
+            if crate::flow::share::address_refused(&e) {
+                crate::flow::share::ADDRESS_REFUSED
+            } else {
+                em_write(&e).words()
+            }
+        })?;
+    let Some(after) = list(s).ok() else {
+        return Ok(None);
+    };
+    let Some(before) = before else {
+        return Ok(Some(after));
+    };
+    if nothing_new(&before, &after) {
+        return Err(ALREADY_INVITED);
+    }
+    let Some(id) = the_new_one(&before, &after).map(str::to_string) else {
+        return Ok(Some(after));
+    };
+    let mut store = crate::flow::share::peers_copy(s);
+    store.note_invited(&id, email);
+    let after = with_addresses(after, &store);
+    crate::flow::share::peers_put(s, store);
+    Ok(Some(after))
+}
+
+/// The one contact of yours that was not there before. Two new ones: another device invited at the same moment, and which is
+/// whose is not known.
+fn the_new_one<'a>(before: &[Grant], after: &'a [Grant]) -> Option<&'a str> {
+    let mut new = after
+        .iter()
+        .filter(|a| a.mine && !before.iter().any(|b| b.id == a.id));
+    let one = new.next()?;
+    new.next().is_none().then_some(one.id.as_str())
+}
+
+/// None of your contacts came after `before`.
+fn nothing_new(before: &[Grant], after: &[Grant]) -> bool {
+    after
+        .iter()
+        .filter(|a| a.mine)
+        .all(|a| before.iter().any(|b| b.id == a.id))
 }
 
 /// The key fingerprint behind the number last shown: `(grant id, key_fp)`. The confirm seals only to that key.
@@ -98,7 +161,8 @@ pub fn confirm(
             )))
         })?;
     let mut store = crate::flow::share::peers_copy(s);
-    let r = lock(s).with_parts(|auth, client| {
+    let mut sess = lock(s);
+    let r = sess.with_parts(|auth, client| {
         block_on(async {
             if let Some(uid) = repin {
                 beebeeb_pass::share::repin(auth, &mut store, email, uid, true, &key_fp).await?;
@@ -106,7 +170,8 @@ pub fn confirm(
             confirm_with_codes(auth, client, &mut store, id, true, &key_fp).await
         })
     });
-    crate::flow::share::peers_put(s, store);
+    crate::flow::share::peers_keep(&mut sess, &mut store);
+    drop(sess);
     if let Err(e) = r {
         return Err(match beebeeb_pass::peers::code_of(&e) {
             Some((c, j)) if c == beebeeb_pass::peers::PEER_KEY_CHANGED => {
@@ -146,13 +211,15 @@ const KEY_CHANGED: &str =
 /// accepted, but the list could not be read after it.
 pub fn accept(s: &Shared, id: &str) -> Result<Option<Vec<Grant>>, &'static str> {
     let mut store = crate::flow::share::peers_copy(s);
-    let r = lock(s)
+    let mut sess = lock(s);
+    let r = sess
         .with_parts(|auth, _| block_on(crate_em::emergency_accept(auth, &mut store, id)))
         .map_err(|e| match beebeeb_pass::peers::code_of(&e) {
             Some((beebeeb_pass::peers::PEER_KEY_CHANGED, _)) => KEY_CHANGED,
             _ => em_write(&e).words(),
         });
-    crate::flow::share::peers_put(s, store);
+    crate::flow::share::peers_keep(&mut sess, &mut store);
+    drop(sess);
     r?;
     Ok(list(s).ok())
 }
@@ -343,6 +410,57 @@ mod tests {
             codes: None,
             travel: false,
         }
+    }
+
+    #[test]
+    fn an_open_invite_shows_the_typed_address() {
+        let mut store = beebeeb_pass::peers::PeerStore::default();
+        store.note_invited("g", "Mara@x.eu");
+        let mut open = grant("invited", None, 7);
+        open.email.clear();
+        let mut accepted = grant("accepted", None, 7);
+        accepted.email.clear();
+        let mut theirs = open.clone();
+        theirs.mine = false;
+        let got = with_addresses(vec![open, accepted, theirs], &store);
+        assert_eq!(got[0].email, "mara@x.eu");
+        assert_eq!(shown_name(&got[0]), "mara@x.eu");
+        assert_eq!(got[1].email, "");
+        assert_eq!(got[2].email, "");
+    }
+
+    #[test]
+    fn a_second_invite_to_the_same_address_is_no_new_one() {
+        let with_id = |id: &str, mine: bool| {
+            let mut g = grant("invited", None, 7);
+            (g.id, g.mine) = (id.into(), mine);
+            g
+        };
+        let before = [with_id("a", true)];
+        assert!(nothing_new(&before, &before));
+        // Somebody else invited you meanwhile: still nothing of yours.
+        let theirs = [with_id("a", true), with_id("b", false)];
+        assert!(nothing_new(&before, &theirs));
+        let one_more = [with_id("a", true), with_id("b", true)];
+        assert!(!nothing_new(&before, &one_more));
+    }
+
+    #[test]
+    fn a_refused_address_is_told_from_a_lost_connection() {
+        use crate::flow::share::address_refused;
+        let http = |body: &str| {
+            PassError::Transport(TransportError::Http {
+                status: 400,
+                body: body.into(),
+            })
+        };
+        assert!(address_refused(&http(
+            r#"{"error":"bad_request","message":"invalid email"}"#
+        )));
+        assert!(!address_refused(&http("wait_days must be 1 to 30")));
+        assert!(!address_refused(&PassError::Transport(
+            TransportError::Network("x".into())
+        )));
     }
 
     #[test]

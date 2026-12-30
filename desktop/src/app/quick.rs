@@ -127,6 +127,7 @@ impl State {
             self.touch();
             self.quick = true;
             self.quick_query.clear();
+            self.quick_sized = true;
             tx.resize_window(QUICK_SIZE);
         } else {
             self.quick_pending = true;
@@ -140,7 +141,8 @@ impl State {
             self.quick = false;
             self.quick_query.clear();
             self.quick_gen.clear();
-            tx.resize_window(MAIN_SIZE);
+            self.quick_sized = false;
+            tx.resize_window(main_size());
         }
         self.quick_pending = false;
     }

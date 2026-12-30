@@ -72,8 +72,7 @@ struct PaywallStep: View {
     private func signInElsewhere() {
         if let onSignInElsewhere { onSignInElsewhere(); return }
         if m.refusedWrite { app.planRefused = false; Task { await app.signOut() }; return }
-        m.needsPlan = false
-        m.start()
+        m.signInInstead()
     }
 }
 

@@ -41,7 +41,9 @@ addCatalog('en', {
   'password.err.same': 'The new password is the same as the current one.',
   'password.err.mismatch': "The two new passwords don't match.",
   'password.err.other': "The password wasn't changed. {why}",
+  'password.err.unsure': 'We lost the connection, so your password may have changed already. Keep the new one. If Pass asks you to sign in, try the new password first, then the old one.',
   'password.done': 'Password changed. Your other devices ask for the new password, and may ask for your 12 words.',
+  'password.done.stay': 'Password changed. Your other devices stay signed in.',
   'password.done.device': "This device couldn't be registered again: {why}. Sign in again if Pass asks.",
   'account.signin': 'Sign-in',
   'account.changePassword': 'Change password',
@@ -49,11 +51,11 @@ addCatalog('en', {
 })
 
 /** What the Account pane shows once after a change: the line, and a notice when this device could not be registered again. */
-let pending: { device?: string } | undefined
+let pending: { ended: boolean; device?: string } | undefined
 export const takePasswordNotice = (): { done: string; device?: string } | undefined => {
   const p = pending
   pending = undefined
-  return p && { done: t('password.done'), ...(p.device ? { device: t('password.done.device', { why: p.device }) } : {}) }
+  return p && { done: t(p.ended ? 'password.done' : 'password.done.stay'), ...(p.device ? { device: t('password.done.device', { why: p.device }) } : {}) }
 }
 
 const MIN_PASSWORD = 12
@@ -170,6 +172,7 @@ export function passwordPanel(ctx: Ctx): HTMLElement {
     const r = raw(e)
     const limited = tooMany(e)
     if (limited) setErr(errCur, fCur, limited)
+    else if (/password_change_unsure/.test(r)) setErr(errForm, undefined, t('password.err.unsure'))
     else if (/wrong_password|wrong password|invalid_credentials|incorrect/.test(r)) setErr(errCur, fCur, t('password.err.wrong'))
     else if (/same_password|same as/.test(r)) setErr(errNew, fNew, t('password.err.same'))
     else if (/breach/.test(r)) setErr(errNew, fNew, t('password.err.breached'))
@@ -188,13 +191,15 @@ export function passwordPanel(ctx: Ctx): HTMLElement {
     if (nw.value !== rep.value) return void (setErr(errRep, fRep, t('password.err.mismatch')), rep.focus())
     if (!pass.changePassword) return void setErr(errForm, undefined, t('password.err.other', { why: '' }))
     busy = true; sync()
+    const asked = others
+    let ended: boolean | undefined
     try {
-      await pass.changePassword(cur.value, nw.value, others)
+      ended = await pass.changePassword(cur.value, nw.value, asked)
     } catch (e) { busy = false; sync(); classify(e); return }
     busy = false
     let device: string | undefined
     try { device = await pass.deviceError?.() } catch { /* no notice */ }
-    pending = device ? { device } : {}
+    pending = { ended: ended ?? asked, ...(device ? { device } : {}) } // a server that does not say: what was asked for
     stop()
     leave()
   }

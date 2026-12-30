@@ -410,7 +410,9 @@ fn after_a_change_the_blob_and_the_server_copy_open_with_the_new_password_only()
     let f = Fake::new(&master, OLD);
     put_copy(&f, &master, OLD);
     let mut a = unlocked(&f, &master);
-    let blob = block_on(change_password(&mut a, OLD, NEW, true)).unwrap();
+    let (blob, others_ended) = block_on(change_password(&mut a, OLD, NEW, true)).unwrap();
+    // The fake server does not say whether the other sessions ended.
+    assert_eq!(others_ended, None);
     // This device's own blob: the `sealed` form that unlock_sealed opens, not the server's wrap.
     assert!(PasswordWrap::from_bytes(&blob).is_err());
     assert_eq!(

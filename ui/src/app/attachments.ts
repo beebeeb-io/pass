@@ -5,6 +5,7 @@ import type { Ctx } from './ctx.ts'
 import { mayWrite, type ItemRow } from '../pass.ts'
 import type { Attachment } from '../pass/types.ts'
 import { t } from '../i18n.ts'
+import { emitVaultChanged } from '../pass/live.ts'
 
 export const MAX_BYTES = 100 * 1024 * 1024
 const PREVIEW = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
@@ -96,13 +97,16 @@ export function attachmentsList(ctx: Ctx, row: ItemRow, downloadOnly = false): H
 
 const isQuota = (e: unknown) => /413|quota|storage/i.test(e instanceof Error ? e.message : String(e))
 
+/** The line of an upload that runs, per item: the item view is drawn again meanwhile and takes the same line along. */
+const uploads = new Map<string, HTMLElement>()
+
 export function attachmentsPanel(ctx: Ctx, row: ItemRow, dropTarget: HTMLElement, hasFiles: boolean): HTMLElement {
   const vaultId = ctx.vault.id // of this item, also when another vault comes on screen during an upload
-  const status = h('div', { class: 'status', role: 'status' })
+  const key = `${vaultId}:${row.id}`
+  const status: HTMLElement = uploads.get(key) ?? h('div', { class: 'status', role: 'status' })
   const meter = h('div', { class: 'meter' })
   const input = h('input', { type: 'file', multiple: true, hidden: true }) as HTMLInputElement
   const zone = dropTarget
-  let busy = false
 
   async function drawMeter() {
     try {
@@ -116,12 +120,18 @@ export function attachmentsPanel(ctx: Ctx, row: ItemRow, dropTarget: HTMLElement
   }
 
   async function add(files: File[]) {
-    if (busy) return
-    busy = true
+    if (uploads.has(key)) return
+    uploads.set(key, status)
     zone.classList.add('busy')
+    const failed: string[] = []
     let ok = false
     for (const f of files) {
-      if (f.size > MAX_BYTES) { status.replaceChildren(h('span', { class: 'err' }, t('attachments.tooBig', { name: f.name, max: MAX_BYTES / 1024 / 1024 }))); continue }
+      if (f.size > MAX_BYTES) {
+        const line = t('attachments.tooBig', { name: f.name, max: MAX_BYTES / 1024 / 1024 })
+        failed.push(line)
+        status.replaceChildren(h('span', { class: 'err' }, line))
+        continue
+      }
       // The wasm upload cannot be interrupted, so cancel means: let the chunk loop finish, then remove what it stored.
       let cancelled = false
       const cancel = h('button', { class: 'ghost sm', type: 'button', onclick: () => { cancelled = true; cancel.disabled = true } }, t('attachments.cancel'))
@@ -131,13 +141,23 @@ export function attachmentsPanel(ctx: Ctx, row: ItemRow, dropTarget: HTMLElement
         const a = await ctx.pass.attachUpload(vaultId, row.id, f.name, f.type || 'application/octet-stream', bytes)
         if (cancelled) { await ctx.pass.attachDelete(vaultId, row.id, a.id); status.replaceChildren(h('span', {}, t('attachments.cancelled'))) } else { ok = true; status.replaceChildren() }
       } catch (e) {
-        status.replaceChildren(h('span', { class: 'err', role: 'alert' }, isQuota(e) ? t('attachments.overQuota', { name: f.name }) : t('attachments.failed', { name: f.name, why: ctx.fail(e) })))
+        const line = isQuota(e) ? t('attachments.overQuota', { name: f.name }) : t('attachments.failed', { name: f.name, why: ctx.fail(e) })
+        failed.push(line)
+        status.replaceChildren(h('span', { class: 'err', role: 'alert' }, line))
       }
     }
-    busy = false
+    uploads.delete(key) // before the redraw below: the new panel starts with a line of its own
+    if (failed.length) status.replaceChildren(h('span', { class: 'err', role: 'alert' }, failed.join(' ')))
     zone.classList.remove('busy')
     void drawMeter()
-    if (ok) { toast(t('attachments.added')); await ctx.load(); ctx.drawAll() }
+    if (ok) {
+      toast(t('attachments.added'))
+      await ctx.load()
+      if (document.querySelector('.attpanel')) ctx.drawAll()
+      else emitVaultChanged(vaultId) // another page is open: only the list shows it
+    }
+    // The line is not on the page (any more): say it here. A lock says it on its own screen.
+    if (failed.length && (ok || !status.isConnected) && (await ctx.pass.state().catch(() => 'locked')) === 'unlocked') toast(failed.join(' '), 6000)
   }
 
   input.addEventListener('change', () => { const f = [...(input.files ?? [])]; input.value = ''; void add(f) })

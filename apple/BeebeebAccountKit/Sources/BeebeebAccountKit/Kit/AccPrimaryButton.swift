@@ -28,6 +28,7 @@ struct AccPrimaryButton: View {
                 } else if let systemImage { Label(title, systemImage: systemImage) } else { Text(title) }
             }
             .font(.headline)
+            .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
             .foregroundStyle(outlined ? t.text.opacity(live ? 1 : 0.55) : label)
             .frame(maxWidth: .infinity, minHeight: minHeight ?? (outlined ? 44 : 50))
             .background(outlined ? t.card : (live ? t.accent : (t.dark ? Color(hex: 0x7c5b00) : t.accentDim)), in: RoundedRectangle(cornerRadius: Radius.main))

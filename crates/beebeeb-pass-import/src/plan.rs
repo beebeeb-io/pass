@@ -91,6 +91,11 @@ pub fn source_id(it: &Item) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
+/// The format an import last brought the item in with, if any.
+fn imported_from(it: &Item) -> Option<&str> {
+    it.extra.get(IMPORTED_FROM).and_then(Value::as_str)
+}
+
 /// Was this item written by an import (a source id or the marker is present)?
 pub fn is_imported(it: &Item) -> bool {
     it.extra.contains_key(SOURCE_ID) || it.extra.contains_key(IMPORTED_FROM)
@@ -168,6 +173,8 @@ struct Wins {
     file: bool,
     /// Passwords, PINs, keys and codes: the file's. The other one is kept as an old one either way.
     file_secrets: bool,
+    /// Plain values that differ both stay, as two fields of one name.
+    both: bool,
 }
 
 /// Folds the file's fields into the stored ones. Fields pair by name, equal values first; the stored order, ids
@@ -202,7 +209,9 @@ fn merge_fields(into: &mut Vec<Field>, from: &[Field], wins: Wins) {
             continue;
         }
         if !is_secret(into[i].kind) && !is_secret(f.kind) {
-            if wins.file {
+            if wins.both && norm(&into[i].value) != norm(&f.value) {
+                into.push(f.clone());
+            } else if wins.file {
                 into[i].value = f.value.clone();
                 into[i].kind = f.kind;
             }
@@ -236,13 +245,20 @@ fn merge_fields(into: &mut Vec<Field>, from: &[Field], wins: Wins) {
 /// different value the file's wins, except on an item changed in Pass since its import: that keeps its own (its
 /// password too, unless the file says it was changed later still). A password, code or other secret that differs is
 /// never lost: the one that does not win is kept as "Old password", "Old one-time code", "Old <name>".
+/// The first time an item of another app meets the stored one, notes and plain fields that differ both stay: the file's
+/// notes go under the stored ones, its field beside the stored one.
 fn merged(old: &Item, new: &Item, now_ms: i64) -> Item {
     let mine = edited_in_pass(old);
     // Formats without dates stamp created and updated alike: they never claim to be newer.
     let newer = new.updated != new.created && new.updated > old.updated;
+    // A backup of Pass is no other app. Every direct move has the same format: there the item's own id tells the apps apart.
+    let first_time = imported_from(new).is_some_and(|s| s != "beebeeb")
+        && (imported_from(old) != imported_from(new)
+            || source_id(new).is_some_and(|s| source_id(old) != Some(s)));
     let wins = Wins {
         file: !mine,
         file_secrets: !mine || newer,
+        both: first_time,
     };
     let mut m = old.clone();
     m.updated = now_ms;
@@ -283,12 +299,14 @@ fn merged(old: &Item, new: &Item, now_ms: i64) -> Item {
     }
     m.urls = urls;
 
-    let (on, nn) = (old.notes.trim(), new.notes.trim());
-    if !nn.is_empty() && !on.contains(nn) {
-        m.notes = if wins.file || nn.contains(on) {
+    // Other line ends or spaces do not make another text.
+    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (on, nn) = (flat(&old.notes), flat(&new.notes));
+    if !nn.is_empty() && !on.contains(&nn) {
+        m.notes = if nn.contains(&on) || (wins.file && !first_time) {
             new.notes.clone()
-        } else if newer {
-            format!("{}\n\n{nn}", old.notes.trim_end())
+        } else if newer || first_time {
+            format!("{}\n\n{}", old.notes.trim_end(), new.notes.trim())
         } else {
             old.notes.clone()
         };
@@ -341,12 +359,19 @@ fn merged(old: &Item, new: &Item, now_ms: i64) -> Item {
     }
 
     // The import's own keys are renewed; any other key of an item changed in Pass stays as it is.
+    // An item made in Pass does not become an imported one by putting a backup of Pass back.
+    let backup = imported_from(new) == Some("beebeeb");
+    let made_here = backup && !is_imported(old);
     for (k, v) in &new.extra {
         let own = [SOURCE_ID, SOURCE_TAGS, IMPORTED_FROM].contains(&k.as_str());
+        if own && made_here {
+            continue;
+        }
         if own || wins.file || !m.extra.contains_key(k) {
             m.extra.insert(k.clone(), v.clone());
         }
     }
+    m.distinct_ids();
     m
 }
 
@@ -449,16 +474,24 @@ impl Matcher {
                 continue;
             }
             let trashed = it.trashed.is_some();
-            let bucket: Vec<usize> = source_id(it)
+            let fits = |n: &usize| self.pool[*n].2.trashed.is_some() == trashed;
+            let by_id = source_id(it)
                 .and_then(|s| self.by_source.get(s))
-                .filter(|b| !b.is_empty())
-                .or_else(|| self.by_fp.get(&fingerprint(it)))
-                .map_or_else(Vec::new, |b| {
-                    b.iter()
-                        .copied()
-                        .filter(|n| self.pool[*n].2.trashed.is_some() == trashed)
-                        .collect()
-                });
+                .filter(|b| !b.is_empty());
+            let same_look = self
+                .by_fp
+                .get(&fingerprint(it))
+                .into_iter()
+                .flatten()
+                .copied();
+            let bucket: Vec<usize> = match by_id {
+                Some(b) if b.iter().any(fits) => b.iter().copied().filter(fits).collect(),
+                // The one with this id is in Trash: one without an id can be it, one with another id is another item.
+                Some(_) => same_look
+                    .filter(|n| fits(n) && source_id(&self.pool[*n].2).is_none())
+                    .collect(),
+                None => same_look.filter(fits).collect(),
+            };
             self.matched.extend(bucket.iter().copied());
             let pick = {
                 let me: &Matcher = self;
@@ -609,6 +642,23 @@ mod tests {
         assert_eq!(vault.iter().map(|(i, _)| *i).collect::<Vec<_>>(), ids);
         assert!(vault.iter().all(|(_, i)| i.updated == 3_000));
         assert!(vault[5].1.fields.iter().any(|f| f.value == "new-5"));
+    }
+
+    #[test]
+    fn a_backup_put_back_does_not_mark_an_item_made_in_pass() {
+        let mut old = added(&doc(vec![login(1)]).items[0]);
+        for k in [SOURCE_ID, SOURCE_TAGS, IMPORTED_FROM] {
+            old.extra.remove(k);
+        }
+        assert!(!is_imported(&old));
+        let mut new = old.clone();
+        new.extra.insert(IMPORTED_FROM.into(), "beebeeb".into());
+        new.extra.insert(SOURCE_TAGS.into(), json!(["Personal"]));
+        new.tags.push("Personal".into());
+        let m = merged(&old, &new, 3_000);
+        assert!(!is_imported(&m) && m.tags.contains(&"Personal".to_string()));
+        new.extra.insert(IMPORTED_FROM.into(), "cxf".into());
+        assert!(is_imported(&merged(&old, &new, 3_000)));
     }
 
     #[test]
@@ -843,6 +893,24 @@ mod tests {
         vault[5].1.trashed = Some(9);
         let p = plan(&vault, &imp, true, 4_000);
         assert_eq!((p.added, p.unchanged), (1, 5));
+    }
+
+    #[test]
+    fn a_live_item_without_an_id_is_found_when_the_one_with_the_id_is_in_trash() {
+        let imp = doc(vec![login(1)]);
+        let mut vault = Vec::new();
+        let p = plan(&vault, &imp, true, 2_000);
+        apply(&mut vault, &p);
+        let mut mine = vault[0].1.clone();
+        mine.extra.clear();
+        vault[0].1.trashed = Some(9);
+        vault.push((Uuid::new_v4(), mine));
+        let p = plan(&vault, &imp, true, 3_000);
+        assert_eq!(counts(&p), (1, 0, 0));
+        apply(&mut vault, &p);
+        assert!(vault[0].1.trashed.is_some() && vault[1].1.trashed.is_none());
+        let p = plan(&vault, &imp, true, 4_000);
+        assert_eq!(counts(&p), (0, 0, 1));
     }
 
     #[test]

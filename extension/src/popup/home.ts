@@ -3,6 +3,7 @@ import { typeMenu, favTile } from '../../../ui/src/app/ui.ts'
 import { travelNow } from '../../../ui/src/app/travel.ts'
 import { t } from '../../../ui/src/i18n.ts'
 import { iconFor } from '../../../ui/src/app/icons.ts'
+import { icon as uiIcon } from '../../../ui/src/app/dom.ts'
 import { issueCount } from '../../../ui/src/app/health.ts'
 import { plainError } from '../../../ui/src/app/format.ts'
 import { listMetrics, windowedList } from '../../../ui/src/app/vlist.ts'
@@ -11,7 +12,7 @@ import type { Item, ItemRow, ItemType, UsedMap, Vault } from '../../../ui/src/pa
 import { loadView } from '../popup-state.ts'
 import { pass, app, h, icon, iconBtn, totpLive, show, toast, track, scroller, st, armClear, emptyState, errorView, errText, isAuthDead, openVaultTab, settle, canAdd, markReady, mark, isE2E, sinceStart } from './common.ts'
 import { render, signOutAsked } from './router.ts'
-import { readPlan, openPlans, planLine, noCopy } from './ended.ts'
+import { readPlan, freshPlan, openPlans, planLine, noCopy } from './ended.ts'
 import { planRefusalIn } from '../../../ui/src/pass/plan-state.ts'
 import { sessionEndedScreen } from './auth.ts'
 import { itemScreen } from './item.ts'
@@ -54,7 +55,7 @@ const lockIt = async () => { await dropListCache(); await pass.lock(); await dro
 /** A page without a vault (PE-27): it has no bar, so Lock and Sign out stand under its button. */
 function noVault(ic: string, title: string, body: string, ...act: Node[]): HTMLElement {
   const link = (label: string, on: () => void) => h('button', { class: 'link', type: 'button', style: 'margin-top: 0', onclick: on }, label)
-  return h('div', { class: 'no-copy' }, emptyState(ic, title, body, ...act,
+  return h('div', { class: 'no-copy no-vault' }, emptyState(ic, title, body, ...act,
     h('div', { style: 'display: flex; justify-content: center; gap: 20px; margin-top: 16px' }, link('Lock', () => void lockIt()), link('Sign out', () => void signOutAsked()))))
 }
 
@@ -295,16 +296,25 @@ export async function vaultScreen(early?: Early) {
   }
   if (!vr.v.length) {
     misses = 0
-    if (st.plan === 'offline') return show(noCopy())
+    // These questions take a moment: a lock, or a screen the person went to meanwhile, stays.
+    const was = app.firstElementChild
+    const showHere = (el: HTMLElement) => { if (app.firstElementChild === was) show(el) }
+    await freshPlan()
+    if (st.plan === 'offline') return showHere(noCopy())
     // Travel mode hides vaults: then there may be some, and a new one is not offered.
     const travel = await travelNow(pass)
-    if (travel) return show(noVault('lock', t('vaults.travel.title'), t('vaults.travel.body'),
+    if (travel) return showHere(noVault('lock', t('vaults.travel.title'), t('vaults.travel.body'),
       h('button', { class: 'primary big', onclick: () => openVaultTab() }, t('vaults.travel.off'))))
-    if (travel === undefined) return show(noVault('shield', t('vaults.unchecked.title'), t('vaults.unchecked.body'),
+    if (travel === undefined) return showHere(noVault('shield', t('vaults.unchecked.title'), t('vaults.unchecked.body'),
       h('button', { class: 'primary big', onclick: () => void render() }, 'Try again')))
-    if (!canAdd()) return show(noVault('key', t('plan.start.title'), t('plan.start.body'),
+    if (!canAdd()) return showHere(noVault('key', t('plan.start.title'), t('plan.start.body'),
       h('button', { class: 'primary big', onclick: () => openPlans() }, 'Choose a plan')))
-    return show(noVault('key', 'No vaults yet', 'Create your first one in Pass.',
+    const waiting = await pass.invites(true).catch(() => [])
+    // Reading them can finish one that the owner had approved: then there is a vault.
+    if ((await pass.vaults().catch(() => [])).length) { if (app.firstElementChild === was) await render(); return }
+    return showHere(noVault('key', 'No vaults yet', 'Create your first one in Pass.',
+      ...(waiting.length ? [h('div', { class: 'travel-row' }, uiIcon('users', 16), h('span', {}, t('vaults.none.invited')),
+        h('button', { class: 'link', type: 'button', onclick: () => openVaultTab() }, t('vaults.none.seeInvite')))] : []),
       h('button', { class: 'primary big', onclick: () => openVaultTab() }, 'Create a vault')))
   }
   const vault0 = pickVault(vr.v, saved === ALL_VAULTS ? undefined : saved)!

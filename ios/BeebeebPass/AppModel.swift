@@ -40,7 +40,20 @@ final class AppModel: ObservableObject {
             if oldValue != .signedOut, stage == .signedOut { PassAccessStore.follow(false) }
             // The root's paywall is not on the tabs: it would stay above the lock screen, and its text would show there.
             if oldValue == .unlocked, stage != .unlocked, planRefused { planRefused = false; if error == Self.planExpiredCopy { error = nil } }
+            if stage == .signedOut { importCut = false }
+            sayImportCut()
         }
+    }
+    /// A lock stopped an import: its page went with the tabs, so they say it once they are there again.
+    private var importCut = false
+    func importStopped() {
+        guard stage != .signedOut else { return }
+        importCut = true; sayImportCut()
+    }
+    private func sayImportCut() {
+        guard importCut, stage == .unlocked else { return }
+        importCut = false
+        actionFailed = String(localized: "Pass locked before the import was done. Import again to add the rest.")
     }
     /// The server ended the stored session (`KeyStore.sessionEnded`): the lock screen says so and leads to a sign-in (PI-02d).
     @Published var sessionEnded = false
@@ -53,6 +66,8 @@ final class AppModel: ObservableObject {
     /// The error text of the last failed `run`, before `message` made it calm.
     private var lastFailure = ""
     @Published var busy = false
+    /// Why an action from a row or a menu (delete, favorite) did not happen; the tabs show it (`tell`).
+    @Published var actionFailed: String?
     @Published var error: String? {
         didSet {
             guard Self.refusesPlan(error, stage: stage, local: localUnlocked) else { return }
@@ -117,6 +132,10 @@ final class AppModel: ObservableObject {
     @Published var showSignIn = false
     @Published var driveCard: DriveCard?
     @Published var continueState: ContinueState = .idle
+    /// The card of the running or last try. What a try ends in is told about this one, also when `driveCard` changed.
+    @Published var continuing: DriveCard?
+    /// The number of the running or last try: what an earlier question still answers is not used.
+    var continueTry = 0
     @Published var localWords: [String] = []
     @Published var localChallenge: [Int] = []
     @Published var wrongWords = false
@@ -239,6 +258,7 @@ final class AppModel: ObservableObject {
     }
 
     init() {
+        KeyStore.accountGone = { SharedCardKeeper.withdraw() }
         fetch = URLSessionFetch(base: Self.apiBase)
         session = PassSession.signedOut(fetch: fetch)
         RestoreStore.recoverAtLaunch()   // a killed restore is put right before anything looks for the vault
@@ -249,7 +269,10 @@ final class AppModel: ObservableObject {
             stage = sessionEnded && localExists(storage: GroupStorage.shared) ? .localLocked : .locked
         }
         else if localExists(storage: GroupStorage.shared) { stage = .localLocked }
-        if store.accountMissing { ItemCache.clear(); VaultRowsCache.clear(); TrashWatchFile.forget([.account]) }   // no account on this iPhone: no item cache either, whichever path removed the account
+        if store.accountMissing {   // no account on this iPhone: no item cache and no card for our other apps either, whichever path removed the account
+            ItemCache.clear(); VaultRowsCache.clear(); TrashWatchFile.forget([.account])
+            SharedCardKeeper.withdraw()
+        } else if store.sessionEnded || !store.opensWithDevice { SharedCardKeeper.withdraw() }
         let nc = NotificationCenter.default
         lifecycle = [
             nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
@@ -468,18 +491,27 @@ final class AppModel: ObservableObject {
         if stage == .unlocked { lock() }
         askSignIn = false; error = nil
         showSignIn = true; stage = .signedOut
-        Task { await detectDrive() }
+        Task { await detectAccount() }
     }
 
     /// Leaving the sign-in screens: back to the kept account's lock screen, or to Welcome.
     func leaveSignIn() {
-        // A sign-in that still runs ends on the session it has: it opens nothing any more.
-        let old = session, pending = pendingLock
-        session = PassSession.signedOut(fetch: fetch); pendingLock = nil
-        Task.detached(priority: .userInitiated) { await pending?.value; old.signOut() }
+        dropRunningSignIn()
         password = ""; copyPassword = nil
         error = nil; showSignIn = false
         if store.hasAccount { email = store.email ?? ""; stage = .locked }
+    }
+
+    /// A sign-in that still runs ends on the session it has: it opens nothing any more, and the server ends it too.
+    func dropRunningSignIn() {
+        let old = session, pending = pendingLock
+        session = PassSession.signedOut(fetch: fetch); pendingLock = nil
+        let bg = BackgroundWork.begin("pass-sign-in-left")
+        Task.detached(priority: .userInitiated) {
+            await pending?.value
+            old.signOutRemote()
+            await MainActor.run { BackgroundWork.end(bg) }
+        }
     }
 
     /// Signed in again on the account whose sealed key is still here: the key opens with the typed password, or with the
@@ -621,6 +653,7 @@ final class AppModel: ObservableObject {
             return String(localized: "The entry with your 12 words can't be shared, moved or deleted, and neither can the vault it is in.")
         }
         if raw.contains("travel_mode") { return String(localized: "Travel mode is on in your account. Turn it off, then try again.") }
+        if raw.contains("other_vault_unread") { return String(localized: "Pass couldn't read all your vaults, so it can't tell what you already have. Try again, or turn off \"Update matching items\" first.") }
         if raw.contains("unknown vault") { return SharedGate.vaultGone }
         if raw.contains("item_has_attachments") { return moveHasFilesCopy }
         if raw.contains("wrong_password") || raw.contains("invalid") && raw.contains("credential") {
@@ -636,6 +669,8 @@ final class AppModel: ObservableObject {
         }
         if raw.contains("key_binding_missing") { return String(localized: "Sign in with your password once on this device, then try again.") }
         if raw.contains("rate_limited") { return String(localized: "Too many tries. Wait a moment and try again.") }
+        if raw.contains("invalid master key") { return String(localized: "That didn't open your vault. Check what you typed and try again.") }
+        if raw == "locked" || raw.hasSuffix(": locked") { return String(localized: "Pass is locked. Unlock it and try again.") }
         return calm(raw)
     }
 
@@ -670,7 +705,7 @@ final class AppModel: ObservableObject {
     /// Raw core or server text ("http 409: {...}", "bad format ...") never reaches the person.
     nonisolated static func calm(_ raw: String) -> String {
         let r = raw.lowercased()
-        let technical = ["http ", "{", "}", "bad format", "peer_key", "invite_not", "status ", "error domain", "0x", "::", "exception"]
+        let technical = ["http ", "{", "}", "bad format", "peer_key", "invite_not", "status ", "error domain", "0x", "::", "exception", "auth: "]
         if raw.isEmpty || technical.contains(where: { r.contains($0) }) { return String(localized: "Something went wrong. Nothing was changed. Try again in a moment.") }
         return raw
     }
@@ -722,6 +757,8 @@ final class AppModel: ObservableObject {
             return true
         }
         faceIdEnabled = ok != nil && store.faceIdEnabled
+        // Turned on in Settings: now there is a card. After a sign-in the first list of vaults leaves it.
+        if faceIdEnabled, session === s, stage == .unlocked, !localUnlocked, !readOnly { SharedCardKeeper.keep(session: s) }
         // Only the first-run offer moves on to the AutoFill offer; turned on from Settings the person stays there.
         if ok != nil, stage == .faceIdOffer { endFaceIdOffer() }
     }
@@ -738,7 +775,10 @@ final class AppModel: ObservableObject {
         if let copy, session === copy.session, stage == .unlocked { ensurePasswordCopyLater(copy.session, password: copy.password) }
     }
 
-    func disableFaceID() { store.disableFaceID(); faceIdEnabled = false }
+    func disableFaceID() {
+        store.disableFaceID(); faceIdEnabled = false
+        if !store.opensWithDevice { SharedCardKeeper.withdraw() }
+    }
 
     /// PI-02 / 02b: Face ID unlock. A miss leaves the screen locked with the password fallback.
     func unlockWithFaceID() async {
@@ -956,6 +996,8 @@ final class AppModel: ObservableObject {
 
     /// The server answered on the stored session: an earlier refusal no longer counts.
     private func sessionWorks() {
+        // At the end: the card is only kept once the ended mark is gone.
+        defer { if !localUnlocked, !readOnly { SharedCardKeeper.keep(session: session) } }
         guard sessionEnded else { return }
         store.clearSessionEnded(); sessionEnded = false
     }
@@ -1094,7 +1136,10 @@ final class AppModel: ObservableObject {
         // A call to the server can hold the session for up to 30 s: the next sign-in gets a new one, the old one ends behind that call.
         let old = session, pending = pendingLock
         session = PassSession.signedOut(fetch: f); pendingLock = nil
-        Task.detached(priority: .userInitiated) { await pending?.value; old.signOut() }
+        // Back while the code of a sign-in is still checked: no request had its token yet, so only that session can end it at the server.
+        // A second Back in one run finds the token of the first here: at the code step that session always ends itself.
+        let late = stage == .secondFactor || (bearer == nil && stage == .recovery)
+        Task.detached(priority: .userInitiated) { await pending?.value; if late { old.signOutRemote() } else { old.signOut() } }
         store.wipe()
         VaultRowsCache.clear()
         PassAccessStore.follow(false)
@@ -1117,6 +1162,6 @@ final class AppModel: ObservableObject {
             if let bearer { await Task.detached { f.revoke(token: bearer) }.value }
             BackgroundWork.end(bg)
         }
-        await detectDrive()   // Drive may still be signed in: show the "Continue as" card without a relaunch
+        await detectAccount()   // another app of ours may still be signed in: show the "Continue as" card without a relaunch
     }
 }

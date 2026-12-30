@@ -89,6 +89,9 @@ final class PassAuthBackend: AuthBackend, @unchecked Sendable {
 
     // MARK: errors
 
+    /// Why the server makes no account; trying again does not change it. `SignUpFlowView.message` has the sentences.
+    nonisolated static let signUpRefusals: Set<String> = ["region_unavailable", "disposable_email", "account_exists", "signup_web_only", "invalid_email"]
+
     /// Core's error, or the fetch's, as a fixed code the package's screens read (`AuthIssue`, `SignUpFlowView.message`).
     nonisolated static func kitError(_ e: Error) -> AccountKitError {
         if let k = e as? AccountKitError { return k }
@@ -105,7 +108,8 @@ final class PassAuthBackend: AuthBackend, @unchecked Sendable {
         let r = raw.lowercased()
         let core = r.hasPrefix("auth: ") ? String(r.dropFirst(6)) : r
         switch core {
-        case "password_changed", "recovery_unsure", "second_factor_required", "password_breached": return core
+        case "password_changed", "recovery_unsure", "second_factor_required", "password_breached", "partial_token_expired": return core
+        case _ where signUpRefusals.contains(core): return core
         case "password_too_short": return "weak_password"
         case "breach_check_blocked", "breach_check_missing": return "breach_check_failed"
         case "phrase_not_accepted", "invalid_phrase": return "wrong_words"

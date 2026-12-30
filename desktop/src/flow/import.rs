@@ -7,13 +7,15 @@ use crate::session::Brought;
 use beebeeb_pass::attach;
 use beebeeb_pass::entry_guard::is_protected;
 use beebeeb_pass_import::ImportFile;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// How an import ended.
 pub struct Imported {
     pub added: usize,
     /// Items that were already in this vault and stay as they are.
     pub here: usize,
+    /// Files that were added to items that were already here or came in now.
+    pub files_added: usize,
     /// Files of saved items that could not be added; the same file again tries these once more.
     pub files_failed: usize,
     /// Items that did not reach the server (rate limit that outlasted the retries, offline, rejected).
@@ -21,6 +23,41 @@ pub struct Imported {
     /// Why a key entry in the file was not imported, in a few words ("travel mode is on"); each reason once.
     pub left_out: Vec<&'static str>,
     pub vault: Result<OpenVault, Fail>,
+}
+
+/// What an item says, without what a file or a vault makes up for it: times, ids of fields and passkeys, its files, the name of the
+/// vault that an export adds as a tag, and the marks that say which file an item came from.
+fn content_of(item: &Item, vault_name: &str) -> Vec<u8> {
+    let mut plain = item.clone();
+    plain.v = 0;
+    plain.created = 0;
+    plain.updated = 0;
+    plain.archived = plain.archived.map(|_| 0);
+    plain.trashed = plain.trashed.map(|_| 0);
+    for f in &mut plain.fields {
+        f.id.clear();
+    }
+    for section in &mut plain.sections {
+        section.id.clear();
+        for f in &mut section.fields {
+            f.id.clear();
+        }
+    }
+    for p in &mut plain.passkeys {
+        p.id.clear();
+        p.created = 0;
+    }
+    plain.attachments.clear();
+    for mark in [
+        beebeeb_pass_import::IMPORTED_FROM,
+        beebeeb_pass_import::SOURCE_ID,
+        beebeeb_pass_import::SOURCE_TAGS,
+    ] {
+        plain.extra.remove(mark);
+    }
+    plain.tags.retain(|t| t != vault_name.trim());
+    plain.tags.sort();
+    beebeeb_core::hash::sha256(&serde_json::to_vec(&plain).unwrap_or_default())
 }
 
 /// An id that is the same for the same item in the same vault, so importing a file again (or retrying after a
@@ -37,6 +74,19 @@ fn import_id(vault: &Uuid, item: &Item) -> Uuid {
         p.id.clear();
         p.created = 0;
     }
+    // Sections too. A backup of Pass has fixed ids in the file: those stay in, so items it brought in before keep their id.
+    let from = item
+        .extra
+        .get(beebeeb_pass_import::IMPORTED_FROM)
+        .and_then(|v| v.as_str());
+    if from != Some("beebeeb") {
+        for s in &mut plain.sections {
+            s.id.clear();
+            for f in &mut s.fields {
+                f.id.clear();
+            }
+        }
+    }
     plain.archived = plain.archived.map(|_| 0);
     plain.trashed = plain.trashed.map(|_| 0);
     let mut data = vault.as_bytes().to_vec();
@@ -47,6 +97,32 @@ fn import_id(vault: &Uuid, item: &Item) -> Uuid {
     b[6] = (b[6] & 0x0f) | 0x50;
     b[8] = (b[8] & 0x3f) | 0x80;
     Uuid::from_bytes(b)
+}
+
+/// The item with the ids that `Item::distinct_ids` numbered put back to the one they came from.
+fn with_shared_ids(item: &Item) -> Item {
+    fn first(id: &str) -> Option<String> {
+        let (a, n) = id.rsplit_once('-')?;
+        n.parse::<u32>().ok().map(|_| a.to_string())
+    }
+    let mut i = item.clone();
+    for n in 1..i.sections.len() {
+        if let Some(id) = first(&i.sections[n].id)
+            && i.sections[..n].iter().any(|s| s.id == id)
+        {
+            i.sections[n].id = id;
+        }
+    }
+    for s in &mut i.sections {
+        for n in 1..s.fields.len() {
+            if let Some(id) = first(&s.fields[n].id)
+                && s.fields[..n].iter().any(|f| f.id == id)
+            {
+                s.fields[n].id = id;
+            }
+        }
+    }
+    i
 }
 
 fn with_backoff<R>(
@@ -75,8 +151,32 @@ fn with_backoff<R>(
     }
 }
 
+/// Which of `ids`, items that say the same, is the one an item of the file with `files` stands for: the one that holds just
+/// these files, else the first.
+fn best_of(sess: &Session, vault: &Uuid, ids: &[Uuid], files: &[ImportFile]) -> usize {
+    let mut want: Vec<(String, u64)> = files
+        .iter()
+        .map(|f| (safe_name(&f.name), f.bytes.len() as u64))
+        .collect();
+    want.sort();
+    ids.iter()
+        .position(|id| {
+            let Ok(Some(item)) = sess.full_item(vault, id) else {
+                return false;
+            };
+            let mut has: Vec<(String, u64)> = item
+                .attachments
+                .iter()
+                .map(|a| (safe_name(&a.name), a.size))
+                .collect();
+            has.sort();
+            has == want
+        })
+        .unwrap_or(0)
+}
+
 /// Upload the files of an imported item, leaving out what the item already has (same name, same size). Returns how many
-/// could not be added; one that fails does not stop the others.
+/// were added and how many could not be; one that fails does not stop the others.
 fn add_files(
     sess: &mut Session,
     vault: &Uuid,
@@ -84,16 +184,16 @@ fn add_files(
     files: Vec<ImportFile>,
     offline: &mut bool,
     wait: &dyn Fn(u64),
-) -> usize {
+) -> (usize, usize) {
     let Ok(Some(item)) = sess.full_item(vault, id) else {
-        return files.len();
+        return (0, files.len());
     };
     let mut has: Vec<(String, u64)> = item
         .attachments
         .iter()
         .map(|a| (safe_name(&a.name), a.size))
         .collect();
-    let mut failed = 0;
+    let (mut added, mut failed) = (0, 0);
     for f in files {
         let name = safe_name(&f.name);
         let size = f.bytes.len() as u64;
@@ -122,12 +222,15 @@ fn add_files(
                 &mut |_, _| {},
             ))
         });
-        if let Err(e) = done {
-            *offline = is_offline(&e) || e.plan_refusal().is_some();
-            failed += 1;
+        match done {
+            Ok(_) => added += 1,
+            Err(e) => {
+                *offline = is_offline(&e) || e.plan_refusal().is_some();
+                failed += 1;
+            }
         }
     }
-    failed
+    (added, failed)
 }
 
 /// Save many items, then add their files (`files`: one list per item, or none at all). A 429 is retried with core's
@@ -169,6 +272,28 @@ fn import_with(
             .unwrap_or_else(|_| vec![Some("couldn't check your vaults"); entries.len()]);
     }
     let mut kept_out = kept_out.into_iter();
+    // An item that was made in Pass has an id of its own, so one from the file is also looked up by what it holds. Lying in
+    // Trash is part of that: one in Trash is found only by one that is in the trash of the file too.
+    let vault_name = sess
+        .vaults_shown()
+        .into_iter()
+        .find(|v| v.0 == vault)
+        .map(|v| v.1)
+        .unwrap_or_default();
+    // What another device brought in or changed since: known first, or it would come in twice.
+    let _ = block_on(sess.sync.pull(&vault));
+    let mut known: HashMap<Vec<u8>, Vec<Uuid>> = HashMap::new();
+    for (id, item) in sess.full_items(&vault).unwrap_or_default() {
+        if !is_protected(&item) {
+            known
+                .entry(content_of(&item, &vault_name))
+                .or_default()
+                .push(id);
+        }
+    }
+    for ids in known.values_mut() {
+        ids.sort();
+    }
     let mut left_out = Vec::new();
     // A local vault is written once for the whole import, not once per item.
     let batched = sess.with_parts(|_, c| match c.transport().local() {
@@ -189,7 +314,38 @@ fn import_with(
             failed += 1;
             continue;
         }
-        let id = import_id(&vault, &item);
+        let mut own = import_id(&vault, &item);
+        // Before 0.2.1 the ids of sections went in as the file has them, also twice the same one.
+        let before = import_id(&vault, &with_shared_ids(&item));
+        if before != own
+            && matches!(sess.full_item(&vault, &own), Ok(None))
+            && matches!(sess.full_item(&vault, &before), Ok(Some(_)))
+        {
+            own = before;
+        }
+        let says = content_of(&item, &vault_name);
+        let by_own = is_protected(&item)
+            || fresh.contains(&own)
+            || match sess.full_item(&vault, &own) {
+                // In Trash, while the vault holds another that says the same: that one is it, and this stays in Trash.
+                Ok(Some(o)) => {
+                    o.trashed.is_none() || item.trashed.is_some() || !known.contains_key(&says)
+                }
+                _ => false,
+            };
+        let id = if by_own {
+            own
+        } else {
+            match known.get_mut(&says) {
+                // The last one stays: the same item once more in the file finds it again.
+                Some(ids) if ids.len() > 1 => {
+                    let n = best_of(&sess, &vault, ids, &its_files);
+                    ids.remove(n)
+                }
+                Some(ids) => ids[0],
+                None => own,
+            }
+        };
         match with_backoff(wait, || sess.put_imported(&vault, id, item.clone())) {
             // The file names it twice: the second is no item that was here before.
             Ok(Brought::Here) if !fresh.contains(&id) => here += 1,
@@ -226,7 +382,7 @@ fn import_with(
             with_files.retain(|(id, _)| !fresh.contains(id));
         }
     }
-    let mut files_failed = 0;
+    let (mut files_added, mut files_failed) = (0, 0);
     if !with_files.is_empty() && !offline {
         // Another device may have added files since: what is there now decides which ones still have to go up.
         offline = block_on(sess.sync.pull(&vault)).is_err_and(|e| is_offline(&e));
@@ -235,11 +391,14 @@ fn import_with(
         // Let go between two items, so that a lock does not wait for every file.
         drop(sess);
         sess = lock(s);
-        files_failed += add_files(&mut sess, &vault, &id, its_files, &mut offline, wait);
+        let (up, missed) = add_files(&mut sess, &vault, &id, its_files, &mut offline, wait);
+        files_added += up;
+        files_failed += missed;
     }
     Imported {
         added,
         here,
+        files_added,
         files_failed,
         failed,
         left_out,
@@ -292,6 +451,24 @@ mod tests {
         assert_eq!(ids(1).len(), 2);
         assert_eq!(ids(1), ids(99));
         assert_ne!(ids(1)[0], ids(1)[1]);
+    }
+
+    /// The ids of sections and of the fields in them are made up at each reading too.
+    #[test]
+    fn an_item_with_a_section_read_twice_is_the_same_item() {
+        use beebeeb_pass::model::{Field, FieldKind, Section};
+        let read = || {
+            let mut i = item("Router", 1);
+            i.sections.push(Section {
+                id: Uuid::new_v4().to_string(),
+                name: "Admin".into(),
+                fields: vec![Field::new("PIN", FieldKind::Pin, "4711")],
+            });
+            i
+        };
+        let v = Uuid::new_v4();
+        assert_eq!(import_id(&v, &read()), import_id(&v, &read()));
+        assert_ne!(import_id(&v, &read()), import_id(&v, &item("Router", 1)));
     }
 
     /// The same file twice: what the item got in Pass in between is not written over.
@@ -348,6 +525,104 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Items made in Pass have ids of their own; the export of a vault still finds them when it comes back in.
+    #[test]
+    fn an_own_export_put_back_doubles_nothing() {
+        let dir = std::env::temp_dir().join(format!("bbpass-import-{}", Uuid::new_v4()));
+        let s: Shared = std::sync::Arc::new(std::sync::Mutex::new(crate::session::Session::new(
+            crate::net::Net::live("http://127.0.0.1:9"),
+        )));
+        let pw = Zeroizing::new("correct horse battery staple 42".to_string());
+        let v = local::create(&s, &dir, pw, false, 1_000)
+            .unwrap()
+            .vault
+            .vault_id;
+        for title in ["Mail", "Mail", "Bank"] {
+            lock(&s).put(&v, Uuid::new_v4(), item(title, 1)).unwrap();
+        }
+        // An export adds the name of the vault as a tag.
+        let name = lock(&s).vaults()[0].1.clone();
+        let file = ["Mail", "Mail", "Bank"]
+            .map(|title| {
+                let mut i = item(title, 9);
+                i.tags.push(name.clone());
+                i
+            })
+            .to_vec();
+        let r = import(&s, &dir, v, file, vec![]);
+        assert_eq!((r.added, r.here), (0, 3));
+        assert_eq!(lock(&s).full_items(&v).unwrap().len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An export holds what lies in Trash too. It doubles nothing there, and brings nothing out of Trash that the vault
+    /// still has.
+    #[test]
+    fn an_own_export_put_back_leaves_trash_as_it_is() {
+        let dir = std::env::temp_dir().join(format!("bbpass-import-{}", Uuid::new_v4()));
+        let s: Shared = std::sync::Arc::new(std::sync::Mutex::new(crate::session::Session::new(
+            crate::net::Net::live("http://127.0.0.1:9"),
+        )));
+        let pw = Zeroizing::new("correct horse battery staple 42".to_string());
+        let v = local::create(&s, &dir, pw, false, 1_000)
+            .unwrap()
+            .vault
+            .vault_id;
+        let gone = |title: &str, at: i64| {
+            let mut i = item(title, at);
+            i.trashed = Some(at);
+            i
+        };
+        // "Old" is in Trash; of "Mail" the copy that an earlier import made is in Trash, and the one made in Pass is not.
+        let copy = import_id(&v, &item("Mail", 1));
+        lock(&s).put(&v, Uuid::new_v4(), gone("Old", 1)).unwrap();
+        lock(&s).put(&v, copy, gone("Mail", 1)).unwrap();
+        lock(&s).put(&v, Uuid::new_v4(), item("Mail", 1)).unwrap();
+        let file = vec![gone("Old", 9), item("Mail", 9)];
+        let r = import(&s, &dir, v, file, vec![]);
+        assert_eq!((r.added, r.here), (0, 2));
+        let now = lock(&s).full_items(&v).unwrap();
+        assert_eq!(now.len(), 3);
+        assert_eq!(now.iter().filter(|(_, i)| i.trashed.is_some()).count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two items that say the same with another file each: each keeps its own file.
+    #[test]
+    fn two_items_that_say_the_same_keep_their_own_files() {
+        let dir = std::env::temp_dir().join(format!("bbpass-import-{}", Uuid::new_v4()));
+        let s: Shared = std::sync::Arc::new(std::sync::Mutex::new(crate::session::Session::new(
+            crate::net::Net::live("http://127.0.0.1:9"),
+        )));
+        let pw = Zeroizing::new("correct horse battery staple 42".to_string());
+        let v = local::create(&s, &dir, pw, false, 1_000)
+            .unwrap()
+            .vault
+            .vault_id;
+        let both = [("a.pdf", "one"), ("b.pdf", "three")];
+        for (name, body) in both {
+            let id = Uuid::new_v4();
+            lock(&s).put(&v, id, item("Papers", 1)).unwrap();
+            let path = dir.join(name);
+            std::fs::write(&path, body).unwrap();
+            upload(&s, &dir, v, id, &path, &mut |_, _| {}).unwrap();
+        }
+        let file = |(name, body): (&str, &str)| {
+            vec![ImportFile {
+                bytes: Zeroizing::new(body.as_bytes().to_vec()),
+                name: name.into(),
+                mime: String::new(),
+            }]
+        };
+        // Whatever the order of the file is.
+        for order in [[0usize, 1], [1, 0]] {
+            let items = vec![item("Papers", 9), item("Papers", 9)];
+            let r = import(&s, &dir, v, items, order.map(|n| file(both[n])).to_vec());
+            assert_eq!((r.added, r.here, r.files_added), (0, 2, 0));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Our own export brings the files along, and the same file again adds none a second time.
     #[test]
     fn the_same_export_twice_leaves_one_copy_of_each_file() {
@@ -387,9 +662,9 @@ mod tests {
             file.preview.skipped.is_empty(),
             "every file comes along, so no line says that one stays out"
         );
-        let id = import_id(&v, &file.items[0]);
+        let id = first;
         let r = import(&s, &dir, v, file.items, file.item_files);
-        assert_eq!((r.added, r.here, r.files_failed), (1, 0, 0));
+        assert_eq!((r.added, r.here, r.files_failed), (0, 1, 0));
         let has = |n: usize| {
             let i = lock(&s).full_item(&v, &id).unwrap().unwrap();
             let mut names: Vec<_> = i.attachments.iter().map(|a| a.name.clone()).collect();

@@ -3,12 +3,16 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::{Mutex, PoisonError};
 
 use beebeeb_pass::TransportError;
 use beebeeb_pass::health;
 use beebeeb_pass::http::HttpDriver;
 use beebeeb_pass::model::{Field, FieldKind, Item, ItemType};
 use uuid::Uuid;
+
+/// A lock counts for the whole process: one test at a time.
+static ONE: Mutex<()> = Mutex::new(());
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
@@ -35,6 +39,32 @@ impl HttpDriver for LocksAfterFirst {
     }
 }
 
+/// The session locks while the first lookup runs, and that stops it.
+struct StoppedByLock;
+impl HttpDriver for StoppedByLock {
+    async fn request(
+        &self,
+        _: &str,
+        _: &str,
+        _: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
+        health::end_running_reports();
+        Err(TransportError::Network("aborted".into()))
+    }
+}
+
+struct Answers;
+impl HttpDriver for Answers {
+    async fn request(
+        &self,
+        _: &str,
+        _: &str,
+        _: Option<String>,
+    ) -> Result<(u16, String), TransportError> {
+        Ok((200, String::new()))
+    }
+}
+
 fn login(title: &str, pw: &str) -> (Uuid, Uuid, Item) {
     let mut i = Item::new(ItemType::Login, title, 1);
     i.fields.push(Field::new("Password", FieldKind::Hidden, pw));
@@ -43,6 +73,7 @@ fn login(title: &str, pw: &str) -> (Uuid, Uuid, Item) {
 
 #[test]
 fn a_lock_during_the_report_returns_no_result() {
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let items: Vec<_> = (0..5)
         .map(|n| login(&format!("t{n}"), &format!("Zx{n}-correct-horse-{n}{n}{n}!")))
         .collect();
@@ -62,4 +93,19 @@ fn a_lock_during_the_report_returns_no_result() {
     ));
     assert!(r.is_none());
     assert_eq!(n2.get(), 0);
+}
+
+#[test]
+fn a_lookup_that_a_lock_stopped_starts_no_wait() {
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let items = [login("Mail", "k7#Wq!4nYr$Mv6@zRt3&Jc")];
+    let stopped =
+        health::health_report_for_items_until(&StoppedByLock, &items, 0, health::lock_epoch());
+    assert!(block_on(stopped).is_none());
+    let run = health::health_report_for_items_until(&Answers, &items, 0, health::lock_epoch());
+    let report = block_on(run).unwrap();
+    assert!(
+        !report.breach_unavailable,
+        "the next check looks up breaches again"
+    );
 }

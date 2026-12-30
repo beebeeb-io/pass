@@ -59,12 +59,15 @@ fn list(s: &State, t: &Theme) -> El {
             .h_full()
             .px(24.0)
             .py(20.0)
-            .child(c.child(label(
-                "send-wait",
-                "Looking…",
-                type_::BODY,
-                t.text_secondary,
-            )));
+            // With a problem the red line above says it; nothing is being looked for any more.
+            .child(
+                c.children(
+                    s.send
+                        .problem
+                        .is_none()
+                        .then(|| label("send-wait", "Looking…", type_::BODY, t.text_secondary)),
+                ),
+            );
     };
     let (active, finished) = fsend::split(all, now);
     if all.is_empty() {

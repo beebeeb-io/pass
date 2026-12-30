@@ -72,9 +72,11 @@ extension AppModel {
     }
 
     private func endLink(_ id: String, _ phase: LinkPhase) async {
-        let s = session
+        let s = session, why = error   // the reason it ended stays on the page: `run` clears it
         _ = await run({ s.linkCancel(linkId: id); return true })
-        if link?.id == id { link?.phase = phase }
+        guard link?.id == id else { return }
+        link?.phase = phase
+        error = why
     }
 
     private func finishLink(_ id: String) async {
@@ -84,6 +86,7 @@ extension AppModel {
             let sealed = try s.linkFinish(linkId: id, password: pw)
             return (sealed, try s.sealSession(deviceId: device), Self.opensKeptRows(s))
         }
+        guard !Task.isCancelled, session === s else { return }   // gone back meanwhile: `leaveLink` ends the sign-in, nothing is kept here
         guard let (sealed, sealedSession, same) = ok else { await endLink(id, .expired); return }
         store.save(sealed: sealed, session: sealedSession, email: email, keyProved: same)
         ensureKeyEntryLater(s)   // account fields only: the words are not on this device
@@ -94,22 +97,20 @@ extension AppModel {
     /// Anonymous link, approved: adopts the minted session and the key (core), then keeps both behind this
     /// device's Face ID / passcode secret, the same slot a Drive-linked account uses. No password exists.
     private func finishLinkDevice(_ id: String) async {
-        let s = session, st = store, device = store.deviceId
+        let s = session, st = store
         var throwaway = Data(count: 32)   // core seals once under this; the stored blob is made right after, under the keychain secret
         _ = throwaway.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
-        let ok: Bool? = await run {
-            _ = try s.linkFinishDevice(linkId: id, deviceSecret: throwaway)
-            try st.linkedEnable { try s.sealMasterKeySecret(secret: $0) }
-            let same = Self.opensKeptRows(s)
-            st.saveLinked(session: try s.sealSession(deviceId: device), email: "", keepCopies: same)
-            return true
-        }
+        let joined: Bool? = await run { _ = try s.linkFinishDevice(linkId: id, deviceSecret: throwaway); return true }
         throwaway.resetBytes(in: 0..<throwaway.count)
-        guard ok != nil else {
+        guard !Task.isCancelled, session === s else { return }   // gone back meanwhile: `leaveLink` ends the sign-in, nothing is kept here
+        var kept = false
+        if joined != nil { do { try persistLinked(s, email: ""); kept = true } catch { failed(error) } }
+        guard kept else {
             // The session was adopted but the keychain write failed: nothing may stay signed in that this device cannot reopen.
-            let f = fetch
+            let f = fetch, why = error
             st.wipeFailedSignIn()
             _ = await run({ f.revoke(); s.signOut(); return true })
+            if link?.id == id { error = why }
             await endLink(id, .expired)
             return
         }
@@ -134,7 +135,7 @@ extension AppModel {
         linkTask?.cancel()
         let anon = link?.anon == true
         if let l = link { let s = session; _ = await run({ s.linkCancel(linkId: l.id); return true }) }
-        if anon { link = nil; error = nil; return }   // nothing was signed in
+        if anon { link = nil; error = nil; dropRunningSignIn(); return }   // an approval that came just now is ended too
         await signOut()
     }
 
@@ -152,6 +153,7 @@ extension AppModel {
             catch let e where Self.isWrongWords(e) { return .wrong }
             return .done(try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device), Self.opensKeptRows(s))
         }
+        guard session === s else { return }   // gone back meanwhile: nothing is kept, and it is not that screen's error
         switch r {
         case .none: return
         case .some(.wrong): wrongWords = true; error = Self.wrongWordsCopy; return

@@ -9,6 +9,12 @@ final class AdoptL28Tests: XCTestCase {
         XCTAssertFalse(UpgradeModel.shouldAbortOnCancel(touched: false, finalized: false))
     }
 
+    func testCancelLocksOnlyWhenAnAccountWasBeingMade() {
+        XCTAssertTrue(UpgradeModel.locksOnCancel(touched: true, finalized: false, creating: true))
+        XCTAssertFalse(UpgradeModel.locksOnCancel(touched: true, finalized: false, creating: false))
+        XCTAssertFalse(UpgradeModel.locksOnCancel(touched: true, finalized: true, creating: true))
+    }
+
     func testChoiceSurvivesUserDefaultsLoss() {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let file = dir.appendingPathComponent("choice.txt")

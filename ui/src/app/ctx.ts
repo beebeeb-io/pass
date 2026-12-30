@@ -3,7 +3,11 @@ import type { Item, ItemRow, ItemType, PassApi, PlanInfo, Vault } from '../pass.
 
 /** The web host's view of the browser extension (web/src/ext.ts). The extension's own host provides none. */
 export interface ExtensionHook { browser(): 'chrome' | 'edge' | 'other'; installed(): Promise<boolean> }
-export interface AppOptions { host: 'extension' | 'web'; accountUrl: string; extension?: ExtensionHook }
+export interface AppOptions {
+  host: 'extension' | 'web'; accountUrl: string; extension?: ExtensionHook
+  /** Is an item being typed in another open Pass page? Never what. */
+  typingElsewhere?(): Promise<boolean>
+}
 
 // Declared here until task 31 has it in ../pass/types.ts (31 re-exports from there later).
 export interface ListFilter { type?: ItemType; vaultId?: string; tag?: string; favorites?: true; archived?: true; trash?: true; q?: string }
@@ -22,7 +26,7 @@ export type Panel =
   | { k: 'emergency' }
   | { k: 'travel' }
   | { k: 'health'; view?: 'weak' | 'reused' | 'http' | '2fa' | 'breached' | 'old' }
-  | { k: 'export' }
+  | { k: 'export'; format?: 'enc' | 'csv' }
   | { k: 'account'; tab: 'account' | 'security' | 'devices' | 'activity' | 'delete' }
   | { k: 'approve' }
   | { k: 'password' }
@@ -36,6 +40,8 @@ export interface Ctx {
   picked?: string
   plan?: PlanInfo | null
   rows: ItemRow[]
+  /** The first read of the open vault is back. Until then nothing else is asked for. */
+  listed?: boolean
   sel?: string
   /** The active list filter. Optional until shell.ts (not owned by task 32) sets it; the shell task makes it required. */
   filter?: ListFilter
@@ -57,4 +63,6 @@ export interface Ctx {
   back?(fallback?: () => void): void
   /** Set by the editor while it is open: resolves false when the user chooses to stay (unsaved draft). Shell clears it on every detail redraw. */
   canLeave?(): Promise<boolean> | boolean
+  /** A save runs: everything but Lock waits. Set by the editor, done by the shell. */
+  hold?(on: boolean): void
 }

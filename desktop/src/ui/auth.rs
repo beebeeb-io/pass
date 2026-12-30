@@ -1,7 +1,9 @@
 //! The auth area of the screens.
 
+use super::emergency_contact::step_button;
 #[allow(unused_imports)]
 use super::*;
+use crate::flow::continue_as::{Account, Refused};
 
 /// First-run screens: brand panel on the left, the form centred on the right.
 pub(super) fn auth_card(t: &Theme, content: El) -> El {
@@ -10,8 +12,15 @@ pub(super) fn auth_card(t: &Theme, content: El) -> El {
             .grow(1.0)
             .h_full()
             .fill(t.surface)
-            .center()
-            .child(col().w(340.0).gap(14.0).child(content)),
+            .items_center()
+            .py(8.0)
+            // What doesn't fit scrolls from the top: the spacers only take room that is left.
+            .scroll(rune::ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(spacer())
+            .child(col().w(340.0).gap(14.0).child(content))
+            .child(spacer()),
     )
 }
 
@@ -165,8 +174,222 @@ pub(super) fn forgot_password(t: &Theme) -> El {
     c
 }
 
-/// DW-A02: email and password.
+/// The round initials of an account.
+fn account_initials(key: &str, who: &str, size: f32, t: &Theme) -> El {
+    row()
+        .w(size)
+        .h(size)
+        .radius(size / 2.0)
+        .fill(t.selection_row)
+        .center()
+        .child(label(
+            key,
+            &crate::app::account::initials(&who.replace(' ', ".")).to_uppercase(),
+            type_::LABEL,
+            t.text_secondary,
+        ))
+}
+
+/// AM-A02: the account of another Beebeeb app on this computer, above the email.
+fn continue_card(s: &State, account: &Account, t: &Theme) -> El {
+    let who = account.who();
+    let mut words = col().w(0.0).grow(1.0).gap(2.0).child(
+        label(
+            "continue-who",
+            &format!("Continue as {who}"),
+            type_::LABEL,
+            t.text,
+        )
+        .wrap_anywhere(),
+    );
+    if account.person_name.is_some() {
+        words = words.child(
+            label(
+                "continue-email",
+                &account.email,
+                type_::META_MONO,
+                t.text_secondary,
+            )
+            .wrap_anywhere(),
+        );
+    }
+    words = words.child(
+        label(
+            "continue-app",
+            &format!(
+                "Signed in to {} on {}",
+                account.app,
+                crate::platform::device_name()
+            ),
+            type_::CAPTION,
+            t.text_secondary,
+        )
+        .wrap(),
+    );
+    col()
+        .gap(12.0)
+        .child(
+            col()
+                .gap(12.0)
+                .px(14.0)
+                .py(14.0)
+                .radius(16.0)
+                .fill(t.card)
+                .border(1.0, t.card_border)
+                .child(
+                    row()
+                        .gap(10.0)
+                        .items_center()
+                        .child(account_initials("continue-initials", who, 40.0, t))
+                        .child(words),
+                )
+                .child(step_button(
+                    primary("continue-open", &continue_words(), t),
+                    s,
+                    |s: &mut State| s.continue_open(),
+                )),
+        )
+        .child(
+            row()
+                .gap(10.0)
+                .items_center()
+                .child(el().h(1.0).w(0.0).grow(1.0).fill(t.card_border))
+                .child(label(
+                    "continue-or",
+                    "or use email and password",
+                    type_::CAPTION,
+                    t.text_secondary,
+                ))
+                .child(el().h(1.0).w(0.0).grow(1.0).fill(t.card_border)),
+        )
+}
+
+fn continue_words() -> String {
+    format!("Continue with {}", crate::platform::unlock_name())
+}
+
+/// AM-A04 to A06: the page behind the Touch ID question, and why nobody was signed in.
+pub(super) fn continue_as(s: &State, t: &Theme) -> El {
+    let Some(account) = &s.cont.page else {
+        return sign_in(s, t);
+    };
+    let who = account.who();
+    let refused = s.cont.refused;
+    let ring = if refused == Some(Refused::NotRecognized) {
+        t.red
+    } else {
+        t.text
+    };
+    let mut c = col()
+        .gap(12.0)
+        .child(
+            row()
+                .key("continue-back")
+                .role("button")
+                .label("Sign in".to_string())
+                .focusable(true)
+                .child(label(
+                    "continue-back-label",
+                    "‹ Sign in",
+                    type_::CAPTION,
+                    t.text_secondary,
+                ))
+                .on_press(|s: &mut State| s.continue_leave()),
+        )
+        .child(
+            row().w_full().center().child(
+                row()
+                    .w(104.0)
+                    .h(104.0)
+                    .radius(52.0)
+                    .border(3.0, ring)
+                    .center()
+                    .child(account_initials("continue-ring", who, 64.0, t)),
+            ),
+        )
+        .child(
+            label("title", &format!("Continue as {who}"), H1, t.text)
+                .wrap_anywhere()
+                .w_full()
+                .align(rune::Align::Center),
+        )
+        .child(
+            label(
+                "lede",
+                &format!(
+                    "Pass joins your Beebeeb account on {}. Confirm with {} first: it never happens silently.",
+                    crate::platform::device_name(),
+                    crate::platform::unlock_name()
+                ),
+                type_::BODY,
+                t.text_secondary,
+            )
+            .wrap()
+            .w_full()
+            .align(rune::Align::Center),
+        );
+    if account.person_name.is_some() {
+        c = c.child(
+            label(
+                "continue-email",
+                &account.email,
+                type_::META_MONO,
+                t.text_secondary,
+            )
+            .wrap_anywhere()
+            .w_full()
+            .align(rune::Align::Center),
+        );
+    }
+    if let Some(refused) = refused {
+        c = c.child(refusal(refused, &account.app, t));
+    }
+    c = c.child(problem(s, t));
+    if refused.is_none_or(Refused::again) {
+        let words = if s.busy {
+            "Signing in…".to_string()
+        } else if refused.is_some() {
+            format!("Try {} again", crate::platform::unlock_name())
+        } else {
+            continue_words()
+        };
+        c = c.child(step_button(
+            primary("continue-ask", &words, t),
+            s,
+            |s: &mut State| s.continue_ask(),
+        ));
+    }
+    auth_card(
+        t,
+        c.child(
+            outline("continue-other", "Use another way to sign in", t)
+                .on_press(|s: &mut State| s.continue_leave()),
+        ),
+    )
+}
+
+/// The banner of a refusal: red only when the person was not recognized.
+fn refusal(refused: Refused, app: &str, t: &Theme) -> El {
+    let bad = refused == Refused::NotRecognized;
+    super::lock::notice_card(
+        "continue-no",
+        &refused.title(app),
+        refused.text(),
+        bad,
+        true,
+        t,
+    )
+}
+
+/// DW-A02: email and password. With the account of another app on this computer that one comes first.
 pub(super) fn sign_in(s: &State, t: &Theme) -> El {
+    let words = if s.busy { "Signing in…" } else { "Sign in" };
+    let card = s.cont.card.as_ref();
+    let submit = if card.is_some() {
+        outline("signin-submit", words, t)
+    } else {
+        primary("signin-submit", words, t)
+    };
     auth_card(
         t,
         col()
@@ -193,6 +416,7 @@ pub(super) fn sign_in(s: &State, t: &Theme) -> El {
                 )
                 .wrap()
             }))
+            .children(card.map(|account| continue_card(s, account, t)))
             .child(input(
                 "signin-email",
                 "Email",
@@ -212,14 +436,7 @@ pub(super) fn sign_in(s: &State, t: &Theme) -> El {
             ))
             .child(forgot_password(t))
             .child(problem(s, t))
-            .child(
-                primary(
-                    "signin-submit",
-                    if s.busy { "Signing in…" } else { "Sign in" },
-                    t,
-                )
-                .on_press(|s: &mut State| s.sign_in()),
-            ),
+            .child(submit.on_press(|s: &mut State| s.sign_in())),
     )
 }
 
@@ -356,18 +573,25 @@ fn words_field(
 }
 
 /// The master key never leaves your devices: the 12 words of your master key open it once, on this device.
-/// On the lock screen after a changed-elsewhere password (old keybag present), the same step asks for the 12 words
-/// once and offers Back instead of another device.
+/// On the lock screen after a password that the server took and that opens nothing here (old keybag present), the same
+/// step asks for the 12 words once and offers Back instead of another device.
 pub(super) fn recovery(s: &State, t: &Theme) -> El {
     let words_once = s.keybag.is_some() && !s.is_local();
+    // After "Continue as" no password was typed on this computer yet: nothing was changed elsewhere.
+    let first_password = words_once && s.keybag.as_ref().is_some_and(|k| !k.has_password());
     let hello_line = if words_once {
+        let password = if first_password {
+            "your password"
+        } else {
+            "your new password"
+        };
         if s.hello_ok {
             format!(
-                "After this, {} or your new password opens Pass.",
+                "After this, {} or {password} opens Pass.",
                 crate::platform::unlock_name()
             )
         } else {
-            "After this, your new password opens Pass.".to_string()
+            format!("After this, {password} opens Pass.")
         }
     } else if s.hello_ok {
         format!(
@@ -403,7 +627,12 @@ pub(super) fn recovery(s: &State, t: &Theme) -> El {
         .focusable(true)
         .child(eye_glyph(shown, t))
         .on_press(|_: &mut State| local::set_shown(!local::shown_now()));
-    let (title, lede) = if words_once {
+    let (title, lede) = if first_password {
+        (
+            "Enter your 12 words",
+            "Your password is right. Enter your 12 words once to open Pass here.",
+        )
+    } else if words_once {
         (
             "Enter your 12 words",
             "Your password was changed on another device. Enter your 12 words once to open Pass here.",
@@ -425,7 +654,11 @@ pub(super) fn recovery(s: &State, t: &Theme) -> El {
         )
     } else {
         local::icon_field(
-            ("recovery-input", "Master key", "12 words, separated by spaces"),
+            (
+                "recovery-input",
+                "Master key",
+                "12 words, separated by spaces",
+            ),
             &key_view,
             t,
             |s: &mut State| &mut s.phrase,
@@ -451,7 +684,14 @@ pub(super) fn recovery(s: &State, t: &Theme) -> El {
             .child(field)
             .child(label("recovery-hello", &hello_line, type_::BODY, t.text_secondary).wrap())
             .child(problem(s, t))
-            .child(primary("recovery-submit", if s.busy { "Unlocking…" } else { "Unlock" }, t).on_press(|s: &mut State| s.submit_recovery()))
+            .child(
+                primary(
+                    "recovery-submit",
+                    if s.busy { "Unlocking…" } else { "Unlock" },
+                    t,
+                )
+                .on_press(|s: &mut State| s.submit_recovery()),
+            )
             .child(last),
     )
 }

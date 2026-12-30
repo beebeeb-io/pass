@@ -40,9 +40,9 @@ function download(bytes: Uint8Array, name: string, mime: string): void {
   bytes.fill(0)
 }
 
-export function exportPanel(ctx: Ctx, _panel?: Panel): HTMLElement {
+export function exportPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   const { pass } = ctx
-  let format: Format = 'enc'
+  let format: Format = panel?.k === 'export' && panel.format ? panel.format : 'enc'
   let which = 'all' // 'all' or one vault id
   let filePw = ''
   let own = false // false: the generated passphrase is the file password

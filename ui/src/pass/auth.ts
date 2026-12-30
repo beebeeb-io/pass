@@ -137,7 +137,7 @@ export async function registerDevice(core: PassCore): Promise<string | undefined
   const s = core.session
   core.deviceError = undefined
   if (!s) return undefined
-  core.lostWrite = core.cutWrite = core.cutExport = false
+  core.lostWrite = core.cutWrite = core.cutExport = core.cutImport = false
   try { await core.env.local.remove(['ended']) } catch { /* best effort */ }
   const errs: string[] = []
   let id: string | undefined
@@ -289,7 +289,7 @@ export async function leaveOther(core: PassCore, email: string): Promise<void> {
 export async function signOut(core: PassCore): Promise<void> {
   core.leaving = true
   core.drops++ // now, not after the server's answer
-  try { await endHere(core) } finally { core.leaving = false; core.lostWrite = core.cutWrite = core.cutExport = false }
+  try { await endHere(core) } finally { core.leaving = false; core.lostWrite = core.cutWrite = core.cutExport = core.cutImport = false }
 }
 /** `p`, or an error after `ms`: a server that does not answer never keeps the vault open here. */
 export async function within<T>(ms: number, p: Promise<T>): Promise<T> {

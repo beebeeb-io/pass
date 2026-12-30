@@ -236,6 +236,10 @@ let runner: Runner = (fn) => fn()
 /** The extension's worker runs every wasm call alone, in one queue (a call that overlaps another throws "recursive use"); its broker
  *  hands that queue here so a background refresh takes a slot per step instead of running beside a fill. The web app needs none. */
 export function setBackgroundRunner(r: Runner): void { runner = r }
+let slot: Runner = (fn) => fn()
+/** The same queue without the wait for a quiet moment: for the first step of a job that then runs beside it (a file, the health check). */
+export function setSlotRunner(r: Runner): void { slot = r }
+export function inSlot<T>(fn: () => Promise<T>): Promise<T> { return slot(fn) }
 
 /** Pulls what is behind (the vault list when old, every list that is dirty or old), one queue slot per step so a fill gets in between.
  *  Never throws, never counts as activity. */

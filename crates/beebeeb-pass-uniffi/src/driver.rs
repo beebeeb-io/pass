@@ -80,6 +80,15 @@ impl NativeDriver {
             token: Arc::new(Mutex::new(None)),
         }
     }
+
+    /// A driver of its own with the token as it is now: for the last call of a sign-in that is forgotten here already.
+    pub(crate) fn apart(&self) -> Self {
+        let token = self.token.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        Self {
+            fetch: self.fetch.clone(),
+            token: Arc::new(Mutex::new(token)),
+        }
+    }
 }
 
 impl HttpDriver for NativeDriver {

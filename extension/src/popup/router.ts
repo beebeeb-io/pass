@@ -1,4 +1,4 @@
-import { askSignOut } from '../../../ui/src/app/signout.ts'
+import { askSignOut, signingOut } from '../../../ui/src/app/signout.ts'
 import { closeOverlays } from '../../../ui/src/app/ui.ts'
 import { viewOf } from '../../../ui/src/list.ts'
 import type { PopupView } from '../popup-state.ts'
@@ -11,6 +11,7 @@ import { askKeyEntryOnOpen } from './key-entry.ts'
 import { screen as editScreenFor } from './edit.ts'
 import { screen as generatorScreenFor } from './generator.ts'
 import { planOf } from '../plan.ts'
+import { typingInTab } from '../typing.ts'
 import { refreshPlan } from './ended.ts'
 
 /** Show the screen a PopupView names (the list is the router's own fall-back). */
@@ -22,18 +23,11 @@ export async function go(v: PopupView): Promise<void> {
   return render()
 }
 
-/** Is an item being typed in an open vault tab? Only such a tab answers; the question never waits longer than this. */
-const TYPING_WAIT_MS = 300
-async function typingInTab(): Promise<boolean> {
-  const asked = (async () => (await chrome.runtime.sendMessage({ t: 'bb-typing' })) === true)().catch(() => false) // no page listens
-  return Promise.race([asked, new Promise<boolean>((ok) => setTimeout(() => ok(false), TYPING_WAIT_MS))])
-}
-
 /** Sign out, or use another account: only the button in the question does it.
  *  `openWords`: how to open the Beebeeb Pass entry with its confirm card; without it the question stays as today. */
 export async function signOutAsked(openWords?: (vaultId: string, itemId: string) => void | Promise<void>): Promise<void> {
   if (!(await askSignOut(pass, openWords, typingInTab()))) return
-  await pass.signOut()
+  await signingOut(() => pass.signOut())
   await render()
 }
 

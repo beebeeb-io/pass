@@ -117,11 +117,13 @@ final class VaultIndex: ObservableObject {
         let left = vaults.filter { ids.contains($0.id) }
         let kept = held.filter { ids.contains($0.key) }
         publish(Self.build(vaults: left, held: kept))
+        if self === VaultIndex.shared { SharedItems.shared.clear() }   // travel mode hides items shared one by one too: read again at the next search
         if running { again = true }
     }
     func clear() {
         generation += 1
         all = []; vaults = []; held = [:]; texts = [:]; loading = false; loaded = false
+        if self === VaultIndex.shared { SharedItems.shared.clear() }
     }
 
     /// Refresh only on an unlocked app (or the offline create, whose first load runs before the stage turns unlocked).
@@ -151,6 +153,12 @@ final class VaultIndex: ObservableObject {
     }
 
     // MARK: reads
+
+    /// The scope as the lists read it: every vault when the picked one is not listed (hidden, left, or of another account).
+    var listedScope: VaultScope {
+        if case .vault(let id) = scope, !vaults.contains(where: { $0.id == id }) { return .all }
+        return scope
+    }
 
     /// The items of the scope: every vault, or the one picked (every vault when that one is not listed any more).
     var inScope: [VaultItem] { items(in: scope) }

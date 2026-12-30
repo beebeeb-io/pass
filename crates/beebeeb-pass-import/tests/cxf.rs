@@ -160,7 +160,7 @@ fn unknown_kinds_are_counted_as_skipped() {
     assert_eq!(doc.sections[0].name, "hologram");
     assert_eq!(doc.sections[0].fields[0].value, "1");
     assert!(why("Mixed").is_empty());
-    assert_eq!(why("Empty"), ["item without credentials"]);
+    assert_eq!(why("Empty"), ["Nothing in it to import"]);
     assert_eq!(why("Bad key").len(), 1);
     // Neither came in, so neither line is a part of an item.
     assert!(r.preview.skipped.iter().all(|s| !s.kept));

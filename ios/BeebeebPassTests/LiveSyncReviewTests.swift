@@ -41,6 +41,10 @@ final class LiveSyncReviewTests: XCTestCase {
     func testDriveContinueStartsLive() async {
         let m = AppModel()
         m.seam = ContinueSeam(
+            find: { nil },
+            open: { _, _ in throw CancellationError() },
+            remove: { _ in },
+            isOn: { _ in true },
             detect: { _ in DriveAccount(token: "t", apiBase: URL(string: "https://api.beebeeb.io/api")!, userId: "u1") },
             email: { _ in "noor@beebeeb.io" },
             unwrap: { _ in .key([1, 2, 3]) },
@@ -48,8 +52,8 @@ final class LiveSyncReviewTests: XCTestCase {
             faceIDAvailable: { true },
             persist: { _, _ in },
             openVault: {})
-        await m.detectDrive()
-        await m.continueAsDrive()
+        await m.detectAccount()
+        await m.continueAccount()
         XCTAssertEqual(m.stage, .unlocked)
         XCTAssertTrue(m.live.isWanted)
         m.stage = .signedOut

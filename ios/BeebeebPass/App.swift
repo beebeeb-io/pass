@@ -76,7 +76,7 @@ struct BeebeebPassApp: App {
             .task { await autofill.refresh() }
             .task { await DebugSeed.runIfRequested() }
             .task { await LaunchScript.runIfRequested(model) }
-            .task { if model.stage == .signedOut { await model.detectDrive() } }
+            .task { if model.stage == .signedOut { await model.detectAccount() } }
             .modifier(CredentialExchange.ImportHandler(model: model))
             .modifier(AddCodeHost(model: model))
             .modifier(SessionEndedHost(model: model))
@@ -89,7 +89,7 @@ struct BeebeebPassApp: App {
                 model.live.setForeground(p == .active)
                 BackupEngine.shared.phase(p)
                 if p == .active { Task { await autofill.refresh(); await model.writeIdentitiesOnForeground() } }
-                if p == .active, model.stage == .signedOut { Task { await model.detectDrive() } }
+                if p == .active, model.stage == .signedOut { Task { await model.detectAccount() } }
             }
         }
     }

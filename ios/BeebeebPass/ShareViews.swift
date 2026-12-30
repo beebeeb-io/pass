@@ -75,8 +75,13 @@ final class ShareModel: ObservableObject {
             }
             return (vid.flatMap { try? s.members(vaultId: $0) }, try? s.sharedItems(), rows, sv == nil ? nil : counts)
         }.value
+        guard app.session === s else { return }   // an answer for the account that was here before
         if let j = r.0, let m = try? Decode.members(j) { members = m; membersVault = vid }
-        if let j = r.1, let list = try? Decode.shared(j) { shared = list }
+        if let j = r.1, let list = try? Decode.shared(j) {
+            shared = list
+            // One that was taken back, or that travel mode hides, goes from Search too, and its open page closes.
+            if app.stage == .unlocked { SharedItems.shared.keepOnly(Set(list.map(\.shareId))) }
+        }
         if let c = r.3 { sharedVaults = r.2; vaultCounts = c; sharedLoaded = true; app.sharedVaultIds = Set(r.2.map(\.vaultId)) }
         await refreshInvites(app: app)
     }
@@ -90,6 +95,8 @@ final class ShareModel: ObservableObject {
         if let err { return .failed(err) }
         shared.removeAll { $0.shareId == id }
         titles[id] = nil
+        SharedItems.shared.clear()   // Search must not find it any more; the next search reads the others again
+        SharedItems.shared.keepOnly(Set(shared.map(\.shareId)))   // its page, open on another tab, closes
         return .done
     }
 
@@ -273,7 +280,7 @@ struct ShareSheet: View {
                             else if verifiedPin != nil { StatusPill(text: String(localized: "Verified", comment: "Share sheet: this person's key was compared before"), icon: "shield", id: "share-pill-verified") }
                         }
                         .overlay(alignment: .bottom) {
-                            if unknown { RoundedRectangle(cornerRadius: Radius.xl).stroke(t.redText, lineWidth: 1.5).frame(height: 46).allowsHitTesting(false) }
+                            if unknown, !typeSize.isAccessibilitySize { RoundedRectangle(cornerRadius: Radius.xl).stroke(t.redText, lineWidth: 1.5).frame(height: 46).allowsHitTesting(false) }
                         }
                         .onChange(of: email) { _, _ in
                             if compare != nil || unknown || error != nil { compare = nil; phase = .ask; unknown = false; error = nil }
@@ -336,8 +343,9 @@ struct ShareSheet: View {
             }
             .navigationTitle(wholeVault ? (showsSharing ? "Sharing" : "Share \(vaultName)") : "Share \(row.item.title)").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button(showsSharing || itemChanged ? "Done" : "Cancel") { dismiss() }.accessibilityIdentifier("share-cancel") }
+                ToolbarItem(placement: .cancellationAction) { Button(showsSharing || itemChanged ? "Done" : "Cancel") { dismiss() }.disabled(working).accessibilityIdentifier("share-cancel") }
             }
+            .interactiveDismissDisabled(working)
             .onChange(of: itemLine) { _, line in
                 guard let line else { return }
                 withAnimation { proxy.scrollTo("share-line", anchor: .center) }
@@ -454,7 +462,7 @@ struct ShareSheet: View {
                 compare = nil; phase = .ask; canEdit = false; email = ""
                 pins = await shares.pins(app: app)
                 await loadItemShares()
-                itemLine = InviteNotice(kind: .ok, title: String(localized: "\(e) accepted. They can now open \(row.item.title).", comment: "The first value is an email address, the second an item's title"), text: "", id: "share-done")
+                itemLine = InviteNotice(kind: .ok, title: String(localized: "\(e) can now open \(row.item.title).", comment: "The first value is an email address, the second an item's title"), text: "", id: "share-done")
             }
         case .compare(let info): compare = info; phase = .ask; pins = await shares.pins(app: app)
         case .unknownRecipient: unknown = true
@@ -472,7 +480,7 @@ private func sinceDate(_ unix: Int64) -> String? {
 private func roleWord(_ role: String) -> String { InviteMap.roleWord(role) }
 
 /// The sender is always an address, never a name.
-private func senderLabel(_ email: String) -> String { email.contains("@") ? email : String(localized: "Another Beebeeb account", comment: "Stands in for a sender whose address is not known") }
+func senderLabel(_ email: String) -> String { email.contains("@") ? email : String(localized: "Another Beebeeb account", comment: "Stands in for a sender whose address is not known") }
 
 /// "1 item", "3 items": the plural comes from the string catalog (automatic grammar agreement).
 private func itemsWord(_ n: Int) -> String { bbPlural("^[\(n) item](inflect: true)") }
@@ -570,9 +578,13 @@ private func infoCard(_ t: Theme, _ rows: [(String, String, String)], id: String
 private struct SheetHeading: View {
     @Environment(\.theme) private var t
     let title: String, sub: String, id: String
+    /// An address in the title breaks after its @ or a dot, without a hyphen that is not in it. Only for the eye.
+    private var shown: String { title.replacingOccurrences(of: "@", with: "@\u{200B}").replacingOccurrences(of: ".", with: ".\u{200B}") }
+    private var longAddress: Bool { title.contains("@") && title.count > 34 }
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.title.bold()).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader).accessibilityIdentifier(id)
+            Text(verbatim: shown).font(longAddress ? .title2.bold() : .title.bold()).fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(Text(verbatim: title)).accessibilityAddTraits(.isHeader).accessibilityIdentifier(id)
             Text(sub).font(.body).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -722,6 +734,8 @@ struct SharedWithMeView: View {
     @Environment(\.dismiss) private var dismiss
     @ScaledMetric private var tileSize: CGFloat = 32
     @State private var opened: [String: PassItem] = [:]
+    /// The shares that were asked for their item, opened or not.
+    @State private var tried: Set<String> = []
     @State private var leaving: LeaveTarget?
     @State private var done: (title: String, text: String)?
     @State private var declining: InviteRow?
@@ -740,10 +754,6 @@ struct SharedWithMeView: View {
             .background(t.badge, in: Capsule()).accessibilityIdentifier("shared-role")
     }
 
-    private func chevron() -> some View {
-        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textQuaternary).accessibilityHidden(true)
-    }
-
     private func vaultRow(_ v: SharedVaultRow) -> some View {
         let sub = ([senderLabel(v.fromEmail), sinceDate(v.joinedAt)] + [shares.vaultCounts[v.vaultId].map(itemsWord)]).compactMap { $0 }.joined(separator: " · ")
         return HStack(spacing: 12) {
@@ -757,7 +767,6 @@ struct SharedWithMeView: View {
             }
             Spacer(minLength: 8)
             if !typeSize.isAccessibilitySize { pill(v.role) }
-            chevron()
         }
         .accessibilityElement(children: .combine).accessibilityIdentifier("shared-vault-row-\(v.name)")
     }
@@ -768,26 +777,49 @@ struct SharedWithMeView: View {
         }.accessibilityIdentifier("shared-leave-vault-\(v.name)")
     }
 
+    /// An opened item leads to its page; one that can't be opened (yet) is a plain row without an arrow.
     private func itemRow(_ s: SharedItemRow) -> some View {
+        Group {
+            if let item = opened[s.id] {
+                NavigationLink {
+                    ItemView(row: VaultItem(id: s.itemId, vaultId: s.vaultId, item: item), sharedBy: s).environmentObject(shares)
+                } label: { itemRowContent(s) }
+            } else { itemRowContent(s) }
+        }
+        .accessibilityIdentifier("shared-row-\(s.fromEmail)")
+        .accessibilityAction(named: Text("Leave", comment: "VoiceOver action on a shared item: stop having access")) { leaving = itemTarget(s) }
+    }
+
+    private func itemRowContent(_ s: SharedItemRow) -> some View {
         let item = opened[s.id]
+        let title = item?.title ?? (tried.contains(s.id) ? String(localized: "An item you can't open yet", comment: "Stands in for the title of a shared item that could not be opened") : sharedItem)
         let sub = [senderLabel(s.fromEmail), sinceDate(s.createdAt)].compactMap { $0 }.joined(separator: " · ")
         // PI-22: two lines per row, the name and one shortened line (sender and date); no field lines.
         return HStack(spacing: 12) {
             Text(String((item?.title ?? s.fromEmail).prefix(1)).uppercased()).font(.subheadline.weight(.semibold))
                 .frame(width: tileSize, height: tileSize).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.lg)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item?.title ?? sharedItem).font(.body).lineLimit(subLines).accessibilityIdentifier("shared-title")
+                Text(title).font(.body).lineLimit(subLines).accessibilityIdentifier("shared-title")
                 if typeSize.isAccessibilitySize { pill(s.role) }
                 Text(sub).font(.subheadline).foregroundStyle(t.textSecondary).lineLimit(subLines).truncationMode(.tail)
                     .accessibilityIdentifier("shared-item-sub")
             }
             Spacer(minLength: 8)
             if !typeSize.isAccessibilitySize { pill(s.role) }
-            chevron()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine).accessibilityIdentifier("shared-row-\(s.fromEmail)")
-        .accessibilityAction(named: Text("Leave", comment: "VoiceOver action on a shared item: stop having access")) { leaving = itemTarget(s) }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Opens the shared items, in memory only. `again`: the opened ones too, for the newest version; one that does not come keeps the copy it had.
+    private func openItems(again: Bool) async {
+        let rows = shares.shared, ids = Set(rows.map(\.id))
+        opened = opened.filter { ids.contains($0.key) }
+        tried.formIntersection(ids)
+        for s in rows where again || opened[s.id] == nil {
+            if let it = await shares.openTitle(s, app: app) { opened[s.id] = it }
+            tried.insert(s.id)
+        }
     }
 
     @ViewBuilder private func invitePill(_ r: InviteRow, _ st: InviteStage) -> some View {
@@ -919,7 +951,13 @@ struct SharedWithMeView: View {
         .listStyle(.insetGrouped)
         .navigationTitle("Shared with me").navigationBarTitleDisplayMode(.large)
         .sheet(item: $declining) { r in DeclineSheet(invite: r).environmentObject(app).environmentObject(shares).environment(\.theme, t) }
-        .refreshable { shares.finishFailed = [:]; shares.inviteNotice = nil; await app.loadVaults(); await shares.refresh(app: app) }
+        .refreshable { shares.finishFailed = [:]; shares.inviteNotice = nil; await app.loadVaults(); await shares.refresh(app: app); await openItems(again: true) }
+        // Travel mode went on from another tab: what it hides is not listed while the next read still runs.
+        .onReceive(SharedItems.shared.listed) { ids in
+            guard shares.shared.contains(where: { !ids.contains($0.shareId) }) else { return }
+            shares.shared.removeAll { !ids.contains($0.shareId) }
+            opened = opened.filter { ids.contains($0.key) }
+        }
         .sheet(item: $leaving) { target in
             LeaveSheet(target: target, run: {
                 switch target {
@@ -943,9 +981,7 @@ struct SharedWithMeView: View {
             if InviteDebug.recipientStage == "decline" { try? await Task.sleep(nanoseconds: 800_000_000); declining = shares.invites.first }
             #endif
             await shares.refresh(app: app)
-            for s in shares.shared where opened[s.id] == nil {
-                if let it = await shares.openTitle(s, app: app) { opened[s.id] = it }
-            }
+            await openItems(again: false)
         }
     }
 }
@@ -1015,7 +1051,7 @@ extension ShareModel {
         }
         #endif
         let j: String? = await Task.detached { try? s.invites() }.value
-        guard let j, let rows = try? Decode.invites(j) else { return }
+        guard app.session === s, let j, let rows = try? Decode.invites(j) else { return }
         var finished: InviteRow?
         for r in InviteMap.toFinish(rows, skipping: Set(finishFailed.keys)) {
             let fail: (shown: String, raw: String)? = await Task.detached { do { try s.finishInvite(inviteId: r.id); return nil } catch { return (AppModel.message(error), AppModel.message(error) + " \(error)") } }.value
@@ -1854,7 +1890,7 @@ struct ApproveInviteSheet: View {
                 }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
             }
             .navigationTitle("Approve invite").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.accessibilityIdentifier("approve-cancel") } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(working).accessibilityIdentifier("approve-cancel") } }
         }
         .presentationDetents([.large])
         .interactiveDismissDisabled(working)

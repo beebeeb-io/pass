@@ -435,7 +435,7 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
     const mine = m.role === 'owner'
     const self = !!m.self || (mine && isOwner)
     const editable = canShare && !mine && !self && (isOwner || m.role !== 'manager')
-    const acts: Node[] = self ? [] : [h('button', { class: 'link', type: 'button', onclick: () => void verify() }, t('share.verify'))]
+    const acts: Node[] = self || m.compared ? [] : [h('button', { class: 'link', type: 'button', onclick: () => void verify() }, t('share.verify'))]
     if (editable && may) {
       acts.unshift(roleSelect(['viewer', 'editor', 'manager'], m.role, t('share.roleFor', { who: who(m) }), async (r) => {
         try { await ctx.pass.setRole(vault.id, m.userId, r); members = members?.map((x) => (x.userId === m.userId ? { ...x, role: r } : x)); toast(t('share.roleChanged')) } catch (x) { toast(ctx.fail(x) || t('share.error')); void drawPeople(true) }
@@ -444,7 +444,7 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
     } else acts.unshift(h('span', { class: 'shr-chip' }, self && mine ? t('share.ownerYou') : roleLabel(m.role)))
     if (editable) acts.push(h('button', { class: 'link danger-text', type: 'button', onclick: () => revokeDialog(m) }, t('share.revoke')))
     return h('div', { class: 'shr-member' }, h('div', { class: 'shr-row' }, avatar(m.email || who(m), 28),
-      h('div', { class: 'shr-who' }, h('div', {}, self ? t('share.you') : who(m)), ...(m.email && !self ? [h('small', { class: 'mono' }, m.email)] : [])),
+      h('div', { class: 'shr-who' }, h('div', {}, self ? t('share.you') : who(m))),
       h('div', { class: 'shr-acts' }, ...acts)), fp)
   }
 
@@ -659,16 +659,31 @@ export function sharedPanel(ctx: Ctx, _panel?: Panel, onInvites?: (l: Invite[]) 
         err,
         h('div', { class: 'group shr-lv-rows' },
           row('lock', t('share.leave.youLose'), n ? t('share.leave.noOpen', { n: String(n) }) : t('share.leave.noOpenAny')),
-          row('users', t('share.leave.keeps', { who: from || t('share.unknownSender') }), t('share.leave.stay')),
+          row('users', from ? t('share.leave.keeps', { who: from }) : t('share.leave.keepsAll'), t('share.leave.stay')),
           row('trash', t('share.leave.removed'), t('share.leave.copy'))),
       ]
       d = dialog({ title: t('share.leave.q', { name: nm }), body, actions: [cancel, go], role: 'alertdialog', focusFirst: cancel, canClose: () => !go.hasAttribute('aria-disabled'), onClose: () => settle(false) })
     })
   }
+  let asking = false // what is looked up before the question about leaving
   async function leave(id: string, name: string) {
+    if (asking) return
     const nm = name || t('share.vault')
     const wasOpen = ctx.vault.id === id // reloadVaults falls back to another vault, so ask before it
-    const from = await vaultSender(id)
+    let from = ''
+    asking = true
+    try {
+      from = await vaultSender(id)
+      // Nobody could be read: travel mode may hide this vault, and then it can't be left. Say so before the question.
+      if (!from && root.isConnected) {
+        const read = await ctx.reloadVaults().then(() => true, () => false)
+        if (read && !ctx.vaults.some((v) => v.id === id) && (await travelNow(ctx.pass))) {
+          toast(t('share.leave.hidden'), 5000)
+          return afterGone(wasOpen)
+        }
+      }
+    } finally { asking = false }
+    if (!root.isConnected) return // another page is open, or Pass is locked: no question with the name of a vault comes over it
     const n = items ? items.filter((x) => x.vaultId === id).length : undefined
     const done = await leaveDialog(nm, from, n || undefined, async () => {
       try { await ctx.pass.leaveVault(id); return { ok: true } as const } catch (x) {
@@ -687,9 +702,13 @@ export function sharedPanel(ctx: Ctx, _panel?: Panel, onInvites?: (l: Invite[]) 
     if (!done) return
     toast(t('share.left', { name: nm }))
     await ctx.reloadVaults().catch(() => undefined)
+    return afterGone(wasOpen)
+  }
+  /** A vault is out of the list (left, or hidden by travel mode): shows what is there now. `wasOpen`: it was the open one. */
+  async function afterGone(wasOpen: boolean): Promise<void> {
     if (!ctx.vaults.length) return ctx.render()
     if (!wasOpen) return void draw()
-    // the rows still belong to the vault that was left: load the next one before drawing
+    // the rows still belong to the vault that is gone: load the next one before drawing
     ctx.rows = []; ctx.sel = undefined
     await ctx.load()
     if (root.isConnected || !ctx.canLeave) ctx.drawAll() // never over an open editor

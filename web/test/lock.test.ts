@@ -115,6 +115,28 @@ describe('tabSync', () => {
     expect(calls).toEqual(['lock', 'out', 'unl'])
     raw.close(); tx.close(); rx.close()
   })
+  test('a tab that is typing answers, one that is not stays silent', async () => {
+    const on = { onLock() {}, onSignedOut() {} }
+    const said: unknown[] = []
+    const raw = new BroadcastChannel('bb-pass')
+    raw.onmessage = (e: MessageEvent) => { if (e.data?.t === 'typing') said.push(e.data) }
+    let busy = true
+    const other = tabSync({ ...on, isTyping: () => busy })
+    const idle = tabSync({ ...on, isTyping: () => false })
+    const me = tabSync(on)
+    expect(await me.typing()).toBe(true)
+    await wait()
+    expect(said).toEqual([{ t: 'typing', id: expect.any(String) }]) // one answer, and nothing about the item
+    busy = false
+    expect(await me.typing()).toBe(false)
+    expect(said.length).toBe(1)
+    raw.close(); other.close(); idle.close(); me.close()
+  })
+  test('nobody answers: false', async () => {
+    const me = tabSync({ onLock() {}, onSignedOut() {}, isTyping: () => true }) // a tab does not hear itself
+    expect(await me.typing()).toBe(false)
+    me.close()
+  })
 })
 
 describe('autoLock: Immediately', () => {

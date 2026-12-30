@@ -9,7 +9,7 @@ use beebeeb_core::kdf::MasterKey;
 use beebeeb_pass::auth::SignInOutcome;
 use beebeeb_pass::cache::MemoryCache;
 use beebeeb_pass::entry_seal::EntryKeySlot;
-use beebeeb_pass::http::HttpTransport;
+use beebeeb_pass::http::{HttpDriver, HttpTransport};
 use beebeeb_pass::local::{LocalRoot, LocalRootFile, ROOT_FILE};
 use beebeeb_pass::merge::MergePolicy;
 use beebeeb_pass::model::{AccountEntry, KeyEntryUpdate};
@@ -577,6 +577,22 @@ impl PassSession {
         Ok(block_on(up::abort(&b))?)
     }
 
+    /// Cancel before the end: stops an upgrade like `upgrade_abort` and ends the account's sign-in of this session, at the
+    /// server too. The local vault stays open and as it was.
+    pub fn upgrade_leave(&self) -> R<bool> {
+        let (mut g, b) = self.gl()?;
+        let stopped = block_on(up::abort(&b));
+        // The server hears it after the session is free again: a slow answer must not keep the local vault waiting.
+        let last = g.auth.is_signed_in().then(|| g.driver.apart());
+        g.auth.sign_out();
+        drop(g);
+        if let Some(d) = last {
+            // Best effort, as in `sign_out_remote`.
+            let _ = block_on(d.request("POST", "/v1/auth/logout", None));
+        }
+        Ok(stopped?)
+    }
+
     /// What leaving the account for a local vault would copy (account mode, unlocked). `travel_mode_on` while travel mode
     /// is on: the vaults it hides would not be copied. When that is not known, the failure itself.
     pub fn downgrade_plan(&self) -> R<DowngradePlanFfi> {
@@ -923,6 +939,25 @@ mod tests {
         assert!(s.upgrade_pending());
         assert_eq!(msg(s.upgrade_finalize(Arc::new(Erase))), "verify_failed");
         assert!(s.is_local() && s.is_unlocked() && local_exists(st));
+    }
+
+    #[test]
+    fn upgrade_leave_ends_the_sign_in_and_keeps_the_vault_open() {
+        let server = Arc::<Server>::default();
+        let (s, _) = local_session(server.clone());
+        s.g().auth.adopt_session("tok");
+        assert!(s.is_signed_in());
+        assert!(!s.upgrade_leave().unwrap(), "no upgrade to stop");
+        let logouts = server
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, p)| m == "POST" && p == "/v1/auth/logout")
+            .count();
+        assert_eq!(logouts, 1);
+        assert!(s.is_local() && s.is_unlocked() && !s.is_signed_in());
+        assert!(!first_vault(&s).is_empty());
     }
 
     #[test]

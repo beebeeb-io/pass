@@ -78,7 +78,7 @@ async function peersReady(core: PassCore, quiet = false): Promise<WasmShare> {
   return s
 }
 /** The pinned contacts, read in turn. */
-export const peerPins = (s: Pick<WasmShare, 'peersList'>): Promise<{ email: string; user_id: string }[]> => onQueue(s, () => s.peersList())
+export const peerPins = (s: Pick<WasmShare, 'peersList'>): Promise<{ email: string; user_id: string; compared?: boolean }[]> => onQueue(s, () => s.peersList())
 const emailsById = async (s: WasmShare): Promise<Map<string, string>> => new Map((await peerPins(s)).map((p) => [p.user_id, p.email]))
 async function peersSave(core: PassCore, s: WasmShare): Promise<void> {
   try {
@@ -130,12 +130,13 @@ const norm = (e: string) => e.trim().toLowerCase()
 export async function members(core: PassCore, vaultId: string, quiet = false): Promise<Member[]> {
   const s = await peersReady(core, quiet)
   const pins = await emailsById(s)
+  const matched = new Set((await peerPins(s)).filter((p) => p.compared).map((p) => p.user_id))
   const me = norm(await core.email())
   // The own id marks "You" for every role (the server gives no address, so a non-owner has no email match).
   const myId = await s.ownUserId().catch(() => '')
   return (await s.members(vaultId)).map((m) => {
     const email = m.email || pins.get(m.user_id) || ''
-    return { userId: m.user_id, email, role: m.role, self: (!!myId && m.user_id === myId) || (!!me && norm(email) === me) }
+    return { userId: m.user_id, email, role: m.role, self: (!!myId && m.user_id === myId) || (!!me && norm(email) === me), compared: matched.has(m.user_id) }
   })
 }
 

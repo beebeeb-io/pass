@@ -27,4 +27,5 @@ test('the done summary matches what was set and what was skipped', () => {
   expect(l.map((x) => x.on)).toEqual([true, true, true, false, false, true])
   expect(l[0]!.text).toBe('Signed in as a@beebeeb.io'); expect(l[4]!.note).toBe('Pair later in Settings'); expect(l[5]!.text).toBe('12 items imported')
   expect(doneLines({ toolbar: 'skipped', import: 'skipped' }).filter((x) => x.on)).toEqual([])
+  expect(doneLines({ import: 'here' }).filter((x) => x.on).map((x) => x.text)).toEqual(['The items in your file were already here'])
 })

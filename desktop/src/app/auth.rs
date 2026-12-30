@@ -170,6 +170,7 @@ impl State {
             "Sign in with your password, then choose another device instead of your master key.",
         );
         self.screen = Screen::SignIn;
+        self.look_for_account();
     }
 
     pub fn submit_code(&mut self) {
@@ -426,14 +427,20 @@ impl State {
 
     /// Left while the check ran: the answer counts for nothing. The job may have written the new keybag; put the old one
     /// back and end the sign-in.
-    fn drop_check(&mut self) {
-        match &self.keybag {
-            Some(old) => {
+    pub(super) fn drop_check(&mut self) {
+        match self.keybag.clone() {
+            Some(mut old) => {
+                // The job may have made a new secret for the platform unlock, in the place of the one of this keybag.
+                if let Some(new) = Keybag::load(&self.dir) {
+                    old.take_ways_in(&new);
+                }
                 let _ = old.save(&self.dir);
+                self.keybag = Some(old);
             }
             None if !self.is_local() => {
                 Keybag::erase(&self.dir);
                 Snapshot::erase(&self.dir);
+                self.withdraw_account();
             }
             None => {}
         }
@@ -468,6 +475,8 @@ impl State {
         // Nothing here can end the session on the server: there is no token, and it had not ended already.
         let stays = from_lock && token.is_none() && !self.lock_ui.ended;
         self.live_stop();
+        self.continue_stop();
+        self.withdraw_account();
         self.outlived = self.busy && !self.is_local();
         // A copy into or out of the account holds the session, which has to end now.
         self.drop_copies();
@@ -519,6 +528,7 @@ impl State {
         STAYS_NOTE.with(|n| n.set(stays));
         if from_lock {
             self.screen = Screen::SignIn;
+            self.look_for_account();
         }
         self.browsers_signed_out();
         let (session, dir) = (self.session.clone(), self.dir.clone());

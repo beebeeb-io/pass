@@ -71,7 +71,13 @@ final class UpgradeModel: ObservableObject {
     private var sealed = false
     private var accountMade = false
     private var needsUpload = false
-    private var touched = false   // sign_in locks the session's local vault; cancel then re-locks the app
+    private var touched = false   // a sign-in or a new account was begun: Cancel has something to end
+    /// Making the account itself was begun. Before that, what `touched` stands for is an earlier sign-in, which Cancel only ends.
+    private var createBegun = false
+    /// Cancel ended the sign-in: a call that still ran answers to nobody, and no next one starts.
+    private var left = false
+    /// Swiping the page away ends nothing, so that works only while there is nothing to end; after that Cancel closes it.
+    var swipeCloses: Bool { canCancel && !touched }
     private nonisolated static let saved = "upgrade-choice"   // "separate" | "merge:<id>" | "…|newer"
     /// The Keep/Merge choice survives a lost UserDefaults: it is also written next to the offline vault (Application Support).
     private nonisolated static var choiceFile: URL {
@@ -121,6 +127,8 @@ final class UpgradeModel: ObservableObject {
     }
     /// Cancel stops a started upgrade, never one that is finalized.
     nonisolated static func shouldAbortOnCancel(touched: Bool, finalized: Bool) -> Bool { touched && !finalized }
+    /// Cancel locks Pass only when an account was being made. After a sign-in the offline vault is still open and stays so.
+    nonisolated static func locksOnCancel(touched: Bool, finalized: Bool, creating: Bool) -> Bool { touched && !finalized && creating }
 
     init(app: AppModel, resuming: Bool = false) {
         self.app = app; self.session = app.session; self.resuming = resuming
@@ -235,6 +243,8 @@ final class UpgradeModel: ObservableObject {
 
     nonisolated static func calm(code raw: String) -> String? {
         if let line = passwordLine(raw) { return line }
+        let refusal = PassAuthBackend.code(raw: raw)
+        if PassAuthBackend.signUpRefusals.contains(refusal) { return SignUpFlowView.message(AccountKitError(code: refusal)) }
         let table: [(String, String)] = [
             ("account_deleted", "This account was deleted. To use Beebeeb again, create an account with another email address."),
             ("needs_account", "Sign-in for sync isn't available yet. Your local vault is untouched."),
@@ -244,6 +254,7 @@ final class UpgradeModel: ObservableObject {
             ("verify_failed", "Your vault stays on this iPhone, because not everything in it was found in your account."),
             ("sign_in_required", "Your sign-in ended. Sign in again to continue."),
             ("no_session_token", "Your sign-in ended. Sign in again to continue."),
+            ("partial_token_expired", "Your sign-in ended. Sign in again to continue."),
             ("locked", "Unlock your vault and try again."),
             ("unauthorized", "Your sign-in ended. Sign in again to continue."),
             ("device_revoked", "This iPhone was signed out from another device. Sign in again to continue. Nothing was removed."),
@@ -263,11 +274,17 @@ final class UpgradeModel: ObservableObject {
         return nil
     }
 
+    /// Nil too when the person went back or cancelled meanwhile: the answer belongs to a page that is gone.
     private func work<T>(_ body: @escaping @Sendable () throws -> T) async -> T? {
+        guard !left else { return nil }
+        let at = step
         busy = true; error = nil; stopped = false; passwordRefused = false
         defer { busy = false }
-        do { return try await Task.detached(priority: .userInitiated, operation: body).value }
-        catch { fail(error); return nil }
+        do {
+            let r = try await Task.detached(priority: .userInitiated, operation: body).value
+            return left || step != at ? nil : r
+        }
+        catch { if step == at { fail(error) }; return nil }
     }
 
     // MARK: lock
@@ -304,6 +321,15 @@ final class UpgradeModel: ObservableObject {
 
     func start() { error = nil; step = .signIn }
 
+    /// "Sign in with that account" on the paywall: from here it is a sign-in, also when an account was being made before.
+    func signInInstead() {
+        needsPlan = false; creating = false; createBegun = false
+        // An account made after this is a new one. Not on the fresh path: the account that was made there holds this vault's key.
+        if !fresh { accountMade = false; needsUpload = false }
+        plan = nil; choice = nil; rule = nil; report = nil
+        start()
+    }
+
     // MARK: create an account on the local vault (PI-A31..A37 content, then PI-O13 / O16)
 
     func startCreate() { error = nil; creating = true; step = .createEmail }
@@ -319,7 +345,10 @@ final class UpgradeModel: ObservableObject {
     func backFromEmail() {
         guard !busy else { return }   // a running sign-up call would carry on and seal an account whose words were never shown
         error = nil
-        if fresh { app.cancelSignUp(); return }
+        if fresh {
+            if unsure != nil { Task { await leaveUnsure() } } else { app.cancelSignUp() }
+            return
+        }
         creating = false; step = .intro
     }
 
@@ -366,6 +395,8 @@ final class UpgradeModel: ObservableObject {
 
     /// Where the flow goes once the package's password step is done, when the account was made and the upload failed.
     private var kitNext: UpgradeStep?
+    /// Fresh path: the last request got no usable answer, so the account can exist on this vault's key. The vault stays until a sign-in tells.
+    private var unsure: (email: String, password: String)?
 
     /// Like `work`, but throws (the package's screen shows the message) and never changes the step.
     private func kitWork<T>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
@@ -433,7 +464,50 @@ final class UpgradeModel: ObservableObject {
         if fresh { Task { await createRun() } } else { step = .preview }
     }
 
+    /// Whether the account was made after all: its password signs in and this vault's key is the account's. Throws when nobody can say.
+    private func madeAfterAll(_ s: PassSession, _ em: String, _ pw: String) async throws -> Bool {
+        let signedIn: Bool
+        do {
+            signedIn = try await kitWork { try s.upgradeSignIn(email: em, password: pw) == .signedIn }
+        } catch {
+            // Only the sign-in's own refusal says there is no such account.
+            if ["wrong_password", "account_deleted"].contains(PassAuthBackend.kitError(error).code) { return false }
+            throw error
+        }
+        guard signedIn else { throw AccountKitError(code: "failed") }
+        // The password was right: a fault from here on, a 401 too, never counts as "no account".
+        return try await kitWork { try s.upgradeProve(accountPhrase: nil) }
+    }
+
+    /// It was made: `kitCreated` starts the upload, then come the words. The crate did not write the key entry on this way, so `finalize` gets the words.
+    private func nowMade() {
+        unsure = nil; accountMade = true; needsUpload = true
+        provedWords = app.localWords.joined(separator: " ")
+    }
+
+    /// Back out while nobody knows whether the account exists: asked once more. No account: the vault goes, as after any failed try.
+    /// Else the vault opens offline (it holds its words); Turn on sync signs in later.
+    private func leaveUnsure() async {
+        if let u = unsure, (try? await madeAfterAll(session, u.email, u.password)) == false {
+            unsure = nil; localMade = false
+            await app.dropFreshVault()
+            app.cancelSignUp()
+            return
+        }
+        await leaveFresh()
+    }
+
     private func kitCreateFresh() async throws {
+        if let u = unsure {
+            if try await madeAfterAll(session, u.email, u.password) {
+                guard password == u.password else { throw AccountKitError(code: "first_password") }
+                email = u.email
+                nowMade()
+                return
+            }
+            unsure = nil; localMade = false
+            await app.dropFreshVault()
+        }
         let pw = password, f = app.appFetch
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         if !localMade {
@@ -461,6 +535,14 @@ final class UpgradeModel: ObservableObject {
                 kitNext = Self.freshAfterFailure(needsPlan: needsPlan, signedIn: true, wrongCode: false, faceDone: faceDone)
                 if kitNext == .failed { self.error = Self.calm(error) }
                 return
+            }
+            // No answer, or a fault after the server had saved the account: a sign-in tells. While that has no answer either, the vault stays.
+            let c = PassAuthBackend.kitError(error).code
+            if !PassAuthBackend.signUpRefusals.contains(c),
+               !["invalid_code", "password_breached", "weak_password", "breach_check_failed", "rate_limited"].contains(c) {
+                unsure = (em, pw)
+                if try await madeAfterAll(s, em, pw) { nowMade(); return }
+                unsure = nil
             }
             if Self.shouldDropFreshVault(fresh: fresh, localMade: localMade, signedIn: signedIn) {
                 localMade = false
@@ -528,7 +610,7 @@ final class UpgradeModel: ObservableObject {
         let s = session, em = email, pw = password, code = emailCode, base = AppModel.apiBase
         let keep = generatedPassword
         done = 0; total = 0; step = .progress; error = nil
-        touched = true
+        touched = true; createBegun = true
         await earlierRunEnds()
         guard !lockedOut else { wipe(); step = .failed; return }
         if !accountMade {
@@ -562,7 +644,7 @@ final class UpgradeModel: ObservableObject {
         }
         if needsUpload {
             let bridge = ProgressBridge { [weak self] d, t in Task { @MainActor in self?.done = d; self?.total = t } }
-            guard let (rep, own) = await work({ UnsavedLogins.flush(session: s); Self.saveChoice("separate"); return (try s.upgradeRun(target: .separate, rule: .keepBoth, progress: bridge), Self.keyEntries(s)) }) else { step = .failed; return }
+            guard let (rep, own) = await work({ UnsavedLogins.flush(session: s); Self.saveChoice("separate"); return (try s.upgradeRun(target: .separate, rule: .keepBoth, progress: bridge), Self.keyEntries(s)) }) else { step = fresh ? Self.freshAfterFailure(needsPlan: needsPlan, signedIn: true, wrongCode: false, faceDone: faceDone) : .failed; return }
             report = rep; keyEntries = own; needsUpload = false
         }
         await finalize()
@@ -584,10 +666,10 @@ final class UpgradeModel: ObservableObject {
 
     /// `phrase` nil proves with this vault's own phrase; a typed phrase proves the account's. A miss shows the wrong-phrase state.
     func prove(phrase: String?) async {
-        let s = session
+        let s = session, at = step
         wrongPhrase = false
         await earlierRunEnds()
-        guard !lockedOut else { return }   // closed or locked during that wait
+        guard !lockedOut, step == at else { return }   // closed, locked or gone back during that wait
         let p = phrase?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard let ok = await work({ try s.upgradeProve(accountPhrase: p) }) else { return }
         guard ok else { wrongPhrase = true; return }
@@ -621,6 +703,7 @@ final class UpgradeModel: ObservableObject {
         if case .merge(let id) = c {
             let s = session
             guard let pl = await work({ Self.shown(try s.upgradePlan(target: .merge(intoVaultId: id)), s) }) else { return }
+            guard choice == c else { return }   // another one was tapped meanwhile: Continue asks again, for that one
             plan = pl
         }
         if let name = Self.sharedVault(c, plan) { askShared = name; return }
@@ -737,14 +820,27 @@ final class UpgradeModel: ObservableObject {
 }
 
 extension UpgradeModel {
-    /// Before the run: the local vault stays as it was. A sign-in locked the session, so the app goes back to its lock screen.
+    /// Before the run: the local vault stays as it was. After a sign-in it is still open, so the person is back where they were;
+    /// an account that was being made goes back to the lock screen.
     func cancel() {
         guard canCancel else { return }
-        if Self.shouldAbortOnCancel(touched: touched, finalized: finalized) {
-            // A relaunch must not offer Resume for a run the user cancelled.
+        // A relaunch must not offer Resume for a run the user cancelled.
+        if Self.locksOnCancel(touched: touched, finalized: finalized, creating: creating && createBegun) {
             do { _ = try session.upgradeAbort(); Self.clearChoice() } catch {}
+            app.lock()
+        } else if Self.shouldAbortOnCancel(touched: touched, finalized: finalized) {
+            left = true
+            password = ""; provedWords = nil
+            // The choice goes at once: a next try may make its own. When the journal can't be removed, `prove` stops it, for nothing says what was chosen.
+            Self.clearChoice()
+            // Only while a call of this page runs: a purchase that is being handed over is not cut off.
+            let s = session
+            let f: URLSessionFetch? = busy ? app.appFetch : nil
+            Task.detached(priority: .userInitiated) {
+                await f?.stopRunning()     // a sign-in or a check that still runs holds the session: the vault would wait for it
+                _ = try? s.upgradeLeave()  // the journal and the sign-in go in one call: between two calls a next try could sign in and be signed out
+            }
         }
-        if touched && !finalized { app.lock() }
         // The offline vault is gone and its lists with it: the account's vaults open.
         if finalized { let app = app; Task { await app.finishUpgrade() } }
     }

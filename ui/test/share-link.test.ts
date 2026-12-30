@@ -52,3 +52,18 @@ test('the header Share button is hidden in Link mode', async () => {
   expect(s).toContain("ovEl?.classList.toggle('shr-linkmode', mode === 'link')")
   expect(await Bun.file(new URL('../styles/share.css', import.meta.url)).text()).toContain('.shr-linkmode .shr-hshare { display: none; }')
 })
+
+test('leaving asks about travel mode before the question', async () => {
+  const s = await src()
+  const body = s.slice(s.indexOf('async function leave(id'))
+  const hidden = body.indexOf("toast(t('share.leave.hidden')")
+  expect(hidden).toBeGreaterThan(-1)
+  expect(hidden).toBeLessThan(body.indexOf('leaveDialog(nm'))
+  // An answer that comes after a lock, or on another page, brings no question.
+  expect(body.slice(hidden, body.indexOf('leaveDialog(nm'))).toContain('if (!root.isConnected) return')
+})
+
+test("the contact's number stands under its title", async () => {
+  const css = await Bun.file(new URL('../styles/emergency.css', import.meta.url)).text()
+  expect(css).toMatch(/\.em-info\.em-num \{[^}]*flex-direction: column/)
+})

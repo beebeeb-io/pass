@@ -4,6 +4,10 @@
 .em-info { display: flex; gap: 12px; align-items: flex-start; border-radius: 12px; padding: 14px; }
 .em-info { background: var(--paper-3); }
 .em-info p { margin: 2px 0 0; font-size: 13px; color: var(--ink-2); }
+.em-info.em-num { flex-direction: column; align-items: stretch; gap: 8px; }
+.em-num .shr-groups { max-width: 300px; }
+.em-num small { font-size: 13px; color: var(--ink-2); }
+.em-body .shr-match { color: var(--ink); }
 .em-codes button { margin-top: 10px; }
 .em-sec { font-size: var(--fs-sub); font-weight: 600; color: var(--ink-3); padding: 4px 4px 0; }
 .em-card { background: var(--card); border: 1px solid var(--line); border-radius: var(--card-r); display: flex; flex-direction: column; overflow: hidden; }

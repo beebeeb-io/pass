@@ -67,6 +67,12 @@ pub fn changed_parts(old: &Item, live: &Item) -> Vec<String> {
     }
     for f in &old.fields {
         match live.fields.iter().find(|g| g.id == f.id) {
+            // An older app wrote it back under the id it shared with another field.
+            None if f.id.rsplit_once('-').is_some_and(|(id, _)| {
+                live.fields
+                    .iter()
+                    .any(|g| g.id == id && g.name == f.name && g.value == f.value)
+            }) => {}
             None => out.push(format!("{} (removed)", f.name)),
             Some(g) if g.value != f.value || g.name != f.name => out.push(f.name.clone()),
             Some(_) => {}

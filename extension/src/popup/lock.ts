@@ -95,7 +95,8 @@ export async function unlockScreen(want: boolean | View = false, note?: string):
   if (view === 'touch' && st) touchView(info, email, go)
   else if (view === 'pin' && info.pin) pinView(info, !!st, go, email)
   else passwordView(info, email, !!st, go, note)
-  if (info.cut || info.cutExport) document.querySelector('.lk .lk-foot')?.before(h('p', { class: 'lk-sub', style: 'margin-top: 12px' }, t(info.cut ? 'lockscreen.cut' : 'lockscreen.cutExport')))
+  const cutLine = info.cutImport ? 'lockscreen.cutImport' : info.cut ? 'lockscreen.cut' : info.cutExport ? 'lockscreen.cutExport' : ''
+  if (cutLine) document.querySelector('.lk .lk-foot')?.before(h('p', { class: 'lk-sub', style: 'margin-top: 12px' }, t(cutLine)))
 }
 
 function touchView(info: LockInfo, email: string, go: (v: View, n?: string) => void) {

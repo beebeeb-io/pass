@@ -13,7 +13,7 @@ import { fmtDate, fmtDay, plainError } from './format.ts'
 import { noCopyPage } from './nocopy.ts'
 import { noCopyHere, planBanner, planNow, writable } from './plan.ts'
 import { avatar, emptyState, menu as openMenu, typeMenu } from './ui.ts'
-import { editPanel } from './editor.ts'
+import { editPanel, typing as itemTyping } from './editor.ts'
 import { emergencyPanel } from './emergency.ts'
 import { exportPanel } from './export.ts'
 import { generatorPanel } from './generator.ts'
@@ -26,7 +26,7 @@ import { disposeKeyEntry, hideKeyEntry } from './key-entry.ts'
 import { approvePanel } from './link.ts'
 import { sendPanel } from './send.ts'
 import { openKeyEntry } from './key-entry.ts'
-import { askSignOut } from './signout.ts'
+import { askSignOut, signingOut } from './signout.ts'
 import { applyTheme, settingsPanel } from './settings.ts'
 import { sharePanel, sharedPanel } from './share.ts'
 import { passwordPanel } from './password.ts'
@@ -100,7 +100,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   if (!none) { try { vaults = await pass.vaults() } catch (e) { vaultsErr = e } }
   const ctx: Ctx = {
     pass, opts, vaults, vault: startVault(vaults) ?? ({ id: '', name: '', role: '' } as unknown as Vault), plan: await planNow(pass), rows: [], sel: undefined, filter: {},
-    load, reloadVaults, setVault, drawAll, go, select, fail, render, setFilter, back,
+    load, reloadVaults, setVault, drawAll, go, select, fail, render, setFilter, back, hold,
     stayChanged: (min) => { lockMin = min; const e = side.querySelector('.acct-left'); if (e) e.textContent = leftText() },
   }
   if (none || (vaultsErr !== undefined && ctx.plan?.state === 'offline')) { show(noCopyPage(ctx)); return () => {} }
@@ -124,6 +124,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   const askedClosed = new Set<string>()
   let askedAt = 0 // the last time the server was asked, always quietly: it never counts as activity
   let shown: { id: string; revision: number } | undefined // the item in the detail column, as it was drawn
+  let drawn: Panel | undefined // the panel in the detail column
   let email = ''
   let menu: 'none' | 'account' = 'none'
   let loaded = false // the first read of the vault is back: until then the page shows its shape with placeholders (frame 42)
@@ -277,6 +278,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     } catch { /* tried again later */ }
   }
   let sideReady = false
+  let held = false // a save runs, see hold()
 
   try { email = await pass.email() } catch { /* footer shows no address */ }
   try { lockMin = await pass.autoLockMinutes() } catch { /* shows "Unlocked" */ }
@@ -286,7 +288,10 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   const listCol = h('section', { class: 'listcol', 'aria-label': t('shell.items.label') }, listHost)
   const detail = h('main', { class: 'detail' })
   const search = h('input', { type: 'search', placeholder: t('shell.search'), 'aria-label': t('shell.search.aria') })
-  search.addEventListener('input', () => setFilter({ ...filt(), q: search.value || undefined }))
+  search.addEventListener('input', () => {
+    if (panel.k !== 'edit') return setFilter({ ...filt(), q: search.value || undefined })
+    void mayLeaveOnce().then((ok) => { if (ok) setFilter({ ...filt(), q: search.value || undefined }); else search.value = filt().q ?? '' })
+  })
   search.addEventListener('click', (e) => { const k = search.parentElement?.querySelector('.kbd')?.getBoundingClientRect(); if (k && e.clientX >= k.left && e.clientX <= k.right) openCmdk(cmdkCtx()) }) // the kbd chip opens the palette
   const top = h('header', { class: 'topbar' })
   // Mobile list header (PI-03): title naming the view like the sidebar does, a "<vault> · N items" line, a plural-aware search placeholder.
@@ -518,6 +523,15 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
       navItem('import', t('shell.importExport'), panel.k === 'import' || panel.k === 'export', () => lgo({ k: writable(ctx) ? 'import' : 'export' })),
     )
     side.replaceChildren(h('div', { class: 'brand' }, logoMark(26), h('span', { class: 'brand-t' }, 'Beebeeb Pass')), vaultPicker(), nav2, accountFooter())
+    if (held) holdNow()
+  }
+  /** A save runs: a click in the list would open the old version. Lock, and on a phone the way to it, stay. */
+  function hold(on: boolean) { held = on; holdNow() }
+  function holdNow() {
+    listCol.toggleAttribute('inert', held)
+    for (const el of top.children) el.toggleAttribute('inert', held && !el.classList.contains('navtoggle'))
+    for (const el of side.children) el.toggleAttribute('inert', held && !el.classList.contains('acct'))
+    for (const el of side.querySelectorAll('.acct > *')) el.toggleAttribute('inert', held && !el.hasAttribute('data-lock'))
   }
 
   /** The Vaults section: vaultNav's rows with a "+" in the header instead of its "Vaults and types" and "New vault" rows. */
@@ -557,7 +571,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
       const next = dark ? 'light' : 'dark'
       applyTheme(next); void pass.setSetting('theme', next).catch(() => undefined)
     } }, sunMoon())
-    const lockBtn = h('button', { class: 'ghost ib', type: 'button', title: t('shell.lock'), 'aria-label': t('shell.lock'), onclick: () => void lockNow() }, icon('lock', 17))
+    const lockBtn = h('button', { class: 'ghost ib', type: 'button', 'data-lock': '1', title: t('shell.lock'), 'aria-label': t('shell.lock'), onclick: () => void lockNow() }, icon('lock', 17))
     const item = (ic: string, label: string, fn: () => void) =>
       h('button', { type: 'button', role: 'menuitem', onclick: () => { menu = 'none'; fn(); drawSide() } }, icon(ic, 16), label)
     return h('div', { class: 'acct' }, who, theme, lockBtn,
@@ -578,8 +592,8 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
       }
       await openKeyEntry(cmdkCtx(), itemId)
     }
-    if (!(await mayLeaveOnce()) || !(await askSignOut(pass, showWords))) return
-    await clearClipboardNow(); await pass.signOut(); await render()
+    if (!(await mayLeaveOnce()) || !(await askSignOut(pass, showWords, ctx.opts.typingElsewhere?.()))) return
+    await clearClipboardNow(); await signingOut(() => pass.signOut()); await render()
   }
 
   /** The + menu (the shared typeMenu): the six types, the generator and import. */
@@ -605,6 +619,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
       avatar(email || '?', 28),
     )
     drawHead()
+    if (held) holdNow()
   }
 
   function measure() {
@@ -717,18 +732,21 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     disposeKeyEntry() // whatever the entry showed goes with the old panel
     app.setAttribute('data-mode', modeOf(panel.k)); drawState()
     ctx.canLeave = undefined
+    drawn = panel
     const open = panel.k === 'item' ? current() : undefined
     shown = open && { id: open.id, revision: open.revision }
     const body = (PANEL[panel.k] as (p: Panel) => HTMLElement)(panel)
     detail.replaceChildren(
       h('button', { class: 'backbtn', type: 'button', onclick: () => { back(() => { if (modeOf(panel.k) === 'list') { setView('list'); record('replace') } else setFilter(filt()) }) } }, icon('back', 16), t('shell.back')), body)
   }
-  function drawAll() { drawSide(); drawTop(); drawList(); drawDetail() }
+  /** What is being typed stays: an answer that comes late (a file that is up) draws the rest, not the open editor. */
+  function drawAll() { drawSide(); drawTop(); drawList(); if (panel.k !== 'edit' || drawn !== panel || !itemTyping()) drawDetail() }
 
   const typing = (e: Event) => { const el = e.target as HTMLElement | null; return !!el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable) }
   function onKey(e: KeyboardEvent) {
     const mod = e.metaKey || e.ctrlKey
     if (mod && e.shiftKey && e.key.toLowerCase() === 'l') { e.preventDefault(); return void lockNow() }
+    if (held) return // a save runs: only Lock
     // An open question, dialog, menu or the palette has the keyboard: no Escape, Enter or arrow may act on the page behind it.
     if (document.querySelector('body > .dlg-scrim, body > .cmdk-scrim, body > .menu, body > .vmenu')) return
     if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); return openCmdk(cmdkCtx()) }
@@ -742,6 +760,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     }
     if (mod || e.altKey) return
     if (e.key === '/' && !typing(e)) { e.preventDefault(); search.focus(); return }
+    if (panel.k === 'edit' && itemTyping()) return // no arrow or Enter beside the form takes away what is typed
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       if (typing(e) && e.target !== search) return
       const rs = visible()
@@ -779,6 +798,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   ])
   if (ended) return () => {}
   loaded = true
+  ctx.listed = true
   // Frame 35 opens with the first item shown in the detail pane (wide layouts only; on a phone the list comes first).
   if (!ctx.sel && !mobile?.matches) ctx.sel = visible()[0]?.id
   drawAll()

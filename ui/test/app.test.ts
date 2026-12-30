@@ -12,7 +12,7 @@ test('import preview counts every type and adds up to the total', () => {
   const counts = { login: 3, wifi: 1, passport: 1, driver_licence: 2, ssh: 1, custom: 1, future_type: 2 }
   const total = Object.values(counts).reduce((a, b) => a + b, 0)
   const line = importCounts({ total, counts: counts as any, skipped: [] })
-  expect(line).toBe('3 logins, 1 custom items, 1 wi-fi networks, 1 ssh keys, 1 passports, 2 driver licences, 2 other')
+  expect(line).toBe('3 logins, 1 custom item, 1 Wi-Fi network, 1 SSH key, 1 passport, 2 driver licences, 2 other')
   expect(line.split(', ').reduce((a, x) => a + Number(x.split(' ')[0]), 0)).toBe(total)
 })
 test('generator helpers', () => {

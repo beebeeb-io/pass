@@ -11,9 +11,9 @@ native-http = ["dep:ureq"]
 
 [dependencies]
 ureq = { version = "3.5", optional = true }
-beebeeb-core = { git = "https://github.com/beebeeb-io/core", rev = "235bb58911a5c5988ef68f701ab8bc823863e74a", default-features = false }
-beebeeb-account = { git = "https://github.com/beebeeb-io/core", rev = "235bb58911a5c5988ef68f701ab8bc823863e74a" }
-core-flows = { package = "beebeeb-api", git = "https://github.com/beebeeb-io/core", rev = "235bb58911a5c5988ef68f701ab8bc823863e74a", default-features = false }
+beebeeb-core = { git = "https://github.com/beebeeb-io/core", rev = "63bd90ea2c75f9bfbaf2bc4ef0008f942f1f88fe", default-features = false }
+beebeeb-account = { git = "https://github.com/beebeeb-io/core", rev = "63bd90ea2c75f9bfbaf2bc4ef0008f942f1f88fe" }
+core-flows = { package = "beebeeb-api", git = "https://github.com/beebeeb-io/core", rev = "63bd90ea2c75f9bfbaf2bc4ef0008f942f1f88fe", default-features = false }
 hkdf = "0.12"
 hmac = "0.12"
 sha1 = "0.10"

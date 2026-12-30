@@ -201,6 +201,9 @@ struct MainTabs: View {
             }
             .toggleStyle(BBSwitchStyle())
         }
+        .alert("That didn't work", isPresented: Binding(get: { app.actionFailed != nil }, set: { if !$0 { app.actionFailed = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(verbatim: app.actionFailed ?? "") }
         .alert("Move from Apple Passwords", isPresented: Binding(get: { exchange.failure != nil }, set: { if !$0 { exchange.failure = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(exchange.failure ?? "") }

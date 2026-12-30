@@ -143,7 +143,7 @@ struct AttachmentRows: View {
                 HStack(spacing: 12) {
                     Image(systemName: "paperclip").foregroundStyle(t.textSecondary).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: f.name).font(.body).foregroundStyle(t.text).lineLimit(3).multilineTextAlignment(.leading)
+                        Text(verbatim: f.name).font(.body).foregroundStyle(t.text).fitLines(3).multilineTextAlignment(.leading)
                         Text(verbatim: size).font(.footnote).foregroundStyle(t.textSecondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

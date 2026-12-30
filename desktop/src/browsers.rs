@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 const DEV_ID: &str = "jakpgmdokgefemkokciimljinncamiej";
 /// The Chrome Web Store ID; the default Chrome ID in release builds.
 const CHROME_STORE_ID: &str = "bgeoohifkjnkofoldimneekfmdffebib";
+/// The Edge Add-ons ID; the default Edge ID in release builds.
+const EDGE_STORE_ID: &str = "hkcbdgjbhpicekpkhdagjpbjbjmneobo";
 
 const fn or(v: Option<&'static str>, d: &'static str) -> &'static str {
     match v {
@@ -30,7 +32,14 @@ pub const CHROME_URL: &str = or(
     option_env!("PASS_EXT_CHROME_URL"),
     "https://chromewebstore.google.com/detail/bgeoohifkjnkofoldimneekfmdffebib",
 );
-pub const EDGE_ID: &str = or(option_env!("PASS_EXT_EDGE_ID"), DEV_ID);
+pub const EDGE_ID: &str = or(
+    option_env!("PASS_EXT_EDGE_ID"),
+    if cfg!(debug_assertions) {
+        DEV_ID
+    } else {
+        EDGE_STORE_ID
+    },
+);
 pub const EDGE_URL: &str = or(option_env!("PASS_EXT_EDGE_URL"), "");
 /// Firefox has no store ID the app checks; the add-on id is fixed by the extension's manifest.
 pub const FIREFOX_ID: &str = beebeeb_pass_nm::trust::FIREFOX_EXTENSION_ID;

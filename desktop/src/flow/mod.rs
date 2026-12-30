@@ -22,6 +22,7 @@ mod account;
 mod attachments;
 mod auth;
 pub mod backup;
+pub mod continue_as;
 pub mod downgrade;
 mod editor;
 pub mod emergency;
@@ -67,6 +68,8 @@ pub enum Fail {
     /// Sign-in refused (wrong email or password, or the server said no).
     Auth,
     WrongCode,
+    /// The code came after the server's five minutes: only the password starts a new try.
+    CodeTooLate,
     /// The lock screen's password was changed elsewhere and the account has a second step: ask for the code.
     NeedsCode,
     /// The password was changed elsewhere and the server has no copy to open: ask for the 12 words once.
@@ -153,6 +156,7 @@ impl Fail {
             Fail::WrongPassword => "That password isn't right.",
             Fail::Auth => "Beebeeb couldn't sign you in. Check your email and password.",
             Fail::WrongCode => "That code isn't right.",
+            Fail::CodeTooLate => "That took too long. Go back and enter your password again.",
             Fail::NeedsCode | Fail::CodeAgain => "Enter the code from your authenticator app.",
             Fail::NeedsWords => {
                 "Your password was changed on another device. Enter your 12 words once to open Pass here."

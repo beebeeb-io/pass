@@ -24,6 +24,14 @@ export async function refreshPlan(): Promise<void> {
   if (!st.onEsc && app?.querySelector?.('.search, .no-copy, .error-view')) await render()
 }
 
+const PLAN_MS = 3000
+/** Asks the server now, for a page that depends on the answer. No answer in 3 seconds: what is known stays. */
+export async function freshPlan(): Promise<void> {
+  lastAsk = Date.now()
+  const p = await Promise.race([pass.plan(true).then((x) => x?.state ?? 'full', () => undefined), new Promise<undefined>((ok) => setTimeout(() => ok(undefined), PLAN_MS))])
+  if (p) st.plan = p
+}
+
 /** Opens the plans page. `keepPopup`: in a background tab, so the popup stays open (a form is on screen). */
 export const openPlans = (keepPopup = false): void => {
   try {

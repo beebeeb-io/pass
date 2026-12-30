@@ -145,3 +145,13 @@ test('quiet myItemShares and the Pass wrappers do not touch the idle timer', asy
   await myItemShares(c)
   expect(touched).toBe(1)
 })
+
+test('a person whose number was compared is marked', async () => {
+  const { members } = await import('../src/pass/share.ts')
+  const list = await members(kvCore({
+    ownUserId: async () => 'u-cmp',
+    peersList: () => [{ email: 'a@x.eu', user_id: 'u1', key_fp: 'f', compared: true }, { email: 'b@x.eu', user_id: 'u2', key_fp: 'g', compared: false }],
+    members: async () => [{ user_id: 'u1', role: 'viewer' }, { user_id: 'u2', role: 'viewer' }, { user_id: 'u3', role: 'viewer' }],
+  }, {}), 'v')
+  expect(list.map((m) => [m.userId, m.compared])).toEqual([['u1', true], ['u2', false], ['u3', false]])
+})

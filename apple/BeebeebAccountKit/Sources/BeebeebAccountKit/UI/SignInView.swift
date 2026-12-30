@@ -2,7 +2,7 @@ import SwiftUI
 
 /// What went wrong on an account screen, from core's error code. Screens show copy for the issue; the code itself is never shown or logged.
 enum AuthIssue: Equatable {
-    case offline, rateLimited, locked, deleted, wrongWords(Int?), mismatch, other
+    case offline, rateLimited, locked, deleted, wrongWords(Int?), mismatch, expired, other
 
     init(_ error: Error) {
         let c = ((error as? AccountKitError)?.code ?? "").lowercased()
@@ -10,6 +10,7 @@ enum AuthIssue: Equatable {
         else if c.contains("rate") || c.contains("429") || c.contains("too_many") { self = .rateLimited }
         else if c.contains("locked") { self = .locked }
         else if c.contains("deleted") { self = .deleted }
+        else if c == "partial_token_expired" { self = .expired }   // the code came after the time the server waits for it
         else if c.contains("wrong_words") || c.contains("wrong_phrase") {
             self = .wrongWords(c.split(separator: ":").last.flatMap { Int($0) })
         }
@@ -26,7 +27,7 @@ enum AuthIssue: Equatable {
         case .deleted: "This account was deleted. To use Beebeeb again, create an account with another email address."
         case .wrongWords: nil
         case .offline: nil
-        case .other: "Something went wrong. Nothing was unlocked. Try again."
+        case .expired, .other: "Something went wrong. Nothing was unlocked. Try again."
         }
     }
 }
@@ -89,6 +90,7 @@ struct AccBanner: View {
                 Text(title).font(.subheadline.weight(.semibold))
                 Text(text).font(.footnote).foregroundStyle(t.textSecondary)
             }
+            .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
         .padding(Space.md).frame(maxWidth: .infinity, alignment: .leading)
@@ -134,13 +136,22 @@ public struct SignInView: View {
     var mark: Image?
 
     public struct ContinueAs: Equatable {
-        public var name: String, email: String, signedInTo: String
-        public init(name: String, email: String, signedInTo: String) { self.name = name; self.email = email; self.signedInTo = signedInTo }
+        public var name: String, email: String, signedInTo: String, faceID: Bool
+        public init(name: String, email: String, signedInTo: String, faceID: Bool = true) {
+            self.name = name; self.email = email; self.signedInTo = signedInTo; self.faceID = faceID
+        }
     }
 
     public func passkey(_ action: @escaping () -> Void) -> SignInView { var v = self; v.onPasskey = action; return v }
 
     public func logo(_ image: Image) -> SignInView { var v = self; v.mark = image; return v }
+
+    /// The address the field starts with: the account this device had. The person can change it.
+    public func startingEmail(_ address: String) -> SignInView {
+        var v = self
+        if !address.isEmpty { v._email = State(initialValue: address) }
+        return v
+    }
 
     /// Called on every change of the email field and once when the screen appears.
     public func onEmail(_ note: @escaping (String) -> Void) -> SignInView { var v = self; v.onEmailNote = note; return v }
@@ -208,22 +219,24 @@ public struct SignInView: View {
         .accessibilityElement(children: .ignore).accessibilityLabel(Text("Beebeeb \(appName)"))
     }
 
-    /// PI-A02: "Continue as <name>", the email, where it is signed in, and the Face ID button.
+    /// PI-A02: "Continue as <name>", the email, where it is signed in, and the button (Face ID, or "Continue" for the passcode).
     private func continueCard(_ who: ContinueAs, _ action: @escaping () -> Void) -> some View {
-        let initials = who.name.split(separator: " ").prefix(2).compactMap { $0.first.map(String.init) }.joined().uppercased()
+        let initials = who.name.split(whereSeparator: { " ._-+".contains($0) }).prefix(2).compactMap { $0.first.map(String.init) }.joined().uppercased()
         return VStack(alignment: .leading, spacing: Space.md) {
             HStack(spacing: Space.md) {
                 Text(initials).font(.subheadline.weight(.bold)).foregroundStyle(Color(hex: t.dark ? 0x0f1a2b : 0x1c2a40))
+                    .lineLimit(1).minimumScaleFactor(0.4)
                     .frame(width: 40, height: 40).background(Color(hex: t.dark ? 0x8fb0d8 : 0xc5dcf5), in: Circle())
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Continue as \(who.name)").font(.headline)
-                    Text(who.email).font(.system(size: 11, design: .monospaced)).foregroundStyle(t.textSecondary)
+                    Text(who.email).font(.system(.caption2, design: .monospaced)).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
                     Text("Signed in to \(who.signedInTo) on this iPhone").font(.caption).foregroundStyle(t.textSecondary)
                 }
+                .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
             .accessibilityElement(children: .combine)
-            AccPrimaryButton(title: "Continue with Face ID", systemImage: "faceid", id: "continue-faceid", action: action)
+            AccPrimaryButton(title: who.faceID ? "Continue with Face ID" : "Continue", systemImage: who.faceID ? "faceid" : nil, id: "continue-faceid", action: action)
         }
         .padding(14)
         .background(t.card, in: RoundedRectangle(cornerRadius: Radius.xl))
@@ -240,7 +253,7 @@ public struct SignInView: View {
     private func orDivider(_ word: LocalizedStringKey) -> some View {
         HStack(spacing: Space.md) {
             Rectangle().fill(t.separator).frame(height: 0.5)
-            Text(word).font(.caption).foregroundStyle(t.textTertiary).fixedSize()
+            Text(word).font(.caption).foregroundStyle(t.textTertiary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).layoutPriority(1)
             Rectangle().fill(t.separator).frame(height: 0.5)
         }.accessibilityElement(children: .combine)
     }
@@ -249,7 +262,7 @@ public struct SignInView: View {
         VStack(alignment: .leading, spacing: Space.md) {
             brandRow
             VStack(alignment: .leading, spacing: 6) {
-                Text("Sign in to \(appName)").font(.largeTitle.bold())
+                Text("Sign in to \(appName)").font(.largeTitle.bold()).fixedSize(horizontal: false, vertical: true)
                 Text("One Beebeeb account for Drive, Pass, VPN, Chat and Mail.")
                     .font(.body).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -272,7 +285,7 @@ public struct SignInView: View {
                     HStack(alignment: .top, spacing: Space.sm) {
                         Image(systemName: "info.circle").foregroundStyle(t.textSecondary)
                         Text("Five wrong tries lock an account for 30 s to 15 min. We email its owner an unlock link.")
-                            .font(.footnote).foregroundStyle(t.textSecondary)
+                            .font(.footnote).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(Space.md).background(t.tile, in: RoundedRectangle(cornerRadius: Radius.xl)).padding(.top, Space.xs)
                 }
@@ -284,7 +297,7 @@ public struct SignInView: View {
                     Button(action: onPasskey) { Label("Use a passkey", systemImage: "person.badge.key") }
                         .labelStyle(PasskeyLabel()).underline().accessibilityIdentifier("use-passkey")
                 }
-            }.font(.subheadline).foregroundStyle(t.textSecondary)
+            }.font(.subheadline).fixedSize(horizontal: false, vertical: true).foregroundStyle(t.textSecondary)
             Spacer(minLength: 0)
             AccPrimaryButton(title: working ? "Unlocking vault..." : "Sign in", busy: working, outlined: continueAs != nil, id: "sign-in", action: submit).disabled(!canSubmit)
             if continueAs == nil {
@@ -295,7 +308,7 @@ public struct SignInView: View {
                 HStack(spacing: 4) {
                     Text("New to Beebeeb?").foregroundStyle(t.textTertiary)
                     Button("Create an account", action: onCreateAccount).underline().foregroundStyle(t.text)
-                }.font(.subheadline).frame(maxWidth: .infinity)
+                }.font(.subheadline).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity)
             }
         }
         .padding(.horizontal, 20).padding(.top, Space.xl).padding(.bottom, 12)
