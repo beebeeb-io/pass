@@ -422,7 +422,9 @@ struct AFTextOption: Identifiable, Hashable, Sendable {
             out.append(AFTextOption(id: "totp", label: String(localized: "One-time code"), value: t, secret: false, isCode: true))
         }
         for f in item.fields where f.id != userId && f.id != passId && !f.value.isEmpty {
-            out.append(AFTextOption(id: f.id, label: f.name, value: f.value, secret: f.kind == "hidden"))
+            // A field that is a one-time code hands over the code, never its secret; one that can't be read stays dots.
+            let isCode = f.kind == "otp" && (try? totpState(secretOrUri: f.value, unixSecs: 0)) != nil
+            out.append(AFTextOption(id: f.id, label: f.name, value: f.value, secret: f.isSecret && !isCode, isCode: isCode))
         }
         if !item.notes.isEmpty { out.append(AFTextOption(id: "notes", label: String(localized: "Note"), value: item.notes, secret: true)) }
         return out

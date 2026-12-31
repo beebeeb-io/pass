@@ -149,7 +149,7 @@ function list(ctx: Ctx, res: Result, view: View, busy?: boolean): HTMLElement[] 
     out.push(h('div', { class: 'group' }, ...g.map((e) => h('div', { class: 'row hl-row' },
       tile(e.row.item),
       h('span', { class: 'hl-txt' }, h('span', { class: 'hl-title' }, e.row.item.title),
-        h('span', { class: 'hl-meta' }, e.row.item.fields.find((f) => f.kind !== 'hidden' && /user|email/i.test(f.name) && f.value)?.value ?? e.vault.name)),
+        h('span', { class: 'hl-meta' }, e.row.item.fields.find((f) => f.kind !== 'hidden' && f.kind !== 'otp' && /user|email/i.test(f.name) && f.value)?.value ?? e.vault.name)),
       ...(mayWrite(ctx.plan) ? [h('button', { class: 'pill warn hl-change', type: 'button', 'aria-label': t('health.changeLabel', { title: e.row.item.title }),
         onclick: async () => { if (e.vault.id !== ctx.vault.id) await ctx.setVault(e.vault, true); ctx.go({ k: 'edit', row: e.row, type: e.row.item.type }) } }, t('health.change'))] : [])))))
   })
@@ -179,7 +179,7 @@ function problems(ctx: Ctx, res: Result, busy: boolean): HTMLElement[] {
       rows.push(h('div', { class: 'row hl-row' },
         tile(e.row.item),
         h('span', { class: 'hl-txt' }, h('span', { class: 'hl-title' }, e.row.item.title),
-          h('span', { class: 'hl-meta' }, e.row.item.fields.find((f) => f.kind !== 'hidden' && /user|email/i.test(f.name) && f.value)?.value ?? e.vault.name)),
+          h('span', { class: 'hl-meta' }, e.row.item.fields.find((f) => f.kind !== 'hidden' && f.kind !== 'otp' && /user|email/i.test(f.name) && f.value)?.value ?? e.vault.name)),
         h('span', { class: 'pill hl-badge ' + (view === 'old' || view === 'reused' ? 'warn' : 'bad') }, badge),
         ...(mayWrite(ctx.plan) ? [h('button', { class: 'sm hl-fix', type: 'button', 'aria-label': t('health.changeLabel', { title: e.row.item.title }),
           onclick: async () => { if (e.vault.id !== ctx.vault.id) await ctx.setVault(e.vault, true); ctx.go({ k: 'edit', row: e.row, type: e.row.item.type }) } }, t('health.fix'))] : [])))

@@ -2,6 +2,7 @@
 import { applyFilter, daysLeft, expiryState, expiryEnd, listSections, railLetters, subtitle, usageKey, CHIP_TYPES, TYPE_PLURAL } from '../list.ts'
 import type { Item, ItemRow, ItemType, Vault } from '../pass.ts'
 import { isKeyEntry, onVaultChanged } from '../pass.ts'
+import { firstCode } from '../pass/items.ts'
 import { keyTile, openKeyEntry } from './key-entry.ts'
 import { matchTier } from '../pass/search.ts'
 import { t } from '../i18n.ts'
@@ -27,7 +28,7 @@ const mod = /Mac|iPhone|iPad/.test(navigator.platform) ? '\u2318' : 'Ctrl+'
 const shift = /Mac|iPhone|iPad/.test(navigator.platform) ? '\u21e7' : 'Shift+'
 const alt = /Mac|iPhone|iPad/.test(navigator.platform) ? '\u2325' : 'Alt+'
 
-const usernameOf = (i: Item) => i.fields.find((f) => f.kind !== 'hidden' && /user|email/i.test(f.name) && f.value)?.value
+const usernameOf = (i: Item) => i.fields.find((f) => f.kind !== 'hidden' && f.kind !== 'otp' && /user|email/i.test(f.name) && f.value)?.value
 const passwordOf = (i: Item) => (i.fields.find((f) => f.kind === 'hidden' && /pass/i.test(f.name) && f.value) ?? i.fields.find((f) => f.kind === 'hidden' && f.value))?.value
 const fmtExpiry = (e: string) => { const end = expiryEnd(e); return end ? new Date(end - 1).toISOString().slice(0, e.length > 7 ? 10 : 7) : e }
 
@@ -133,8 +134,8 @@ export function itemList(ctx: Ctx, filter: ListFilter): { el: HTMLElement; reado
       [{ label: t('itemlist.open'), hint: '\u21b5', run: () => ctx.select(r.id) },
         ...(usernameOf(i) ? [{ label: t('itemlist.copyUser'), hint: mod + 'U', run: copyField(r, 'itemlist.labelUser', usernameOf(i), 'itemlist.noUser') }] : []),
         ...(passwordOf(i) ? [{ label: t('itemlist.copyPass'), hint: shift + mod + 'C', run: copyField(r, 'itemlist.labelPass', passwordOf(i), 'itemlist.noPass') }] : []),
-        ...(i.totp ? [{ label: t('itemlist.copyCode'), hint: alt + mod + 'C', run: async () => {
-          try { const c = (await ctx.pass.totp(i.totp!)).code; copied(r); await copyText(ctx.pass, c, t('itemlist.labelCode')) } catch (e) { toast(ctx.fail(e)) } } }] : []),
+        ...(firstCode(i) ? [{ label: t('itemlist.copyCode'), hint: alt + mod + 'C', run: async () => {
+          try { const c = (await ctx.pass.totp(firstCode(i)!)).code; copied(r); await copyText(ctx.pass, c, t('itemlist.labelCode')) } catch (e) { toast(ctx.fail(e)) } } }] : []),
         ...(site ? [{ label: t('itemlist.openSite'), hint: shift + mod + 'O', run: () => { window.open(site, '_blank', 'noopener,noreferrer') } }] : [])],
       !write ? [] : [{ label: t('itemlist.share'), hint: shift + mod + 'S', run: () => ctx.go({ k: 'share', vaultId: vid, itemId: r.id }) },
         { label: t('itemlist.edit'), hint: mod + 'E', run: () => ctx.go({ k: 'edit', row: r, type: i.type }) }],

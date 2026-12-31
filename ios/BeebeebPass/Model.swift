@@ -169,6 +169,12 @@ struct PassItem: Codable, Hashable {
     /// The item's own fields followed by those of each section.
     var allFields: [ItemField] { fields + sections.flatMap(\.fields) }
 
+    /// The secret of the item's first one-time code: its own, else the first field of the kind "otp", also in a section.
+    var firstCode: String? {
+        if let t = totp, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return t }
+        return allFields.first { $0.kind == "otp" && !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }?.value
+    }
+
     /// The value of the first field with this name, compared case-insensitively ("Password" finds "password").
     func field(_ name: String) -> String? { fields.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value }
     /// The login's user field and password field, by the one rule (CredentialFields) every caller shares.
@@ -206,9 +212,9 @@ enum CredentialFields {
     private static func matches(_ name: String, _ pattern: String) -> Bool {
         name.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
     }
-    /// The first field whose kind is not "hidden" and whose name matches /user|e-?mail|login/i.
+    /// The first field whose kind is not "hidden" or "otp" and whose name matches /user|e-?mail|login/i.
     static func userIndex(names: [String], kinds: [String]) -> Int? {
-        names.indices.first { $0 < kinds.count && kinds[$0] != "hidden" && matches(names[$0], "user|e-?mail|login") }
+        names.indices.first { $0 < kinds.count && kinds[$0] != "hidden" && kinds[$0] != "otp" && matches(names[$0], "user|e-?mail|login") }
     }
     /// The first "hidden" field matching /pass/i; else, only for a login, the first "hidden" field.
     static func passwordIndex(names: [String], kinds: [String], type: String) -> Int? {
@@ -224,7 +230,7 @@ struct VaultItem: Identifiable, Hashable {
     /// The row's second line: username, or the first hidden field names for a server/API item.
     var subtitle: String {
         if let u = item.username { return u }
-        if let e = item.field("email"), !e.isEmpty { return e }
+        if let e = item.fields.first(where: { !$0.isSecret && $0.name.caseInsensitiveCompare("email") == .orderedSame })?.value, !e.isEmpty { return e }
         if let u = item.urls.first, let h = SiteText.hostPort(u) { return h }
         return item.typeLabel
     }

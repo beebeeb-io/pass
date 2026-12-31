@@ -43,6 +43,8 @@ const WARNING = "Beebeeb can't read this, but anyone with these 12 words can ope
 const DOTS = '\u2022'.repeat(16)
 /** The entry's fields this screen draws by name; the two secrets are never taken from the item. */
 const KNOWN = new Set(['Master key', 'Earlier master key', 'Email', 'Password', 'API base', 'User ID', 'Created'])
+/** Kinds whose value is never drawn on this screen. */
+const SECRET = new Set<string>(['hidden', 'pin', 'otp', 'ssh_private'])
 
 /** The lock screen's red banner, with the shield these screens are drawn with. */
 const alertBanner = (text: string) => h('div', { class: 'lk-banner', role: 'alert' }, icon('shield-alert', 16), h('span', {}, text))
@@ -169,10 +171,12 @@ export function keyEntryScreen(vaultId: string, row: ItemRow, back: () => void, 
     if (value('API base')) rows.push(plain('globe', 'Server', hostOf(value('API base'))))
     if (value('User ID')) rows.push(plain('user', 'User ID', value('User ID')))
     // What an older app added to the entry stays readable.
-    for (const f of it.fields) if (f.value && !KNOWN.has(f.name)) rows.push(plain('user', f.name, f.value))
+    // A setup key of a code, a PIN or a private key is only named, in the line below.
+    const added = it.fields.filter((f) => f.value && !KNOWN.has(f.name))
+    for (const f of added) if (!SECRET.has(f.kind)) rows.push(plain('user', f.name, f.value))
     for (const u of it.urls) rows.push(plain('globe', 'Website', u))
     if (it.notes) rows.push(plain('note', 'Notes', it.notes))
-    const also = alsoStored(it, [...(it.sections ?? []).flatMap((s) => s.fields).filter((f) => f.value).map((f) => f.name), ...storedExtras(it)])
+    const also = alsoStored(it, [...added.filter((f) => SECRET.has(f.kind)).map((f) => f.name), ...(it.sections ?? []).flatMap((s) => s.fields).filter((f) => f.value).map((f) => f.name), ...storedExtras(it)])
     if (also) rows.push(h('p', { class: 'sub' }, also))
     const created = fmtDate(value('Created') || it.created)
     if (created) rows.push(h('div', { class: 'cf pe-static' }, uiIcon('calendar', 18),

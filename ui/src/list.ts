@@ -103,7 +103,7 @@ const norm = (s: string) => s.trim().toLowerCase()
 
 /** Username-like values: visible fields whose name says user or email. */
 const usernames = (item: Item): string[] =>
-  item.fields.filter((f) => f.kind !== 'hidden' && /user|email/i.test(f.name) && f.value).map((f) => f.value)
+  item.fields.filter((f) => f.kind !== 'hidden' && f.kind !== 'otp' && /user|email/i.test(f.name) && f.value).map((f) => f.value)
 
 /** Query over title, username, urls, notes, field names, visible field values and tags (never hidden values): the same set the ranking (pass/search.ts) scores. */
 const queryHay = new WeakMap<Item, string[]>()
@@ -112,7 +112,7 @@ export function matchesQuery(item: Item, q: string): boolean {
   if (!n) return true
   let h = queryHay.get(item)
   if (!h) {
-    h = [item.title, ...usernames(item), ...item.urls, ...item.fields.map((f) => f.name), ...item.fields.filter((f) => f.kind !== 'hidden').map((f) => f.value), item.notes ?? '', ...(item.tags ?? [])].map((s) => s.toLowerCase())
+    h = [item.title, ...usernames(item), ...item.urls, ...item.fields.map((f) => f.name), ...item.fields.filter((f) => f.kind !== 'hidden' && f.kind !== 'otp').map((f) => f.value), item.notes ?? '', ...(item.tags ?? [])].map((s) => s.toLowerCase())
     queryHay.set(item, h)
   }
   return h.some((s) => s.includes(n))

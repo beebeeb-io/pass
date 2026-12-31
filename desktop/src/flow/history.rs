@@ -83,6 +83,34 @@ pub fn changed_parts(old: &Item, live: &Item) -> Vec<String> {
             out.push(format!("{} (added)", g.name));
         }
     }
+    // Ids are unique within one list only, so fields are compared per section.
+    let called = |n: &str| if n.is_empty() { "Section".to_string() } else { n.to_string() };
+    for sec in &old.sections {
+        let Some(now) = live.sections.iter().find(|x| x.id == sec.id) else {
+            out.push(format!("{} (removed)", called(&sec.name)));
+            continue;
+        };
+        if now.name != sec.name {
+            out.push(called(&sec.name));
+        }
+        for f in &sec.fields {
+            match now.fields.iter().find(|g| g.id == f.id) {
+                None => out.push(format!("{} (removed)", f.name)),
+                Some(g) if g.value != f.value || g.name != f.name => out.push(f.name.clone()),
+                Some(_) => {}
+            }
+        }
+        for g in &now.fields {
+            if !sec.fields.iter().any(|f| f.id == g.id) {
+                out.push(format!("{} (added)", g.name));
+            }
+        }
+    }
+    for now in &live.sections {
+        if !old.sections.iter().any(|x| x.id == now.id) {
+            out.push(format!("{} (added)", called(&now.name)));
+        }
+    }
     if old.notes != live.notes {
         out.push("Notes".to_string());
     }

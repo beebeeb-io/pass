@@ -30,7 +30,7 @@ export const TEMPLATES: Record<ItemType, Spec[]> = {
 /** The types in the new-item menu (PM-07g), in order. */
 export const NEW_TYPES: ItemType[] = ['login', 'password', 'note', 'card', 'identity', 'ssh', 'wifi', 'api_credential', 'passport', 'driver_licence', 'document', 'custom']
 /** The kinds a user can add as a custom field (PM-07h). */
-export const CUSTOM_KINDS: FieldKind[] = ['text', 'hidden', 'url', 'email', 'phone', 'date', 'totp']
+export const CUSTOM_KINDS: FieldKind[] = ['text', 'hidden', 'url', 'email', 'phone', 'date', 'otp']
 
 let seq = 0
 export const newFieldId = () => (globalThis.crypto?.randomUUID?.() ?? `f${Date.now()}${seq++}`)
@@ -58,7 +58,8 @@ export function normalizeUrl(raw: string): string {
 export function normalizeTotp(raw: string): string {
   const s = raw.trim()
   if (/^otpauth:\/\//i.test(s)) return s
-  return s.replace(/[\s-]+/g, '').toUpperCase()
+  const key = s.replace(/[\s-]+/g, '').toUpperCase()
+  return /^[A-Z2-7]+=*$/.test(key) ? key : s // what is no setup key stays as it was typed
 }
 
 // ---- custom fields ----
@@ -81,7 +82,7 @@ const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/
 const EMAIL = /^[^\s@]+@[^\s@]+$/
 function cleanField(f: Field): Field {
   const out: Field = { ...f, name: f.name.trim() }
-  if (f.kind === 'totp') out.value = normalizeTotp(f.value)
+  if (f.kind === 'otp') out.value = normalizeTotp(f.value)
   if (f.kind === 'url') out.value = normalizeUrl(f.value)
   if (!f.requestable) delete out.requestable
   return out

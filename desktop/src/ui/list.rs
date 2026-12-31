@@ -74,115 +74,39 @@ pub(super) enum Ic {
     SignOut,
     /// Two people: a vault that somebody else shares.
     People,
+    /// A passkey on an item.
+    Passkey,
     #[allow(dead_code)]
     Globe,
 }
 
-fn ring(d: f32, c: rune::Color) -> El {
-    el().w(d).h(d).radius(d / 2.0).border(1.5, c)
-}
-
-fn boxr(w: f32, h: f32, r: f32, c: rune::Color) -> El {
-    col()
-        .w(w)
-        .h(h)
-        .radius(r)
-        .border(1.5, c)
-        .items_center()
-        .justify_center()
-}
-
-fn bar(w: f32, c: rune::Color) -> El {
-    el().w(w).h(1.5).radius(1.0).fill(c)
-}
-
-fn vbar(h: f32, c: rune::Color) -> El {
-    el().w(1.5).h(h).radius(1.0).fill(c)
-}
-
-fn glyph(s: &str, c: rune::Color) -> El {
-    text(s.to_string()).font(type_::LIST_ITEM).color(c)
-}
-
 pub(super) fn icon(k: Ic, c: rune::Color) -> El {
-    let b = col().w(16.0).h(16.0).items_center().justify_center();
     match k {
-        Ic::All => b.child(
-            row()
-                .items_center()
-                .child(ring(8.0, c))
-                .child(bar(6.0, c))
-                .child(vbar(4.0, c)),
-        ),
-        Ic::Login => b
-            .child(bar(6.0, c))
-            .child(row().gap(3.0).child(vbar(4.0, c)).child(vbar(4.0, c)))
-            .child(boxr(12.0, 8.0, 2.0, c)),
-        Ic::Note => b.child(
-            boxr(11.0, 14.0, 2.0, c)
-                .gap(2.0)
-                .child(bar(5.0, c))
-                .child(bar(5.0, c)),
-        ),
-        Ic::Server => b.child(text(">_".to_string()).font(type_::KBD).color(c)),
-        Ic::Card => b.child(boxr(14.0, 10.0, 2.0, c).gap(2.0).child(bar(9.0, c))),
-        Ic::Ident => b.child(
-            row()
-                .w(14.0)
-                .h(10.0)
-                .radius(2.0)
-                .border(1.5, c)
-                .items_center()
-                .px(2.0)
-                .gap(2.0)
-                .child(ring(4.0, c))
-                .child(bar(4.0, c)),
-        ),
-        Ic::Person => b
-            .gap(1.0)
-            .child(ring(7.0, c))
-            .child(boxr(12.0, 7.0, 3.5, c)),
-        Ic::Fav => b.child(glyph("\u{2605}", c)),
-        Ic::Archive => b
-            .child(boxr(14.0, 4.0, 1.0, c))
-            .child(boxr(12.0, 7.0, 1.0, c)),
-        Ic::Trash => b.child(bar(12.0, c)).child(boxr(9.0, 10.0, 2.0, c)),
-        Ic::Tag => b.child(glyph("#", c)),
-        Ic::Gen => b.child(glyph("\u{2735}", c)),
-        Ic::Import => b.child(glyph("\u{2193}", c)),
-        Ic::Send => b.child(glyph("\u{2197}", c)),
-        Ic::Shared => b.child(glyph("\u{2199}", c)),
-        Ic::Health => b.child(
-            ring(12.0, c)
-                .center()
-                .child(el().w(4.0).h(4.0).radius(2.0).fill(c)),
-        ),
-        Ic::Emerg => b.child(boxr(10.0, 13.0, 2.0, c).child(bar(4.0, c))),
-        Ic::Travel => b.child(ring(13.0, c).center().child(bar(9.0, c))),
-        Ic::Export => b.child(glyph("\u{2191}", c)),
-        Ic::Gear => b.child(el().w(13.0).h(13.0).radius(6.5).border(3.5, c)),
-        Ic::Search => b.child(row().items_end().child(ring(10.0, c)).child(bar(3.0, c))),
-        Ic::People => b.child(
-            row()
-                .gap(1.0)
-                .items_end()
-                .child(
-                    col()
-                        .items_center()
-                        .gap(1.0)
-                        .child(ring(5.0, c))
-                        .child(boxr(8.0, 5.0, 3.0, c)),
-                )
-                .child(
-                    col()
-                        .items_center()
-                        .gap(1.0)
-                        .child(ring(5.0, c))
-                        .child(boxr(6.0, 5.0, 3.0, c)),
-                ),
-        ),
-        Ic::Globe => b.child(boxr(15.0, 15.0, 7.5, c).child(bar(11.0, c))),
-        Ic::SignOut => b.child(glyph("\u{2192}", c)),
+        Ic::All => icons::draw(&icons::ALL, 16.0, c),
+        Ic::Login => icons::draw(&icons::LOGIN, 16.0, c),
+        Ic::Note => icons::draw(&icons::NOTE, 16.0, c),
+        Ic::Server => icons::draw(&icons::SERVER, 16.0, c),
+        Ic::Card => icons::draw(&icons::CARD, 16.0, c),
+        Ic::Ident => icons::draw(&icons::IDENTITY, 16.0, c),
+        Ic::Person => icons::draw(&icons::PERSON, 16.0, c),
+        Ic::Fav => icons::draw(&icons::STAR, 16.0, c),
+        Ic::Archive => icons::draw(&icons::ARCHIVE, 16.0, c),
+        Ic::Trash => icons::draw(&icons::TRASH, 16.0, c),
+        Ic::Tag => icons::draw(&icons::TAG, 16.0, c),
+        Ic::Gen => icons::draw(&icons::GENERATOR, 16.0, c),
+        Ic::Import => icons::draw(&icons::IMPORT, 16.0, c),
+        Ic::Send => icons::draw(&icons::SEND, 16.0, c),
+        Ic::Shared => icons::draw(&icons::SHARED, 16.0, c),
+        Ic::Health => icons::draw(&icons::HEALTH, 16.0, c),
+        Ic::Emerg => icons::draw(&icons::EMERGENCY, 16.0, c),
+        Ic::Travel => icons::draw(&icons::TRAVEL, 16.0, c),
+        Ic::Export => icons::draw(&icons::EXPORT, 16.0, c),
+        Ic::Gear => icons::draw(&icons::GEAR, 16.0, c),
+        Ic::Search => icons::draw(&icons::SEARCH, 16.0, c),
+        Ic::People => icons::draw(&icons::PEOPLE, 16.0, c),
+        Ic::Passkey => icons::draw(&icons::PASSKEY, 16.0, c),
+        Ic::Globe => icons::draw(&icons::GLOBE, 16.0, c),
+        Ic::SignOut => icons::draw(&icons::SIGN_OUT, 16.0, c),
     }
 }
 
@@ -574,15 +498,24 @@ pub(super) fn avatar(key: &str, title: &str, size: f32, t: &Theme) -> El {
         .child(label(key, &initial, type_::LABEL, t.text_secondary))
 }
 
-/// The list row's tile: a type icon for servers, cards, notes and identities, else the initial (PM-03).
+/// A small passkey mark before a row's chevron: the login has a passkey beside its password.
+fn passkey_badge(t: &Theme) -> El {
+    icons::draw(&icons::PASSKEY, 14.0, t.text_tertiary).label("Has a passkey".to_string())
+}
+
+/// The list row's tile: a type icon for servers, cards, notes, identities and passkeys, else the initial (PM-03).
 fn item_tile(i: usize, item: &beebeeb_pass::model::Item, t: &Theme) -> El {
-    let ic = match item.item_type {
-        ItemType::Ssh => Some(Ic::Server),
-        ItemType::Card => Some(Ic::Card),
-        ItemType::Note | ItemType::Document => Some(Ic::Note),
-        ItemType::Identity => Some(Ic::Ident),
-        ItemType::Account => Some(Ic::Person),
-        _ => None,
+    let ic = if item.item_type == ItemType::Passkey || (item.has_passkey() && !super::item::has_password(item)) {
+        Some(Ic::Passkey)
+    } else {
+        match item.item_type {
+            ItemType::Ssh => Some(Ic::Server),
+            ItemType::Card => Some(Ic::Card),
+            ItemType::Note | ItemType::Document => Some(Ic::Note),
+            ItemType::Identity => Some(Ic::Ident),
+            ItemType::Account => Some(Ic::Person),
+            _ => None,
+        }
     };
     match ic {
         Some(ic) => row()
@@ -625,15 +558,14 @@ pub(super) fn subtitle(item: &beebeeb_pass::model::Item) -> String {
         |f: &&beebeeb_pass::model::Field| !crate::draft::is_secret(f.kind) && !f.value.is_empty();
     let named = |f: &&beebeeb_pass::model::Field| {
         let n = f.name.to_lowercase();
-        ["username", "user", "email", "host", "url", "website"]
-            .iter()
-            .any(|k| n.contains(k))
+        super::item::is_user_name(&f.name)
+            || ["host", "url", "website"].iter().any(|k| n.contains(k))
     };
-    item.fields
-        .iter()
-        .filter(plain)
-        .find(named)
-        .or_else(|| item.fields.iter().find(plain))
+    let user = item.fields.iter().filter(plain).find(named);
+    if user.is_none() && let Some(p) = item.passkeys.first() {
+        return p.rp_id.clone();
+    }
+    user.or_else(|| item.fields.iter().find(plain))
         .map_or_else(
             || type_name(item.item_type).to_string(),
             |f| f.value.clone(),
@@ -737,6 +669,18 @@ fn rows(
                         "Right-click an item to add it.".to_string()
                     },
                 ),
+                View::Passkeys if s.filter.is_some() => {
+                    ("Nothing here", "No items match this view.".to_string())
+                }
+                View::Passkeys => (
+                    "No passkeys yet",
+                    if s.plan_ended() || open.only_look() {
+                        String::new()
+                    } else {
+                        "When you save a passkey with Pass in your browser or on your phone, it shows here."
+                            .to_string()
+                    },
+                ),
                 _ => ("Nothing here", "No items match this view.".to_string()),
             }
         };
@@ -833,13 +777,13 @@ fn item_row(s: &State, i: usize, t: &Theme) -> El {
                     &clip(&item.title, 32),
                     type_::ITEM_TITLE,
                     t.text,
-                ))
+                ).truncate().w_full())
                 .child(label(
                     &format!("row-{i}-sub"),
                     &clip(&subtitle(item), 34),
                     type_::BODY,
                     t.text_secondary,
-                )),
+                ).truncate().w_full()),
         )
         .child(if item.favorite {
             label(
@@ -851,6 +795,10 @@ fn item_row(s: &State, i: usize, t: &Theme) -> El {
         } else {
             el().h(0.0)
         })
+        .children(
+            (item.item_type == ItemType::Login && item.has_passkey() && super::item::has_password(item))
+                .then(|| passkey_badge(t)),
+        )
         .children(chevron(i, t))
         .on_press(move |s: &mut State| s.pick_id(id))
         // The in-app menu on every platform: the native NSMenu popup was not visible on the signed
@@ -971,6 +919,25 @@ fn sidebar(s: &State, t: &Theme) -> El {
             }),
         );
     }
+    scroll = scroll.child(
+        side_nav(
+            "view-passkeys",
+            Ic::Passkey,
+            "Passkeys",
+            Some(
+                open.items
+                    .iter()
+                    .filter(|(_, it)| in_view(it, &View::Passkeys))
+                    .count(),
+            ),
+            on_detail && s.list.view == View::Passkeys,
+            t,
+        )
+        .on_press(|s: &mut State| {
+            s.set_filter(None);
+            s.set_view(View::Passkeys);
+        }),
+    );
     let entries: [(&str, Ic, &str, usize, View); 3] = [
         ("view-fav", Ic::Fav, "Favourites", fav, View::Favorites),
         ("view-archive", Ic::Archive, "Archive", arc, View::Archive),
@@ -1105,12 +1072,10 @@ fn sidebar(s: &State, t: &Theme) -> El {
 
 /// Row chevron.
 fn chevron(i: usize, t: &Theme) -> Vec<El> {
-    vec![label(
-        &format!("row-{i}-chevron"),
-        "\u{203a}",
-        type_::LABEL,
-        t.text_tertiary,
-    )]
+    vec![
+        icons::draw(&icons::CHEVRON_RIGHT, 16.0, t.text_tertiary)
+            .key(format!("row-{i}-chevron")),
+    ]
 }
 
 /// The shortcut hint at the end of the search bar: ⌘K on macOS, Ctrl K elsewhere.

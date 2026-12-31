@@ -295,14 +295,14 @@ export function keyEntryFields(pass: PassApi, target: KeyTarget): HTMLDivElement
     if (sensitive || value.includes('\n')) row.setAttribute('data-multi', '1')
     return row
   }
-  const unseen = [...item.fields, ...(item.sections ?? []).flatMap((s) => s.fields)].filter((f) => (f.kind === 'pin' || f.kind === 'ssh_private') && f.value)
-  // The item view draws the one-time code and the files itself (`extra`); passkeys have no row on the entry anywhere.
+  const unseen = [...item.fields, ...(item.sections ?? []).flatMap((s) => s.fields)].filter((f) => (f.kind === 'pin' || f.kind === 'ssh_private' || (f.kind === 'otp' && !target.extra)) && f.value)
+  // The item view draws the one-time codes (also a code in a field) and the files itself (`extra`); passkeys have no row on the entry anywhere.
   const extras = storedExtras({ ...item, totp: undefined, attachments: undefined })
   const also = alsoStored(item, [...unseen.map((f) => f.name), ...extras])
   const rest: HTMLElement[] = [
     ...(item.urls ?? []).map((u) => readOnly('globe', t('item.website'), u)),
     ...(item.sections ?? []).flatMap((s) => {
-      const rows = s.fields.filter((f) => f.value && f.kind !== 'hidden' && f.kind !== 'pin' && f.kind !== 'ssh_private' && f.name !== 'Master key' && f.name !== 'Password')
+      const rows = s.fields.filter((f) => f.value && f.kind !== 'hidden' && f.kind !== 'pin' && f.kind !== 'ssh_private' && f.kind !== 'otp' && f.name !== 'Master key' && f.name !== 'Password')
       return rows.length ? [...(s.name ? [h('div', { class: 'kg-label' }, s.name)] : []), ...rows.map((f) => readOnly(undefined, f.name, f.value))] : []
     }),
     ...(item.notes ? [readOnly(undefined, t('item.notes'), item.notes, true)] : []),
@@ -324,7 +324,7 @@ export function keyEntryFields(pass: PassApi, target: KeyTarget): HTMLDivElement
     for (const f of item.fields) {
       if (f.name === 'Master key' || f.name === 'Created') continue
       if (f.name === 'Password') { place(); continue }
-      if (f.kind === 'hidden' || f.kind === 'pin' || f.kind === 'ssh_private' || !f.value) continue
+      if (f.kind === 'hidden' || f.kind === 'pin' || f.kind === 'ssh_private' || f.kind === 'otp' || !f.value) continue
       if (f.name === 'API base') kids.push(plain(undefined, t('item.key.server'), host(f.value), true))
       else if (f.kind === 'email') kids.push(plain('mail', f.name, f.value, false))
       else kids.push(plain(undefined, f.name, f.value, f.name === 'User ID'))

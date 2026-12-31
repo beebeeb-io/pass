@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use super::icons;
 use beebeeb_pass_import::Skipped;
 
 #[cfg(target_os = "macos")]
@@ -248,7 +249,7 @@ pub(super) fn file_password_field(
         .radius(4.0)
         .hover(t.hover)
         .focusable(true)
-        .child(super::item::eye_glyph(shown, t))
+        .child(icons::draw(if shown { &icons::EYE_OFF } else { &icons::EYE }, 16.0, t.text_secondary))
         .on_press(|s: &mut State| {
             s.lock_ui.show_file_password = !s.lock_ui.show_file_password;
         });

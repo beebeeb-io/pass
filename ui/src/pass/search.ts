@@ -18,18 +18,18 @@ function rest(u: string): string {
 
 /** Username or email of a login/identity-like item: first visible field named user or email. */
 export const usernameOf = (item: Item): string =>
-  item.fields.find((f) => /user|email/i.test(f.name) && f.kind !== 'hidden' && f.value)?.value ?? ''
+  item.fields.find((f) => /user|email/i.test(f.name) && f.kind !== 'hidden' && f.kind !== 'otp' && f.value)?.value ?? ''
 
 interface Hay { t0: string[]; t1: string[]; t2: string[] }
 const cache = new WeakMap<Item, Hay>()
 const hayOf = (item: Item): Hay => {
   let h = cache.get(item)
   if (!h) {
-    const user = item.fields.filter((f) => f.kind !== 'hidden' && /user|email/i.test(f.name)).map((f) => f.value)
+    const user = item.fields.filter((f) => f.kind !== 'hidden' && f.kind !== 'otp' && /user|email/i.test(f.name)).map((f) => f.value)
     h = {
       t0: [item.title, ...item.urls.map(fullHost), ...user].map((s) => s.toLowerCase()),
       t1: item.urls.map(rest).filter(Boolean),
-      t2: [item.notes ?? '', ...item.fields.flatMap((f) => (f.kind === 'hidden' ? [f.name] : [f.name, f.value]))].map((s) => s.toLowerCase()),
+      t2: [item.notes ?? '', ...item.fields.flatMap((f) => (f.kind === 'hidden' || f.kind === 'otp' ? [f.name] : [f.name, f.value]))].map((s) => s.toLowerCase()),
     }
     cache.set(item, h)
   }

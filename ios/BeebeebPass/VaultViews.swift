@@ -855,8 +855,10 @@ struct ItemView: View {
     @ViewBuilder private var keys: some View {
         if let u = credentialUser ?? item.passkeys.first?.userName, !u.isEmpty { KeyButton("Copy username", "u") { copyNow(u, item.passkeys.contains { $0.userName == u } ? "passkey-user" : "field-username") } }
         if let p = credentialPassword { KeyButton("Copy password", "c", [.command, .shift]) { copyNow(p, "field-password") } }
-        if let secret = item.totp, !secret.isEmpty {
-            KeyButton("Copy one-time code", "c", [.command, .option]) { if let st = app.totp(secret) { copyNow(st.code, "field-totp") } }
+        if let secret = item.firstCode, app.totp(secret) != nil {
+            let field = secret == item.totp ? nil : item.allFields.first { $0.kind == "otp" && $0.value == secret }
+            let id = field.map { "field-otp-" + $0.name } ?? "field-totp"
+            KeyButton("Copy one-time code", "c", [.command, .option]) { if let st = app.totp(secret) { copyNow(st.code, id) } }
         }
         if let w = item.passkeys.first?.rpId ?? sites.first, let url = URL(string: w.contains("://") ? w : "https://\(w)") {
             KeyButton("Open website", "o", [.command, .shift]) { openURL(url) }
@@ -931,17 +933,7 @@ struct ItemView: View {
                 }
             }
             if let secret = item.totp {
-                CodeRow(state: { app.totp(secret) }) { st in
-                    let last = st.remaining <= 3
-                    fieldRow(last ? String(localized: "New code in \(st.remaining) s", comment: "Label of the one-time code in its last seconds; s is seconds") : String(localized: "One-time code"),
-                             spaced(st.code), mono: true, id: "field-totp", copy: st.code, copyFirst: true) {
-                        Text(verbatim: "\(st.remaining)").font(.caption.weight(.semibold)).frame(width: ring, height: ring)
-                            .accessibilityLabel(Text("^[\(st.remaining) second](inflect: true) left", comment: "VoiceOver: time before the one-time code changes"))
-                            .overlay(Circle().stroke(t.textQuaternary.opacity(0.4), lineWidth: 2))
-                            .overlay(Circle().trim(from: 0, to: Double(st.remaining) / Double(max(st.period, 1)))
-                                .stroke(last ? t.redText : t.text, style: StrokeStyle(lineWidth: 2, lineCap: .round)).rotationEffect(.degrees(-90)))
-                    }
-                }
+                codeRow(String(localized: "One-time code"), secret: secret, id: "field-totp", newCodeLabel: true)
             }
             ForEach(shownFields) { f in itemFieldRow(f, id: "field-\(f.name)") }
             ForEach(item.sections) { s in
@@ -1185,20 +1177,42 @@ struct ItemView: View {
         }.font(up ? .subheadline.weight(.medium) : .caption.weight(.medium)).padding(.horizontal, up ? 12 : 8).padding(.vertical, up ? 4 : 3)
             .background(t.badge, in: Capsule())
     }
+    /// One row of a one-time code: the code ticking, the seconds left and a copy that copies the code, never the secret.
+    /// `newCodeLabel`: the own code says how long until the next one in its last seconds; a field keeps its own name.
+    @ViewBuilder private func codeRow(_ label: String, secret: String, id: String, newCodeLabel: Bool = false) -> some View {
+        CodeRow(state: { app.totp(secret) }) { st in
+            let last = st.remaining <= 3
+            fieldRow(newCodeLabel && last ? String(localized: "New code in \(st.remaining) s", comment: "Label of the one-time code in its last seconds; s is seconds") : label,
+                     spaced(st.code), mono: true, id: id, copy: st.code, copyFirst: true) {
+                Text(verbatim: "\(st.remaining)").font(.caption.weight(.semibold)).frame(width: ring, height: ring)
+                    .accessibilityLabel(Text("^[\(st.remaining) second](inflect: true) left", comment: "VoiceOver: time before the one-time code changes"))
+                    .overlay(Circle().stroke(t.textQuaternary.opacity(0.4), lineWidth: 2))
+                    .overlay(Circle().trim(from: 0, to: Double(st.remaining) / Double(max(st.period, 1)))
+                        .stroke(last ? t.redText : t.text, style: StrokeStyle(lineWidth: 2, lineCap: .round)).rotationEffect(.degrees(-90)))
+            }
+        }
+    }
+
     /// `label` is already localised (or the user's own field name). VoiceOver reads the value element as "<label>, <value>";
     /// `hidden`: the value is a row of dots, read as "Hidden".
     /// One row of an item's field: a secret (password, PIN, one-time code, private key) is dotted until its eye is on.
+    /// A field of the kind "otp" that holds a secret the code reader is read by: its code ticks under the field's own name,
+    /// with no eye; can't it be read, it stays hidden as before.
     @ViewBuilder private func itemFieldRow(_ f: ItemField, id: String) -> some View {
         let secret = f.isSecret
         let hide = secret && !revealed.contains(f.id)
         let name = item.type == "card" ? Self.cardLabel(f.name) : f.name
-        fieldRow(name, hide ? String(repeating: "•", count: item.type == "card" ? min(f.value.count, 16) : min(max(f.value.count, 8), 16)) : f.value,
-                 mono: secret || f.kind == "month" || f.kind == "ssh_public", id: id, copy: f.value,
-                 icon: f.kind == "month" ? "calendar" : nil, hidden: hide) {
-            if secret {
-                IconButton(systemName: hide ? "eye" : "eye.slash",
-                           label: hide ? Text("Show \(name)", comment: "VoiceOver: reveal a hidden field; the field's name") : Text("Hide \(name)", comment: "VoiceOver: mask a field again; the field's name"),
-                           id: "reveal-\(f.name)") { if revealed.contains(f.id) { revealed.remove(f.id) } else { revealed.insert(f.id) } }.hoverEffect(.highlight)
+        if f.kind == "otp", app.totp(f.value) != nil {
+            codeRow(name, secret: f.value, id: "field-otp-\(f.name)")
+        } else {
+            fieldRow(name, hide ? String(repeating: "•", count: item.type == "card" ? min(f.value.count, 16) : min(max(f.value.count, 8), 16)) : f.value,
+                     mono: secret || f.kind == "month" || f.kind == "ssh_public", id: id, copy: f.value,
+                     icon: f.kind == "month" ? "calendar" : nil, hidden: hide) {
+                if secret {
+                    IconButton(systemName: hide ? "eye" : "eye.slash",
+                               label: hide ? Text("Show \(name)", comment: "VoiceOver: reveal a hidden field; the field's name") : Text("Hide \(name)", comment: "VoiceOver: mask a field again; the field's name"),
+                               id: "reveal-\(f.name)") { if revealed.contains(f.id) { revealed.remove(f.id) } else { revealed.insert(f.id) } }.hoverEffect(.highlight)
+                }
             }
         }
     }

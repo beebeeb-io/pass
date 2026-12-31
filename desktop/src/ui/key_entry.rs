@@ -4,8 +4,9 @@ use beebeeb_pass::entry_guard::{KeyEntrySecrets, was_withheld};
 use beebeeb_pass::model::{EARLIER_WORDS, Item};
 
 use super::item::{
-    IconKind, chips_row, eye_glyph, field_view, icon_button, passkey_rows, totp_rows, url_rows,
+    IconKind, chips_row, field_view, has_password, icon_button, passkey_rows, totp_rows, url_rows,
 };
+use super::icons;
 use super::list::{Ic, icon};
 use super::local::lock_icon;
 #[allow(unused_imports)]
@@ -33,7 +34,7 @@ const MONO13: TextStyle = TextStyle::new(13.0, 400.0)
     .lh(17.0);
 
 fn small_icon(key: &str, words: &str, kind: IconKind, t: &Theme) -> El {
-    icon_button(key, words, kind, t, outline(key, words, t))
+    icon_button(key, words, kind, t)
 }
 
 fn named(key: &str, name: &str, line: El, t: &Theme) -> El {
@@ -58,38 +59,6 @@ fn box_row(t: &Theme) -> El {
         .py(5.0)
         .radius(6.0)
         .fill(t.field)
-}
-
-/// An envelope drawn from boxes (the Email row).
-fn mail_icon(t: &Theme) -> El {
-    col()
-        .w(14.0)
-        .h(11.0)
-        .items_center()
-        .radius(2.0)
-        .border(1.5, t.text_secondary)
-        .pt(2.0)
-        .child(el().w(8.0).h(1.5).fill(t.text_secondary))
-}
-
-/// A calendar page (the Created row).
-fn calendar_icon(t: &Theme) -> El {
-    col()
-        .w(12.0)
-        .h(13.0)
-        .items_center()
-        .radius(2.0)
-        .border(1.5, t.text_secondary)
-        .pt(2.5)
-        .child(el().w(12.0).h(1.5).fill(t.text_secondary))
-}
-
-/// A shield before the quiet warning.
-fn shield_icon() -> El {
-    el().w(11.0)
-        .h(13.0)
-        .corners([2.0, 2.0, 5.5, 5.5])
-        .border(1.5, crate::tokens::amber())
 }
 
 /// An "i" in a ring, in the red warning.
@@ -174,16 +143,6 @@ fn grid_button(key: &str, words: &str, glyph: El, t: &Theme) -> El {
 }
 
 /// The two squares of Copy.
-fn copy_icon(t: &Theme) -> El {
-    row()
-        .w(12.0)
-        .h(12.0)
-        .radius(2.0)
-        .border(1.5, t.text_secondary)
-        .center()
-        .child(el().w(5.0).h(5.0).radius(1.0).border(1.0, t.text_secondary))
-}
-
 /// A secret of the entry: masked until confirmed. Copy while hidden confirms first and does not show.
 fn secret(key: &str, name: &str, value: Option<String>, t: &Theme) -> El {
     let password = name == "Password";
@@ -313,11 +272,11 @@ fn earlier_words(secrets: Option<&KeyEntrySecrets>, t: &Theme) -> El {
                     .gap(8.0)
                     .items_center()
                     .child(
-                        grid_button(&format!("earlier-{n}-copy"), "Copy", copy_icon(t), t)
+                        grid_button(&format!("earlier-{n}-copy"), "Copy", icons::draw(&icons::COPY, 16.0, t.text_secondary), t)
                             .on_press_tx(move |s: &mut State, tx| s.key_copy_earlier(tx, n)),
                     )
                     .child(
-                        grid_button(&format!("earlier-{n}-hide"), "Hide", eye_glyph(true, t), t)
+                        grid_button(&format!("earlier-{n}-hide"), "Hide", icons::draw(&icons::EYE_OFF, 16.0, t.text_secondary), t)
                             .on_press(|s: &mut State| s.key_hide()),
                     ),
             );
@@ -343,11 +302,11 @@ fn grid(words: &str, t: &Theme) -> El {
                 .gap(8.0)
                 .items_center()
                 .child(
-                    grid_button("words-copy", "Copy", copy_icon(t), t)
+                    grid_button("words-copy", "Copy", icons::draw(&icons::COPY, 16.0, t.text_secondary), t)
                         .on_press_tx(|s: &mut State, tx| s.key_copy_shown(tx, false)),
                 )
                 .child(
-                    grid_button("words-hide", "Hide", eye_glyph(true, t), t)
+                    grid_button("words-hide", "Hide", icons::draw(&icons::EYE_OFF, 16.0, t.text_secondary), t)
                         .on_press(|s: &mut State| s.key_hide()),
                 )
                 .child(
@@ -416,6 +375,10 @@ pub(super) fn detail(s: &State, item: &Item, pane: El, t: &Theme) -> El {
                 outline("item-restore", "Restore", t).on_press(|s: &mut State| s.restore_item())
             })),
     );
+    let has_pw = has_password(item);
+    if !has_pw {
+        body = body.children(passkey_rows(item, t));
+    }
     // After Go offline the entry still holds the account the vault came from; it is not in use here. Its 12 words are that
     // account's too, unless they open this vault.
     let earlier = |n: &str| n == EARLIER_WORDS || matches!(n, "Email" | "User ID" | "API base");
@@ -476,7 +439,7 @@ pub(super) fn detail(s: &State, item: &Item, pane: El, t: &Theme) -> El {
                 body = body.child(value_row(
                     &key,
                     "Email",
-                    Some(mail_icon(t)),
+                    Some(icons::draw(&icons::MAIL, 14.0, t.text_secondary)),
                     value,
                     type_::LIST_ITEM,
                     t,
@@ -495,7 +458,7 @@ pub(super) fn detail(s: &State, item: &Item, pane: El, t: &Theme) -> El {
                     .value
                     .parse::<i64>()
                     .map_or_else(|_| f.value.clone(), super::history::when);
-                let line = box_row(t).child(calendar_icon(t)).child(label(
+                let line = box_row(t).child(icons::draw(&icons::CALENDAR, 14.0, t.text_secondary)).child(label(
                     &format!("{key}-value"),
                     &words,
                     type_::META_MONO,
@@ -525,8 +488,10 @@ pub(super) fn detail(s: &State, item: &Item, pane: El, t: &Theme) -> El {
     }
     body = body
         .children(totp_rows(s, item, t))
-        .children(url_rows(item, t))
-        .children(passkey_rows(item, t));
+        .children(url_rows(item, t));
+    if has_pw {
+        body = body.children(passkey_rows(item, t));
+    }
     if !item.attachments.is_empty() {
         let words = format!("Attachments ({})", item.attachments.len());
         body = body.child(row().child(
@@ -547,7 +512,7 @@ pub(super) fn detail(s: &State, item: &Item, pane: El, t: &Theme) -> El {
                 .w_full()
                 .gap(8.0)
                 .items_center()
-                .child(shield_icon())
+                .child(icons::draw(&icons::SHIELD, 14.0, crate::tokens::amber()))
                 .child(
                     label("entry-warning", WARNING, type_::STATUS, t.text_secondary)
                         .wrap()

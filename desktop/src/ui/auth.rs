@@ -3,6 +3,7 @@
 use super::emergency_contact::step_button;
 #[allow(unused_imports)]
 use super::*;
+use super::icons;
 use crate::flow::continue_as::{Account, Refused};
 
 /// First-run screens: brand panel on the left, the form centred on the right.
@@ -625,7 +626,7 @@ pub(super) fn recovery(s: &State, t: &Theme) -> El {
         .radius(4.0)
         .hover(t.hover)
         .focusable(true)
-        .child(eye_glyph(shown, t))
+        .child(icons::draw(if shown { &icons::EYE_OFF } else { &icons::EYE }, 16.0, t.text_secondary))
         .on_press(|_: &mut State| local::set_shown(!local::shown_now()));
     let (title, lede) = if first_password {
         (

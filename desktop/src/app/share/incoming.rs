@@ -253,7 +253,7 @@ impl State {
 
     /// Its one-time code now, and the seconds that are left. `Err`: it has one, but the secret can't be read.
     pub fn shared_code(&self) -> Option<Result<(String, u64), ()>> {
-        let secret = self.shared_item()?.1.totp.as_deref()?;
+        let secret = self.shared_item()?.1.first_code()?;
         Some(match Totp::parse(secret) {
             Ok(t) => Ok((t.code_at(self.unix), t.remaining(self.unix))),
             Err(_) => Err(()),
@@ -265,7 +265,7 @@ impl State {
     fn shared_clock(&mut self) {
         let on_screen = self.screen == Screen::Share
             && self.share.mode == Mode::Incoming
-            && matches!(self.shared_code(), Some(Ok(_)));
+            && self.shared_code().is_some();
         if !on_screen || self.share.page.clock || cfg!(test) {
             return;
         }

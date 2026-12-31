@@ -120,7 +120,7 @@ export function editScreen(vaultId: string, row: ItemRow | undefined, type: Item
     const name = f.name.trim().toLowerCase()
     const label = card ? ({ cardholder: 'Cardholder', number: 'Number', expiry: 'Expires', cvc: 'CVC', cvv: 'CVC', pin: 'PIN (optional)' } as Record<string, string>)[name] ?? f.name
       : /^birth ?date$/.test(name) ? 'Birthday' : draft.type === 'login' && /^user ?name$/.test(name) ? 'Email or username' : f.name || 'Field'
-    const masked = f.kind === 'hidden' || f.kind === 'pin' || (card && SECRET_NAME.test(name))
+    const masked = f.kind === 'hidden' || f.kind === 'pin' || f.kind === 'otp' || (card && SECRET_NAME.test(name))
     const ic = card && name === 'number' ? 'card' : card && /^(cvc|cvv)$/.test(name) ? 'lock' : /^user ?name$/.test(name) ? 'user' : /password/.test(name) && f.kind === 'hidden' ? 'key'
       : f.kind === 'email' ? 'mail' : f.kind === 'phone' ? 'phone' : f.kind === 'date' || f.kind === 'month' ? 'calendar' : /address/.test(name) ? 'pin' : masked ? 'lock' : 'user'
     const set = (v: string) => { f.value = v }
