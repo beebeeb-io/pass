@@ -9,7 +9,7 @@ import { avatar, callout, confirmDialog, dialog, field, pill, segmented } from '
 import { t } from '../i18n.ts'
 import { travelNow } from './travel.ts'
 import { fmtDate } from './format.ts'
-import { isSecret } from './item.ts'
+import { isSecret, totpField } from './item.ts'
 import { copyText } from './clipboard.ts'
 import { createSendLink, revokeSendLink, OPENS } from './send.ts'
 import { toggleSwitch } from './ui.ts'
@@ -623,8 +623,11 @@ export function sharedPanel(ctx: Ctx, _panel?: Panel, onInvites?: (l: Invite[]) 
       }
       return h('div', { class: 'shr-field' }, ...kids)
     }
+    const one = (f: { name: string; value: string; kind: string }): Node => f.kind === 'otp' ? totpField(ctx, f.value, (c) => copyText(ctx.pass, c, f.name, true), f.name) : fieldRow(f.name, f.value, isSecret(f))
     const rows: Node[] = [h('p', { class: 'sub' }, t('share.readonly', { who: x.from || t('share.unknownSender') })),
-      ...it.fields.filter((f) => f.value).map((f) => fieldRow(f.name, f.value, isSecret(f))),
+      ...it.fields.filter((f) => f.value).map((f) => one(f)),
+      ...(it.totp?.trim() ? [totpField(ctx, it.totp, (c) => copyText(ctx.pass, c, t('item.code'), true))] : []),
+      ...(it.sections ?? []).flatMap((s) => s.fields.filter((f) => f.value).map((f) => one(f))),
       ...it.urls.map((u) => fieldRow(t('share.url'), u, false))]
     if (it.notes) rows.push(fieldRow(t('share.notes'), it.notes, false))
     const o = shrDialog(it.title || t('share.shared.untitled'), rows, () => o.remove())

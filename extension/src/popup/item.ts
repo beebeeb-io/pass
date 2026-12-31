@@ -81,6 +81,7 @@ export function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
     }
     const open = (href: string) => h('button', { class: 'cf-btn cf-open', type: 'button', title: 'Open ' + href, 'aria-label': 'Open ' + href, onclick: (e: Event) => { e.stopPropagation(); if (chrome.tabs?.create) void chrome.tabs.create({ url: href }); else window.open(href, '_blank', 'noopener,noreferrer') } }, icon('open', 17))
     const field = (f: Field) => {
+      if (f.kind === 'otp') return code(f.value, f.name)
       const secret = SECRET_KINDS.has(f.kind) || (isCard && /^(number|cvc|cvv)$/i.test(f.name.trim()))
       const multi = f.kind === 'multiline' || f.kind === 'ssh_private' || f.kind === 'ssh_public'
       const name = f.name.trim().toLowerCase()
@@ -92,10 +93,10 @@ export function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
       if (isCard && name === 'number' && secret) keepLastGroup(el, f.value)
       return el
     }
-    const code = (secret: string) => {
+    const code = (secret: string, label = 'One-time code') => {
       const ring = h('span', { class: 'ringwrap', role: 'timer' })
-      const el = copyField({ icon: 'lock', label: 'One-time code', value: '', mono: true, actions: [ring],
-        onCopy: async () => { const s = await pass.totp(secret); await copy(s.code, 'code', true) } })
+      const el = copyField({ icon: 'lock', label, value: '', mono: true, actions: [ring],
+        onCopy: async () => { const s = await pass.totp(secret); await copy(s.code, label, true) } })
       const vl = el.querySelector('.vl') as HTMLElement
       el.classList.add('totp')
       const tick = async () => {
@@ -116,7 +117,7 @@ export function itemScreen(vaultId: string, r: ItemRow, back: () => void) {
     }
     const website = (u: string) => { const href = safeHref(u); return cf({ icon: 'globe', label: 'Website', value: u, actions: href ? [open(href)] : [] }) }
     const pair = (...els: HTMLElement[]) => { const d = h('div', { class: 'cf-pair' }, ...els); d.style.cssText = 'display:flex;gap:10px'; els.forEach((e) => { e.style.flex = '1 1 0'; e.style.minWidth = '0' }); return d }
-    const fields = it.fields.filter((f) => f.value || f.name)
+    const fields = [...it.fields, ...(it.sections ?? []).flatMap((s) => s.fields)].filter((f) => f.kind === 'otp' ? !!f.value.trim() : !!(f.value || f.name))
     const els = fields.map((f) => ({ f, el: field(f) }))
     const exp = isCard ? els.find((x) => x.f.kind === 'month') : undefined
     const cvc = isCard ? els.find((x) => /^(cvc|cvv)$/i.test(x.f.name.trim())) : undefined

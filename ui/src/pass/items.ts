@@ -131,11 +131,14 @@ export async function totp(core: PassCore, secret: string): Promise<TotpState> {
   return core.env.totpState(secret, Math.floor(Date.now() / 1000))
 }
 
-async function checkTotp(core: PassCore, item: Item) {
+const codesOf = (item: Item): string[] => [item.totp, ...[...item.fields, ...(item.sections ?? []).flatMap((s) => s.fields)].filter((f) => f.kind === 'otp').map((f) => f.value)].filter((x): x is string => !!x).map((x) => normalizeTotp(x))
+/** Only a secret that is new against `base` is checked: one that stood there already never holds back another edit. */
+async function checkTotp(core: PassCore, item: Item, base?: Item | null) {
   if (!core.env.totpState) return
-  const secrets = [item.totp, ...[...item.fields, ...(item.sections ?? []).flatMap((s) => s.fields)].filter((f) => f.kind === 'totp').map((f) => f.value)].filter((x): x is string => !!x)
-  for (const s of secrets) {
-    try { await core.env.totpState(normalizeTotp(s), Math.floor(Date.now() / 1000)) } catch { throw new Error('That one-time code secret is not valid.') }
+  const had = new Set(base ? codesOf(base) : [])
+  for (const s of codesOf(item)) {
+    if (!s || had.has(s)) continue
+    try { await core.env.totpState(s, Math.floor(Date.now() / 1000)) } catch { throw new Error('That one-time code secret is not valid.') }
   }
 }
 
@@ -155,7 +158,7 @@ export async function saveItem(core: PassCore, vaultId: string, itemId: string, 
   const trash = !!draft.trashed && !base
   let item = draft
   if (!trash) {
-    try { item = prepareItem(draft); await checkTotp(core, item) } catch (e) {
+    try { item = prepareItem(draft); await checkTotp(core, item, base) } catch (e) {
       // So must it not hold back a restore, a star, a pin, an archive or a removed passkey: the values are the stored ones then.
       if (base || !(await sameValues(core, vaultId, itemId, draft))) throw e
       item = draft
@@ -185,6 +188,11 @@ export async function deleteItem(core: PassCore, vaultId: string, itemId: string
 
 /** The "Beebeeb Pass" entry: never a login, whatever its type says. */
 export const isKeyEntry = (item: Item): boolean => item.type === 'account' || item.bb_account === true
+/** The secret of the item's first one-time code: its own, else the first field of the kind otp, also in a section. */
+export function firstCode(item: Pick<Item, 'totp' | 'fields' | 'sections'>): string | undefined {
+  if (item.totp?.trim()) return item.totp
+  return [...item.fields, ...(item.sections ?? []).flatMap((s) => s.fields)].find((f) => f.kind === 'otp' && f.value.trim())?.value
+}
 const isLogin = (item: Item): boolean => item.type === 'login' && !isKeyEntry(item)
 
 /** The entry's words (also earlier ones) and password, after the wasm session checked the account password (with the server; offline against the sealed key). */
@@ -379,7 +387,7 @@ export async function copy(core: PassCore, text: string): Promise<void> {
 }
 
 export function credFields(item: Item): { user?: Field; pw?: Field } {
-  const user = item.fields.find((f) => f.kind !== 'hidden' && /user|e-?mail|login/i.test(f.name))
+  const user = item.fields.find((f) => f.kind !== 'hidden' && f.kind !== 'otp' && /user|e-?mail|login/i.test(f.name))
   if (isKeyEntry(item)) return { user } // its first hidden field is the 12 words
   const pw = item.fields.find((f) => f.kind === 'hidden' && /pass/i.test(f.name)) ?? item.fields.find((f) => f.kind === 'hidden')
   return { user, pw }

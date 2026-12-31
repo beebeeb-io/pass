@@ -65,12 +65,56 @@ fn main() -> ExitCode {
 }
 
 #[cfg(windows)]
+mod window;
+
+#[cfg(windows)]
 fn main() -> ExitCode {
     use beebeeb_pass_setup::apply;
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = windows_main(args);
+    apply::delete_left_behind();
+    code
+}
+
+/// Installing and removing have a window; the scripted flags never open one.
+#[cfg(windows)]
+fn windows_main(mut args: Vec<String>) -> ExitCode {
+    use beebeeb_pass_setup::apply;
+    let has = |flag: &str| args.iter().any(|a| a == flag);
     // `--extract` is a scripted mode (the signing guard runs it): never show a message box.
-    let quiet = args.iter().any(|a| a == "--quiet" || a == "--extract");
-    let result = apply::run(&args, quiet);
+    let quiet = has("--quiet") || has("--extract");
+    if quiet || has("--register-only") || has("--unregister") {
+        return told(apply::run(&args, quiet), quiet);
+    }
+    let job = match apply::job(&args) {
+        Ok(job) => job,
+        Err(e) => return told(Err(e), false),
+    };
+    let (prefix, done) = (
+        job.paths.prefix.clone(),
+        match job.remove {
+            true => {
+                "Beebeeb Pass was removed (your sealed vault key stays on this PC).".to_string()
+            }
+            false => format!("Beebeeb Pass is installed in {}", job.paths.prefix),
+        },
+    );
+    match window::show(job) {
+        window::Shown::Closed(code) => ExitCode::from(code),
+        window::Shown::Broke(result) => told(result.map(|()| done), false),
+        // No window on this PC: the same work with a message box, in the folder where Pass is.
+        window::Shown::NoWindow => {
+            if !args.iter().any(|a| a == "--prefix") {
+                args.extend(["--prefix".to_string(), prefix]);
+            }
+            told(apply::run(&args, false), false)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn told(result: Result<String, beebeeb_pass_setup::apply::Failure>, quiet: bool) -> ExitCode {
+    use beebeeb_pass_setup::apply;
     match result {
         Ok(msg) => {
             println!("{msg}");
@@ -80,9 +124,16 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("error: {}", e.message);
+            let said = match e.kept {
+                true => format!(
+                    "Pass was not updated\n\n{}\n\nThe Pass you had is still there.",
+                    e.message
+                ),
+                false => e.message,
+            };
+            eprintln!("error: {said}");
             if !quiet {
-                apply::message_box(&e.message);
+                apply::message_box(&said);
             }
             ExitCode::from(e.code)
         }

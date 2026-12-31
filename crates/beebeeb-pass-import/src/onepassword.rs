@@ -132,10 +132,14 @@ pub fn import_1pux_data(data: &[u8], now_ms: i64) -> Result<Import, ImportError>
                     let Some((kind, val)) = f.get("value").and_then(typed_value) else {
                         continue;
                     };
+                    if kind == FieldKind::Otp && !val.trim().is_empty() && out.totp.is_none() {
+                        out.totp = Some(val);
+                        continue;
+                    }
                     if kind == FieldKind::Otp {
-                        if out.totp.is_none() {
-                            out.totp = Some(val);
-                        }
+                        let name = s(f, "title");
+                        let name = if name.is_empty() { "One-time code" } else { name };
+                        add_field(&mut out, name, kind, &val);
                         continue;
                     }
                     let name = if s(f, "title").is_empty() {
@@ -257,4 +261,38 @@ pub fn import_1password_csv(data: &[u8], now_ms: i64) -> Result<Import, ImportEr
         b.push(item);
     }
     Ok(b.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use beebeeb_pass::model::FieldKind;
+
+    #[test]
+    fn first_code_stays_totp_and_the_others_become_code_fields() {
+        let data = br#"{"accounts":[{"vaults":[{"items":[{"item":{
+            "uuid":"1","categoryUuid":"001","overview":{"title":"Site"},
+            "details":{"sections":[{"fields":[
+                {"title":"one-time password","id":"t1","value":{"totp":"otpauth://totp/s?secret=A"}},
+                {"title":"Backup code","id":"t2","value":{"totp":"otpauth://totp/s?secret=B"}},
+                {"title":"","id":"t3","value":{"totp":"otpauth://totp/s?secret=C"}}
+            ]}]}
+        }}]}]}]}"#;
+        let r = import_1pux_data(data, 1).unwrap();
+        let item = &r.items[0];
+        assert_eq!(item.totp.as_deref(), Some("otpauth://totp/s?secret=A"));
+        let otp: Vec<(&str, &str)> = item
+            .fields
+            .iter()
+            .filter(|f| f.kind == FieldKind::Otp)
+            .map(|f| (f.name.as_str(), f.value.as_str()))
+            .collect();
+        assert_eq!(
+            otp,
+            vec![
+                ("Backup code", "otpauth://totp/s?secret=B"),
+                ("One-time code", "otpauth://totp/s?secret=C")
+            ]
+        );
+    }
 }

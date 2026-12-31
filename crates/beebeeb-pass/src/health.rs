@@ -149,7 +149,7 @@ fn classify(items: &[(Uuid, Uuid, Item)], now_ms: i64) -> HealthReport {
             if item.urls.iter().any(|u| is_http(u)) {
                 r.http.push(flag.clone());
             }
-            let has_totp = item.totp.as_deref().is_some_and(|t| !t.trim().is_empty());
+            let has_totp = item.first_code().is_some();
             if !has_totp
                 && item
                     .urls

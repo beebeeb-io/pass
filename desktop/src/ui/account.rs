@@ -816,15 +816,8 @@ fn password_field(s: &State, t: &Theme) -> El {
                 .autofocus(),
         )
         .child(
-            icon_button(
-                "stepup-peek",
-                words,
-                eye,
-                t,
-                outline("stepup-peek", words, t),
-            )
-            .h(24.0)
-            .on_press(|s: &mut State| s.peek_delete_password()),
+            icon_button("stepup-peek", words, eye, t)
+                .on_press(|s: &mut State| s.peek_delete_password()),
         );
     col()
         .w_full()

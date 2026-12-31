@@ -74,7 +74,7 @@ pub fn quick_actions(item: &Item) -> Vec<(QuickCopy, String)> {
             .fields
             .iter()
             .enumerate()
-            .filter(|(_, f)| !f.value.is_empty())
+            .filter(|(_, f)| !f.value.is_empty() && f.kind != FieldKind::Otp)
             .take(3)
         {
             out.push((
@@ -90,7 +90,7 @@ pub fn quick_actions(item: &Item) -> Vec<(QuickCopy, String)> {
             out.push((QuickCopy::Password, "Copy password".to_string()));
         }
     }
-    if item.totp.as_deref().is_some_and(|u| Totp::parse(u).is_ok()) {
+    if item.first_code().is_some_and(|u| Totp::parse(u).is_ok()) {
         out.push((QuickCopy::Totp, "Copy code".to_string()));
     }
     out
@@ -168,7 +168,9 @@ impl State {
         match what {
             QuickCopy::User => self.copy_value(index, false),
             QuickCopy::Password => self.copy_value(index, true),
-            QuickCopy::Totp => Some(Totp::parse(item.totp.as_deref()?).ok()?.code_at(self.unix)),
+            QuickCopy::Totp => {
+                Some(Totp::parse(item.first_code()?).ok()?.code_at(self.unix))
+            }
             QuickCopy::Field(n) => item.fields.get(n).map(|f| f.value.clone()),
         }
     }
@@ -241,6 +243,20 @@ mod tests {
             a,
             vec![QuickCopy::User, QuickCopy::Password, QuickCopy::Totp]
         );
+    }
+
+    #[test]
+    fn a_code_field_offers_copy_code() {
+        let i = item(
+            ItemType::Login,
+            vec![
+                Field::new("User", FieldKind::Text, "a"),
+                Field::new("Work code", FieldKind::Otp, "JBSWY3DPEHPK3PXP"),
+            ],
+            None,
+        );
+        let a: Vec<_> = quick_actions(&i).into_iter().map(|x| x.0).collect();
+        assert!(a.contains(&QuickCopy::Totp));
     }
 
     #[test]

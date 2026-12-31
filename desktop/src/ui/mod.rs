@@ -26,6 +26,7 @@ mod gate;
 mod generator;
 mod health;
 mod history;
+mod icons;
 mod import;
 mod item;
 mod key_entry;

@@ -174,6 +174,7 @@ export function goneReason(m: string): GoneReason {
 
 type Opener = (id: string, key: string, password?: string) => Promise<Item>
 
+const SECRET = new Set<string>(['hidden', 'pin', 'otp', 'ssh_private'])
 /** `/s/<id>`: no sign-in. `open` is the host's `pass.sendOpen` (wasm free sendOpen); the key comes from the URL fragment. */
 export async function sendViewer(root: HTMLElement, key: string, open?: Opener): Promise<void> {
   const id = /^\/s\/([^/]+)/.exec(location.pathname)?.[1] ?? ''
@@ -220,8 +221,8 @@ export async function sendViewer(root: HTMLElement, key: string, open?: Opener):
       const copy = h('button', { class: 'sv-b', type: 'button', onclick: () => void navigator.clipboard.writeText(value).then(() => toast(t('send.view.copy'))) }, t('send.view.copy'))
       return h('div', { class: 'sv-f' }, h('span', { class: 'sd-lbl' }, label), h('div', { class: 'sv-row' }, v, ...(reveal ? [reveal] : []), copy))
     }
-    const fs = item.fields.filter((f) => f.value).map((f) => field(f.name, f.value, f.kind === 'hidden'))
-    for (const s of item.sections ?? []) for (const f of s.fields) if (f.value) fs.push(field(f.name, f.value, f.kind === 'hidden'))
+    const fs = item.fields.filter((f) => f.value).map((f) => field(f.name, f.value, SECRET.has(f.kind)))
+    for (const s of item.sections ?? []) for (const f of s.fields) if (f.value) fs.push(field(f.name, f.value, SECRET.has(f.kind)))
     for (const u of item.urls) fs.push(field('URL', u, false))
     if (item.notes) fs.push(h('div', { class: 'sv-f' }, h('span', { class: 'sd-lbl' }, t('send.view.notes')), h('p', { class: 'sv-notes' }, item.notes)))
     card(h('div', { class: 'sv-head' }, h('h1', {}, item.title), h('span', { class: 'sd-badge' }, t('send.view.readonly'))),

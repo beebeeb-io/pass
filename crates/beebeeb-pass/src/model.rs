@@ -534,6 +534,24 @@ impl Item {
             .map(|f| f.value.as_str())
             .filter(|v| !v.is_empty())
     }
+
+    /// The secret of the item's first one-time code: its own, else the first field of the kind code, also in a section.
+    pub fn first_code(&self) -> Option<&str> {
+        if let Some(t) = self.totp.as_deref().filter(|v| !v.trim().is_empty()) {
+            return Some(t);
+        }
+        let ok = |f: &&Field| f.kind == FieldKind::Otp && !f.value.trim().is_empty();
+        self.fields
+            .iter()
+            .find(ok)
+            .or_else(|| self.sections.iter().flat_map(|s| s.fields.iter()).find(ok))
+            .map(|f| f.value.as_str())
+    }
+
+    /// It holds a passkey, or came in as one from another app.
+    pub fn has_passkey(&self) -> bool {
+        !self.passkeys.is_empty() || self.item_type == ItemType::Passkey
+    }
 }
 
 /// The 12 words as the key entry stores them: core's normalisation (trim, lowercase, single spaces).
@@ -898,5 +916,28 @@ mod tests {
         let again: Item =
             serde_json::from_str(&serde_json::to_string(&item).unwrap()).unwrap();
         assert_eq!(again, item);
+    }
+
+    #[test]
+    fn first_code_takes_the_own_else_the_code_field() {
+        let mut item = Item::new(ItemType::Login, "Site", 1);
+        assert_eq!(item.first_code(), None);
+        item.fields.push(Field::new("Backup", FieldKind::Otp, "  "));
+        assert_eq!(item.first_code(), None);
+        item.sections.push(Section {
+            id: "s1".into(),
+            name: "Work".into(),
+            fields: vec![Field::new("Work code", FieldKind::Otp, "otpauth://totp/w?secret=W")],
+        });
+        assert_eq!(item.first_code(), Some("otpauth://totp/w?secret=W"));
+        item.totp = Some("otpauth://totp/s?secret=S".into());
+        assert_eq!(item.first_code(), Some("otpauth://totp/s?secret=S"));
+        item.totp = Some(" ".into());
+        assert_eq!(item.first_code(), Some("otpauth://totp/w?secret=W"));
+        item.fields.push(Field::new("Own", FieldKind::Otp, "otpauth://totp/o?secret=O"));
+        assert_eq!(item.first_code(), Some("otpauth://totp/o?secret=O"));
+        assert!(!item.has_passkey());
+        item.item_type = ItemType::Passkey;
+        assert!(item.has_passkey());
     }
 }

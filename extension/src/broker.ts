@@ -3,7 +3,7 @@
 import { IMMEDIATE_LOCK_MIN } from '../../ui/src/pass/types.ts'
 import { DEFAULT_GEN, Locked, decideSave, loginCreds } from '../../ui/src/pass.ts'
 import type { ErasedItem, Item, KV, LoginMatch, Pass } from '../../ui/src/pass.ts'
-import { createQueue, isKeyEntry, ownFirst, ownVault, setBackgroundRunner, setSlotRunner } from '../../ui/src/pass/items.ts'
+import { createQueue, firstCode, isKeyEntry, ownFirst, ownVault, setBackgroundRunner, setSlotRunner } from '../../ui/src/pass/items.ts'
 import { onVaultChanged } from '../../ui/src/pass/live.ts'
 import { normAutofill as normSettingsAutofill } from '../../ui/src/pass/settings.ts'
 import { rankBy } from '../../ui/src/pass/search.ts'
@@ -200,7 +200,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     if (st !== 'unlocked') return { ok: true, state: st, host: hostOf(url), pin: await pass.lockInfo().then((i) => !!i.pin, () => false) } as Reply
     const items = (await liveMatches(pass, url)).map((x) => ({
       vaultId: x.vaultId, id: x.row.id, title: x.row.item.title,
-      sub: x.row.item.fields.find((f) => f.kind !== 'hidden' && /user|e-?mail/i.test(f.name))?.value ?? '',
+      sub: x.row.item.fields.find((f) => f.kind !== 'hidden' && f.kind !== 'otp' && /user|e-?mail/i.test(f.name))?.value ?? '',
     }))
     return { ok: true, state: 'unlocked', items, host: hostOf(url), ...(await canSave(pass) ? {} : { readOnly: true }) } as Reply
   }
@@ -332,7 +332,7 @@ async function listKind(pass: Pass, _kind: FillKind, url: string, withCode: bool
   return Promise.all(rows.map(async (x) => {
     const base = { vaultId: x.vaultId, id: x.row.id, title: x.row.item.title, sub: loginCreds(x.row.item).username }
     if (!withCode) return base
-    try { const s = await pass.totp(x.row.item.totp!); return { ...base, code: s.code, period: s.period } } catch { return base }
+    try { const s = await pass.totp(firstCode(x.row.item)!); return { ...base, code: s.code, period: s.period } } catch { return base }
   }))
 }
 
@@ -347,8 +347,9 @@ async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: 
     if (m.t === 'listKind') return { ok: true, state: 'unlocked', items: await listKind(pass, m.kind, url, fromFrame) }
     if (typeof m.vaultId !== 'string' || typeof m.id !== 'string') return { ok: false, error: 'bad request' }
     const hit = (await liveMatches(pass, url, true)).find((x) => x.vaultId === m.vaultId && x.row.id === m.id)
-    if (!hit?.row.item.totp) throw new Error('no matching login for this site')
-    const code = (await pass.totp(hit.row.item.totp)).code
+    const secret = hit ? firstCode(hit.row.item) : undefined
+    if (!secret) throw new Error('no matching login for this site')
+    const code = (await pass.totp(secret)).code
     // `copy`: the login fill wants the code on the clipboard. Done here when the host can; else the content script writes it.
     const copied = (m as { copy?: boolean }).copy && copyText ? await copyText(code).catch(() => false) : false
     return { ok: true, values: { otp: code }, ...(copied ? { copied } : {}) } as KindReply

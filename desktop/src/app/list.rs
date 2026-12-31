@@ -697,6 +697,7 @@ pub enum View {
     #[default]
     All,
     Favorites,
+    Passkeys,
     Archive,
     Trash,
     Tag(String),
@@ -813,6 +814,7 @@ pub fn in_view(item: &Item, view: &View) -> bool {
         _ if item.archived.is_some() => false,
         View::All => true,
         View::Favorites => item.favorite,
+        View::Passkeys => item.has_passkey(),
         View::Tag(t) => item.tags.iter().any(|x| x == t),
     }
 }
@@ -827,6 +829,7 @@ pub fn matches_query(item: &Item, q: &str) -> bool {
             .iter()
             .any(|f| !crate::draft::is_secret(f.kind) && f.value.to_lowercase().contains(q))
         || item.urls.iter().any(|u| u.to_lowercase().contains(q))
+        || item.passkeys.iter().any(|p| p.rp_id.to_lowercase().contains(q))
 }
 
 /// The group letter of a title: its first letter upper-cased, `#` for anything else.
@@ -1004,15 +1007,11 @@ mod tests {
     }
 
     fn fits(keys: &[(String, f32, f32)]) {
-        for k in [
-            "nav-health",
-            "nav-emergency",
-            "nav-travel",
-            "nav-export",
-            "nav-settings",
-            "auto-lock",
-            "lock-now",
-        ] {
+        // The tools stand in the scrolling middle: drawn is enough. The foot never leaves the window.
+        for k in ["nav-health", "nav-emergency", "nav-travel", "nav-export"] {
+            assert!(at(keys, k).is_some(), "{k} is not drawn");
+        }
+        for k in ["nav-settings", "auto-lock", "lock-now"] {
             let (_, top, bottom) = at(keys, k).unwrap_or_else(|| panic!("{k} is not drawn"));
             assert!(
                 *top >= 0.0 && *bottom <= 672.0,

@@ -14,8 +14,8 @@ import { itemPanel } from './item.ts'
 import { newIn, newVaults, notSaved, refusedByPlan } from './plan.ts'
 
 type FieldList = { fields: Field[] }
-const MASKED: FieldKind[] = ['hidden', 'pin', 'totp']
-const KIND_ICON: Record<string, string> = { text: 'text', hidden: 'eye-off', url: 'link', email: 'mail', phone: 'phone', date: 'calendar', totp: 'clock' }
+const MASKED: FieldKind[] = ['hidden', 'pin', 'otp']
+const KIND_ICON: Record<string, string> = { text: 'text', hidden: 'eye-off', url: 'link', email: 'mail', phone: 'phone', date: 'calendar', otp: 'clock' }
 const TITLE_PH: Partial<Record<ItemType, string>> = { wifi: 'Home network', card: 'Studio card', passport: 'Passport', driver_licence: 'Driving licence', ssh: 'Production server', api_credential: 'Payments API', document: 'Contract' }
 const typeGlyph = (k: ItemType) => ({ note: 'note', card: 'card', identity: 'identity', ssh: 'server', password: 'key', wifi: 'wifi', api_credential: 'code', document: 'file' } as Record<string, string>)[k] ?? 'text'
 const MAIN_TYPES: ItemType[] = ['login', 'note', 'ssh', 'card', 'identity']
@@ -33,7 +33,7 @@ function fieldIcon(f: Field): string {
   if (/host|server|domain/.test(n)) return 'server'
   if (f.kind === 'url') return 'globe'
   if (f.kind === 'hidden' || f.kind === 'pin' || /pass|secret|key/.test(n)) return 'lock'
-  if (f.kind === 'totp') return 'qr'
+  if (f.kind === 'otp') return 'qr'
   return 'text'
 }
 function fieldPh(f: Field): string | undefined {
@@ -42,7 +42,7 @@ function fieldPh(f: Field): string | undefined {
   if (/user/.test(n)) return t('editor.ph.user')
   if (f.kind === 'hidden' && /pass/.test(n)) return t('editor.ph.password')
   if (f.kind === 'url') return 'https://'
-  if (f.kind === 'totp') return t('editor.totp.ph2')
+  if (f.kind === 'otp') return t('editor.totp.ph2')
   return undefined
 }
 const pad = (n: number) => String(n).padStart(2, '0')

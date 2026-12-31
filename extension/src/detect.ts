@@ -118,8 +118,8 @@ export function identityValues(it: ItemLike): Partial<Record<IdentityRole, strin
   return out
 }
 
-/** One-time-code secret of a login, if any. */
-export const hasTotp = (it: ItemLike) => !!it.totp
+/** One-time-code secret of a login, if any: its own, else a field of the kind otp. */
+export const hasTotp = (it: ItemLike) => !!(it.totp?.trim() || allFields(it).some((f) => f.kind === 'otp' && f.value.trim()))
 
 // ---- protocol (content script ↔ broker) for the kinds beyond logins; the login messages stay in messages.ts ----
 export type KindMsg =

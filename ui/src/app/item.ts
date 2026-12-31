@@ -1,6 +1,7 @@
 import { groupCode, TYPE_LABEL, usageKey } from '../list.ts'
 import { t } from '../i18n.ts'
 import { isKeyEntry, mayWrite } from '../pass.ts'
+import { firstCode } from '../pass/items.ts'
 import { writable } from './plan.ts'
 import type { Field, Item, ItemRow, PassApi, PasskeyRecord } from '../pass.ts'
 import { keyEntryPanel } from './key-entry.ts'
@@ -50,8 +51,8 @@ export const isExpired = (expires: string | undefined, now = Date.now()) => {
 }
 
 const fmt = (ms: number) => fmtDate(ms)
-const KIND_ICON: Record<string, string> = { email: 'mail', phone: 'phone', date: 'calendar', url: 'globe', hidden: 'lock', pin: 'lock', totp: 'clock', ssh_private: 'lock', ssh_public: 'key' }
-const MONO_KINDS = new Set(['hidden', 'pin', 'url', 'date', 'totp', 'ssh_private', 'ssh_public'])
+const KIND_ICON: Record<string, string> = { email: 'mail', phone: 'phone', date: 'calendar', url: 'globe', hidden: 'lock', pin: 'lock', otp: 'clock', ssh_private: 'lock', ssh_public: 'key' }
+const MONO_KINDS = new Set(['hidden', 'pin', 'url', 'date', 'otp', 'ssh_private', 'ssh_public'])
 const fmtDay = (s: string) => fmtDayMs(s) || s
 /** Card field labels (PM-16) and the MM/YY expiry shown for a YYYY-MM value. */
 const CARD_LABEL: Record<string, string> = { number: 'card.number', cvc: 'card.cvc', cvv: 'card.cvc', expiry: 'card.expiry', expires: 'card.expiry', cardholder: 'card.holder' }
@@ -67,6 +68,8 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
     const a = actions(ctx, r)
     const extra = [
       ...(it.totp ? [totpField(ctx, it.totp, (c) => copyTextRaw(pass, c, t('item.code'), true))] : []),
+      ...[...it.fields, ...(it.sections ?? []).flatMap((s) => s.fields)].filter((f) => f.kind === 'otp' && f.value.trim())
+        .map((f) => totpField(ctx, f.value, (c) => copyTextRaw(pass, c, f.name, true), f.name)),
       ...(it.attachments?.length ? [attachmentsList(ctx, r, true)] : []),
     ]
     return keyEntryPanel(ctx, r, { slot: a.slot, extra })
@@ -95,6 +98,7 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
   }
   const iconFor = (f: Pick<Field, 'kind' | 'name'> & { value?: string }) => /^user ?name$/i.test(f.name.trim()) ? (/^[^@\s]+@[^@\s]+$/.test(f.value ?? '') ? 'mail' : 'user') : /expir/i.test(f.name) ? 'calendar' : isCard && /^number$/i.test(f.name.trim()) ? 'card' : (Object.hasOwn(KIND_ICON, f.kind) ? KIND_ICON[f.kind]! : 'user')
   const field = (f: Field): HTMLElement => {
+    if (f.kind === 'otp') return totpField(ctx, f.value, (c) => copyText(pass, c, f.name, true), f.name)
     const secret = secretish(f)
     const multi = f.kind === 'multiline' || f.kind === 'ssh_private' || f.kind === 'ssh_public'
     const href = f.kind === 'url' ? safeHref(f.value) : undefined
@@ -113,7 +117,7 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
 
   const isSsh = it.type === 'ssh'
   const sshKeys = isSsh ? it.fields.filter((f) => f.kind === 'ssh_public' || f.kind === 'ssh_private' || SSH_FINGERPRINT.test(f.name)) : []
-  const main = it.fields.filter((f) => !sshKeys.includes(f) && (f.value !== '' || isSsh))
+  const main = it.fields.filter((f) => !sshKeys.includes(f) && (f.value !== '' || (isSsh && f.kind !== 'otp')))
   const sshOrder = [...sshKeys].sort((a, b) => rank(a) - rank(b))
   const ownsPrivate = sshKeys.some((f) => f.kind === 'ssh_private' && f.value)
   const canWrite = writable(ctx)
@@ -146,8 +150,9 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
   const edit = () => ctx.go({ k: 'edit', row: r, type: it.type })
   const all = [...it.fields, ...(it.sections ?? []).flatMap((s) => s.fields)]
   const copy = (name: string, v: string, secret = true) => () => void copyText(pass, v, name, secret)
-  const user = all.find((f) => f.kind !== 'hidden' && /user|e-?mail|login/i.test(f.name) && f.value)
+  const user = all.find((f) => f.kind !== 'hidden' && f.kind !== 'otp' && /user|e-?mail|login/i.test(f.name) && f.value)
   const pw = all.find((f) => f.kind === 'hidden' && /pass/i.test(f.name) && f.value)
+  const codeSecret = firstCode(it)
   const site = it.urls[0] ? safeHref(it.urls[0]) : undefined
   const groups = (): MenuItem[][] => [
     [{ label: t('item.act.history'), icon: 'history', run: () => ctx.go({ k: 'history', row: r }) },
@@ -155,7 +160,7 @@ export function itemPanel(ctx: Ctx, r: ItemRow): HTMLElement {
     [...(!mayWrite(ctx.plan) && !trashed && (ctx.vault.role === 'owner' || ctx.vault.role === 'manager') ? [{ label: t('share.people'), icon: 'users' as const, run: share }] : [])],
     [...(user ? [{ label: t('item.copy', { name: t('item.username') }), icon: 'copy', run: copy(t('item.username'), user.value, false) }] : []),
       ...(pw ? [{ label: t('item.copy', { name: t('item.password') }), icon: 'copy', run: copy(t('item.password'), pw.value) }] : []),
-      ...(it.totp ? [{ label: t('item.copyCode'), icon: 'copy', run: () => void ctx.pass.totp(it.totp!).then((c) => copyText(pass, c.code, t('item.code'), true)).catch((e) => toast(ctx.fail(e))) }] : []),
+      ...(codeSecret ? [{ label: t('item.copyCode'), icon: 'copy', run: () => void ctx.pass.totp(codeSecret).then((c) => copyText(pass, c.code, t('item.code'), true)).catch((e) => toast(ctx.fail(e))) }] : []),
       ...(site ? [{ label: t('item.openSite'), icon: 'link-out', run: () => { window.open(site, '_blank', 'noopener,noreferrer') } }] : [])],
     ...(canWrite && !trashed && it.passkeys?.length ? [it.passkeys.map((p) => ({ label: `${t('item.passkey.delete')} (${p.rp_id})`, icon: 'trash', danger: true, run: () => void deletePasskey(ctx, r, p) }))] : []),
     ...(canWrite && !trashed ? [[{ label: t('item.act.trash'), icon: 'trash', danger: true, run: acts.trash }]] : []),

@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use super::icons;
 use crate::app::LocalStep;
 use beebeeb_pass::local::LocalRoot;
 
@@ -324,7 +325,7 @@ fn password(s: &State, t: &Theme) -> El {
         .radius(4.0)
         .hover(t.hover)
         .focusable(true)
-        .child(super::item::eye_glyph(shown, t))
+        .child(icons::draw(if shown { &icons::EYE_OFF } else { &icons::EYE }, 16.0, t.text_secondary))
         .on_press(|s: &mut State| {
             let _ = s;
             set_shown(!shown_now());

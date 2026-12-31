@@ -998,7 +998,10 @@ impl State {
     }
 
     pub(super) fn totp_shown(&self) -> bool {
-        self.pane == Pane::Detail && self.shown_item().is_some_and(|i| i.totp.is_some())
+        self.pane == Pane::Detail
+            && self
+                .shown_item()
+                .is_some_and(|i| i.first_code().is_some())
     }
 
     pub fn shown_item(&self) -> Option<&Item> {
@@ -1009,10 +1012,18 @@ impl State {
             .map(|(_, i)| i)
     }
 
+    /// The code now, the seconds it has left and its period, for a one-time code secret. `None`: it can't be read.
+    pub fn code_now(&self, secret: &str) -> Option<(String, u64, u64)> {
+        let t = Totp::parse(secret).ok()?;
+        Some((t.code_at(self.unix), t.remaining(self.unix), t.period))
+    }
+
     /// The current one-time code and the seconds it has left, for the shown item.
+    #[cfg(test)]
     pub fn totp_now(&self) -> Option<(String, u64)> {
-        let t = Totp::parse(self.shown_item()?.totp.as_deref()?).ok()?;
-        Some((t.code_at(self.unix), t.remaining(self.unix)))
+        let secret = self.shown_item()?.first_code()?;
+        let (code, left, _) = self.code_now(secret)?;
+        Some((code, left))
     }
 }
 

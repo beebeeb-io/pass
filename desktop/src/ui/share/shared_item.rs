@@ -41,7 +41,6 @@ fn plain(key: &str, name: &str, shown: &str, value: String, mono: bool, t: &Them
                         "Copy",
                         IconKind::Copy,
                         t,
-                        outline(&format!("{key}-copy"), "Copy", t),
                     )
                     .on_press_tx(move |s: &mut State, tx| {
                         s.touch();
@@ -51,23 +50,18 @@ fn plain(key: &str, name: &str, shown: &str, value: String, mono: bool, t: &Them
         )
 }
 
+/// The item's own code row. A code kept in a field already has its own running row; the field row shows it.
 fn code(s: &State, t: &Theme) -> Option<El> {
+    let item = &s.shared_item()?.1;
+    let own = item.totp.as_deref().filter(|s| !s.trim().is_empty());
+    let field = item.first_code().filter(|secret| Some(*secret) != own);
+    if field.is_some_and(|secret| s.code_now(secret).is_some()) {
+        return None;
+    }
+    // The field's code can't be read: the field row hides it, and the message stands once.
+    let secret = own.or(field)?;
     Some(match s.shared_code()? {
-        Ok((code, left)) => {
-            let spaced = if code.len() == 6 {
-                format!("{} {}", &code[..3], &code[3..])
-            } else {
-                code.clone()
-            };
-            plain(
-                "shared-code",
-                "One-time password",
-                &format!("{spaced}   {left}s"),
-                code,
-                true,
-                t,
-            )
-        }
+        Ok(_) => code_row("shared-code", "One-time code", secret, s, false, t),
         Err(()) => label(
             "shared-code-bad",
             "The one-time password secret can't be read.",
@@ -149,7 +143,7 @@ pub(super) fn view(s: &State, t: &Theme) -> Option<El> {
                 t,
             )
         }))
-        .children(passkey_rows(item, t));
+        .children(passkey_rows_with(item, &vec![false; item.passkeys.len()], t));
     Some(
         col()
             .w_full()

@@ -16,12 +16,23 @@ pub const EDGE_KEY: &str = r"Software\Microsoft\Edge\NativeMessagingHosts\io.bee
 pub const FIREFOX_KEY: &str = r"Software\Mozilla\NativeMessagingHosts\io.beebeeb.pass";
 pub const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\BeebeebPass";
 
+/// Every file an install puts in its folder.
+pub const OUR_FILES: &[&str] = &[
+    APP_FILE,
+    HOST_FILE,
+    SETUP_FILE,
+    MANIFEST_FILE,
+    FIREFOX_MANIFEST_FILE_WIN,
+];
+
 /// Where things go; resolved from the OS by the caller (known folders), fixed in tests.
 #[derive(Debug, Clone)]
 pub struct Paths {
     pub prefix: String,
     /// `%APPDATA%\Microsoft\Windows\Start Menu\Programs`
     pub start_programs: String,
+    /// The person's desktop; None when Windows doesn't name one.
+    pub desktop: Option<String>,
     /// The app's data folder (`%APPDATA%\Beebeeb Pass`).
     pub data_dir: String,
 }
@@ -63,9 +74,68 @@ pub enum Action {
     RemoveRegKey {
         key: String,
     },
+    /// The `.old` and `.new` files beside ours in this folder. What is still in use stays for the next time;
+    /// with `away` it is moved out of the folder.
+    RemoveOld {
+        path: String,
+        away: bool,
+    },
     RemoveDirIfEmpty {
         path: String,
     },
+}
+
+impl Action {
+    /// The file, folder or registry key this step is about.
+    pub fn target(&self) -> &str {
+        match self {
+            Action::WriteFile { path, .. }
+            | Action::Shortcut { path, .. }
+            | Action::RemoveFile { path }
+            | Action::RemoveOld { path, .. }
+            | Action::RemoveDirIfEmpty { path } => path,
+            Action::RegSet { key, .. } | Action::RemoveRegKey { key } => key,
+        }
+    }
+}
+
+/// The three lines the window ticks off during an install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    App,
+    Browsers,
+    StartMenu,
+}
+
+/// The line a step of the install plan belongs to.
+pub fn part(a: &Action) -> Part {
+    match a {
+        Action::WriteFile {
+            content: Content::Payload(_) | Content::SelfExe,
+            ..
+        } => Part::App,
+        Action::WriteFile { .. } => Part::Browsers,
+        Action::RegSet { key, .. } if key != UNINSTALL_KEY => Part::Browsers,
+        _ => Part::StartMenu,
+    }
+}
+
+/// What an install does with the shortcut on the desktop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnDesktop {
+    Put,
+    /// It was there and the person took the tick off.
+    TakeAway,
+    Leave,
+}
+
+/// Whether version `there` is `ours` or newer. A version that can't be read counts as older.
+pub fn at_least(there: &str, ours: &str) -> bool {
+    let numbers = |v: &str| -> Option<Vec<u32>> { v.split('.').map(|n| n.parse().ok()).collect() };
+    match (numbers(there), numbers(ours)) {
+        (Some(there), Some(ours)) => there >= ours,
+        _ => false,
+    }
 }
 
 pub fn join(dir: &str, name: &str) -> String {
@@ -193,6 +263,11 @@ pub fn shortcut_path(p: &Paths) -> String {
     join(&p.start_programs, &format!("{APP_NAME}.lnk"))
 }
 
+pub fn desktop_shortcut_path(p: &Paths) -> Option<String> {
+    let desktop = p.desktop.as_deref()?;
+    Some(join(desktop, &format!("{APP_NAME}.lnk")))
+}
+
 /// `--register-only <dir>`: the manifest and the two keys for a dev build whose host sits in `dir`.
 pub fn register_only_plan(dir: &str) -> Vec<Action> {
     let manifest = join(dir, MANIFEST_FILE);
@@ -301,16 +376,42 @@ pub fn install_plan(p: &Paths) -> Vec<Action> {
             name: "NoRepair".into(),
             data: RegData::Dword(1),
         },
+        // Last: until here everything can go back.
+        Action::RemoveOld {
+            path: p.prefix.clone(),
+            away: false,
+        },
     ]);
     v
 }
 
-/// Removes everything `install_plan` adds, plus `browser-pairs.json`; the sealed keybag stays.
-pub fn uninstall_plan(p: &Paths) -> Vec<Action> {
-    vec![
-        Action::RemoveRegKey {
-            key: UNINSTALL_KEY.into(),
+/// `install_plan` with the shortcut on the desktop, right after the one in the Start menu: Windows lists Pass as
+/// installed only once both are there.
+pub fn install_plan_with(p: &Paths, desktop: OnDesktop) -> Vec<Action> {
+    let mut v = install_plan(p);
+    let Some(path) = desktop_shortcut_path(p) else {
+        return v;
+    };
+    let step = match desktop {
+        OnDesktop::Leave => return v,
+        OnDesktop::TakeAway => Action::RemoveFile { path },
+        OnDesktop::Put => Action::Shortcut {
+            path,
+            target: join(&p.prefix, APP_FILE),
+            description: APP_NAME.into(),
         },
+    };
+    let at = v
+        .iter()
+        .position(|a| matches!(a, Action::Shortcut { .. }))
+        .map_or(v.len(), |i| i + 1);
+    v.insert(at, step);
+    v
+}
+
+/// Removes everything `install_plan_with` adds, plus `browser-pairs.json`; the sealed keybag stays.
+pub fn uninstall_plan(p: &Paths) -> Vec<Action> {
+    let mut v = vec![
         Action::RemoveRegKey {
             key: CHROME_KEY.into(),
         },
@@ -338,14 +439,30 @@ pub fn uninstall_plan(p: &Paths) -> Vec<Action> {
         Action::RemoveFile {
             path: join(&p.prefix, APP_FILE),
         },
+        // Only now out of Windows' list: a removal that stopped before can be started there again.
+        Action::RemoveRegKey {
+            key: UNINSTALL_KEY.into(),
+        },
         // The running setup exe goes last; apply deletes it with POSIX semantics.
         Action::RemoveFile {
             path: join(&p.prefix, SETUP_FILE),
         },
+        Action::RemoveOld {
+            path: p.prefix.clone(),
+            away: true,
+        },
         Action::RemoveDirIfEmpty {
             path: p.prefix.clone(),
         },
-    ]
+    ];
+    if let Some(path) = desktop_shortcut_path(p) {
+        let at = v
+            .iter()
+            .position(|a| a.target() == shortcut_path(p))
+            .map_or(0, |i| i + 1);
+        v.insert(at, Action::RemoveFile { path });
+    }
+    v
 }
 
 #[cfg(test)]
@@ -385,6 +502,7 @@ mod tests {
             prefix: r"C:\Users\u\AppData\Local\Programs\Beebeeb Pass".into(),
             start_programs: r"C:\Users\u\AppData\Roaming\Microsoft\Windows\Start Menu\Programs"
                 .into(),
+            desktop: Some(r"C:\Users\u\Desktop".into()),
             data_dir: r"C:\Users\u\AppData\Roaming\Beebeeb Pass".into(),
         }
     }
@@ -480,7 +598,7 @@ mod tests {
     fn uninstall_removes_everything_install_adds() {
         let p = paths();
         let un = uninstall_plan(&p);
-        for a in install_plan(&p) {
+        for a in install_plan_with(&p, OnDesktop::Put) {
             let covered = match &a {
                 Action::WriteFile { path, .. } => {
                     un.contains(&Action::RemoveFile { path: path.clone() })
@@ -503,6 +621,50 @@ mod tests {
         }));
         // the sealed keybag is not ours to remove
         assert!(!format!("{un:?}").to_lowercase().contains("keybag"));
+    }
+
+    #[test]
+    fn old_files_go_last_and_windows_lists_pass_while_it_is_there() {
+        let p = paths();
+        let plan = install_plan_with(&p, OnDesktop::Put);
+        assert!(matches!(
+            plan.last(),
+            Some(Action::RemoveOld { away: false, .. })
+        ));
+        for a in &plan {
+            if let Action::WriteFile { path, .. } = a {
+                assert!(OUR_FILES.iter().any(|f| *path == join(&p.prefix, f)));
+            }
+        }
+        let un = uninstall_plan(&p);
+        let at = |path: &str| un.iter().position(|a| a.target() == path).unwrap();
+        assert!(at(&join(&p.prefix, APP_FILE)) < at(UNINSTALL_KEY));
+    }
+
+    #[test]
+    fn the_desktop_shortcut_follows_the_tick() {
+        let p = paths();
+        let lnk = r"C:\Users\u\Desktop\Beebeeb Pass.lnk";
+        let put = install_plan_with(&p, OnDesktop::Put);
+        assert!(
+            put.iter()
+                .any(|a| matches!(a, Action::Shortcut { path, .. } if path == lnk))
+        );
+        let away = install_plan_with(&p, OnDesktop::TakeAway);
+        assert!(away.contains(&Action::RemoveFile { path: lnk.into() }));
+        assert_eq!(install_plan_with(&p, OnDesktop::Leave), install_plan(&p));
+        // The lines of the window are ticked off from top to bottom.
+        let parts: Vec<u8> = put.iter().map(|a| part(a) as u8).collect();
+        assert!(parts.is_sorted());
+        assert_eq!((parts.first(), parts.last()), (Some(&0), Some(&2)));
+    }
+
+    #[test]
+    fn versions_compare_by_number() {
+        assert!(at_least("0.2.3", "0.2.3"));
+        assert!(at_least("0.2.10", "0.2.9"));
+        assert!(!at_least("0.2.2", "0.2.3"));
+        assert!(!at_least("unknown", "0.2.3"));
     }
 
     #[test]

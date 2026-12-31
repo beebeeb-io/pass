@@ -8,6 +8,7 @@ import { issueCount } from '../../../ui/src/app/health.ts'
 import { plainError } from '../../../ui/src/app/format.ts'
 import { listMetrics, windowedList } from '../../../ui/src/app/vlist.ts'
 import { ownVault, startVault } from '../../../ui/src/pass.ts'
+import { firstCode } from '../../../ui/src/pass/items.ts'
 import type { Item, ItemRow, ItemType, UsedMap, Vault } from '../../../ui/src/pass.ts'
 import { loadView } from '../popup-state.ts'
 import { pass, app, h, icon, iconBtn, totpLive, show, toast, track, scroller, st, armClear, emptyState, errorView, errText, isAuthDead, openVaultTab, settle, canAdd, markReady, mark, isE2E, sinceStart } from './common.ts'
@@ -159,7 +160,8 @@ export async function vaultScreen(early?: Early) {
       h('button', { class: 'chip' + (type === t ? ' on' : ''), onclick: () => { type = t; st.vType = t; st.vScroll = 0; drawChips(); redraw(); try { scroller()!.scrollTop = 0 } catch { /* no scroller */ } track('list') } }, chipLabel(t))))
   }
   const quickCopy = async (r: ItemRow) => {
-    try { const s = await pass.totp(r.item.totp!); await navigator.clipboard.writeText(s.code); armClear(s.code); await pass.touch(); void pass.recordUse(vidOf(r), r.id, usageKey(r.item), Date.now()); toast('Code copied') }
+    const secret = firstCode(r.item)
+    try { if (!secret) return toast('Could not copy'); const s = await pass.totp(secret); await navigator.clipboard.writeText(s.code); armClear(s.code); await pass.touch(); void pass.recordUse(vidOf(r), r.id, usageKey(r.item), Date.now()); toast('Code copied') }
     catch { toast('Could not copy') }
   }
   const fillRow = async (e: Entry & { k: 'r' }) => {
@@ -171,13 +173,13 @@ export async function vaultScreen(early?: Early) {
     } catch (err) { toast(plainError(err)) }
   }
   const rowEl = (e: Entry & { k: 'r' }) => {
-    const r = e.r, code = !!(e.code && r?.item.totp)
+    const r = e.r, secret = r ? firstCode(r.item) : undefined, code = !!(e.code && secret)
     const cls = 'row vl-r' + (e.code ? ' quick' : '') + (e.first ? ' first' : '') + (e.last ? ' last' : '')
     const d = e.d ?? (r ? domainOf(r.item) : undefined)
-    const sub = code ? totpLive(r!.item.totp!, (c) => h('span', { class: 's code' }, groupCode(c)))
+    const sub = code ? totpLive(secret!, (c) => h('span', { class: 's code' }, groupCode(c)))
       : h('span', { class: 's' + (e.tag === 'Added just now' ? ' new' : '') }, e.tag ?? (r ? subtitle(r.item) : e.sub ?? ''))
     const kids: Node[] = [favTile({ title: e.title, type: e.type as ItemType }, 40, d ? iconFor(d) : undefined), h('span', { class: 'txt' }, h('span', { class: 't' }, e.title), sub)]
-    if (code) kids.push(totpLive(r!.item.totp!, (_c, rg) => rg), icon('copy', 15))
+    if (code) kids.push(totpLive(secret!, (_c, rg) => rg), icon('copy', 15))
     if (e.fill) {
       const b = h('button', { class: 'fill-btn', type: 'button', title: `Fill ${e.title}`, onclick: (ev: Event) => { ev.stopPropagation(); void fillRow(e) } }, icon('zap', 14), 'Fill')
       const row = h('div', { class: cls + ' suggest', role: 'button', tabindex: '0', onclick: () => void pick(e), onkeydown: (ev: KeyboardEvent) => { if (ev.key === 'Enter' && ev.target === row) void pick(e) } }, ...kids, b)
@@ -196,7 +198,7 @@ export async function vaultScreen(early?: Early) {
   }
   /** The list for the current chip and query; rows are drawn only when they scroll into view. */
   const entriesFor = (all: ItemRow[], ty: Kind, query: string): Entry[] => {
-    const shown = filterItems(all, ty === 'codes' || ty === 'recent' ? 'all' : ty, query).filter((r) => ty !== 'codes' || r.item.totp)
+    const shown = filterItems(all, ty === 'codes' || ty === 'recent' ? 'all' : ty, query).filter((r) => ty !== 'codes' || !!firstCode(r.item))
     if (ty === 'codes') return shown.length ? grp('One-time codes', shown, { code: true }) : []
     if (ty === 'recent') {
       const byDay = new Map<string, ItemRow[]>()
@@ -352,7 +354,7 @@ export async function vaultScreen(early?: Early) {
   const tabUrl = await tabP
   here = tabUrl ? siteRows(rows, tabUrl) : []
   host = siteOf(tabUrl)
-  const hasCodes = rows.some((r) => r.item.totp)
+  const hasCodes = rows.some((r) => !!firstCode(r.item))
   kinds = [...LIST_KINDS_HEAD, ...(Object.keys(GROUP_LABEL) as ItemType[]).filter((t) => rows!.some((r) => r.item.type === t)), ...(hasCodes ? ['codes' as const] : [])]
   stale = undefined
   if (keepFrame) { q = search.value; setPlaceholder(); drawChips(); redraw() } else showList()

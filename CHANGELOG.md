@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file, one entry p
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each client is versioned on its own: the desktop app and the extension share the workspace number, the iOS app and the web vault have their own.
 
+## Desktop 0.2.3
+
+### Added
+- Setup has a window: it shows what it does and opens Pass when it is ready.
+- Passkeys have their own row and show their website, user name and date.
+
+### Changed
+- Icons instead of words for Copy and Reveal on Windows.
+- On Windows an update puts the new version in place in one go; until then you keep the Pass you have.
+
+### Fixed
+- Pass keeps its icon in the taskbar and the Start menu.
+- A one-time code that stands in a field of its own shows the code, with its seconds, and Copy copies the code.
+- A second one-time code in a 1Password file comes along.
+
 ## Desktop 0.2.2
 
 ### Added
