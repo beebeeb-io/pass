@@ -71,15 +71,30 @@ final class ReviewFixesAuthTests: XCTestCase {
         store.save(sealed: try signedIn.sealMasterKey(password: "old password 1234"), session: session, email: "anna@beebeeb.io")
         let m = AppModel()
         m.session = PassSession.signedOut(fetch: server)
+        m.unlockFetch = server
         m.seam.detect = { _ in nil }
         return m
     }
 
-    @MainActor func testAWrongPasswordOnTheLockScreenNamesTheOldOne() async throws {
-        let m = try lockedAccount(FakePassServer())
+    @MainActor func testAWrongPasswordOnTheLockScreenAsksTheServerAndSaysSo() async throws {
+        let server = FakePassServer()
+        let m = try lockedAccount(server)
         await m.unlock(password: "new password 1234")
         XCTAssertEqual(m.stage, .locked)
-        XCTAssertEqual(m.error, "That password doesn't open Pass on this iPhone. If you changed it on another device, use your old one here, or sign out and sign in again with the new one and your 12 words.")
+        // FakePassServer has no sign-in routes: the server says 404 on the first leg, which core reads as refused credentials.
+        XCTAssertEqual(m.error, "That password isn't right. Try again.")
+        XCTAssertTrue(server.log.contains("POST /v1/opaque/login-start"), "the new password is checked with the server")
+        XCTAssertTrue(KeyStore().hasAccount, "nothing leaves this iPhone")
+    }
+
+    @MainActor func testANewPasswordWithNoLineSaysItCouldNotCheck() async throws {
+        let server = FakePassServer()
+        let m = try lockedAccount(server)
+        server.mode = .offline
+        await m.unlock(password: "new password 1234")
+        XCTAssertEqual(m.stage, .locked)
+        XCTAssertEqual(m.error, AppModel.unlockUncheckedCopy)
+        XCTAssertEqual(m.error, "That password doesn't open Pass on this iPhone, and Beebeeb can't be reached to check it.")
         XCTAssertTrue(KeyStore().hasAccount, "nothing leaves this iPhone")
     }
 

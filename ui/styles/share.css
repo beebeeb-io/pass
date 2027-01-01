@@ -102,3 +102,5 @@ button.wide { width: 100%; padding: 12px; }
   .shr-inv .s { white-space: normal; overflow-wrap: anywhere; }
   .shr-inv > .shr-acts, .shr-inv > .pill { margin-left: 38px; }
 }
+
+.shr-row.shr-vault, .shr-card .shr-row.shr-vault { height: 40px; min-height: 40px; padding-top: 0; padding-bottom: 0; }

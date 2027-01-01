@@ -66,13 +66,24 @@ pub struct VaultInfo {
     pub created_at: Option<String>,
 }
 
-/// One row of a stateless pull: the opened item, or a tombstone.
+/// Status of a bulk delete result for an id the client kept back: an item this version can't read.
+pub const UNREADABLE: &str = "unreadable";
+
+/// One row of a stateless pull: the opened item, or a tombstone. Neither (`deleted` false, no `item`): a live item this
+/// version can't read ([`RemoteItem::is_unread`]), so that nobody who counts or copies a vault takes it for empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RemoteItem {
     pub id: Uuid,
     pub revision: u64,
     pub deleted: bool,
     pub item: Option<Item>,
+}
+
+impl RemoteItem {
+    /// A live item that this version can't read. A list leaves it out and says how many there are ([`SyncClient::unread`]).
+    pub fn is_unread(&self) -> bool {
+        !self.deleted && self.item.is_none()
+    }
 }
 
 /// One row of a host's sealed copy. `revision` 0: not known. `keyed`: it is sealed with the item's own key.
@@ -98,6 +109,25 @@ pub(crate) enum Seen {
 }
 
 type Marks = BTreeMap<(Uuid, Uuid), (Seen, u64)>;
+/// Items (vault, item) that this version can't read, with the newest revision seen of them.
+type Unread = BTreeMap<(Uuid, Uuid), u64>;
+
+/// Opens the envelope of one row. `None`: its content is of a newer version (a kind of field or an envelope this one does
+/// not know). A wrong key stays the error it is.
+type Opened = Option<(Item, Option<ItemKey>)>;
+
+fn open_known(key: &VaultKey, vault: &Uuid, id: &Uuid, sealed: &[u8]) -> Result<Opened, PassError> {
+    match decrypt_item_keyed(key, vault, id, sealed) {
+        Ok(opened) => Ok(Some(opened)),
+        Err(PassError::Format(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// What a write of an item answers that nobody here can read.
+pub(crate) fn not_readable() -> PassError {
+    PassError::Format("this item needs a newer version of the app".into())
+}
 
 pub struct SyncClient<T: PassTransport, C: PassCache> {
     transport: T,
@@ -125,6 +155,11 @@ pub struct SyncClient<T: PassTransport, C: PassCache> {
     entry_key: EntryKeySlot,
     /// Entries (vault, item) with why, and the item revision they were seen at.
     entry_seen: Mutex<Marks>,
+    /// The live items left out of every list here, because this version can't read them.
+    unread: Mutex<Unread>,
+    /// How far this client pulled, per vault. The cache's own revision stays below the first unread item, for whoever
+    /// keeps it on disk; a pull of the same session does not ask for those rows again.
+    reached: HashMap<Uuid, u64>,
 }
 
 impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
@@ -144,6 +179,8 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             pass_state: None,
             entry_key: EntryKeySlot::default(),
             entry_seen: Mutex::default(),
+            unread: Mutex::default(),
+            reached: HashMap::new(),
         }
     }
 
@@ -160,6 +197,75 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
 
     fn marks(&self) -> MutexGuard<'_, Marks> {
         self.entry_seen.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn unread_marks(&self) -> MutexGuard<'_, Unread> {
+        self.unread.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// How many live items of `vault` this version can't read. They are in no list; what was held of them before stays.
+    pub fn unread(&self, vault: &Uuid) -> usize {
+        self.unread_marks()
+            .keys()
+            .filter(|(v, _)| v == vault)
+            .count()
+    }
+
+    /// This item has content that this version can't read, so nothing here writes, moves or deletes it.
+    pub fn is_unread(&self, vault: &Uuid, id: &Uuid) -> bool {
+        self.unread_marks().contains_key(&(*vault, *id))
+    }
+
+    fn refuse_unread(&self, vault: &Uuid, id: &Uuid) -> Result<(), PassError> {
+        if self.is_unread(vault, id) {
+            return Err(not_readable());
+        }
+        Ok(())
+    }
+
+    /// Takes in what a listing said of its rows: (item, revision, not readable). A row older than what is known changes
+    /// nothing.
+    fn note_unread(&self, vault: &Uuid, rows: &[(Uuid, u64, bool)]) {
+        let mut marks = self.unread_marks();
+        for (id, revision, unread) in rows {
+            let at = (*vault, *id);
+            let known = marks.get(&at).copied();
+            if known.is_some_and(|k| k > *revision) {
+                continue;
+            }
+            if *unread {
+                marks.insert(at, *revision);
+            } else {
+                marks.remove(&at);
+            }
+        }
+    }
+
+    /// After a whole listing (since 0): an item that is not in it any more is gone.
+    fn forget_unlisted(&self, vault: &Uuid, resp: &ItemsResponse) {
+        self.unread_marks()
+            .retain(|(v, id), _| v != vault || resp.items.iter().any(|r| r.id == *id));
+    }
+
+    /// The revision that may be kept for `vault` when everything up to `revision` was read: below the first unread item,
+    /// so that a version that can read it asks for it by itself.
+    fn kept_revision(&self, vault: &Uuid, revision: u64) -> u64 {
+        let marks = self.unread_marks();
+        let first = marks.iter().filter(|((v, _), _)| v == vault);
+        match first.map(|(_, r)| *r).min() {
+            Some(r) => revision.min(r.saturating_sub(1)),
+            None => revision,
+        }
+    }
+
+    /// Where the next pull starts: the cache's revision, or how far this client pulled when only an unread item holds
+    /// the cache's revision back. A revision that a caller put back (0: read everything again) counts as it is.
+    fn pull_from(&self, vault: &Uuid) -> Result<u64, PassError> {
+        let kept = self.cache.vault_revision(vault)?;
+        Ok(match self.reached.get(vault) {
+            Some(r) if kept > 0 && *r > kept && self.kept_revision(vault, *r) == kept => *r,
+            _ => kept,
+        })
     }
 
     /// Every item this client opens goes through here: the entry gets its secrets back in their places. `live`: the row is
@@ -285,6 +391,8 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         // A slot of its own: the shared one belongs to the session, which may stay open.
         self.entry_key = EntryKeySlot::default();
         self.marks().clear();
+        self.unread_marks().clear();
+        self.reached.clear();
     }
 
     /// Forgets one vault at once (left it, or access revoked): its key (zeroised on drop), item keys,
@@ -297,6 +405,8 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         self.rows.retain(|r| &r.id != vault_id);
         self.usage.remove(vault_id);
         self.marks().retain(|(v, _), _| v != vault_id);
+        self.unread_marks().retain(|(v, _), _| v != vault_id);
+        self.reached.remove(vault_id);
         for (id, _) in self.cache.list_items(vault_id)? {
             self.cache.remove_item(vault_id, &id)?;
         }
@@ -743,7 +853,8 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     }
 
     /// Stateless fetch of everything since `since`, opened. Touches neither cache nor revision.
-    /// Returns `(vault revision, rows)`.
+    /// Returns `(vault revision, rows)`. An item this version can't read is a row without an item
+    /// ([`RemoteItem::is_unread`]), and the revision stays below it.
     pub async fn fetch_since(
         &self,
         vault_id: &Uuid,
@@ -762,31 +873,75 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         since: u64,
     ) -> Result<(u64, Vec<RemoteItem>), PassError> {
         let resp = self.transport.list_items(vault_id, since).await?;
-        let (rows, _) = self.open_rows(vault_id, &resp)?;
-        Ok((resp.revision, rows))
+        let (rows, _) = self.open_all(vault_id, &resp)?;
+        if since == 0 {
+            self.forget_unlisted(vault_id, &resp);
+        }
+        Ok((self.kept_revision(vault_id, resp.revision), rows))
     }
 
-    /// Opens the rows of a listing. The second list holds the item key of every live row that has one; a row with
-    /// `item.is_key_entry()` is left out of that list.
+    /// Opens the rows of a listing, without the live items this version can't read ([`Self::unread`] counts them). The
+    /// second list holds the item key of every live row that has one; a row with `item.is_key_entry()` is left out of
+    /// that list. A host that keeps the answer keeps it at [`Self::listed_revision`].
     #[allow(clippy::type_complexity)]
     pub fn open_rows(
         &self,
         vault_id: &Uuid,
         resp: &ItemsResponse,
     ) -> Result<(Vec<RemoteItem>, Vec<(Uuid, ItemKey)>), PassError> {
+        let (mut rows, keys) = self.open_all(vault_id, resp)?;
+        rows.retain(|r| !r.is_unread());
+        Ok((rows, keys))
+    }
+
+    /// What the cache still holds, from before, of the items this version can't read: for the answer to a whole listing, so
+    /// that a host that replaces its list with it keeps them.
+    pub fn held_unread(&self, vault_id: &Uuid) -> Result<Vec<RemoteItem>, PassError> {
+        let marks = self.unread_marks();
+        let mut rows = Vec::new();
+        for (_, id) in marks.keys().filter(|(v, _)| v == vault_id) {
+            if let Some(c) = self.cache.get_item(vault_id, id)? {
+                rows.push(RemoteItem {
+                    id: *id,
+                    revision: c.revision,
+                    deleted: false,
+                    item: Some(c.item),
+                });
+            }
+        }
+        Ok(rows)
+    }
+
+    /// The revision a host may keep with an opened listing: the vault's own, or the one just below the first item that
+    /// this version can't read.
+    pub fn listed_revision(&self, vault_id: &Uuid, resp: &ItemsResponse) -> u64 {
+        self.kept_revision(vault_id, resp.revision)
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn open_all(
+        &self,
+        vault_id: &Uuid,
+        resp: &ItemsResponse,
+    ) -> Result<(Vec<RemoteItem>, Vec<(Uuid, ItemKey)>), PassError> {
         let mut rows = Vec::with_capacity(resp.items.len());
         let mut keys = Vec::new();
+        let mut noted = Vec::with_capacity(resp.items.len());
         for row in &resp.items {
             let item = match (&row.ciphertext, row.deleted) {
                 (Some(ct), false) => {
                     let key = self.key(vault_id)?;
-                    let (item, ik) = decrypt_item_keyed(key, vault_id, &row.id, &unb64(ct)?)?;
-                    if !item.is_key_entry()
-                        && let Some(ik) = ik
-                    {
-                        keys.push((row.id, ik));
+                    match open_known(key, vault_id, &row.id, &unb64(ct)?)? {
+                        Some((item, ik)) => {
+                            if !item.is_key_entry()
+                                && let Some(ik) = ik
+                            {
+                                keys.push((row.id, ik));
+                            }
+                            Some(self.read(vault_id, &row.id, row.revision, item, true))
+                        }
+                        None => None,
                     }
-                    Some(self.read(vault_id, &row.id, row.revision, item, true))
                 }
                 (None, false) => {
                     return Err(PassError::Format("live item without ciphertext".into()));
@@ -796,12 +951,17 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                     None
                 }
             };
+            noted.push((row.id, row.revision, !row.deleted && item.is_none()));
             rows.push(RemoteItem {
                 id: row.id,
                 revision: row.revision,
                 deleted: row.deleted,
                 item,
             });
+        }
+        // A late answer, older than what this client learned, says nothing new.
+        if resp.revision >= self.learned.get(vault_id).copied().unwrap_or(0) {
+            self.note_unread(vault_id, &noted);
         }
         Ok((rows, keys))
     }
@@ -847,8 +1007,9 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     }
 
     /// Mirrors a full (`since` 0) stateless fetch into the cache, so the offline snapshot has the items. Rows the
-    /// fetch did not return are dropped from the cache. An item it did return is not deleted, so a tombstone of it goes (a
-    /// local batch that could not be written gives revisions back).
+    /// fetch did not return are dropped from the cache, but what is held of an item that can't be read now stays. An
+    /// item it did return is not deleted, so a tombstone of it goes (a local batch that could not be written gives
+    /// revisions back).
     pub fn record_full_fetch(
         &mut self,
         vault_id: &Uuid,
@@ -861,7 +1022,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             .map(|r| r.id)
             .collect();
         for (id, _) in self.cache.list_items(vault_id)? {
-            if !live.contains(&id) {
+            if !live.contains(&id) && !self.is_unread(vault_id, &id) {
                 self.cache.remove_item(vault_id, &id)?;
             }
         }
@@ -878,11 +1039,14 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                 )?;
             }
         }
-        self.cache.set_vault_revision(vault_id, revision)
+        self.reached.remove(vault_id);
+        let kept = self.kept_revision(vault_id, revision);
+        self.cache.set_vault_revision(vault_id, kept)
     }
 
     /// Opens a host's copy of a vault, made at vault revision `revision`. When every row's revision is known and nothing of this
-    /// vault was read yet, the cache takes it over, so a later pull only asks for what changed. Nothing is applied when one row does not open.
+    /// vault was read yet, the cache takes it over, so a later pull only asks for what changed. A row this version can't read is
+    /// left out and counted ([`Self::unread`]); nothing is applied when one row does not open with the key.
     pub fn take_copy(
         &mut self,
         vault_id: &Uuid,
@@ -890,10 +1054,17 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         rows: &[HeldRow],
     ) -> Result<Vec<RemoteItem>, PassError> {
         let mut opened = Vec::with_capacity(rows.len());
+        let mut left_out = Vec::new();
         for row in rows {
-            let (item, ik) = self.open_item_keyed(vault_id, &row.id, &row.envelope)?;
-            opened.push((row, item, ik));
+            let key = self.key(vault_id)?;
+            match open_known(key, vault_id, &row.id, &row.envelope)? {
+                Some((item, ik)) => {
+                    opened.push((row, self.read(vault_id, &row.id, 0, item, false), ik));
+                }
+                None => left_out.push((row.id, row.revision, true)),
+            }
         }
+        self.note_unread(vault_id, &left_out);
         let take = revision > 0
             && rows.iter().all(|r| r.revision > 0)
             && self.cache.vault_revision(vault_id)? == 0;
@@ -929,7 +1100,8 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             });
         }
         if take {
-            self.cache.set_vault_revision(vault_id, revision)?;
+            let kept = self.kept_revision(vault_id, revision);
+            self.cache.set_vault_revision(vault_id, kept)?;
         }
         Ok(out)
     }
@@ -962,6 +1134,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         item: &Item,
         base_revision: u64,
     ) -> Result<u64, PassError> {
+        self.refuse_unread(vault_id, item_id)?;
         self.refuse_entry(vault_id, item_id, item, true)?;
         let sealed = self.seal(vault_id, item_id, item)?;
         let body = PutItem {
@@ -973,13 +1146,14 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         Ok(revision)
     }
 
-    /// One DELETE at an explicit base revision; a 409 is returned as is.
+    /// One DELETE at an explicit base revision; a 409 is returned as is. An item this version can't read is refused.
     pub async fn delete_at(
         &self,
         vault_id: &Uuid,
         item_id: &Uuid,
         base_revision: u64,
     ) -> Result<u64, PassError> {
+        self.refuse_unread(vault_id, item_id)?;
         Ok(self
             .transport
             .delete_item(vault_id, item_id, base_revision)
@@ -1005,15 +1179,17 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     }
 
     /// Fetch everything changed since the cached revision and apply it. All-or-nothing on the revision:
-    /// if any item fails to open, the cached revision does not advance and the error is returned.
+    /// if any item fails to open with the key, the cached revision does not advance and the error is returned. An item
+    /// that this version can't read is left out ([`Self::unread`]) and the rest goes on.
     pub async fn pull(&mut self, vault_id: &Uuid) -> Result<PullReport, PassError> {
-        let since = self.cache.vault_revision(vault_id)?;
+        let since = self.pull_from(vault_id)?;
         let resp = self.transport.list_items(vault_id, since).await?;
         self.apply_pull(vault_id, since, resp)
     }
 
     /// Applies a listing to the cache. A row older than the cached item or the tombstone kept here is left out, its key
-    /// too. All-or-nothing on the revision: if any item fails to open, the cache is untouched.
+    /// too. All-or-nothing on the revision: if any item fails to open with the key, the cache is untouched. An item this
+    /// version can't read is left out, what the cache holds of it stays, and the cache's revision stays below it.
     pub fn apply_pull(
         &mut self,
         vault_id: &Uuid,
@@ -1021,13 +1197,11 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         resp: ItemsResponse,
     ) -> Result<PullReport, PassError> {
         let resp_revision = resp.revision;
-        let mut report = PullReport {
-            revision: resp_revision,
-            ..Default::default()
-        };
+        let mut report = PullReport::default();
         // Decrypt everything first so a bad item leaves the cache untouched.
         let mut apply = Vec::new();
         let mut new_keys = Vec::new();
+        let mut noted = Vec::with_capacity(resp.items.len());
         for row in &resp.items {
             let cached = self.cache.get_item(vault_id, &row.id)?;
             let stale = cached.as_ref().is_some_and(|c| row.revision < c.revision)
@@ -1039,14 +1213,18 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                 continue;
             }
             if row.deleted {
+                noted.push((row.id, row.revision, false));
                 apply.push((row.id, None, row.revision));
             } else {
                 let ct = row
                     .ciphertext
                     .as_deref()
                     .ok_or_else(|| PassError::Format("live item without ciphertext".into()))?;
-                let (item, ik) =
-                    decrypt_item_keyed(self.key(vault_id)?, vault_id, &row.id, &unb64(ct)?)?;
+                let opened = open_known(self.key(vault_id)?, vault_id, &row.id, &unb64(ct)?)?;
+                noted.push((row.id, row.revision, opened.is_none()));
+                let Some((item, ik)) = opened else {
+                    continue;
+                };
                 let item = self.read(vault_id, &row.id, row.revision, item, true);
                 if let Some(ik) = ik {
                     new_keys.push((row.id, ik));
@@ -1060,6 +1238,10 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                     row.revision,
                 ));
             }
+        }
+        self.note_unread(vault_id, &noted);
+        if since == 0 {
+            self.forget_unlisted(vault_id, &resp);
         }
         for (id, ik) in new_keys {
             self.item_keys.insert((*vault_id, id), ik);
@@ -1083,7 +1265,11 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         let rev = resp_revision
             .max(since)
             .max(self.cache.vault_revision(vault_id)?);
-        self.cache.set_vault_revision(vault_id, rev)?;
+        let kept = self.kept_revision(vault_id, rev);
+        self.cache.set_vault_revision(vault_id, kept)?;
+        let reached = self.reached.entry(*vault_id).or_default();
+        *reached = rev.max(*reached);
+        report.revision = self.kept_revision(vault_id, resp_revision);
         if resp_revision > self.learned.get(vault_id).copied().unwrap_or(0) {
             self.learned.insert(*vault_id, resp_revision);
         }
@@ -1091,9 +1277,13 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     }
 
     /// Whether a listing has something the cache does not: a live row not cached or newer than the cached item, or a
-    /// deleted row still cached.
+    /// deleted row still cached. An item that is known as one this version can't read is nothing new.
     pub fn says_more(&self, vault_id: &Uuid, resp: &ItemsResponse) -> Result<bool, PassError> {
         for row in &resp.items {
+            let known = self.unread_marks().get(&(*vault_id, row.id)).copied();
+            if !row.deleted && known.is_some_and(|k| k >= row.revision) {
+                continue;
+            }
             match self.cache.get_item(vault_id, &row.id)? {
                 None => {
                     if !row.deleted {
@@ -1162,6 +1352,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         item_id: &Uuid,
         item: &Item,
     ) -> Result<BulkEntry, PassError> {
+        self.refuse_unread(vault_id, item_id)?;
         self.refuse_entry(vault_id, item_id, item, false)?;
         let base_revision = match self.cache.get_item(vault_id, item_id)? {
             Some(c) => c.revision,
@@ -1331,7 +1522,9 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         let mut to_write = item.clone();
         let mut merged = false;
         for _ in 0..MAX_ATTEMPTS {
-            // Every time: the pull after a conflict may have brought an entry that is to be looked at first.
+            // Every time: the pull after a conflict may have brought content that nobody here can read, or an entry that
+            // is to be looked at first.
+            self.refuse_unread(vault_id, item_id)?;
             self.refuse_entry(vault_id, item_id, &to_write, false)?;
             self.item_keys
                 .entry((*vault_id, *item_id))
@@ -1361,6 +1554,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                 }
                 Err(TransportError::Conflict { .. }) => {
                     self.pull(vault_id).await?;
+                    self.refuse_unread(vault_id, item_id)?;
                     merged = true;
                     match self.cache.get_item(vault_id, item_id)? {
                         Some(remote) => {
@@ -1455,6 +1649,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             .map(|c| c.revision)
             .unwrap_or(0);
         for _ in 0..MAX_ATTEMPTS {
+            self.refuse_unread(vault_id, item_id)?;
             if self.is_account_entry(vault_id, item_id)? {
                 return Err(key_entry_protected());
             }
@@ -1471,6 +1666,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                     if self.policy == MergePolicy::LastWriterWins =>
                 {
                     self.pull(vault_id).await?;
+                    self.refuse_unread(vault_id, item_id)?;
                     match self.cache.get_item(vault_id, item_id)? {
                         Some(c) => base_rev = c.revision,
                         None => return self.cache.vault_revision(vault_id),
@@ -1478,6 +1674,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
                 }
                 Err(TransportError::Conflict { .. }) => {
                     self.pull(vault_id).await?;
+                    self.refuse_unread(vault_id, item_id)?;
                     return Err(PassError::Conflict {
                         item_id: *item_id,
                         fields: vec!["edited".into()],
@@ -1497,17 +1694,20 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     /// comes back as is (a server without the route answers 404 or 405).
     ///
     /// The Beebeeb Pass entry (as the cache knows it) is never sent: it comes back
-    /// in place with status [`PROTECTED`] and no revision. When every id is the entry, nothing is sent.
+    /// in place with status [`PROTECTED`] and no revision. So does an item this version can't read, with status
+    /// [`UNREADABLE`]. When every id is kept back, nothing is sent.
     pub async fn delete_items_bulk(
         &mut self,
         vault_id: &Uuid,
         ids: &[Uuid],
     ) -> Result<BulkDeleteResponse, PassError> {
         let mut send = Vec::with_capacity(ids.len());
-        let mut kept = std::collections::HashSet::new();
+        let mut kept = HashMap::new();
         for id in ids {
-            if self.is_account_entry(vault_id, id)? {
-                kept.insert(*id);
+            if self.is_unread(vault_id, id) {
+                kept.insert(*id, UNREADABLE);
+            } else if self.is_account_entry(vault_id, id)? {
+                kept.insert(*id, PROTECTED);
             } else {
                 send.push(*id);
             }
@@ -1527,10 +1727,10 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             let mut sent = resp.results.into_iter();
             let mut results = Vec::with_capacity(ids.len());
             for id in ids {
-                if kept.contains(id) {
+                if let Some(why) = kept.get(id) {
                     results.push(BulkDeleteResult {
                         id: *id,
-                        status: PROTECTED.into(),
+                        status: (*why).into(),
                         revision: None,
                     });
                 } else if let Some(r) = sent.next() {
@@ -1555,12 +1755,15 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
 impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     /// Deletes a vault (owner only) and forgets its key and cached items. It does not look what is in it: that is for Go
     /// offline, which has a checked copy. A vault that a person deletes goes through `vault_delete` (`delete_owned_vault`, or
-    /// `refuse_key_entry` first).
+    /// `refuse_key_entry` first). A vault with an item this version can't read stays: nobody here can say what would go.
     pub async fn delete_vault(
         &mut self,
         vault_id: &Uuid,
         base_revision: u64,
     ) -> Result<(), PassError> {
+        if self.unread(vault_id) > 0 {
+            return Err(not_readable());
+        }
         self.transport.delete_vault(vault_id, base_revision).await?;
         self.drop_vault(vault_id)
     }
@@ -1658,6 +1861,8 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
         self.key(to)?;
         self.pull(from).await?;
         self.pull(to).await?;
+        self.refuse_unread(from, item_id)?;
+        self.refuse_unread(to, item_id)?;
         let src = self
             .cache
             .get_item(from, item_id)?
@@ -1704,7 +1909,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             }
             Err(e @ PassError::Transport(TransportError::Conflict { .. })) => {
                 self.pull(from).await?;
-                if self.cache.get_item(from, item_id)?.is_some() {
+                if self.cache.get_item(from, item_id)?.is_some() || self.is_unread(from, item_id) {
                     let back = self.delete_at(to, item_id, rev).await?;
                     self.item_keys.remove(&(*to, *item_id));
                     self.cache.remove_item(to, item_id)?;
@@ -1718,8 +1923,8 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     }
 
     /// Deletes (normal deletes, tombstoned) every item of the vault trashed at or before `cutoff_ms`.
-    /// Pulls first. Returns the purged ids; younger trash, live items and the Beebeeb Pass entry
-    /// (even trashed) are left alone. This trusts the caller's clock: an app that empties the
+    /// Pulls first. Returns the purged ids; younger trash, live items, an item this version can't read and the Beebeeb Pass
+    /// entry (even trashed) are left alone. This trusts the caller's clock: an app that empties the
     /// trash by itself calls [`SyncClient::empty_old_trash`] (`trash.rs`).
     pub async fn purge_trash(
         &mut self,
@@ -1731,7 +1936,7 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
             .cache
             .list_items(vault_id)?
             .into_iter()
-            .filter(|(_, c)| !c.item.is_key_entry())
+            .filter(|(id, c)| !c.item.is_key_entry() && !self.is_unread(vault_id, id))
             .filter(|(_, c)| c.item.trashed.is_some_and(|t| t <= cutoff_ms))
             .map(|(id, _)| id)
             .collect();
@@ -1744,13 +1949,18 @@ impl<T: PassTransport, C: PassCache> SyncClient<T, C> {
     }
 
     /// One permanent delete at exactly `revision`, then the item leaves the cache. Unlike `delete_item` it never
-    /// tries again over a newer revision: that is the transport's `Conflict` and the item stays.
+    /// tries again over a newer revision: that is the transport's `Conflict` and the item stays. So does an item whose
+    /// newer revision this version can't read, with the same `Conflict`.
     pub(crate) async fn erase_at(
         &mut self,
         vault_id: &Uuid,
         item_id: &Uuid,
         revision: u64,
     ) -> Result<(), PassError> {
+        let newer = self.unread_marks().get(&(*vault_id, *item_id)).copied();
+        if let Some(current_revision) = newer {
+            return Err(TransportError::Conflict { current_revision }.into());
+        }
         let gone = self.delete_at(vault_id, item_id, revision).await?;
         self.item_keys.remove(&(*vault_id, *item_id));
         self.tombstones.insert((*vault_id, *item_id), gone);

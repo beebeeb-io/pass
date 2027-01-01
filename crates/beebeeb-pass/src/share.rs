@@ -926,6 +926,10 @@ pub async fn share_item<D: HttpDriver, T: PassTransport, C: PassCache>(
         .get_item(vault_id, item_id)?
         .ok_or_else(|| PassError::Format("item not cached".into()))?
         .item;
+    // What is held of it here is an older version: nobody gets that.
+    if client.is_unread(vault_id, item_id) {
+        return Err(PassError::Format("this item needs a newer version of the app".into()));
+    }
     if item.is_key_entry() {
         return Err(crate::model::key_entry_protected());
     }
@@ -1024,6 +1028,10 @@ async fn push_shares<D: HttpDriver, T: PassTransport, C: PassCache>(
         .filter(|(x, _, _)| !x.is_empty())
         .collect();
     if shares.is_empty() {
+        return Ok(0);
+    }
+    // The device that can read it brings the copies up itself.
+    if client.is_unread(vault_id, item_id) {
         return Ok(0);
     }
     let ik = client

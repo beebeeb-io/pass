@@ -66,7 +66,6 @@ impl PassSession {
                 item: None,
             });
         }
-        let items = self.rows_to_js(&vid, &items)?;
-        to_js(&serde_json::json!({"revision": r.revision, "items": items}))
+        self.list_to_js(&vid, r.revision, items)
     }
 }

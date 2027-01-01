@@ -4,7 +4,7 @@ import { API_URL } from '../../ui/src/pass/types.ts'
 import { signFor } from '../../ui/src/pass/plan-state.ts'
 import type { LiveEnv } from '../../ui/src/pass/live.ts'
 import type { AccountWasm, SignUpLike } from '../../ui/src/pass/signup.ts'
-import type { DesktopPairLike, Env, LiveEventInfo, FetchDriver, ImportFormatInfo, ImportPreview, KV, SessionLike, Tools, TotpState } from '../../ui/src/pass.ts'
+import type { DesktopPairLike, Env, LiveEventInfo, FetchDriver, ImportFormatInfo, ImportPreview, ImportSource, KV, SessionLike, Tools, TotpState } from '../../ui/src/pass.ts'
 
 export const LOCK_ALARM = 'bb-pass-autolock'
 export const KEEPALIVE_ALARM = 'bb-pass-keepalive'
@@ -97,6 +97,7 @@ export const chromeTools: Tools = {
   sshKeygen: async (comment) => (await wasmTools()).sshKeygen(comment),
   sshInspect: async (pub, priv) => (await wasmTools()).sshInspect(pub, priv),
   importFormats: async () => (await wasmTools()).importFormats() as ImportFormatInfo[],
+  importSources: async () => (await wasmTools()).importSources() as ImportSource[],
   guessImportFormat: async (name, first) => ((await wasmTools()).guessImportFormat(name, first) as string | undefined) ?? null,
   pinValid: async (pin) => (await wasmTools()).pinValid(pin),
   strength: async (pw) => (await wasmTools()).strength(pw) as { score: number; bits: number },

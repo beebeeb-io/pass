@@ -25,6 +25,8 @@ enum ItemCache {
         let items: [VaultItem]
         /// False when `items` is the list that was passed in as `shown` (the server had nothing new).
         let changed: Bool
+        /// The highest row revision in the answer, never below revision: that one stays below an item this version can't read.
+        let reached: UInt64
         fileprivate let write: @Sendable () -> Void
         func persist() { write() }
     }
@@ -292,15 +294,15 @@ enum ItemCache {
             let json: String
             do { json = try reply(s, vaultId, since: base.revision, live: live) }
             catch where !live && keepsCopy(error) {
-                return Pulled(revision: base.revision, items: base.items, changed: shown == nil) {}
+                return Pulled(revision: base.revision, items: base.items, changed: shown == nil, reached: base.revision) {}
             }
             let d = try rows(json)
-            if d.rows.isEmpty { return Pulled(revision: base.revision, items: base.items, changed: shown == nil) {
+            if d.rows.isEmpty { return Pulled(revision: base.revision, items: base.items, changed: shown == nil, reached: base.revision) {
                 keepKey(session: s, vaultId: vaultId, generation: g)
                 renew(session: s, vaultId: vaultId)
             } }
             let items = merge(base.items, changed: Set(d.rows.map(\.id)), live: try Decode.items(json, vault: vaultId))
-            return Pulled(revision: d.revision, items: items, changed: true) {
+            return Pulled(revision: d.revision, items: items, changed: true, reached: max(d.revision, d.rows.map(\.revision).max() ?? 0)) {
                 update(session: s, vaultId: vaultId, from: base.revision, to: d.revision, rows: d.rows, generation: g)
                 renew(session: s, vaultId: vaultId)
             }
@@ -322,7 +324,8 @@ enum ItemCache {
     private static func full(session s: PassSession, vaultId: String, cache: Bool, live: Bool = false, generation g: Int) throws -> Pulled {
         let json = try reply(s, vaultId, since: 0, live: live)
         let items = sorted(try Decode.items(json, vault: vaultId))
-        return Pulled(revision: (try? revision(json)) ?? 0, items: items, changed: true) {
+        let head = try? JSONDecoder().decode(Head.self, from: Data(json.utf8))
+        return Pulled(revision: head?.revision ?? 0, items: items, changed: true, reached: head?.reached ?? 0) {
             guard cache, let d = try? rows(json) else { return }
             // In the list's order, so the next unlock sorts an already sorted list.
             var at: [String: Int] = [:]
@@ -366,9 +369,11 @@ enum ItemCache {
         try? everything(session: s, vaultId: vaultId).persist()
     }
 
-    private struct RevisionOnly: Decodable { let revision: UInt64 }
-    private static func revision(_ json: String) throws -> UInt64 {
-        try JSONDecoder().decode(RevisionOnly.self, from: Data(json.utf8)).revision
+    private struct Head: Decodable {
+        struct Row: Decodable { let revision: UInt64? }
+        let revision: UInt64
+        let items: [Row]?
+        var reached: UInt64 { max(revision, items?.compactMap(\.revision).max() ?? 0) }
     }
 
     // MARK: file
@@ -835,10 +840,11 @@ enum UnsavedLogins {
     /// Writes every entry, when the server is there and takes it. What it refuses stays. Logins the vault has go first and new ones
     /// without a user name last: a suggested password is then found in the login it was submitted for (`taken`), and makes no second one.
     /// `minGap`: for a caller that comes by every few seconds. `waits`: after a flush that is running, not instead of this one.
-    static func flush(session s: PassSession, minGap: TimeInterval = 0, waits: Bool = false) {
+    /// `only`: a login with a later entry than these is left alone.
+    static func flush(session s: PassSession, minGap: TimeInterval = 0, waits: Bool = false, only: Set<String>? = nil) {
         if waits { flushing.lock() } else { guard flushing.try() else { return } }
         defer { flushing.unlock() }
-        writeAll(session: s, minGap: minGap)
+        writeAll(session: s, minGap: minGap, only: only)
     }
 
     /// Before the offline vault is erased: a flush, and what it left. nil: an entry this session can open still waits, so nothing
@@ -849,7 +855,7 @@ enum UnsavedLogins {
         return list(session: s).isEmpty ? left : nil
     }
 
-    private static func writeAll(session s: PassSession, minGap: TimeInterval) {
+    private static func writeAll(session s: PassSession, minGap: TimeInterval, only: Set<String>? = nil) {
         let g = ItemCache.currentGeneration()
         if all().isEmpty { return ItemCache.unlessCleared(since: g) { markNoOwnVault(false) } }
         guard s.isLocal() || PassKnown.canWrite else { return }
@@ -866,7 +872,8 @@ enum UnsavedLogins {
             vaults.contains { $0.id == e.vaultId } && (try? s.openItem(vaultId: e.vaultId, itemId: e.id, envelope: e.stored.blob)) == nil
         }
         for e in old { move([e], to: e.vaultId, asNew: false, session: s) }
-        let kept = list(session: s), named = Set(kept.filter { $0.item.username != nil }.map(\.stored.login))
+        let every = list(session: s), later = Set(every.filter { only?.contains($0.id) == false }.map(\.stored.login))
+        let kept = every.filter { !later.contains($0.stored.login) }, named = Set(kept.filter { $0.item.username != nil }.map(\.stored.login))
         func rank(_ e: Entry) -> Int { e.isUpdate ? 0 : named.contains(e.stored.login) ? 1 : 2 }
         var seen = Set<String>()
         // A lock or an ended session in the middle: this try does not count for `minGap`, the next unlock starts at once.
@@ -1108,6 +1115,23 @@ enum UnsavedLogins {
         }
     }
 
+    /// Puts into a login what the form of a new one held besides user name and password: note and code where it has none (else they
+    /// become a field of their own), and the extra fields. Nothing the login has is changed.
+    static func add(_ typed: String, to item: inout [String: Any]) {
+        guard let new = raw(typed), let form = decode(typed) else { return }
+        var fields = item["fields"] as? [[String: Any]] ?? []
+        for (key, name, kind) in [("notes", String(localized: "Notes"), "text"), ("totp", String(localized: "One-time code"), "hidden")] {
+            guard let value = new[key] as? String, !value.isEmpty, item[key] as? String != value else { continue }
+            if (item[key] as? String ?? "").isEmpty { item[key] = value } else { fields.append(["id": newId(), "name": name, "kind": kind, "value": value]) }
+        }
+        let own = [form.passwordField?.id, form.userField?.id], had = Set(fields.compactMap { $0["id"] as? String })
+        for f in new["fields"] as? [[String: Any]] ?? [] {
+            guard let id = f["id"] as? String, !own.contains(id), !had.contains(id), (f["value"] as? String)?.isEmpty == false else { continue }
+            fields.append(f)
+        }
+        item["fields"] = fields
+    }
+
     /// The vault's item with `password` in its one password field, and what it lacks of the entries: the user name, their
     /// websites and, from a new login, what the person filled in with it. nil: it has all that.
     private static func item(_ json: String, with password: String, _ waiting: [Entry]) -> String? {
@@ -1130,6 +1154,18 @@ enum UnsavedLogins {
             let own = [e.item.passwordField?.id, e.item.userField?.id]
             for f in new["fields"] as? [[String: Any]] ?? [] where !isEmpty(f["value"]) && !own.contains(f["id"] as? String)
                 && !fields.contains(where: { $0["id"] as? String == f["id"] as? String }) { fields.append(f); changed = true }
+        }
+        // From a change of a login: only what the person added to it in the form (`add`).
+        for e in waiting where e.before != nil {
+            guard let new = raw(e.json), let was = e.beforeJson.flatMap(raw) else { continue }
+            for k in ["notes", "totp"] where isEmpty(out[k]) && isEmpty(was[k]) && !isEmpty(new[k]) { out[k] = new[k]; changed = true }
+            let old = Set((was["fields"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String })
+            let own = [e.item.passwordField?.id, e.item.userField?.id]
+            for f in new["fields"] as? [[String: Any]] ?? [] {
+                guard let id = f["id"] as? String, !old.contains(id), !own.contains(id), !isEmpty(f["value"]),
+                      !fields.contains(where: { $0["id"] as? String == id }) else { continue }
+                fields.append(f); changed = true
+            }
         }
         guard changed else { return nil }
         out["fields"] = fields

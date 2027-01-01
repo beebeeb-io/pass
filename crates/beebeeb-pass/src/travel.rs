@@ -7,13 +7,12 @@ use crate::error::{PassError, TransportError};
 use crate::http::HttpDriver;
 
 async fn call<D: HttpDriver>(
-    auth: &AuthSession<D>,
+    driver: &D,
     method: &str,
     path: &str,
     body: Option<Value>,
 ) -> Result<String, PassError> {
-    let (st, text) = auth
-        .driver()
+    let (st, text) = driver
         .request(method, path, body.map(|b| b.to_string()))
         .await?;
     if (200..300).contains(&st) {
@@ -28,7 +27,12 @@ async fn call<D: HttpDriver>(
 
 /// `GET /v1/pass/settings` -> `{travel_mode: bool}` (`travel`/`travel_on` also read).
 pub async fn travel_state<D: HttpDriver>(auth: &AuthSession<D>) -> Result<bool, PassError> {
-    let text = call(auth, "GET", "/v1/pass/settings", None).await?;
+    travel_state_with(auth.driver()).await
+}
+
+/// The same with the driver alone, for a host that lets go of its session before it asks.
+pub async fn travel_state_with<D: HttpDriver>(driver: &D) -> Result<bool, PassError> {
+    let text = call(driver, "GET", "/v1/pass/settings", None).await?;
     let v: Value = serde_json::from_str(&text).map_err(|_| {
         PassError::Transport(TransportError::Network("bad response: settings".into()))
     })?;
@@ -74,7 +78,7 @@ pub async fn travel_set<D: HttpDriver>(
         }
         _ => {}
     }
-    call(auth, "PUT", "/v1/pass/settings/travel", Some(body))
+    call(auth.driver(), "PUT", "/v1/pass/settings/travel", Some(body))
         .await
         .map(|_| ())
 }
@@ -86,7 +90,7 @@ pub async fn vault_travel_safe<D: HttpDriver>(
     safe: bool,
 ) -> Result<(), PassError> {
     call(
-        auth,
+        auth.driver(),
         "PUT",
         &format!("/v1/pass/vaults/{vault_id}/travel"),
         Some(json!({ "safe": safe })),

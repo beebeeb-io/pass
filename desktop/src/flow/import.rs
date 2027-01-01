@@ -319,7 +319,8 @@ fn import_with(
     let _ = block_on(sess.sync.pull(&vault));
     let mut known: HashMap<Vec<u8>, Vec<Uuid>> = HashMap::new();
     for (id, item) in sess.full_items(&vault).unwrap_or_default() {
-        if !is_protected(&item) {
+        // An item this version can't read is no match for a file's item: it is neither counted as here nor written.
+        if !is_protected(&item) && !sess.is_unread(&vault, &id) {
             known
                 .entry(content_of(&item, &vault_name))
                 .or_default()
@@ -360,6 +361,11 @@ fn import_with(
             && matches!(sess.full_item(&vault, &before), Ok(Some(_)))
         {
             own = before;
+        }
+        // A held item that this version can't read is not this one: writing it would be refused, and nothing may
+        // stand in its place. A new id makes the import a new item beside it.
+        if sess.is_unread(&vault, &own) || sess.is_unread(&vault, &before) {
+            own = Uuid::new_v4();
         }
         let says = content_of(&item, &vault_name);
         let by_own = is_protected(&item)

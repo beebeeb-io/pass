@@ -76,8 +76,6 @@ pub(super) enum Ic {
     People,
     /// A passkey on an item.
     Passkey,
-    #[allow(dead_code)]
-    Globe,
 }
 
 pub(super) fn icon(k: Ic, c: rune::Color) -> El {
@@ -105,7 +103,6 @@ pub(super) fn icon(k: Ic, c: rune::Color) -> El {
         Ic::Search => icons::draw(&icons::SEARCH, 16.0, c),
         Ic::People => icons::draw(&icons::PEOPLE, 16.0, c),
         Ic::Passkey => icons::draw(&icons::PASSKEY, 16.0, c),
-        Ic::Globe => icons::draw(&icons::GLOBE, 16.0, c),
         Ic::SignOut => icons::draw(&icons::SIGN_OUT, 16.0, c),
     }
 }
@@ -243,6 +240,16 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
     let sidebar = sidebar(s, t);
     let visible = s.visible();
     let grouped = std::rc::Rc::new(groups(&open.items, &visible));
+    let unread = s.unread_items();
+    let unread_words = match unread {
+        0 => None,
+        1 => Some(
+            "1 item needs a newer version of Pass. It is safe and stays where it is.".to_string(),
+        ),
+        n => Some(format!(
+            "{n} items need a newer version of Pass. They are safe and stay where they are."
+        )),
+    };
     let list = col()
         .w(330.0)
         .h_full()
@@ -278,21 +285,25 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
                 )
             }),
         )
-        .child(
+        .child(if own_empty(s, &visible) {
+            empty_first(s, t)
+        } else {
             row()
                 .grow(1.0)
                 // Without it the row is as tall as all items together, and nothing scrolls.
                 .min_h(0.0)
                 .child(
                     col()
+                        .key(format!("vault-scroll-{}", s.list.epoch))
                         .grow(1.0)
                         .scroll(rune::ScrollSpec {
                             stick_bottom: false,
                         })
                         .children(rows(s, &visible, grouped.clone(), t)),
                 )
-                .child(rail(s, &grouped, t)),
-        );
+                .child(rail(s, &grouped, t))
+        })
+        .children(unread_words.map(|words| list_line("list-unread", &words, t)));
 
     let pane = match s.pane {
         Pane::Detail => detail(s, t),
@@ -301,6 +312,11 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
         Pane::Import => import(s, t),
     };
     let email = shown_email(s);
+    let search_words = if s.vault_list().len() > 1 {
+        format!("Search {}", open.name)
+    } else {
+        "Search Pass".to_string()
+    };
     let top = row()
         .h(52.0)
         .px(18.0)
@@ -322,11 +338,11 @@ pub(super) fn vault(s: &State, t: &Theme) -> El {
                 .child(
                     text_input(&s.search, type_::SEARCH)
                         .key("vault-search".to_string())
-                        .label("Search Pass".to_string())
+                        .label(search_words.clone())
                         .single_line()
                         .caret(t.text, t.accent_wash)
                         .color(t.text)
-                        .placeholder("Search Pass".to_string(), t.text_tertiary)
+                        .placeholder(search_words, t.text_tertiary)
                         .grow(1.0)
                         .on_edit(|s: &mut State| &mut s.search),
                 )
@@ -618,6 +634,91 @@ fn chips(s: &State, t: &Theme) -> El {
     )
 }
 
+/// The person's own vault, may be written, nothing in it.
+fn own_empty(s: &State, visible: &[usize]) -> bool {
+    let Some(open) = &s.open else { return false };
+    visible.is_empty()
+        && s.list.view != View::Trash
+        && open.items.iter().all(|(_, i)| i.trashed.is_some())
+        && !open.received
+        && !open.only_look()
+        && !s.plan_ended()
+        && !(open.vault_id.is_nil() && !open.nothing)
+        && s.search.text.trim().is_empty()
+}
+
+/// An empty vault of the person's own that may be written: the way on: import, add an item, and the
+/// extension of the browser this computer uses (unless one is paired).
+fn empty_first(s: &State, t: &Theme) -> El {
+    const EXT_WORDS: &str = "Get the extension";
+    let mut first = col()
+        .key("empty-first")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .justify_center()
+        .px(20.0)
+        .py(40.0)
+        .gap(6.0)
+        .items_center()
+        .child(label("empty-title", "Your vault is empty", type_::TITLE, t.text).wrap())
+        .child(
+            label(
+                "empty-hint",
+                "Bring your passwords over, or add the first one yourself.",
+                type_::BODY,
+                t.text_secondary,
+            )
+            .wrap(),
+        )
+        .child(el().h(8.0))
+        .child(
+            col()
+                .items_center()
+                .gap(8.0)
+                .child(
+                    primary("empty-import", "Import passwords", t)
+                        .w(220.0)
+                        .center()
+                        .on_press(|s: &mut State| s.open_import()),
+                )
+                .child(
+                    outline("empty-add", "Add an item", t)
+                        .w(220.0)
+                        .center()
+                        .on_press(|s: &mut State| s.new_item()),
+                ),
+        );
+    let links = crate::ext_links::settings_links();
+    if let (false, Some(&b)) = (s.browser_paired(), links.first()) {
+        let link = row()
+            .key("empty-ext")
+            .role("button")
+            .label(EXT_WORDS.to_string())
+            .focusable(true)
+            .hover(t.hover)
+            .child(
+                label("empty-ext-label", EXT_WORDS, type_::BODY, t.text)
+                    .spans(vec![rune::Span::new(0, EXT_WORDS.len()).underline(t.text)]),
+            )
+            .on_press(move |s: &mut State| s.ext_open_store(b));
+        first = first.child(el().h(12.0));
+        first = first.child(
+            col()
+                .items_center()
+                .gap(2.0)
+                .child(label(
+                    "empty-ext-lede",
+                    "Fill logins in your browser",
+                    type_::CAPTION,
+                    t.text_secondary,
+                ))
+                .child(link),
+        );
+    }
+    first
+}
+
 /// Letter headers and rows; the board's empty and no-result states when there is nothing to show.
 fn rows(
     s: &State,
@@ -627,6 +728,34 @@ fn rows(
 ) -> Vec<El> {
     let Some(open) = &s.open else { return vec![] };
     if visible.is_empty() {
+        if let Some(n) = s.search_elsewhere() {
+            let title = format!("Nothing in {}.", s.view_title());
+            let line = format!(
+                "{} {} in All items.",
+                n,
+                if n == 1 { "result" } else { "results" }
+            );
+            return vec![col()
+                .w_full()
+                .px(20.0)
+                .py(40.0)
+                .gap(6.0)
+                .items_center()
+                .child(label("empty-title", &title, type_::TITLE, t.text).wrap())
+                .child(
+                    row()
+                        .key("empty-search-all")
+                        .role("button")
+                        .label(line.clone())
+                        .focusable(true)
+                        .hover(t.hover)
+                        .child(
+                            label("empty-search-all-label", &line, type_::BODY, t.text)
+                                .spans(vec![rune::Span::new(0, line.len()).underline(t.text)]),
+                        )
+                        .on_press(|s: &mut State| s.search_in_all()),
+                )];
+        }
         let (title, hint) = if open.vault_id.is_nil() && !open.nothing {
             // `Session::travel_empty`: the vaults are there, only hidden.
             (
@@ -662,7 +791,7 @@ fn rows(
                     "Archive keeps old items out of the way.".to_string(),
                 ),
                 View::Favorites => (
-                    "No favourites yet",
+                    "No favorites yet",
                     if s.plan_ended() || open.only_look() {
                         String::new()
                     } else {
@@ -913,7 +1042,7 @@ fn sidebar(s: &State, t: &Theme) -> El {
                 t,
             )
             .on_press(move |s: &mut State| {
-                // Also the way back from Trash, Archive, Favourites and a tag.
+                // Also the way back from Trash, Archive, Favorites and a tag.
                 s.set_view(View::All);
                 s.set_filter(kind);
             }),
@@ -939,7 +1068,7 @@ fn sidebar(s: &State, t: &Theme) -> El {
         }),
     );
     let entries: [(&str, Ic, &str, usize, View); 3] = [
-        ("view-fav", Ic::Fav, "Favourites", fav, View::Favorites),
+        ("view-fav", Ic::Fav, "Favorites", fav, View::Favorites),
         ("view-archive", Ic::Archive, "Archive", arc, View::Archive),
         ("view-trash", Ic::Trash, "Trash", bin, View::Trash),
     ];

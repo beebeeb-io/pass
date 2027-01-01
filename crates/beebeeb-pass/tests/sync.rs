@@ -608,3 +608,153 @@ fn save_item_from_merges_against_the_editors_base_even_when_the_cache_is_ahead()
         );
     })
 }
+
+/// An item as a later version writes it: its field is of a kind that this one does not know. Sealed with `[9; 32]`.
+fn of_a_later_version(vault: &Uuid, id: &Uuid, item: &Item) -> String {
+    use beebeeb_core::encrypt::seal_raw_with_aad;
+    use beebeeb_core::kdf::FileKey;
+    let mut json = serde_json::to_value(item).unwrap();
+    json["fields"][0]["kind"] = "not_yet".into();
+    let mut sealed = vec![beebeeb_pass::envelope::VERSION_V1];
+    let aad = beebeeb_pass::envelope::item_aad(vault, id);
+    let bytes = serde_json::to_vec(&json).unwrap();
+    sealed.extend(seal_raw_with_aad(&FileKey::from_bytes([9u8; 32]), &bytes, &aad).unwrap());
+    b64(&sealed)
+}
+
+#[test]
+fn an_item_of_a_later_version_leaves_the_others_and_comes_in_once_it_can_be_read() {
+    block_on(async {
+        use beebeeb_core::kdf::MasterKey;
+        use beebeeb_core::product_keys::{Product, derive_product_key};
+        use beebeeb_pass::snapshot::{snapshot_export, snapshot_load};
+        let root = derive_product_key(&MasterKey::from_bytes([3u8; 32]), Product::Pass).unwrap();
+        let server = Fake::default();
+        let v = Uuid::new_v4();
+        let key = VaultKey::from_bytes([9u8; 32]);
+        let wrapped = wrap_vault_key(&root, &v, &key).unwrap();
+        let meta = VaultMeta {
+            name: "P".into(),
+            icon: String::new(),
+            color: String::new(),
+        };
+        let mut a = SyncClient::new(server.clone(), MemoryCache::new(), MergePolicy::Surface);
+        a.create_vault(v, key, &wrapped, &meta).await.unwrap();
+        let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        let mut item = Item::new(ItemType::Login, "Mail", 100);
+        item.fields.push(field("f1", "Extra", "value"));
+        for id in &ids {
+            a.save_item(&v, id, item.clone()).await.unwrap();
+        }
+        // The vault is at 4; the second item, at 3, is the one of a later version.
+        let known = {
+            let mut s = server.0.borrow_mut();
+            let row = s.vaults.get_mut(&v).unwrap().items.get_mut(&ids[1]);
+            row.unwrap()
+                .1
+                .replace(of_a_later_version(&v, &ids[1], &item))
+        };
+
+        let mut b = SyncClient::new(server.clone(), MemoryCache::new(), MergePolicy::Surface);
+        b.list_vaults(&root).await.unwrap();
+        assert_eq!(b.pull(&v).await.unwrap().updated.len(), 2);
+        assert_eq!(b.cache().list_items(&v).unwrap().len(), 2);
+        assert_eq!(b.unread(&v), 1);
+        assert_eq!(b.cache().vault_revision(&v).unwrap(), 2);
+        // The same session does not read the rows after it again.
+        assert!(b.pull(&v).await.unwrap().updated.is_empty());
+        assert_eq!(b.cache().vault_revision(&v).unwrap(), 2);
+        let seen = server.list_items(&v, 2).await.unwrap();
+        assert!(!b.says_more(&v, &seen).unwrap());
+        // A list leaves it out, a reading of the whole vault has a row for it.
+        assert_eq!(b.open_rows(&v, &seen).unwrap().0.len(), 1);
+        let (revision, rows) = b.fetch_live(&v, 0).await.unwrap();
+        assert_eq!((revision, rows.len()), (2, 3));
+        assert_eq!(rows.iter().filter(|r| r.is_unread()).count(), 1);
+
+        // What is kept on disk still asks for it, and a version that knows the kind gets it.
+        let kept = snapshot_export(&b).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&kept).unwrap();
+        assert_eq!(json["vaults"][0]["revision"], 2);
+        {
+            let mut row = server.0.borrow_mut();
+            let vault = row.vaults.get_mut(&v).unwrap();
+            vault.items.get_mut(&ids[1]).unwrap().1 = known;
+        }
+        let mut c = SyncClient::new(server, MemoryCache::new(), MergePolicy::Surface);
+        snapshot_load(&mut c, &root, &kept).unwrap();
+        c.pull(&v).await.unwrap();
+        assert_eq!(c.cache().list_items(&v).unwrap().len(), 3);
+        assert_eq!(c.unread(&v), 0);
+        assert_eq!(c.cache().vault_revision(&v).unwrap(), 4);
+    })
+}
+
+#[test]
+fn what_is_held_of_an_item_stays_and_nothing_here_writes_over_the_later_one() {
+    block_on(async {
+        let (server, mut a, mut b, v) = two_devices(MergePolicy::LastWriterWins).await;
+        let (id, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut item = Item::new(ItemType::Login, "Mail", 100);
+        item.fields.push(field("f1", "Extra", "value"));
+        a.save_item(&v, &id, item.clone()).await.unwrap();
+        b.pull(&v).await.unwrap();
+        a.save_item(&v, &other, Item::new(ItemType::Note, "n", 1))
+            .await
+            .unwrap();
+        let later = of_a_later_version(&v, &id, &item);
+        let put = |ciphertext: Option<String>, revision: u64| {
+            let mut s = server.0.borrow_mut();
+            let vault = s.vaults.get_mut(&v).unwrap();
+            vault.revision = revision;
+            vault.items.insert(id, (revision, ciphertext));
+        };
+        put(Some(later.clone()), 4);
+
+        // Not seen yet: the server's conflict brings it, and the edit is not laid over it.
+        let mut edit = item.clone();
+        edit.notes = "from b".into();
+        let refused = |r: Result<(), PassError>| assert!(matches!(r, Err(PassError::Format(_))));
+        refused(b.save_item(&v, &id, edit.clone()).await.map(|_| ()));
+        assert_eq!(b.unread(&v), 1);
+        let held = b.cache().get_item(&v, &id).unwrap().unwrap();
+        assert_eq!((held.revision, held.item.title.as_str()), (2, "Mail"));
+        assert!(b.cache().get_item(&v, &other).unwrap().is_some());
+
+        refused(b.save_item(&v, &id, edit.clone()).await.map(|_| ()));
+        refused(b.put_at(&v, &id, &edit, 4).await.map(|_| ()));
+        refused(b.bulk_entry(&v, &id, &edit).map(|_| ()));
+        refused(b.delete_item(&v, &id).await.map(|_| ()));
+        refused(b.delete_at(&v, &id, 4).await.map(|_| ()));
+        let to = Uuid::new_v4();
+        let meta = VaultMeta {
+            name: "Q".into(),
+            icon: String::new(),
+            color: String::new(),
+        };
+        b.create_vault(to, VaultKey::from_bytes([8u8; 32]), b"wrapped", &meta)
+            .await
+            .unwrap();
+        refused(b.move_item(&v, &to, &id).await.map(|_| ()));
+        assert!(server.0.borrow().vaults[&to].items.is_empty());
+        assert_eq!(
+            server.0.borrow().vaults[&v].items[&id],
+            (4, Some(later.clone()))
+        );
+
+        // A wrong key is still an error for the whole list.
+        let mut c = SyncClient::new(server.clone(), MemoryCache::new(), MergePolicy::Surface);
+        c.add_vault_key(v, VaultKey::from_bytes([1u8; 32]));
+        assert!(matches!(c.pull(&v).await, Err(PassError::Decrypt)));
+        assert_eq!(
+            (c.unread(&v), c.cache().vault_revision(&v).unwrap()),
+            (0, 0)
+        );
+
+        // Deleted by the later version: nothing is left out any more.
+        put(None, 5);
+        assert_eq!(b.pull(&v).await.unwrap().deleted, vec![id]);
+        assert_eq!(b.unread(&v), 0);
+        assert_eq!(b.cache().vault_revision(&v).unwrap(), 5);
+    })
+}

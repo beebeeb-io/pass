@@ -2,7 +2,9 @@
 import type { PassCore } from './core.ts'
 import { DEFAULT_GEN, Locked } from './types.ts'
 import type { Field, FillData, GenOptions, Item, ItemRow, KeyEntrySecrets, LoginMatch, SaveDecision, SessionLike, TotpState } from './types.ts'
-import { fillableUrl, hostOf, urlMatches, urlMatchesOtp } from '../detect.ts'
+import { fillableUrl, hostOf } from '../detect.ts'
+import { byFit, siteFit, urlMatchesOtp } from '../list.ts'
+import type { SiteFit } from '../list.ts'
 import { endSession, noteLost } from './lock.ts'
 import { emitVaultChanged, ensureLive, isLive, onVaultChanged } from './live.ts'
 import { mayWrite, planRefusalIn } from './plan-state.ts'
@@ -37,7 +39,7 @@ const rowsOf = (r: { items: any[] }): ItemRow[] =>
 // full pulls (sidebar counts, the item view) move that cache's revision on, and a delta from it then misses this list's changes.
 // `at`: when the list was last pulled. `dirty`: a live "vault changed" arrived (a refresh is on its way). `hard`: our own write; the
 // next answer pulls first. `seq` tells a pull that a change came in while it ran.
-type VaultList = { revision: number; rows: Map<string, ItemRow>; at: number; dirty: boolean; hard: boolean; seq: number }
+type VaultList = { revision: number; rows: Map<string, ItemRow>; at: number; dirty: boolean; hard: boolean; seq: number; unread: number }
 const lists = new WeakMap<PassCore, Map<string, VaultList>>()
 type VaultSnap = { vaults: { id: string }[]; at: number }
 const snaps = new WeakMap<PassCore, VaultSnap>()
@@ -100,6 +102,20 @@ function sealEntries(core: PassCore, s: SessionLike): void {
 
 /** Not core.s(): a list refresh (also one a socket event started) is not user activity, so it must not push the auto-lock out. */
 export async function items(core: PassCore, vaultId: string): Promise<ItemRow[]> {
+  return (await listWith(core, vaultId)).rows
+}
+/** The cached list and the number of live items of the vault this version can't read (`unread` of the list answer). */
+export async function listWith(core: PassCore, vaultId: string): Promise<{ rows: ItemRow[]; unread: number }> {
+  const rows = await pullList(core, vaultId)
+  return { rows, unread: lists.get(core)?.get(vaultId)?.unread ?? 0 }
+}
+/** How many live items of the vault this version can't read; pulls the vault's list when there is no fresh one. */
+export async function unread(core: PassCore, vaultId: string): Promise<number> {
+  const l = lists.get(core)?.get(vaultId)
+  if (l && !l.hard && !lagging(core, l)) return l.unread
+  return (await listWith(core, vaultId)).unread
+}
+async function pullList(core: PassCore, vaultId: string): Promise<ItemRow[]> {
   const s = core.session ?? core.s() // no session: s() throws Locked
   if (core.session && !s.isUnlocked()) throw new Locked()
   const cache = typeof core.onLock === 'function' ? listsOf(core) : undefined // a bare core (tests) keeps no list
@@ -112,10 +128,11 @@ export async function items(core: PassCore, vaultId: string): Promise<ItemRow[]>
   if (sealDue(s) || r.items.some((i: { deleted?: boolean; item?: Item }) => !i.deleted && i.item && isKeyEntry(i.item))) sealEntries(core, s)
   if (!have) {
     const rows = rowsOf(r)
-    if (cache && core.session === s) cache.set(vaultId, { revision: r.revision ?? 0, rows: new Map(rows.map((x) => [x.id, x])), at: Date.now(), dirty: false, hard: false, seq: 0 })
+    if (cache && core.session === s) cache.set(vaultId, { revision: r.revision ?? 0, rows: new Map(rows.map((x) => [x.id, x])), at: Date.now(), dirty: false, hard: false, seq: 0, unread: r.unread ?? 0 })
     return rows
   }
   have.at = Date.now()
+  have.unread = r.unread ?? 0
   if (have.seq === seq) { have.dirty = false; have.hard = false }
   for (const i of r.items) {
     if (i.deleted || !i.item) have.rows.delete(i.id)
@@ -302,18 +319,21 @@ async function heldRows(core: PassCore, vaultId: string): Promise<ItemRow[]> {
   return [...l.rows.values()]
 }
 
-/** Logins whose saved website matches the page, across all vaults. Locked → throws Locked. */
+/** Logins that belong to the page's site, across all vaults: this page first, then this host, then its other addresses.
+ *  `otp`: only those whose one-time code may go there, which is stricter. Locked → throws Locked. */
 export async function matches(core: PassCore, pageUrl: string, otp = false): Promise<LoginMatch[]> {
-  const match = otp ? urlMatchesOtp : urlMatches
   if (!fillableUrl(pageUrl)) return []
   core.s() // Locked when locked; counts as activity (a click on a card is the user)
-  const out: LoginMatch[] = []
+  const out: { m: LoginMatch; fit?: SiteFit }[] = []
   for (const v of await vaultIds(core)) {
     for (const row of await heldRows(core, v.id)) {
-      if (isLogin(row.item) && row.item.urls.some((u) => match(u, pageUrl))) out.push({ vaultId: v.id, row })
+      if (!isLogin(row.item)) continue
+      const fit = siteFit(row.item, pageUrl)
+      if (!(otp ? row.item.urls.some((u) => urlMatchesOtp(u, pageUrl)) : fit)) continue
+      out.push({ m: { vaultId: v.id, row, ...(fit ? { tier: fit.tier } : {}), ...(fit?.site ? { site: fit.site } : {}) }, fit })
     }
   }
-  return out.sort((a, b) => a.row.item.title.localeCompare(b.row.item.title))
+  return out.sort((a, b) => byFit(a.fit, b.fit) || a.m.row.item.title.localeCompare(b.m.row.item.title)).map((x) => x.m)
 }
 
 export async function allLogins(core: PassCore): Promise<LoginMatch[]> {
@@ -397,12 +417,15 @@ export function loginCreds(item: Item): FillData {
   return { username: user?.value ?? '', password: pw?.value ?? '' }
 }
 
-/** Same username + same password: nothing. Same username (or no username match) + new password: update. Else save new. */
+/** Same username + same password: nothing. Same username + new password: update, a login of this host before one of another
+ *  address of the site (`savedFor` names that address). Without a username only the one login of this host. Else save new. */
 export function decideSave(matches: LoginMatch[], username: string, password: string): SaveDecision {
   if (!password) return { kind: 'none' }
   const creds = matches.map((m) => ({ m, c: loginCreds(m.row.item) }))
   if (creds.some((x) => x.c.password === password && (!username || x.c.username === username))) return { kind: 'none' }
-  const same = creds.find((x) => x.c.username === username) ?? (!username && creds.length === 1 ? creds[0] : undefined)
-  if (same) return { kind: 'update', vaultId: same.m.vaultId, itemId: same.m.row.id, title: same.m.row.item.title }
+  const here = creds.filter((x) => x.m.tier !== 'site')
+  const same = here.find((x) => x.c.username === username)
+    ?? (username ? creds.find((x) => x.c.username === username) : here.length === 1 ? here[0] : undefined)
+  if (same) return { kind: 'update', vaultId: same.m.vaultId, itemId: same.m.row.id, title: same.m.row.item.title, ...(same.m.site ? { savedFor: same.m.site } : {}) }
   return { kind: 'new' }
 }

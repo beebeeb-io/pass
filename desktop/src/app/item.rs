@@ -119,6 +119,8 @@ impl State {
         self.problem = None;
         let (session, dir, generation) = (self.session.clone(), self.dir.clone(), self.live_gen);
         let (inbox, waker) = (self.inbox.clone(), self.waker.clone());
+        // Known from the last read of "Who has access", before a lock can wipe it.
+        let shared = item_shared(self, vault, id);
         self.spawn(move || {
             let result = match &base {
                 Some(base) => flow::update_now(&session, &dir, vault, id, item, base),
@@ -156,7 +158,7 @@ impl State {
                     Done::Quiet(Box::new(move |s: &mut State| {
                         // The item itself was saved, also when Pass locked since.
                         if s.live_gen != generation {
-                            if edited && after.is_some() {
+                            if edited && after.is_some() && shared {
                                 s.cut_off(flow::SHARES_BEHIND);
                             }
                             s.left_behind();
@@ -358,6 +360,29 @@ impl State {
     pub fn shown_in_trash(&self) -> bool {
         self.shown_item().is_some_and(|i| i.trashed.is_some())
     }
+}
+
+/// The item stands in what this account shares, as the last read of "Who has access" showed it: the vault is shared with
+/// people, or the item is shared with people.
+fn item_shared(s: &State, vault: Uuid, id: Uuid) -> bool {
+    let sh = &s.share;
+    let vault_read = match &sh.target {
+        Some((v, _, _)) => *v == vault,
+        None => {
+            sh.whole_vault
+                && s.open
+                    .as_ref()
+                    .is_some_and(|o| o.vault_id == vault && o.name == sh.vault_name)
+        }
+    };
+    let in_shared_vault =
+        vault_read && sh.members.iter().any(|m| m.role != beebeeb_pass::api::Role::Owner);
+    let as_one_item = sh
+        .target
+        .as_ref()
+        .is_some_and(|(v, i, _)| *v == vault && *i == id)
+        && !sh.item_people.is_empty();
+    in_shared_vault || as_one_item
 }
 
 /// After the saved item is on screen: bring the shared copies up (an edit) and write the copy on disk, while the

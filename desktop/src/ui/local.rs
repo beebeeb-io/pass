@@ -771,7 +771,7 @@ fn icon_button(key: &str, icon: usize, words: &str, on: bool, t: &Theme) -> El {
 }
 
 /// One import source row: a letter tile, the name, what it exports, a chevron.
-fn source_row(n: usize, tile: &str, name: &str, kind: &str, t: &Theme) -> El {
+fn source_row(n: usize, tile: &str, name: &str, kind: &str, source_id: &'static str, t: &Theme) -> El {
     row()
         .key(format!("local-import-{n}"))
         .role("button")
@@ -818,7 +818,7 @@ fn source_row(n: usize, tile: &str, name: &str, kind: &str, t: &Theme) -> El {
             type_::BODY,
             t.text_tertiary,
         ))
-        .on_press(|s: &mut State| s.local_import())
+        .on_press(move |s: &mut State| s.local_import(source_id))
 }
 
 fn import_step(s: &State, t: &Theme) -> El {
@@ -827,11 +827,11 @@ fn import_step(s: &State, t: &Theme) -> El {
         .radius(10.0)
         .border(1.0, t.card_border)
         .fill(t.paper);
-    for (n, (tile, name, kind)) in [
-        ("1", "1Password", ".1pux export"),
-        ("B", "Bitwarden", ".json export"),
-        ("C", "Chrome", "Passwords .csv"),
-        ("P", "Proton", "Proton Pass export"),
+    for (n, (tile, name, kind, source_id)) in [
+        ("1", "1Password", ".1pux export", "1password"),
+        ("B", "Bitwarden", ".json export", "bitwarden"),
+        ("C", "Chrome", "Passwords .csv", "chrome"),
+        ("P", "Proton", "Proton Pass export", "proton-pass"),
     ]
     .into_iter()
     .enumerate()
@@ -843,7 +843,7 @@ fn import_step(s: &State, t: &Theme) -> El {
                     .child(el().grow(1.0).h(1.0).fill(t.card_border)),
             );
         }
-        list = list.child(source_row(n, tile, name, kind, t));
+        list = list.child(source_row(n, tile, name, kind, source_id, t));
     }
     col()
         .gap(12.0)

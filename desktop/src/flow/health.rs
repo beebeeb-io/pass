@@ -96,23 +96,35 @@ pub fn flagged(r: &HealthReport, kind: Kind) -> Vec<(Uuid, Uuid)> {
     }
 }
 
-/// How healthy the vault is, 0..=100: the share of items with nothing flagged.
-pub fn score(r: &HealthReport, total_items: usize) -> u8 {
-    if total_items == 0 {
-        return 100;
-    }
+/// The number of items with at least one finding, each counted once.
+fn findings_count(r: &HealthReport) -> usize {
     let mut seen = std::collections::HashSet::new();
     for kind in Kind::TO_FIX.into_iter().chain([Kind::Breached]) {
         seen.extend(flagged(r, kind));
     }
-    let bad = seen.len().min(total_items);
-    u8::try_from(((total_items - bad) * 100 + total_items / 2) / total_items).unwrap_or(100)
+    seen.len()
+}
+
+/// How many items have something to look at.
+pub fn to_look(r: &HealthReport) -> usize {
+    findings_count(r)
+}
+
+/// How healthy the vault is, 0..=100: the share of items with nothing flagged. With a finding it is 99 at most.
+pub fn score(r: &HealthReport, total_items: usize) -> u8 {
+    if total_items == 0 {
+        return 100;
+    }
+    let bad = findings_count(r).min(total_items);
+    let pct =
+        u8::try_from(((total_items - bad) * 100 + total_items / 2) / total_items).unwrap_or(100);
+    if bad == 0 { pct } else { pct.min(99) }
 }
 
 pub fn verdict(score: u8) -> &'static str {
     match score {
-        90..=100 => "Healthy",
-        70..=89 => "Mostly healthy",
+        100 => "Healthy",
+        70..=99 => "Mostly healthy",
         40..=69 => "Needs attention",
         _ => "At risk",
     }
@@ -233,6 +245,7 @@ mod tests {
 
     #[test]
     fn score_counts_each_item_once() {
+        let _one = crate::app::health::begin();
         let r = HealthReport {
             weak: vec![flag(1), flag(2)],
             reused: vec![vec![flag(2), flag(3)]],
@@ -248,6 +261,7 @@ mod tests {
 
     #[test]
     fn reused_groups_are_flattened() {
+        let _one = crate::app::health::begin();
         let r = HealthReport {
             reused: vec![vec![flag(1), flag(2)], vec![flag(3), flag(4)]],
             ..Default::default()
@@ -258,6 +272,7 @@ mod tests {
 
     #[test]
     fn local_report_flags_weak_reused_old_and_never_breached() {
+        let _one = crate::app::health::begin();
         use beebeeb_pass::model::Field;
         let vault = Uuid::from_u128(1);
         let login = |title: &str, pw: &str, updated: i64| {
@@ -281,6 +296,7 @@ mod tests {
 
     #[test]
     fn health_in_local_mode_never_calls_the_server() {
+        let _one = crate::app::health::begin();
         use beebeeb_pass::local::LocalRoot;
         use beebeeb_pass::model::Field;
         use beebeeb_pass::store::LocalTransport;
@@ -313,6 +329,7 @@ mod tests {
 
     #[test]
     fn verdict_bands() {
+        let _one = crate::app::health::begin();
         assert_eq!(verdict(100), "Healthy");
         assert_eq!(verdict(82), "Mostly healthy");
         assert_eq!(verdict(50), "Needs attention");

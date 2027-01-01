@@ -25,6 +25,8 @@ export const en: Record<string, string> = {
   'export.working': 'Exporting...',
   'export.done.one': 'Exported 1 vault. Check your downloads.',
   'export.done': 'Exported {n} vaults. Check your downloads.',
+  'export.unread1': '1 item needs a newer version of Pass and is not in this file as it is now. Update Pass and export again before you delete anything.',
+  'export.unread': '{n} items need a newer version of Pass and are not in this file as they are now. Update Pass and export again before you delete anything.',
   'export.err.vaults': 'Choose at least one vault.',
   'export.err.filepw': 'Choose a file password.',
   'export.err.weak': 'That file password is too weak. Pick a longer one.',

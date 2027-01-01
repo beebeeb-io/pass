@@ -70,6 +70,9 @@ pub struct EmergencyVault {
     /// Logins for Beebeeb itself: their password, codes, passkeys, notes and other fields are taken out. Not in `held` as well.
     #[serde(default)]
     pub account: Vec<Uuid>,
+    /// Live items this version can't read: they are not in `items`.
+    #[serde(default)]
+    pub unread: usize,
 }
 
 const BASE: &str = "/v1/pass/emergency";
@@ -435,6 +438,7 @@ pub async fn emergency_open<D: HttpDriver, T: PassTransport, C: PassCache>(
         )
         .await?;
         let (mut items, mut held, mut account) = (Vec::new(), Vec::new(), Vec::new());
+        let mut unread = 0usize;
         for r in resp
             .get("items")
             .and_then(Value::as_array)
@@ -446,7 +450,15 @@ pub async fn emergency_open<D: HttpDriver, T: PassTransport, C: PassCache>(
             let iid = Uuid::parse_str(&text(r, "id").ok_or_else(|| bad("item id"))?)
                 .map_err(|_| bad("item id"))?;
             let ct = unb64(&text(r, "ciphertext").ok_or_else(|| bad("ciphertext"))?)?;
-            let mut item = decrypt_item(&vk, &vid, &iid, &ct)?;
+            let mut item = match decrypt_item(&vk, &vid, &iid, &ct) {
+                Ok(item) => item,
+                // Of a later version: left out and counted, as in a vault of one's own.
+                Err(PassError::Format(_)) => {
+                    unread += 1;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             if item.is_key_entry() {
                 continue;
             }
@@ -463,6 +475,7 @@ pub async fn emergency_open<D: HttpDriver, T: PassTransport, C: PassCache>(
             items,
             held,
             account,
+            unread,
         });
     }
     Ok(out)

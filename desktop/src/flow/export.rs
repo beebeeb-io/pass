@@ -172,19 +172,24 @@ pub fn export(
     };
     // A failed export says nothing new about the connection: an offline copy stays one.
     let online = built.is_ok() || sess.is_online();
+    let left = sess.sync.unread(&vault);
     let (note, missing) = match built {
         Ok((bytes, missing)) => match std::fs::write(path, bytes) {
             Ok(()) => (
-                match kind {
-                    ExportKind::Encrypted => {
-                        "Exported. Keep the file password safe: nothing can open the file without it."
-                            .to_string()
-                    }
-                    ExportKind::Csv => {
-                        "Exported as CSV. The file is not encrypted; delete it when you are done."
-                            .to_string()
-                    }
-                },
+                format!(
+                    "{}{}",
+                    match kind {
+                        ExportKind::Encrypted => {
+                            "Exported. Keep the file password safe: nothing can open the file without it."
+                                .to_string()
+                        }
+                        ExportKind::Csv => {
+                            "Exported as CSV. The file is not encrypted; delete it when you are done."
+                                .to_string()
+                        }
+                    },
+                    left_words(left)
+                ),
                 missing,
             ),
             Err(_) => ("Couldn't write the file. Pick another place.".to_string(), Vec::new()),
@@ -296,6 +301,15 @@ fn words(e: &PassError, kind: ExportKind) -> &'static str {
         "That password isn't right."
     } else {
         "Couldn't export. Try again."
+    }
+}
+
+/// What an export says of items this version can't read.
+fn left_words(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => " 1 item needs a newer version of Pass and is not in this file as it is now. Update Pass and export again before you delete anything.".into(),
+        n => format!(" {n} items need a newer version of Pass and are not in this file as they are now. Update Pass and export again before you delete anything."),
     }
 }
 

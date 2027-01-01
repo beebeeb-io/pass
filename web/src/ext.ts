@@ -10,8 +10,8 @@ const HELLO_TIMEOUT_MS = 1500
 
 interface Nav { userAgent: string; userAgentData?: { brands?: { brand: string }[] } }
 
-/** `navigator.userAgentData.brands` first, then the UA string. Anything but Chrome and Edge is 'other'. */
-export function detectBrowser(nav: Nav = navigator as Nav): 'chrome' | 'edge' | 'other' {
+/** `navigator.userAgentData.brands` first, then the UA string. Firefox has no brands; anything but Chrome, Edge and Firefox is 'other'. */
+export function detectBrowser(nav: Nav = navigator as Nav): 'chrome' | 'edge' | 'firefox' | 'other' {
   const brands = (nav.userAgentData?.brands ?? []).map((b) => b.brand)
   if (brands.length) {
     if (brands.some((b) => /edge/i.test(b))) return 'edge'
@@ -20,6 +20,7 @@ export function detectBrowser(nav: Nav = navigator as Nav): 'chrome' | 'edge' | 
   }
   const ua = nav.userAgent
   if (/\bEdg\//.test(ua)) return 'edge'
+  if (/\bFirefox\//.test(ua)) return 'firefox'
   return /\bChrome\//.test(ua) && !/OPR\/|Vivaldi|Brave/.test(ua) ? 'chrome' : 'other'
 }
 

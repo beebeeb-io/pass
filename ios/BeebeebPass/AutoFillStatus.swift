@@ -6,12 +6,15 @@ import SwiftUI
 final class AutoFillStatus: ObservableObject {
     static let shared = AutoFillStatus()
     @Published private(set) var isOn = false
+    /// The system answered at least once since the app started.
+    @Published private(set) var answered = false
     private var lastTurnOn: Date?
     /// Set by AppModel: runs when `turnOn()` found AutoFill off before and on after, so the identities are written now,
     /// not only at the next return to the foreground (the system prompt does not always change the scene phase).
     var onTurnedOn: (() async -> Void)?
 
     func refresh() async {
+        defer { if !answered { answered = true } }
         #if DEBUG
         if let v = ProcessInfo.processInfo.environment["BB_AUTOFILL_STATE"] {
             if v == "on" { isOn = true; return }

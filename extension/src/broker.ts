@@ -7,8 +7,8 @@ import { createQueue, firstCode, isKeyEntry, ownFirst, ownVault, setBackgroundRu
 import { onVaultChanged } from '../../ui/src/pass/live.ts'
 import { normAutofill as normSettingsAutofill } from '../../ui/src/pass/settings.ts'
 import { rankBy } from '../../ui/src/pass/search.ts'
-import { fillableUrl, hostOf, isNeverOffer, urlMatches } from '../../ui/src/detect.ts'
-import { usageKey } from '../../ui/src/list.ts'
+import { fillableUrl, hostOf, isNeverOffer } from '../../ui/src/detect.ts'
+import { siteFit, usageKey } from '../../ui/src/list.ts'
 import { DESKTOP_OPS, PARTS_GONE, PART_ARG, PART_OPS, PICK_OPS, POPUP_OPS } from './messages.ts'
 import { createParts, pageOf } from './parts.ts'
 import type { Parts } from './parts.ts'
@@ -104,6 +104,10 @@ export async function readAutofill(settings: KV): Promise<Autofill> {
   const a = normSettingsAutofill((await settings.get([AUTOFILL_KEY]))[AUTOFILL_KEY])
   return { logins: a.enabled, cards: false, identities: false, totp: a.enabled && a.suggestOtp !== false, savePrompt: a.offerSave, fillOnClick: a.fillOnClick !== false, offerUpdate: a.offerUpdate !== false }
 }
+/** Whether a desktop app is paired with this browser: read from the record the browser keeps, without asking the app. */
+async function desktopPaired(settings: KV): Promise<boolean> {
+  try { return !!(await settings.get(['desktop_pair']))['desktop_pair'] } catch { return false }
+}
 /** What may be offered for filling or saving: never a trashed or archived item, and never the "Beebeeb Pass" entry. The pass
  *  layer leaves the entry out too; this is the worker's own check, whatever a page asks for. */
 const offerable = (item: Item): boolean => live(item) && !isKeyEntry(item)
@@ -197,10 +201,11 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
   if (m.t === 'list') {
     if (!af.logins || !af.fillOnClick) return { ok: true, off: true } as Reply
     const st = await pass.state()
-    if (st !== 'unlocked') return { ok: true, state: st, host: hostOf(url), pin: await pass.lockInfo().then((i) => !!i.pin, () => false) } as Reply
+    if (st !== 'unlocked') return { ok: true, state: st, host: hostOf(url), pin: await pass.lockInfo().then((i) => !!i.pin, () => false), desktop: await desktopPaired(settings) } as Reply
     const items = (await liveMatches(pass, url)).map((x) => ({
       vaultId: x.vaultId, id: x.row.id, title: x.row.item.title,
-      sub: x.row.item.fields.find((f) => f.kind !== 'hidden' && f.kind !== 'otp' && /user|e-?mail/i.test(f.name))?.value ?? '',
+      sub: loginCreds(x.row.item).username,
+      ...(x.site ? { hosts: x.site } : {}), // saved for another address of this site: the card says which
     }))
     return { ok: true, state: 'unlocked', items, host: hostOf(url), ...(await canSave(pass) ? {} : { readOnly: true }) } as Reply
   }
@@ -248,8 +253,8 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     }
     if (from && Date.now() - from.at < PENDING_TTL_MS && from.url === new URL(url).origin) {
       const hit = await findOffered(pass, from.vaultId, from.id)
-      // Only when the form was sent with that item's own password (the user did not type something else).
-      if (hit && loginCreds(hit.row.item).password === m.password) {
+      // Only when the form was sent with that item's own password (the user did not type something else), and never for a login of this site.
+      if (hit && !siteFit(hit.row.item, url) && loginCreds(hit.row.item).password === m.password) {
         const p: Pending = { at: Date.now(), url: from.url, username: m.username, password: m.password, addTo: { vaultId: from.vaultId, id: from.id } }
         await setPending(store, tab, pkey(tab), p)
         return { ok: true, offer: addOffer(p, hit.row.item.title) }
@@ -260,7 +265,7 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     const p: Pending = { at: Date.now(), url: new URL(url).origin, username: m.username, password: m.password }
     await setPending(store, tab, pkey(tab), p)
     if (d.kind === 'update' && !af.offerUpdate) return { ok: true }
-    return { ok: true, offer: d.kind === 'new' ? { kind: 'new', username: m.username, host: hostOf(url) } : { kind: 'update', title: d.title, username: m.username, host: hostOf(url) } }
+    return { ok: true, offer: d.kind === 'new' ? { kind: 'new', username: m.username, host: hostOf(url) } : { kind: 'update', title: d.title, username: m.username, host: hostOf(url), ...(d.savedFor ? { savedFor: d.savedFor } : {}) } }
   }
   if (m.t === 'pending') {
     const p = (await store.get([pkey(tab)]))[pkey(tab)] as Pending | undefined
@@ -273,13 +278,13 @@ async function handle(pass: Pass, store: KV, settings: KV, m: Msg, url: string, 
     }
     if (p.addTo) {
       const hit = await findOffered(pass, p.addTo.vaultId, p.addTo.id)
-      return hit && !hit.row.item.urls.some((u) => urlMatches(u, url)) ? { ok: true, offer: addOffer(p, hit.row.item.title) } : { ok: true }
+      return hit && !siteFit(hit.row.item, url) ? { ok: true, offer: addOffer(p, hit.row.item.title) } : { ok: true }
     }
     const all = await liveMatches(pass, url)
     const d = decideSave(all, p.username, p.password)
     if (d.kind === 'none') return { ok: true }
     if (d.kind === 'update' && !af.offerUpdate) return { ok: true }
-    const offer: Offer = d.kind === 'new' ? { kind: 'new', username: p.username, host: hostOf(url) } : { kind: 'update', title: d.title, username: p.username, host: hostOf(url) }
+    const offer: Offer = d.kind === 'new' ? { kind: 'new', username: p.username, host: hostOf(url) } : { kind: 'update', title: d.title, username: p.username, host: hostOf(url), ...(d.savedFor ? { savedFor: d.savedFor } : {}) }
     // The frame (an extension page) draws the password readable, before and after, and the vault picker; the content script never asks for it.
     if (fm.full) {
       const before = d.kind === 'update' ? all.find((x) => x.vaultId === d.vaultId && x.row.id === d.itemId) : undefined
@@ -343,7 +348,7 @@ async function handleKind(pass: Pass, store: KV, settings: KV, m: KindMsg, url: 
   if (m.t === 'listKind' || m.t === 'fillKind') {
     if (!INLINE_KINDS.includes(m.kind)) return { ok: false, error: 'not offered inline' }
     if (!af[KIND_SETTING[m.kind]]) return { ok: true, off: true }
-    if (state !== 'unlocked') return m.t === 'fillKind' ? { ok: false, error: 'locked' } : { ok: true, state }
+    if (state !== 'unlocked') return m.t === 'fillKind' ? { ok: false, error: 'locked' } : { ok: true, state, pin: await pass.lockInfo().then((i) => !!i.pin, () => false), desktop: await desktopPaired(settings) } as KindReply
     if (m.t === 'listKind') return { ok: true, state: 'unlocked', items: await listKind(pass, m.kind, url, fromFrame) }
     if (typeof m.vaultId !== 'string' || typeof m.id !== 'string') return { ok: false, error: 'bad request' }
     const hit = (await liveMatches(pass, url, true)).find((x) => x.vaultId === m.vaultId && x.row.id === m.id)

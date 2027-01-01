@@ -498,37 +498,3 @@ fn hello_unavailable(s: &State, t: &Theme) -> El {
     )
 }
 
-/// The auto-lock picker: one row per preset, the current one marked. For the settings screen to place.
-#[allow(dead_code)]
-pub(super) fn auto_lock_picker(s: &State, t: &Theme) -> El {
-    col().gap(2.0).children((0..AUTO_LOCK.len()).map(|i| {
-        let on = s.auto_lock == i;
-        row()
-            .key(format!("auto-lock-{i}"))
-            .role("button")
-            .label(crate::app::auto_lock_words(i))
-            .h(32.0)
-            .px(12.0)
-            .gap(8.0)
-            .radius(6.0)
-            .fill(if on { t.hover } else { t.paper })
-            .hover(t.hover)
-            .focusable(true)
-            .on_press(move |s: &mut State| s.set_auto_lock(i))
-            .child(
-                label(
-                    &format!("auto-lock-{i}-label"),
-                    &crate::app::auto_lock_words(i),
-                    type_::LIST_ITEM,
-                    t.text,
-                )
-                .grow(1.0),
-            )
-            .child(label(
-                &format!("auto-lock-{i}-mark"),
-                if on { "✓" } else { "" },
-                type_::LIST_ITEM,
-                t.text,
-            ))
-    }))
-}

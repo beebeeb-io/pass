@@ -2,7 +2,7 @@
 
 use beebeeb_pass::generator::{self, GeneratorOptions, PassphraseOptions};
 use beebeeb_pass::totp::Totp;
-use beebeeb_pass_import::{Format, Import};
+use beebeeb_pass_import::{Format, Import, SOURCES};
 use wasm_bindgen::prelude::*;
 
 use crate::session::{err, to_js};
@@ -152,6 +152,22 @@ pub fn import_formats() -> Result<JsValue, JsError> {
                 serde_json::json!({
                     "id": f.id(), "label": f.label(), "extensions": f.extensions(),
                     "needsPassword": f.needs_password(),
+                })
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// `[{id, name, formats, steps, computer, plainFile}]`: where an export file comes from, one list for all apps.
+#[wasm_bindgen(js_name = importSources)]
+pub fn import_sources() -> Result<JsValue, JsError> {
+    to_js(
+        &SOURCES
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "id": s.id, "name": s.name, "formats": s.format_ids(),
+                    "steps": s.steps, "computer": s.computer, "plainFile": s.plain_file,
                 })
             })
             .collect::<Vec<_>>(),

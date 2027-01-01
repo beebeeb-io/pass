@@ -881,6 +881,11 @@ impl Session {
         Ok(self.sync.cache().get_item(vault, id)?.map(|c| c.item))
     }
 
+    /// This item has content this version can't read: what is held of it stays, and nothing writes it.
+    pub fn is_unread(&self, vault: &Uuid, id: &Uuid) -> bool {
+        self.sync.is_unread(vault, id)
+    }
+
     fn snapshot(&self) -> Result<Snapshot, PassError> {
         if self.local.is_some() {
             return Ok(Snapshot::default());

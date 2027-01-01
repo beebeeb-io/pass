@@ -414,7 +414,7 @@ final class SaveSignUpTests: XCTestCase {
 final class SaveRequestCountTests: XCTestCase {
     /// `FakePassServer` plus what an account session asks beside the vaults: who it is, the key proof, the members of a
     /// vault, and the past versions of a login.
-    private final class Server: HttpFetch, @unchecked Sendable {
+    fileprivate final class Server: HttpFetch, @unchecked Sendable {
         let vaults = FakePassServer()
 
         func request(method: String, path: String, body: String?, token: String?) throws -> HttpReply {
@@ -551,5 +551,280 @@ final class SaveRequestCountTests: XCTestCase {
         XCTAssertThrowsError(try UnsavedLogins.write(session: s, vaultId: vault, login: login))
         XCTAssertFalse(UnsavedLogins.waiting(session: s, vaultId: vault, login: login).isEmpty,
                        "the entry is kept until the password was read back from the vault")
+    }
+}
+
+/// The question of a save is asked from the copies on this iPhone when the server says nothing, and what it says later still counts:
+/// no login is written twice, and none is lost. Made-up data only.
+@MainActor
+final class SaveLateAnswerTests: XCTestCase {
+    /// A line that answers nothing until it is opened; then everything that waited goes through.
+    private final class SlowLine: HttpFetch, @unchecked Sendable {
+        private let server: any HttpFetch
+        private let gate = NSCondition()
+        private var isOpen = false
+        init(_ server: any HttpFetch) { self.server = server }
+        func open() { gate.lock(); isOpen = true; gate.broadcast(); gate.unlock() }
+        private func wait() { gate.lock(); while !isOpen { gate.wait() }; gate.unlock() }
+
+        func request(method: String, path: String, body: String?, token: String?) throws -> HttpReply {
+            wait()
+            return try server.request(method: method, path: path, body: body, token: token)
+        }
+        func requestWithHeaders(method: String, path: String, body: String?, token: String?, headers: [String: String]) throws -> HttpReply {
+            wait()
+            return try server.requestWithHeaders(method: method, path: path, body: body, token: token, headers: headers)
+        }
+        func requestBytes(method: String, path: String, body: Data?, contentType: String?, token: String?) throws -> HttpBytesReply {
+            wait()
+            return try server.requestBytes(method: method, path: path, body: body, contentType: contentType, token: token)
+        }
+    }
+
+    private var dir: URL!
+    private var oldRoot: URL?
+    private var srv: SaveRequestCountTests.Server!
+    private var line: SlowLine!
+    private var vault = ""
+    private var host = ""
+    private let master = Data(repeating: 7, count: 32)
+
+    override func setUp() async throws {
+        dir = FileManager.default.temporaryDirectory.appendingPathComponent("save-late-answer-" + UUID().uuidString, isDirectory: true)
+        oldRoot = ItemCache.root
+        ItemCache.root = dir.appendingPathComponent("item-cache", isDirectory: true)
+        host = "l" + UUID().uuidString.lowercased().prefix(8) + ".example"
+        srv = SaveRequestCountTests.Server()
+        line = SlowLine(srv)
+        let s = try PassSession.withMasterKey(fetch: srv, masterKey: master)
+        vault = try s.createVault(name: "Late", icon: "").id
+        s.lock()
+    }
+
+    override func tearDown() async throws {
+        line.open()   // no request stays behind
+        ItemCache.root = oldRoot
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private func session() throws -> PassSession {
+        let s = try PassSession.withMasterKey(fetch: srv, masterKey: master)
+        _ = try s.listVaults()
+        return s
+    }
+
+    /// The copy of the vault and the vault list, as the app leaves them on the iPhone.
+    private func keepCopies() throws {
+        let s = try session()
+        defer { s.lock() }
+        try ItemCache.pull(session: s, vaultId: vault, shown: nil).persist()
+        XCTAssertTrue(VaultRowsCache.save(from: s))
+    }
+
+    /// Another device saves this password for anna, in the login `id`.
+    private func saveElsewhere(_ id: String, _ password: String) throws {
+        let s = try session()
+        defer { s.lock() }
+        let item: [String: Any] = ["type": "login", "title": host, "urls": ["https://\(host)"], "created": 1,
+                                   "updated": Int64(Date().timeIntervalSince1970 * 1000),
+                                   "fields": [["id": "u", "name": "username", "kind": "text", "value": "anna"],
+                                              ["id": "p", "name": "password", "kind": "hidden", "value": password]]]
+        _ = try s.saveItemMerged(vaultId: vault, itemId: id, itemJson: try XCTUnwrap(PasskeyModel.json(item)))
+    }
+
+    private func logins() throws -> [(id: String, user: String, password: String)] {
+        let s = try session()
+        defer { s.lock() }
+        return try Decode.items(try s.pullItems(vaultId: vault, since: 0), vault: vault).map { ($0.id, $0.item.username ?? "", $0.item.password ?? "") }
+    }
+
+    /// The sheet of a save of anna's `password`, as it stands when the server did not answer in time.
+    private func sheet(_ password: String, wait: TimeInterval = 15) async throws -> AutoFillModel {
+        let m = AutoFillModel(host: host, pick: { _, _ in }, cancel: {})
+        m.isLocal = false
+        m.mode = .save
+        m.saveWait = wait
+        m.saveRequest = AFSaveRequest(user: "anna", password: password, title: nil, interactive: true, origin: "https://\(host)")
+        m.completeSave = {}
+        await m.adopt(try session(), cached: true, server: try PassSession.withMasterKey(fetch: line, masterKey: master))
+        try await until { m.phase != .loading }
+        return m
+    }
+
+    private func until(_ done: () -> Bool) async throws {
+        for _ in 0..<200 where !done() { try await Task.sleep(for: .milliseconds(50)) }
+    }
+
+    private var writes: Int { srv.vaults.log.filter { $0.hasPrefix("PUT ") }.count }
+
+    /// No answer: the question is there all the same, and the save waits on this iPhone, in the login it is for.
+    func testNoAnswerAsksFromTheCopiesAndKeepsThePasswordHere() async throws {
+        let id = newId()
+        try saveElsewhere(id, "one-made-up-pw")
+        try keepCopies()
+        let m = try await sheet("two-made-up-pw", wait: 0.5)
+        XCTAssertEqual(m.phase, .ready)
+        XCTAssertEqual(m.saveStep, .confirm)
+        XCTAssertEqual(m.saveTarget?.id, id)
+        let before = writes
+        try await Task.sleep(for: .milliseconds(600))
+        await m.updateSaved()
+        XCTAssertTrue(m.saveKept, "the sheet says that the password is kept here")
+        XCTAssertEqual(m.keptCause, .offline)
+        XCTAssertEqual(writes, before, "nothing is written without the server's word")
+        let s = try session()
+        defer { s.lock() }
+        XCTAssertEqual(UnsavedLogins.list(session: s).map(\.login), [id], "one entry, for the login it changes")
+        XCTAssertEqual(UnsavedLogins.waiting(session: s, vaultId: vault, login: id).last?.item.password, "two-made-up-pw")
+    }
+
+    /// The sheet closes while the tapped save still waits for the server: the password stays on this iPhone.
+    func testASheetThatClosesWhileItWaitsLosesNothing() async throws {
+        let id = newId()
+        try saveElsewhere(id, "one-made-up-pw")
+        try keepCopies()
+        let m = try await sheet("two-made-up-pw")
+        let save = Task { await m.updateSaved() }
+        try await until { !UnsavedLogins.ids().isEmpty }
+        m.close()
+        line.open()
+        await save.value
+        let s = try session()
+        defer { s.lock() }
+        XCTAssertEqual(UnsavedLogins.waiting(session: s, vaultId: vault, login: id).last?.item.password, "two-made-up-pw")
+        XCTAssertEqual(UnsavedLogins.list(session: s).count, 1)
+    }
+
+    /// The same login was saved on another device meanwhile: nothing is written, and the sheet says Saved.
+    func testALateAnswerWithTheSameLoginWritesNothing() async throws {
+        try keepCopies()
+        let m = try await sheet("two-made-up-pw")
+        XCTAssertEqual(m.saveStep, .form, "the copies have no login for this site")
+        let id = newId()
+        try saveElsewhere(id, "two-made-up-pw")
+        let before = writes
+        line.open()
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(m.saveStep, .form, "an open form stays")
+        let form = try XCTUnwrap(m.saveForm), draft = try XCTUnwrap(m.saveDraft)
+        let ok = await form.editorSave(draft)
+        XCTAssertTrue(ok)
+        XCTAssertEqual(m.saveStep, .saved)
+        XCTAssertEqual(m.savedEntry?.id, id)
+        XCTAssertEqual(writes, before)
+        XCTAssertEqual(try logins().map(\.id), [id])
+        m.endSave()
+    }
+
+    /// A login with this user name and another password turned up meanwhile: Save in the form asks about that one.
+    func testALateAnswerWithTheSameUserNameMakesItAnUpdate() async throws {
+        try keepCopies()
+        let m = try await sheet("two-made-up-pw")
+        XCTAssertEqual(m.saveStep, .form)
+        let id = newId()
+        try saveElsewhere(id, "one-made-up-pw")
+        line.open()
+        let form = try XCTUnwrap(m.saveForm), draft = try XCTUnwrap(m.saveDraft)
+        let ok = await form.editorSave(draft)
+        XCTAssertFalse(ok)
+        XCTAssertEqual(m.saveStep, .confirm)
+        XCTAssertEqual(m.saveTarget?.id, id)
+        await m.updateSaved()
+        XCTAssertEqual(m.saveStep, .saved)
+        let l = try logins()
+        XCTAssertEqual(l.map(\.id), [id], "one login")
+        XCTAssertEqual(l.map(\.password), ["two-made-up-pw"])
+        m.endSave()
+    }
+
+    /// The login got a newer password on another device, and the answer comes after the tap: the update is made from the login as it
+    /// is now, once, and nothing waits any more.
+    func testALateAnswerWithANewerPasswordIsStillOneLogin() async throws {
+        let id = newId()
+        try saveElsewhere(id, "one-made-up-pw")
+        try keepCopies()
+        let m = try await sheet("form-made-up-pw")
+        XCTAssertEqual(m.saveTarget?.id, id)
+        try saveElsewhere(id, "elsewhere-made-up-pw")
+        let save = Task { await m.updateSaved() }
+        try await until { !UnsavedLogins.ids().isEmpty }
+        line.open()
+        await save.value
+        XCTAssertEqual(m.saveStep, .saved)
+        let l = try logins()
+        XCTAssertEqual(l.map(\.id), [id], "one login")
+        XCTAssertEqual(l.map(\.password), ["form-made-up-pw"])
+        XCTAssertTrue(UnsavedLogins.ids().isEmpty)
+        m.endSave()
+    }
+
+    /// Save tapped in the form before the server answered, and another device made a login with this user name and another password:
+    /// the form seals what was typed, asks about that login, and Update leaves one login, holding the form's password.
+    func testSaveTappedInTheFormWithTheSameUserNameMakesItAnUpdate() async throws {
+        try keepCopies()
+        let m = try await sheet("two-made-up-pw")
+        XCTAssertEqual(m.saveStep, .form)
+        let form = try XCTUnwrap(m.saveForm), draft = try XCTUnwrap(m.saveDraft)
+        let id = newId()
+        try saveElsewhere(id, "one-made-up-pw")
+        let save = Task { await form.editorSave(draft) }
+        try await until { !UnsavedLogins.ids().isEmpty }
+        line.open()
+        let ok = await save.value
+        XCTAssertFalse(ok)
+        try await until { m.saveStep == .confirm }
+        XCTAssertEqual(m.saveStep, .confirm)
+        XCTAssertEqual(m.saveTarget?.id, id)
+        await m.updateSaved()
+        XCTAssertEqual(m.saveStep, .saved)
+        let l = try logins()
+        XCTAssertEqual(l.map(\.id), [id], "one login")
+        XCTAssertEqual(l.map(\.password), ["two-made-up-pw"])
+        XCTAssertTrue(UnsavedLogins.ids().isEmpty)
+        m.endSave()
+    }
+
+    /// Save tapped in the form, and another device saved this very password meanwhile: nothing is written, one login, Saved.
+    func testSaveTappedInTheFormWithTheSamePasswordSavedElsewhereWritesNothing() async throws {
+        try keepCopies()
+        let m = try await sheet("two-made-up-pw")
+        XCTAssertEqual(m.saveStep, .form)
+        let form = try XCTUnwrap(m.saveForm), draft = try XCTUnwrap(m.saveDraft)
+        let id = newId()
+        try saveElsewhere(id, "two-made-up-pw")
+        let before = writes
+        let save = Task { await form.editorSave(draft) }
+        try await until { !UnsavedLogins.ids().isEmpty }
+        line.open()
+        let ok = await save.value
+        XCTAssertTrue(ok)
+        try await until { m.saveStep == .saved }
+        XCTAssertEqual(m.saveStep, .saved)
+        XCTAssertEqual(m.savedEntry?.id, id)
+        XCTAssertEqual(writes, before)
+        XCTAssertEqual(try logins().map(\.id), [id])
+        XCTAssertTrue(UnsavedLogins.ids().isEmpty)
+        m.endSave()
+    }
+
+    /// Save tapped in the form while the server stays quiet: the typed login waits on this iPhone, nothing is written.
+    func testSaveTappedInTheFormWithNoAnswerKeepsThePasswordHere() async throws {
+        try keepCopies()
+        let m = try await sheet("two-made-up-pw", wait: 0.5)
+        XCTAssertEqual(m.saveStep, .form)
+        let form = try XCTUnwrap(m.saveForm), draft = try XCTUnwrap(m.saveDraft)
+        let id = newId()
+        try saveElsewhere(id, "one-made-up-pw")
+        let before = writes
+        let ok = await form.editorSave(draft)
+        XCTAssertFalse(ok)
+        XCTAssertTrue(m.saveKept)
+        XCTAssertEqual(m.keptCause, .offline)
+        XCTAssertEqual(writes, before)
+        let s = try session()
+        defer { s.lock() }
+        let waiting = UnsavedLogins.list(session: s)
+        XCTAssertEqual(waiting.count, 1)
+        XCTAssertEqual(waiting.first?.item.password, "two-made-up-pw")
     }
 }

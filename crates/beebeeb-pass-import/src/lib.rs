@@ -27,6 +27,7 @@ mod proton_csv;
 mod proton_json;
 mod reasons;
 mod safari;
+pub mod sources;
 mod time;
 
 use std::collections::BTreeMap;
@@ -40,6 +41,7 @@ pub use onepassword::{import_1password_csv, import_1pux, import_1pux_data};
 pub use plan::{
     Action, Existing, Matcher, Plan, cleanup_candidates, fingerprint, is_imported, plan, source_id,
 };
+pub use sources::{SOURCES, Source};
 
 /// `extra` key: the source app's own id for the item (`cxf:<exporter>:<id>`), for matching a re-import.
 pub const SOURCE_ID: &str = "import_source_id";
@@ -444,6 +446,7 @@ impl Format {
             Format::KeepassXml => &["xml"],
             Format::Kdbx => &["kdbx"],
             Format::Beebeeb => &["bbpass", "zip"],
+            Format::DashlaneCsv => &["csv", "zip"],
             _ => &["csv"],
         }
     }
@@ -547,10 +550,17 @@ pub fn guess(file_name: &str, first_bytes: &[u8]) -> Option<Format> {
     }
     // zip container: 1pux (has export.data) or our own old (v1) encrypted export
     if first_bytes.starts_with(b"PK") {
+        // The names of the first files stand readable in a zip.
+        let inside = String::from_utf8_lossy(first_bytes).to_lowercase();
+        let dashlane = ["credentials.csv", "securenotes.csv", "payments.csv", "personalinfo.csv", "ids.csv"];
         return Some(if has("beebeeb") || has("bbpass") {
             Format::Beebeeb
         } else if has("proton") {
             Format::ProtonJson // Proton Pass export zip holds Data.json
+        } else if !inside.contains("export.data")
+            && (has("dashlane") || dashlane.iter().any(|n| inside.contains(n)))
+        {
+            Format::DashlaneCsv
         } else {
             Format::OnePux
         });
@@ -566,6 +576,10 @@ pub fn guess(file_name: &str, first_bytes: &[u8]) -> Option<Format> {
         let compact: String = low.chars().filter(|c| !c.is_whitespace()).collect();
         let f = if compact.starts_with("{\"accounts\"") {
             Format::OnePux // export.data inside a 1pux
+        } else if compact.contains("\"vaults\"")
+            && (compact.contains("\"userid\"") || compact.contains("\"version\""))
+        {
+            Format::ProtonJson // a Proton export, also under another file name
         } else if compact.contains("\"encrypted\":")
             && (compact.contains("\"folders\"")
                 || compact.contains("\"items\"")
@@ -574,10 +588,7 @@ pub fn guess(file_name: &str, first_bytes: &[u8]) -> Option<Format> {
             Format::BitwardenJson
         } else if compact.contains("\"records\"") || has("keeper") {
             Format::KeeperJson
-        } else if compact.contains("\"vaults\"")
-            && (has("proton") || compact.contains("\"userid\""))
-            || has("proton")
-        {
+        } else if compact.contains("\"vaults\"") || has("proton") {
             Format::ProtonJson
         } else if has("dashlane") || compact.contains("\"authentifiants\"") {
             Format::DashlaneJson
@@ -603,10 +614,13 @@ pub fn guess(file_name: &str, first_bytes: &[u8]) -> Option<Format> {
         Format::FirefoxCsv
     } else if col("grouping") && col("extra") {
         Format::LastpassCsv
+    } else if col("otpauth")
+        && col("title")
+        && (col("website") || col("favorite") || col("archived") || col("tags"))
+    {
+        Format::OnePasswordCsv
     } else if col("otpauth") && col("title") && col("url") {
         Format::SafariCsv
-    } else if col("otpauth") && col("title") && col("website") {
-        Format::OnePasswordCsv
     } else if col("otpsecret")
         || (col("title") && col("note") && col("category") && col("username"))
     {

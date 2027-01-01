@@ -25,7 +25,12 @@ pub async fn item_history<T: PassTransport, C: PassCache>(
     let mut out = Vec::with_capacity(rows.len());
     for (revision, sealed, created_at) in rows {
         // An old version can have another key than the item has now, so its key is not kept.
-        let (item, _) = client.open_item_keyed(vault_id, item_id, &sealed)?;
+        let item = match client.open_item_keyed(vault_id, item_id, &sealed) {
+            Ok((item, _)) => item,
+            // A version of a later Pass: the others are still shown.
+            Err(PassError::Format(_)) => continue,
+            Err(e) => return Err(e),
+        };
         out.push(Revision {
             revision,
             created_at,

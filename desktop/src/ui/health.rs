@@ -5,7 +5,7 @@ use super::travel::{callout, card, page, section, toggle};
 #[allow(unused_imports)]
 use super::*;
 use crate::flow::emergency::date_words;
-use crate::flow::health::{Kind, flagged, score, verdict};
+use crate::flow::health::{Kind, flagged, score, to_look, verdict};
 
 pub(super) fn view(s: &State, t: &Theme) -> El {
     match s.health.detail {
@@ -66,16 +66,25 @@ fn summary(s: &State, t: &Theme) -> El {
                     type_::BADGE,
                     t.text,
                 ));
+            let look = to_look(r);
+            let mut words = col()
+                .child(label("health-verdict", verdict(pct), type_::HEAD, t.text));
+            if look > 0 {
+                words = words.child(label(
+                    "health-to-look",
+                    &format!("{look} to look at"),
+                    type_::BODY,
+                    t.text_secondary,
+                ));
+            }
             body = body.child(
                 row().items_center().gap(14.0).child(ring).child(
-                    col()
-                        .child(label("health-verdict", verdict(pct), type_::HEAD, t.text))
-                        .child(label(
-                            "health-when",
-                            &format!("Checked on this device on {}", date_words(h.at_ms, true)),
-                            type_::BODY,
-                            t.text_secondary,
-                        )),
+                    words.child(label(
+                        "health-when",
+                        &format!("Checked on this device on {}", date_words(h.at_ms, true)),
+                        type_::BODY,
+                        t.text_secondary,
+                    )),
                 ),
             );
             let mut fix = card(t);

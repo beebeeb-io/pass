@@ -2,7 +2,7 @@
 
 use beebeeb_pass::generator::GeneratorOptions;
 use beebeeb_pass::totp::Totp;
-use beebeeb_pass_import::{Format, Import, ImportError};
+use beebeeb_pass_import::{Format, Import, ImportError, SOURCES};
 
 use crate::{PassFfiError, now_ms};
 
@@ -161,6 +161,37 @@ pub(crate) fn parse_import(
             ImportError::UnknownFormat | ImportError::Format(..) => "unknown_format",
         })
     })
+}
+
+/// One source in the import picker: where the export file comes from and how to make it.
+#[derive(uniffi::Record, Debug)]
+pub struct ImportSourceInfo {
+    pub id: String,
+    pub name: String,
+    /// Format ids this source's export uses (`import_preview` takes one).
+    pub formats: Vec<String>,
+    /// The steps to make the file, one short sentence each.
+    pub steps: Vec<String>,
+    /// The file is made on a computer.
+    pub computer: bool,
+    /// It is not encrypted, so it has to be deleted afterwards.
+    pub plain_file: bool,
+}
+
+/// Where an export file comes from, one list for all apps.
+#[uniffi::export]
+pub fn import_sources() -> Vec<ImportSourceInfo> {
+    SOURCES
+        .iter()
+        .map(|s| ImportSourceInfo {
+            id: s.id.to_string(),
+            name: s.name.to_string(),
+            formats: s.format_ids().into_iter().map(str::to_string).collect(),
+            steps: s.steps.iter().map(|s| s.to_string()).collect(),
+            computer: s.computer,
+            plain_file: s.plain_file,
+        })
+        .collect()
 }
 
 /// Format id guessed from the file name and its first bytes (a few KiB), or `None`: ask the user to pick.

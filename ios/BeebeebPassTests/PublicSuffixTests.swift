@@ -34,16 +34,36 @@ final class PublicSuffixTests: XCTestCase {
     }
 
     /// The service's own site can itself be on the list (duckdns.org, wordpress.com): its login fills there, and only there.
+    /// `www.` on such a suffix is another owner (as in `ui/src/site.ts`).
     func testALoginOfTheSuffixsOwnSiteFillsOnThatHostOnly() throws {
         for own in ["duckdns.org", "wordpress.com"] {
-            let page = try XCTUnwrap(Site.page(of: "https://www.\(own)/login")), customer = try XCTUnwrap(Site.page(of: "https://alice.\(own)"))
+            let page = try XCTUnwrap(Site.page(of: "https://\(own)/login")), customer = try XCTUnwrap(Site.page(of: "https://alice.\(own)"))
+            let www = try XCTUnwrap(Site.page(of: "https://www.\(own)/login"))
             XCTAssertEqual(Site.tier(saved: "https://\(own)", page: page)?.tier, .host, own)
             XCTAssertEqual(Site.match(saved: "https://\(own)", page: page), .page(specificity: 0), own)
             XCTAssertTrue(Site.offersCode(saved: "https://\(own)", onHost: own), own)
             XCTAssertNil(Site.tier(saved: "https://\(own)", page: customer).map { "\($0.tier)" }, own)
             XCTAssertNil(Site.match(saved: "https://\(own)", page: customer), own)
             XCTAssertFalse(Site.offersCode(saved: "https://\(own)", onHost: "alice.\(own)"), own)
+            XCTAssertNil(Site.tier(saved: "https://\(own)", page: www).map { "\($0.tier)" }, own)
+            XCTAssertNil(Site.match(saved: "https://\(own)", page: www), own)
+            XCTAssertFalse(Site.offersCode(saved: "https://\(own)", onHost: "www.\(own)"), own)
         }
+    }
+
+    /// "www." is not ignored when what is left is a public suffix: www.github.io is another owner than github.io
+    /// (the same rule as `ui/src/site.ts` and `ui/src/list.ts`).
+    func testWwwOnAPublicSuffixIsAnotherOwner() throws {
+        for (saved, host) in [("github.io", "www.github.io"), ("www.github.io", "github.io")] {
+            let page = try XCTUnwrap(Site.page(of: "https://\(host)/login"))
+            XCTAssertNil(Site.tier(saved: "https://\(saved)", page: page).map { "\($0.tier)" }, "\(saved) is listed on \(host)")
+            XCTAssertNil(Site.match(saved: "https://\(saved)", page: page), "\(saved) matches \(host)")
+            XCTAssertFalse(Site.offersCode(saved: "https://\(saved)", onHost: host), "\(saved) offers its code on \(host)")
+        }
+        let own = try XCTUnwrap(Site.page(of: "https://www.github.io/login"))
+        XCTAssertEqual(Site.tier(saved: "https://www.github.io", page: own)?.tier, .host)   // the same host and no saved path; the web list calls this "page"
+        XCTAssertEqual(Site.match(saved: "https://www.github.io", page: own), .page(specificity: 0))
+        XCTAssertTrue(Site.offersCode(saved: "https://www.github.io", onHost: "www.github.io"))
     }
 
     /// From the list's own test vectors (publicsuffix.org, test_psl.txt).

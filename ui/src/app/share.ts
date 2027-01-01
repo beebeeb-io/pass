@@ -1,7 +1,7 @@
 // Sharing (PM-04d, PM-21..22): share a vault or an item by email, compare the fingerprint, roles, revoke with a password
 // step-up, transfer ownership, and the "Shared with me" page. Every key and crypto step is behind PassApi (wasm).
 import type { Ctx, Panel } from './ctx.ts'
-import { mayWrite } from '../pass.ts'
+import { mayWrite, onVaultChanged } from '../pass.ts'
 import type { Invite, Member, OutgoingShare, PeerError, Role, SharedItem, Vault } from '../pass.ts'
 import { peerError } from '../pass/share.ts'
 import { h, icon, toast } from './dom.ts'
@@ -328,7 +328,6 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
   let lastKey = ''
   const openFp = new Set<string>()
   const approving = new Map<string, { e: PeerError; ok: boolean; inviteeId: string }>()
-  const unknownPerson = () => t('share.unknownPerson')
   /** The address of the member with this user id in this vault; empty when none is known. */
   const memberEmail = (id: string) => members?.find((m) => m.userId === id)?.email ?? ''
   // What the last read that worked said; undefined = never read. A failed read keeps it: it does not mean nobody has access.
@@ -371,8 +370,9 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
   const itemName = (id: string) => ctx.rows.find((r) => r.id === id)?.item.title || t('share.item')
   /** One item share: who, which item, the role, and Revoke. */
   function outRow(x: OutgoingShare): HTMLElement {
-    const who = x.recipientEmail || memberEmail(x.recipientId) || unknownPerson()
-    const sharedBy = x.sharedBy ? t('share.itemShares.by', { who: memberEmail(x.sharedBy) || unknownPerson() }) : ''
+    const manager = x.sharedBy ? memberEmail(x.sharedBy) : ''
+    const who = x.recipientEmail || memberEmail(x.recipientId) || (manager ? t('share.itemShares.somebodyBy', { manager }) : t('share.itemShares.somebodyNew'))
+    const sharedBy = manager ? t('share.itemShares.by', { who: manager }) : ''
     const btn = h('button', { class: 'link danger-text', type: 'button' }, t('share.revoke')) as HTMLButtonElement
     btn.addEventListener('click', async () => {
       const done = await askAndRun(ctx, people, btn, { title: t('share.revoke.q', { who }), body: t('share.revoke.body', { who, name: itemName(x.itemId) }), confirm: t('share.revoke.confirm') },
@@ -387,6 +387,18 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
   function pendingRow(i: Invite): HTMLElement {
     const msg = i.state === 'accepted' ? t('share.pending.accepted') : i.state === 'ready' ? t('share.pending.ready') : t('share.pending.invited')
     const box = h('div', { class: 'shr-card-cmp', hidden: true })
+    const takeBack = h('button', { class: 'link danger-text', type: 'button' }, t('share.invite.takeBack')) as HTMLButtonElement
+    takeBack.addEventListener('click', async () => {
+      const done = await askAndRun(ctx, people, takeBack, { title: t('share.invite.takeBack.q'), body: t('share.invite.takeBack.body'), confirm: t('share.invite.takeBack'), cancel: t('share.cancel') }, async () => {
+        const cancel = (ctx.pass as unknown as { cancelInvite?: (vaultId: string, inviteId: string) => Promise<void> }).cancelInvite
+        if (cancel) await cancel.call(ctx.pass, vault.id, i.id)
+        else if (ctx.pass.declineInvite) await ctx.pass.declineInvite(i.id)
+        else throw new Error(t('share.invite.takeBack.error'))
+        pend = pend?.filter((x) => x.id !== i.id); endSent()
+      })
+      if (!done) return
+      toast(t('share.invite.takeBack.done')); void drawPeople(true)
+    })
     const approve = h('button', { class: 'primary sm', type: 'button', onclick: () => void run() }, t('share.approve')) as HTMLButtonElement
     function drawBox() {
       const a = approving.get(i.id)
@@ -420,9 +432,12 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
       }
     }
     drawBox()
-    return h('div', { class: 'shr-pend' }, h('div', { class: 'shr-row' }, avatar(i.email || roleLabel(i.role), 28), h('div', { class: 'shr-who' }, h('div', {}, i.email || roleLabel(i.role)), h('small', {}, msg)),
+    const manager = i.inviterId ? memberEmail(i.inviterId) : ''
+    const title = i.email || (manager ? t('share.invite.by', { manager }) : t('share.invite.sent'))
+    return h('div', { class: 'shr-pend' }, h('div', { class: 'shr-row' }, avatar(title, 28), h('div', { class: 'shr-who' }, h('div', {}, title), h('small', {}, msg)),
       pill(t('share.pendingPill'), 'warn'),
-      ...(i.state === 'accepted' && canShare && may ? [approve] : [])), box)
+      ...(i.state === 'accepted' && canShare && may ? [approve] : []),
+      ...(i.state === 'pending' && canShare && may ? [takeBack] : [])), box)
   }
   function memberRow(m: Member): HTMLElement {
     const fp = h('div', { class: 'shr-fp', hidden: true })
@@ -520,6 +535,8 @@ export function sharePanel(ctx: Ctx, panel?: Panel): HTMLElement {
   return ovEl
 }
 
+/** The shared item that is open. Of the module: the page behind it can be drawn anew while its dialog stays. */
+let openShared: { shareId: string | undefined; name: string; el: HTMLElement } | undefined
 /** `onInvites`: who shows this page wants to know the invites it last read. */
 export function sharedPanel(ctx: Ctx, _panel?: Panel, onInvites?: (l: Invite[]) => void): HTMLElement {
   const root = h('div', { class: 'shr-page' })
@@ -538,6 +555,11 @@ export function sharedPanel(ctx: Ctx, _panel?: Panel, onInvites?: (l: Invite[]) 
     try { do { again = false; await drawNow() } while (again && root.isConnected) } finally { busy = false }
   }
   // What the last read that worked said; undefined = never read. A failed read keeps it.
+  const say = (text: string) => {
+    const el = h('div', { class: 'toast', role: 'status' }, text)
+    document.body.append(el)
+    setTimeout(() => el.remove(), 4000)
+  }
   let inv: Invite[] | undefined
   let items: SharedItem[] | undefined
   const setInvites = (f: (l: Invite[]) => Invite[]) => { inv = inv && f(inv); if (inv) onInvites?.(inv) }
@@ -570,8 +592,23 @@ export function sharedPanel(ctx: Ctx, _panel?: Panel, onInvites?: (l: Invite[]) 
       try { await ctx.reloadVaults() } catch { /* keeps the old list */ }
       if (ctx.vaults.length !== had) { ctx.drawAll(); if (!root.isConnected) return }
     }
-    try { items = await readFirst(twice, () => ctx.pass.sharedItems(quiet)) } catch { /* keeps the last read */ }
+    let itemsOk = false
+    try {
+      items = await readFirst(twice, () => ctx.pass.sharedItems(quiet))
+      itemsOk = true
+    } catch { /* keeps the last read */ }
+    if (itemsOk) {
+      if (openShared && !openShared.el.isConnected) openShared = undefined // a lock took the dialog away
+      const current = openShared
+      if (current && !(items ?? []).some((x) => x.shareId === current.shareId)) {
+        openShared = undefined
+        current.el.remove()
+        say(t('share.shared.gone', { name: current.name }))
+      }
+    }
     const vaults = ctx.vaults.filter((v) => v.role !== 'owner')
+    const senders = new Map<string, string>()
+    await Promise.all(vaults.map(async (v) => { senders.set(v.id, await vaultSender(v.id)) }))
     const sec = (title: string, ...rows: HTMLElement[]) => [h('div', { class: 'shr-sec' }, title), h('div', { class: 'group shr-card' }, ...rows)]
     const kids: Node[] = [h('h2', {}, t('share.shared')), h('p', { class: 'sub' }, t('share.shared.sub'))]
     const sender = (e?: string) => e || t('share.unknownSender')
@@ -589,9 +626,11 @@ export function sharedPanel(ctx: Ctx, _panel?: Panel, onInvites?: (l: Invite[]) 
     if (vaults.length) {
       kids.push(...sec(t('share.shared.vaults'), ...vaults.map((v) => {
         const n = (items ?? []).filter((x) => x.vaultId === v.id).length
-        return h('button', { class: 'row shr-row', type: 'button', onclick: () => void ctx.setVault(v) },
+        const sender = senders.get(v.id) ?? ''
+        const sub = sender ? t('share.shared.by', { address: sender }) : t('share.shared.withYou')
+        return h('button', { class: 'row shr-row shr-vault', type: 'button', onclick: () => void ctx.setVault(v) },
           h('span', { class: 'tile' }, icon('users', 16)),
-          txt(v.name || t('share.vault'), n ? t(n === 1 ? 'share.shared.itemsCount1' : 'share.shared.itemsCount', { n: String(n) }) : ''),
+          txt(v.name || t('share.vault'), [sub, n ? t(n === 1 ? 'share.shared.itemsCount1' : 'share.shared.itemsCount', { n: String(n) }) : ''].filter(Boolean).join(' · ')),
           pill(roleLabel(v.role)), chev())
       })), h('p', { class: 'shr-help' }, t('share.leave.help')))
       for (const v of vaults) kids.push(h('div', { class: 'shr-leave' }, h('button', { class: 'danger-text', type: 'button', onclick: () => void leave(v.id, v.name) }, t('share.leave', { name: v.name || t('share.vault') }))))
@@ -630,7 +669,12 @@ export function sharedPanel(ctx: Ctx, _panel?: Panel, onInvites?: (l: Invite[]) 
       ...(it.sections ?? []).flatMap((s) => s.fields.filter((f) => f.value).map((f) => one(f))),
       ...it.urls.map((u) => fieldRow(t('share.url'), u, false))]
     if (it.notes) rows.push(fieldRow(t('share.notes'), it.notes, false))
-    const o = shrDialog(it.title || t('share.shared.untitled'), rows, () => o.remove())
+    const name = it.title || t('share.shared.untitled')
+    const o = shrDialog(name, rows, () => {
+      o.remove()
+      if (openShared?.shareId === x.shareId) openShared = undefined
+    })
+    openShared = { shareId: x.shareId, name, el: o }
     document.body.append(o)
   }
   /** The owner's address for a shared vault, from its member list (empty when it is unknown). */
@@ -723,9 +767,17 @@ export function sharedPanel(ctx: Ctx, _panel?: Panel, onInvites?: (l: Invite[]) 
   // the owner approves while this page is open: look again until nothing waits or the page is gone
   let mounted = false
   let misses = 0
+  const stop = () => {
+    clearInterval(poll)
+    clearInterval(slow)
+    document.removeEventListener('visibilitychange', onVis)
+    offLive()
+  }
   const poll = setInterval(() => {
-    if (root.isConnected) { mounted = true; if (waiting.size) void draw(true) } else if (mounted || ++misses > 2) { clearInterval(poll); document.removeEventListener('visibilitychange', onVis) }
+    if (root.isConnected) { mounted = true; if (waiting.size) void draw(true) } else if (mounted || ++misses > 2) stop()
   }, 4000)
+  const slow = setInterval(() => { if (root.isConnected) void draw(true) }, 60000)
+  const offLive = onVaultChanged(() => { if (root.isConnected) void draw(true) })
   // Back on this page: what others shared, took back or approved meanwhile.
   const onVis = () => { if (root.isConnected && document.visibilityState === 'visible') void draw(true) }
   document.addEventListener('visibilitychange', onVis)

@@ -143,6 +143,8 @@ struct VaultsTabView: View {
     @Environment(\.theme) private var t
     /// The travel mode check before "New vault" runs; its answer when no vault may be made.
     @State private var checking = false
+    /// The "Shared with me" row under the vaults; its counts and words come from the same model as Shared with me.
+    @StateObject private var shares = ShareModel()
         /// Vault id -> member count, for the vaults that have other members (shared with me, or mine with a second member).
     @State private var members: [String: Int] = [:]
         @ScaledMetric(relativeTo: .body) private var badge: CGFloat = 52
@@ -205,6 +207,24 @@ struct VaultsTabView: View {
                     }
                     .listRowBackground(Color.clear).accessibilityIdentifier("vaults-empty")
                 }
+                if SharedGate.showRow(items: shares.shared.count, vaults: shares.sharedVaults.count) {
+                    PlaceRow(place: .shared) {
+                        HStack(spacing: Space.md) {
+                            Image(systemName: "person.2").font(.title3).foregroundStyle(t.textSecondary)
+                                .frame(width: badge, height: badge)
+                                .background(t.tile, in: RoundedRectangle(cornerRadius: badge * 13 / 44, style: .continuous))
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Shared with me").font(.body.weight(.semibold))
+                                Text(SharedGate.rowSubtitle(items: shares.shared.count, vaults: shares.sharedVaults.count))
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: Space.sm)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("shared-with-me-row")
+                }
             }
             Section("Types") {
                 ForEach(typeCounts, id: \.key) { ty in
@@ -248,14 +268,21 @@ struct VaultsTabView: View {
             else {
                 await app.loadVaults()
                 await index.refresh(app: app)
+                if app.stage == .unlocked { await shares.refresh(app: app, vault: nil) }
             }
         }
         // Settings stands in the same column: the place waits under it and is there again when it closes.
         .navigationDestination(item: Binding(get: { router.account[.vaults] == nil ? router.place : nil },
                                              set: { if router.account[.vaults] == nil { router.place = $0 } })) {
-            VaultPlaceView(place: $0).modifier(ListPage(tab: .vaults))
+            VaultPlaceView(place: $0).environmentObject(shares).modifier(ListPage(tab: .vaults))
         }
-        .task(id: index.vaults.map(\.id)) { await loadMembers() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            Task { await app.freshen(); if app.stage == .unlocked { await shares.refresh(app: app, vault: nil) } }
+        }
+        .task(id: index.vaults.map(\.id)) {
+            await loadMembers()
+            if app.stage == .unlocked { await shares.refresh(app: app, vault: nil) }
+        }
         .accessibilityIdentifier("vaults-tab")
             }
         }
@@ -363,7 +390,7 @@ struct VaultPlaceView: View {
         switch place {
         case .all(let type): VaultListView(scope: .allVaults(type: type), memory: router.memory(.place(place))).id(place)
         case .trash: TrashView()
-        case .shared: SharedPlaceView()
+        case .shared: SharedWithMeView()   // the model of the Vaults tab: its row and this page say the same
         case .vault(let v):
             // The vault becomes the selected one as its list appears, so the list, its search and "New item" work on it.
             VaultListView(scope: .selectedVault, opened: v, memory: router.memory(.place(place)))
@@ -379,12 +406,6 @@ struct VaultPlaceView: View {
                 .id(v.id)
         }
     }
-}
-
-/// "Shared with me" as a list of its own.
-private struct SharedPlaceView: View {
-    @StateObject private var shares = ShareModel()
-    var body: some View { SharedWithMeView().environmentObject(shares) }
 }
 
 /// A row that goes to a list in the same column.

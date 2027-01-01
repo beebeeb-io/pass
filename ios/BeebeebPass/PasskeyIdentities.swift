@@ -85,7 +85,7 @@ enum PasskeyIdentities {
         for row in items where row.item.isLoginBearing {
             var at: [String: Int] = [:]
             for u in row.item.urls {
-                guard let host = Site.host(of: u) else { continue }
+                guard Site.isWebsite(u), let host = Site.host(of: u) else { continue }
                 let rank = LoginRank.quickTypeRank(savedURL: u, lastUsedHere: usage[row.vaultId]?.lastUsed(itemId: row.id, host: host))
                 if let i = at[host] { out[i].rank = max(out[i].rank, rank) } else { at[host] = out.count; out.append((row, host, rank)) }
             }

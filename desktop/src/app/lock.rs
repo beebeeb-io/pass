@@ -195,6 +195,7 @@ fn finished(
 }
 
 /// The picker's words for each `AUTO_LOCK` preset.
+#[cfg(test)]
 pub fn auto_lock_words(i: usize) -> String {
     match AUTO_LOCK[i % AUTO_LOCK.len()] {
         None => "Never".to_string(),

@@ -1,7 +1,7 @@
 // Import (PM-40..42b): source -> file -> (password) -> preview + target vault -> result. The file is read on this device,
 // parsed and written through PassApi (wasm); the bytes live only in this closure and are dropped after commit.
 import { t } from '../i18n.ts'
-import type { ImportFormat, ImportFormatInfo, ImportPreview, ImportResult, PassApi } from '../pass.ts'
+import type { ImportFormat, ImportFormatInfo, ImportPreview, ImportResult, ImportSource, PassApi } from '../pass.ts'
 import type { Ctx } from './ctx.ts'
 import { h, icon, toast } from './dom.ts'
 import { plainError } from './format.ts'
@@ -119,10 +119,12 @@ export function importPanel(ctx: Ctx): HTMLElement {
   let step: Step = run ? 'importing' : done ? 'result' : 'source'
   carry.delete(ctx)
   let formats: ImportFormatInfo[] = []
+  let sources: ImportSource[] = [] // how to make an export, per manager (importSources)
   let unread = '' // why the list of sources is not there
   let query = ''
   let format: ImportFormatInfo | undefined
   let variants: ImportFormatInfo[] = []
+  let source: ImportSource | undefined
   let file: { name: string } | undefined
   let bytes: Uint8Array | undefined
   let password = ''
@@ -135,20 +137,21 @@ export function importPanel(ctx: Ctx): HTMLElement {
 
   const drop = () => { bytes = undefined; password = ''; file = undefined; preview = undefined; guess = undefined }
   const go = (s: Step) => { step = s; draw() }
-  const restart = () => { drop(); format = undefined; err = ''; go('source') }
+  const restart = () => { drop(); format = undefined; source = undefined; err = ''; go('source') }
 
   const head = (title: string, back?: () => void) => h('div', { class: 'imp-head' }, h('h1', {}, title))
   const backLink = (fn: () => void) => h('button', { class: 'link imp-back', type: 'button', onclick: fn }, '\u2039 ' + t('import.title'))
 
-  const PRIORITY = ['1password', 'bitwarden', 'chrome', 'proton']
-  const rank = (n: string) => { const i = PRIORITY.findIndex((p) => n.toLowerCase().startsWith(p)); return i < 0 ? PRIORITY.length : i }
-  // One card per manager; the format variants (csv, json, ...) are chosen on the file step.
-  const groups = () => {
-    const m = new Map<string, ImportFormatInfo[]>()
-    for (const f of formats) { const n = sourceName(f.label); m.set(n, [...(m.get(n) ?? []), f]) }
-    return [...m.entries()].sort((a, b) => rank(a[0]) - rank(b[0]))
+  type Card = [string, ImportFormatInfo[], ImportSource | undefined]
+  // One card per manager, in the order of importSources(); a format of no manager gets a card of its own.
+  const groups = (): Card[] => {
+    const listed = sources.map((s): Card => [s.name, formats.filter((f) => s.formats.includes(f.id)), s]).filter(([, fs]) => fs.length)
+    const rest = formats.filter((f) => !sources.some((s) => s.formats.includes(f.id))).map((f): Card => [sourceName(f.label), [f], undefined])
+    return [...listed, ...rest]
   }
   const variantOf = (f: ImportFormatInfo) => /\(([^)]*)\)/.exec(f.label)?.[1] ?? f.label
+  const stepsList = (src: ImportSource | undefined, fallbackName = ''): HTMLElement | undefined =>
+    src && src.steps.length ? h('ol', { class: 'imp-steps', 'aria-label': src.name || fallbackName }, ...src.steps.map((line) => h('li', {}, line))) : undefined
 
   const sourceStep = () => {
     const q = query.trim().toLowerCase()
@@ -157,9 +160,10 @@ export function importPanel(ctx: Ctx): HTMLElement {
     search.addEventListener('input', () => { const at = search.selectionStart; query = search.value; draw(); const next = wrap.querySelector<HTMLInputElement>('.imp-search'); next?.focus(); next?.setSelectionRange(at, at) })
     return [head(t('import.title')), h('p', { class: 'sub' }, t('import.sub')),
       field({ icon: 'search', input: search }).el,
-      list.length ? h('ul', { class: 'imp-sources' }, ...list.map(([n, fs]) =>
-        h('li', {}, h('button', { class: 'imp-src imp-card', type: 'button', 'aria-label': fs.length > 1 ? n : fs[0]!.label, onclick: () => { variants = fs; format = fs[0]; err = ''; go('file') } },
-          h('b', {}, n), h('small', {}, fs.length > 1 ? fs.map(variantOf).join(' \u00b7 ') : t('import.how.' + fs[0]!.id))))))
+      list.length ? h('ul', { class: 'imp-sources' }, ...list.map(([n, fs, src]) =>
+        h('li', {}, h('button', { class: 'imp-src imp-card', type: 'button', 'aria-label': n, onclick: () => { variants = fs; source = src; format = fs[0]; err = ''; go('file') } },
+          h('b', {}, n), ...(fs.length > 1 ? [h('small', {}, fs.map(variantOf).join(' \u00b7 '))] : []),
+          ...(src ? [stepsList(src, n)!].filter(Boolean) : [])))))
         : unread ? h('div', { class: 'error', role: 'alert' }, unread, ' ', h('button', { class: 'link', type: 'button', onclick: readFormats }, t('shell.retry')))
         : h('p', { class: 'sub' }, t('import.source.none')),
       callout({ tone: 'bad', icon: 'alert', title: t('import.warn.title'), body: t('import.warn.body') })]
@@ -167,25 +171,25 @@ export function importPanel(ctx: Ctx): HTMLElement {
 
   const fileStep = (failed = false) => {
     const f = format!
-    const pick = h('input', { type: 'file', class: 'imp-file', accept: f.extensions.map((e) => '.' + e).join(','), 'aria-label': t('import.file.label') })
+    const pick = h('input', { type: 'file', class: 'imp-file', accept: variants.flatMap((v) => v.extensions).map((e) => '.' + e).join(','), 'aria-label': t('import.file.label') })
     pick.addEventListener('change', () => { const x = pick.files?.[0]; if (x) void load(x) })
-    const name = sourceName(f.label)
+    const name = source?.name ?? sourceName(f.label)
     const message: Node[] = []
     if (failed) {
       const body: (Node | string)[] = [kind === 'encrypted' ? t('import.unsupported.encrypted') : t('import.wrong.body', { source: name })]
       if (guess && kind === 'format') {
-        body.push(h('div', { class: 'imp-guess' }, h('button', { class: 'sm', type: 'button', onclick: () => { format = guess; variants = formats.filter((x) => sourceName(x.label) === sourceName(guess!.label)); guess = undefined; err = ''; void afterPick() } }, t('import.guess.use', { format: sourceName(guess.label) }))))
+        body.push(h('div', { class: 'imp-guess' }, h('button', { class: 'sm', type: 'button', onclick: () => { format = guess; variants = formats.filter((x) => sourceName(x.label) === sourceName(guess!.label)); source = sources.find((s) => s.formats.includes(guess!.id)); guess = undefined; err = ''; void afterPick() } }, t('import.guess.use', { format: sourceName(guess.label) }))))
       }
       message.push(callout({ tone: 'bad', icon: 'alert', title: kind === 'encrypted' ? t('import.unsupported.title') : t('import.wrong.title', { source: name }), body: h('div', {}, ...body) }))
     }
     const variantBar = variants.length > 1 ? [segmented({ label: t('import.variant'), options: variants.map((v) => ({ value: v.id, label: variantOf(v) })), value: f.id,
       onChange: (id) => { format = variants.find((v) => v.id === id)!; draw() } })] : []
-    const how = h('p', { class: 'sub' }, t('import.how.' + f.id))
+    const steps = stepsList(source?.id === 'keepass' && f.id !== 'kdbx' ? undefined : source ?? sources.find((s) => s.formats.includes(f.id)), name)
     const zone = h('label', { class: 'imp-drop' }, icon('upload', 22), h('b', {}, t('import.file.dropTitle')), h('span', { class: 'imp-hint' }, t('import.file.hint')),
         h('span', { class: 'sm imp-choose' }, t('import.file.drop')), pick)
     zone.addEventListener('dragover', (ev) => ev.preventDefault())
     zone.addEventListener('drop', (ev) => { ev.preventDefault(); const x = (ev as DragEvent).dataTransfer?.files?.[0]; if (x) void load(x) })
-    return [backLink(restart), head(t('import.file.title', { source: name })), h('p', { class: 'sub' }, t('import.file.sub')), ...message, ...variantBar, how, zone,
+    return [backLink(restart), head(t('import.file.title', { source: name })), h('p', { class: 'sub' }, t('import.file.sub')), ...message, ...variantBar, ...(steps ? [steps] : []), zone,
       ...(!failed && err ? [h('div', { class: 'error', role: 'alert' }, err)] : [])]
   }
 
@@ -327,7 +331,7 @@ export function importPanel(ctx: Ctx): HTMLElement {
   // Opened again while an import runs: the page follows it.
   if (run) { const r = run; r.show = () => { if (running.get(ctx) === r) draw() } }
   function readFormats() {
-    void pass.importFormats().then((f) => { formats = f; unread = '' }, (e) => { unread = ctx.fail(e) }).then(() => { if (step === 'source') draw() })
+    void Promise.all([pass.importFormats(), pass.importSources()]).then(([f, s]) => { formats = f; sources = s; unread = '' }, (e) => { unread = ctx.fail(e) }).then(() => { if (step === 'source') draw() })
   }
   draw()
   readFormats()

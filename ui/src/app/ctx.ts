@@ -2,7 +2,7 @@
 import type { Item, ItemRow, ItemType, PassApi, PlanInfo, Vault } from '../pass.ts'
 
 /** The web host's view of the browser extension (web/src/ext.ts). The extension's own host provides none. */
-export interface ExtensionHook { browser(): 'chrome' | 'edge' | 'other'; installed(): Promise<boolean> }
+export interface ExtensionHook { browser(): 'chrome' | 'edge' | 'firefox' | 'other'; installed(): Promise<boolean> }
 export interface AppOptions {
   host: 'extension' | 'web'; accountUrl: string; extension?: ExtensionHook
   /** Is an item being typed in another open Pass page? Never what. */

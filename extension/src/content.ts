@@ -6,12 +6,14 @@
 import { logoMark } from '../../ui/src/logo.ts'
 import { autoUnlockFor } from './inpage/kit.ts'
 import { CONFIRM_MARK, classify, formKind } from '../../ui/src/detect.ts'
+import { plain, USER } from '../../ui/src/field-words.ts'
 import type { FieldInfo, Role } from '../../ui/src/detect.ts'
 import { classifyFill, clickSafe, fillableBox, opensMenu, pickNewPassword } from './detect.ts'
 import type { FillKind, FillRole, KindMsg, KindReply } from './detect.ts'
 import { anchorState } from './card-anchor.ts'
 import { startPasskeyBridge } from './passkeys-content.ts'
 import { startOtp } from './inpage/otp.ts'
+import { deepActive, inputsIn, lookInside, parentOf, scopeOf, seesShadow, targetOf } from './dom-scope.ts'
 import type { FillPickMsg, FrameCard, FrameEvent, Msg, Reply } from './messages.ts'
 
 const send = (m: Msg): Promise<Reply> =>
@@ -30,8 +32,11 @@ function info(el: HTMLInputElement): FieldInfo {
 }
 /** The form (or page) holds a password field or another username-like field. */
 function credsInForm(el: HTMLInputElement): boolean {
-  return inputsIn(scopeOf(el)).some((i) => i !== el && i.type !== 'hidden' && visible(i) && (isPassword(i) ||
-    /user|login|e-?mail|account|identifier/.test(`${i.name} ${i.id} ${i.autocomplete}`.toLowerCase())))
+  return inputsIn(scopeOf(el)).some((i) => {
+    if (i === el || i.type === 'hidden' || !visible(i)) return false
+    const t = plain(`${i.name} ${i.id} ${i.autocomplete}`)
+    return isPassword(i) || USER.test(t) || /user|login|e-?mail|account|identifier/.test(t)
+  })
 }
 /** A run of 4..8 adjacent visible single-character inputs (a code split over boxes) that contains `el`. */
 function inSplitRun(el: HTMLInputElement): boolean {
@@ -48,7 +53,7 @@ function inSplitRun(el: HTMLInputElement): boolean {
 }
 const visible = (el: HTMLElement) => {
   const r = el.getBoundingClientRect(), chain: CSSStyleDeclaration[] = []
-  for (let n: Element | null = el; n; n = n.parentElement) chain.push(getComputedStyle(n))
+  for (let n: Element | null = el; n; n = parentOf(n)) chain.push(getComputedStyle(n))
   return fillableBox(r.width, r.height, chain)
 }
 /** Password fields seen hidden, with what the page calls them: the same input under another name asks for something else. */
@@ -59,7 +64,7 @@ const noteHidden = (el: HTMLInputElement) => { if (el.type === 'password') seenH
 /** A password field, hidden or made readable with the page's eye (whatever language or words are on it). */
 const isPassword = (el: HTMLInputElement) => el.type === 'password' ||
   el.type === 'text' && (nameId(el) !== '' || /(current|new)-password/i.test(el.autocomplete)) && seenHidden.get(el) === nameId(el) && !/(^|\s)(username|email)(\s|$)/i.test(el.autocomplete)
-document.addEventListener('input', (e) => { if (e.target instanceof HTMLInputElement) noteHidden(e.target) }, true)
+document.addEventListener('input', (e) => { const t = targetOf(e); if (t instanceof HTMLInputElement) noteHidden(t) }, true)
 /** A hidden field marked for a one-time code asks for something typed now: no login, no generated password, nothing to save.
  *  Our own web vault marks the field that confirms the account password so, and with CONFIRM_MARK, which stays when its eye
  *  makes the text readable. */
@@ -71,8 +76,6 @@ const roleOf = (el: Element): Role => {
   return classify(isPassword(el) ? { ...info(el), type: 'password' } : info(el))
 }
 const fillRoleOf = (el: Element): FillRole | null => (el instanceof HTMLInputElement && !el.disabled && !el.readOnly && visible(el) ? classifyFill(info(el)) : null)
-const scopeOf = (el: HTMLElement): ParentNode => el.closest('form') ?? document
-const inputsIn = (scope: ParentNode) => [...scope.querySelectorAll('input')] as HTMLInputElement[]
 
 function setValue(el: HTMLInputElement, v: string) {
   const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
@@ -184,7 +187,7 @@ let openedAt = 0
 function hostChain() {
   const opacities: string[] = []
   const effects: { filter: string; clipPath: string }[] = []
-  for (let n: Element | null = host ?? null; n; n = n.parentElement) {
+  for (let n: Element | null = host ?? null; n; n = parentOf(n)) {
     const cs = getComputedStyle(n)
     opacities.push(cs.opacity); effects.push({ filter: cs.filter, clipPath: cs.clipPath })
   }
@@ -300,6 +303,18 @@ function openFrame(card: FrameCard, gesture: 'click' | 'focus' | 'none', role: R
   openAtMs = Math.round(performance.timeOrigin + t0)
   ui().append(f)
   if (input) { place(f, input, true, cardW(card)); watchAnchor(f, input, cardW(card)) } else { openedAt = Date.now(); f.style.setProperty('right', `${16 - PAD}px`, 'important'); f.style.setProperty('top', `${16 - PAD}px`, 'important') }
+  if (autoUnlock && input) {
+    // The card's PIN field takes the cursor by itself; somebody who is already typing in the page keeps it (once).
+    const field = input, was = field.value, until = Date.now() + 3000
+    const back = (e: FocusEvent) => {
+      const from = e.composedPath()[0]
+      if (menuCard !== f || Date.now() > until) return document.removeEventListener('focusout', back, true)
+      if (!(from instanceof HTMLInputElement) || (from === field && field.value === was)) return
+      document.removeEventListener('focusout', back, true)
+      setTimeout(() => { if (menuCard === f && deepActive() === host) from.focus() }, 0)
+    }
+    document.addEventListener('focusout', back, true)
+  }
   void send({ t: 'frameOpen', open: { card, role, gesture, autoUnlock, t0: openAtMs }, token })
 }
 const openPrompt = (card: 'save' | 'update') => openFrame(card, 'none', null)
@@ -365,15 +380,17 @@ for (const ev of ['copy', 'cut']) document.addEventListener(ev, (e) => { if (e.i
 const fillAction = (role: Role): { kind: FillKind } | undefined => (role === 'otp' ? { kind: 'totp' } : undefined)
 
 function fillLogin(origin: HTMLInputElement, username: string, password: string) {
-  const all = inputsIn(scopeOf(origin))
+  const all = inputsIn(scopeOf(origin)); if (!all.includes(origin)) all.push(origin)
   const roles = new Map(all.map((i) => [i, roleOf(i)]))
   const fields = all.filter((i) => roles.get(i) === 'username' || roles.get(i) === 'password')
-  const pw = fields.find((i) => roles.get(i) === 'password')
-  const user = fields.filter((i) => roles.get(i) === 'username' && (!pw || (i.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING))).pop()
+  const pi = fields.findIndex((i) => roles.get(i) === 'password'), pw = pi < 0 ? undefined : fields[pi]
+  // The last user-name field before the password, in the order of the page: compareDocumentPosition says nothing
+  // across shadow roots (a component per field), the order of inputsIn does.
+  const user = fields.filter((i, n) => roles.get(i) === 'username' && (pi < 0 || n < pi)).pop()
   if (user && username) setValue(user, username)
   if (pw && password) setValue(pw, password)
   // Two-step logins: only the username is on screen; the password page opens its own menu.
-  if (!pw && !user) setValue(origin, username || password)
+  if (!pw && !user) setValue(origin, isPassword(origin) ? password : username || password)
 }
 
 
@@ -384,8 +401,12 @@ chrome.runtime.onMessage.addListener((m: FillPickMsg | { t: 'frameEvent'; ev: Fr
   if (m.t === 'frameEvent') { onFrameEvent(m.ev); return false }
   if (m.t !== 'fillpick') return false
   if (m.origin !== location.origin) { reply({ ok: false, error: 'The tab changed. Pick again.' }); return false }
-  const all = [...document.querySelectorAll('input')].filter((i) => !!roleOf(i))
-  const active = document.activeElement
+  let all = inputsIn(document).filter((i) => !!roleOf(i))
+  const active = deepActive()
+  if (!all.some((i) => roleOf(i) === 'password') || (active instanceof HTMLInputElement && !all.includes(active))) {
+    lookInside()
+    all = inputsIn(document).filter((i) => !!roleOf(i))
+  }
   const target = (active instanceof HTMLInputElement && ['username', 'password'].includes(roleOf(active) ?? '') ? active : undefined)
     ?? all.find((i) => roleOf(i) === 'password') ?? all.find((i) => roleOf(i) === 'username')
   if (!target) { reply({ ok: false, error: 'No sign-in form on that tab.' }); return false }
@@ -396,7 +417,7 @@ chrome.runtime.onMessage.addListener((m: FillPickMsg | { t: 'frameEvent'; ev: Fr
 
 // Only a real pointer press or key release on the field opens the card; a scripted focus() / click() never does.
 const onGesture = (e: Event) => {
-  const t = e.target
+  const t = targetOf(e)
   if (!opensMenu(e.type, e.isTrusted) || neverHere || !(t instanceof HTMLInputElement)) return
   if (e.type === 'pointerdown') dismissed = false
   if (e.type === 'keyup') {
@@ -419,12 +440,12 @@ const onGesture = (e: Event) => {
 let menuFor: HTMLInputElement | undefined
 document.addEventListener('pointerdown', onGesture, true)
 document.addEventListener('keyup', onGesture, true)
-document.addEventListener('mousedown', (e) => { if (menuCard && !held && e.target !== host && e.target !== menuFor) { closeMenu(); dismissed = true } }, true)
+document.addEventListener('mousedown', (e) => { const t = targetOf(e); if (menuCard && !held && t !== host && t !== menuFor) { closeMenu(); dismissed = true } }, true)
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (promptOpen) { void send({ t: 'dismiss' }); closeMenu() } // a prompt: the same as "Not now"
-    else if (menuCard) closeMenu(document.activeElement === host)
-  } else if (menuCard && !promptOpen && menuFor && e.target === menuFor && e.isTrusted && e.key === 'ArrowDown') {
+    else if (menuCard) closeMenu(deepActive() === host)
+  } else if (menuCard && !promptOpen && menuFor && targetOf(e) === menuFor && e.isTrusted && e.key === 'ArrowDown') {
     // Only ArrowDown moves into the card; Enter in the page field submits the page's own form.
     e.preventDefault(); e.stopPropagation(); frame?.focus()
   }
@@ -461,7 +482,9 @@ function capture(scope: ParentNode) {
   }
   // The user name: the nearest field before the password, else one after it (email asked below the password), else the
   // page's own email field when the form is only part of the page.
-  const before = filled(inputs).filter((i) => i.compareDocumentPosition(pwEl) & Node.DOCUMENT_POSITION_FOLLOWING).pop()
+  // A field before it in the order of the page; the order stands where the two files have different roots.
+  const pi = inputs.indexOf(pwEl)
+  const before = filled(inputs).filter((i) => { const at = inputs.indexOf(i); return at >= 0 ? at < pi : !!(i.compareDocumentPosition(pwEl) & Node.DOCUMENT_POSITION_FOLLOWING) }).pop()
   const user = before ?? filled(inputs)[0] ?? (scope === document ? undefined : filled(inputsIn(document))[0])
   lastSubmit = Date.now()
   void send({ t: 'submitted', username: user?.value.trim() ?? '', password: pwEl.value }).then((r) => {
@@ -470,13 +493,16 @@ function capture(scope: ParentNode) {
     else setTimeout(() => void checkPending(), 1500)
   })
 }
-document.addEventListener('submit', (e) => { if (e.isTrusted && e.target instanceof HTMLFormElement) capture(e.target) }, true)
+document.addEventListener('submit', (e) => { const t = targetOf(e); if (e.isTrusted && t instanceof HTMLFormElement) capture(t) }, true)
 document.addEventListener('click', (e) => {
-  const b = (e.target as Element | null)?.closest?.('button, input[type=submit], [role=button]')
-  if (b && e.isTrusted) capture(b.closest('form') ?? document)
+  if (!e.isTrusted) return
+  targetOf(e) // notes a component
+  const b = e.composedPath().find((n): n is HTMLElement => n instanceof HTMLElement && n.matches('button, input[type=submit], [role=button]'))
+  if (b) capture(scopeOf(b))
 }, true)
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && e.isTrusted && e.target instanceof HTMLInputElement && isPassword(e.target)) capture(scopeOf(e.target))
+  const t = targetOf(e)
+  if (e.key === 'Enter' && e.isTrusted && t instanceof HTMLInputElement && isPassword(t)) capture(scopeOf(t))
 }, true)
 
 
@@ -488,7 +514,11 @@ async function checkPending() {
   else if (r.offer) openPrompt(r.offer.kind === 'new' || r.offer.kind === 'refused' ? 'save' : 'update')
 }
 void checkPending()
+/** A page has fields to look at: an input, or a component the person already touched (before that nothing looks inside one). */
+function hasFieldOnPage(): boolean {
+  return seesShadow() || !!document.querySelector('input')
+}
 // The 2FA card (29): offered by itself, top right, when a one-time-code field is on the page.
-startOtp({ any: () => !neverHere && !!document.querySelector('input'), find: () => (neverHere ? undefined : inputsIn(document).find((i) => roleOf(i) === 'otp')), shown: () => !!menuCard, open: (i) => { menuFor = i; openFrame('otp', 'none', 'otp') }, close: () => closeMenu() })
+startOtp({ any: () => !neverHere && hasFieldOnPage(), find: () => (neverHere ? undefined : inputsIn(document).find((i) => roleOf(i) === 'otp')), shown: () => !!menuCard, open: (i) => { menuFor = i; openFrame('otp', 'none', 'otp') }, close: () => closeMenu() })
 // Passkeys: the MAIN-world hook (passkeys-main.js) asks through window.postMessage; this answers over a port to the worker.
 startPasskeyBridge({ ui, el: el as never, header })

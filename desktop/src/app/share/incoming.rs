@@ -60,6 +60,8 @@ impl Leave {
 pub struct Page {
     /// Goes up when the page opens or closes: what a job says is for the page that started it.
     visit: u32,
+    /// Goes up when a job changes or reads the page: a quiet reading that began before it is dropped.
+    turn: u32,
     /// The question that is open.
     pub asking: Option<Leave>,
     /// What is being left now. It goes on when the page closes.
@@ -70,6 +72,10 @@ pub struct Page {
     shown: Option<String>,
     /// The clock of its one-time code runs.
     clock: bool,
+    /// A quiet reading of the page is on its way.
+    quiet: bool,
+    /// The 60-second check of the page runs.
+    watch: bool,
 }
 
 /// The page as it was read, with what the window shows of the open vault after it.
@@ -94,6 +100,7 @@ impl State {
     }
 
     fn read_incoming(&mut self) {
+        self.watch_incoming();
         self.incoming_job(fs::incoming);
     }
 
@@ -103,9 +110,137 @@ impl State {
         page.visit = page.visit.wrapping_add(1);
         page.asking = None;
         page.said = None;
+        page.quiet = false;
+        page.watch = false;
         if page.shown.take().is_some() {
             self.revealed.clear();
         }
+    }
+
+    /// A live message came: read the open page again, quietly.
+    pub(in crate::app) fn incoming_changed(&mut self) {
+        if self.screen != Screen::Share || self.share.mode != Mode::Incoming {
+            return;
+        }
+        if self.share.incoming.is_none() && self.share.page.shown.is_none() {
+            return;
+        }
+        self.watch_incoming();
+        self.quiet_incoming();
+    }
+
+    /// Every 60 seconds while the page is open, read its list again, quietly.
+    fn watch_incoming(&mut self) {
+        if cfg!(test) || self.share.page.watch {
+            return;
+        }
+        if self.screen != Screen::Share || self.share.mode != Mode::Incoming {
+            return;
+        }
+        let visit = self.share.page.visit;
+        self.share.page.watch = true;
+        let started = self.start_worker(move || {
+            std::thread::sleep(Duration::from_secs(60));
+            Done::Quiet(Box::new(move |s: &mut State| {
+                if s.screen != Screen::Share
+                    || s.share.mode != Mode::Incoming
+                    || s.share.page.visit != visit
+                {
+                    return;
+                }
+                s.share.page.watch = false;
+                s.watch_incoming();
+                s.quiet_incoming();
+            }))
+        });
+        if !started {
+            self.share.page.watch = false;
+        }
+    }
+
+    /// Read the open page again without saying anything of the reading itself.
+    fn quiet_incoming(&mut self) {
+        if cfg!(test) || self.busy || self.is_local() || self.share.page.quiet {
+            return;
+        }
+        if self.screen != Screen::Share || self.share.mode != Mode::Incoming {
+            return;
+        }
+        let Some(open_id) = self.open.as_ref().map(|o| o.vault_id) else {
+            return;
+        };
+        let visit = self.share.page.visit;
+        let turn = self.share.page.turn;
+        let generation = self.live_gen;
+        let dir = self.dir.clone();
+        let session = self.session.clone();
+        self.share.page.quiet = true;
+        let started = self.start_worker(move || {
+            let (read, now) = landing(&session, open_id, fs::incoming(&session, &dir), false);
+            Done::Quiet(Box::new(move |s: &mut State| {
+                if s.share.page.visit != visit {
+                    return;
+                }
+                s.share.page.quiet = false;
+                if s.screen != Screen::Share
+                    || s.share.mode != Mode::Incoming
+                    || s.locked_since(generation)
+                {
+                    return;
+                }
+                // A job read or changed the page meanwhile: that is newer.
+                if s.share.page.turn != turn {
+                    return;
+                }
+                s.vaults_landed(open_id, now);
+                if !s.busy {
+                    s.quiet_landed(read);
+                }
+            }))
+        });
+        if !started {
+            self.share.page.quiet = false;
+        }
+    }
+
+    /// A quiet reading landed: the list is replaced. An item that is no longer in it closes and says so. A reading that
+    /// failed closes nothing.
+    fn quiet_landed(&mut self, read: Result<Incoming, ShareFail>) {
+        let Ok(mut i) = read else { return };
+        if let Some(id) = self.share.page.shown.clone() {
+            // The shared items could not be read: what is open stays.
+            if i.items_unread {
+                return;
+            }
+            let mut old = self.share.incoming.take().and_then(|mut o| {
+                let at = o.items.iter().position(|e| e.share.share_id == id)?;
+                Some(o.items.swap_remove(at))
+            });
+            match i.items.iter_mut().find(|e| e.share.share_id == id) {
+                // The sender has another key now: the row says so, the item closes.
+                Some(now) if now.key_changed.is_some() => {
+                    self.share.page.shown = None;
+                    self.revealed.clear();
+                }
+                Some(now) => {
+                    // This one request failed: what was read before stays open.
+                    if now.item.is_none() {
+                        now.item = old.as_mut().and_then(|e| e.item.take());
+                    }
+                }
+                None => {
+                    let name = old
+                        .as_ref()
+                        .and_then(|e| e.item.as_ref())
+                        .map(|it| it.title.clone())
+                        .unwrap_or_else(|| "This item".to_string());
+                    self.share.page.shown = None;
+                    self.revealed.clear();
+                    self.share.page.said = Some(format!("{name} is no longer shared with you."));
+                }
+            }
+        }
+        self.share.incoming = Some(i);
     }
 
     /// Run `work`, which ends with reading the page, and show that.
@@ -117,6 +252,7 @@ impl State {
             return;
         };
         let dir = self.dir.clone();
+        self.share.page.turn = self.share.page.turn.wrapping_add(1);
         self.share_job(move |s| {
             let read = work(s, &dir);
             let (read, now) = landing(s, open_id, read, false);
@@ -155,6 +291,7 @@ impl State {
             return;
         };
         let dir = self.dir.clone();
+        self.share.page.turn = self.share.page.turn.wrapping_add(1);
         self.share_job(move |s| match fs::accept(s, &invite) {
             Ok(()) => {
                 let (read, now) = landing(s, open_id, fs::incoming(s, &dir), true);
@@ -234,6 +371,7 @@ impl State {
             self.share.page.shown = None;
         }
         self.shared_clock();
+        self.watch_incoming();
     }
 
     /// Back to the list.
@@ -311,6 +449,7 @@ impl State {
         let visit = self.share.page.visit;
         let dir = self.dir.clone();
         self.share.page.leaving = Some(what.clone());
+        self.share.page.turn = self.share.page.turn.wrapping_add(1);
         self.share_job(move |s| {
             let left = match &what {
                 Leave::Vault { id, .. } => fs::leave_vault(s, &dir, *id),

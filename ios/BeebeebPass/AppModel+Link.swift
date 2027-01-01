@@ -163,6 +163,7 @@ extension AppModel {
             ensureKeyEntryLater(s, words: words.joined(separator: " "))   // the typed words proved themselves in the unlock
             copyPassword = (s, pw)
             password = ""
+            unlockSignIn = nil; unlockChecking = false
             biometryAvailable = KeyStore.biometryAvailable
             stage = .faceIdOffer
         }

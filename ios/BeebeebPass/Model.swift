@@ -267,6 +267,11 @@ enum Decode {
             return VaultItem(id: e.id, vaultId: vault, item: it)
         }
     }
+    /// How many live items of a list this version can't read; the field is absent when there are none.
+    static func unread(_ json: String) -> Int {
+        (try? JSONDecoder().decode(UnreadReply.self, from: Data(json.utf8)))?.unread ?? 0
+    }
+    private struct UnreadReply: Decodable { let unread: Int? }
 }
 
 // MARK: history, members, shares (JSON from the uniffi history and share exports)

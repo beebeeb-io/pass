@@ -1,7 +1,5 @@
-- Deine Liste ist direkt nach Face ID da, auch bei langsamer Verbindung
-- Was du sicherst, steht sofort in der Liste
-- AutoFill sichert Logins schneller, und die Suche antwortet schneller, während du tippst
-- Bestätigungscode hinzufügen findet Logins in allen deinen Tresoren
-- Benannte Feldgruppen aus einem anderen Passwortmanager werden angezeigt und lassen sich ändern
-- Der Bildschirm bleibt bei langem Importieren, Exportieren oder Löschen an
-- Beim Sichern siehst du, was noch fehlt
+- Der Import zeigt dir Schritt für Schritt, wie du deine Passwörter aus deinem alten Passwort-Manager holst
+- Home erinnert dich einmal daran, wenn AutoFill noch aus ist
+- Was andere mit dir teilen, steht im Tab „Tresore“
+- AutoFill stellt seine Frage sofort, auch bei langsamer Verbindung
+- Face ID öffnet Pass sofort nach dem Sperren, auch ohne gute Verbindung

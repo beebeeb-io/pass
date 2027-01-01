@@ -99,6 +99,30 @@ struct SettingsView: View {
             // Open Pass closes Settings, each under the open sheet.
     }
 
+    /// On whenever Face ID opens Pass. Without a password on this iPhone ("Continue as", another device) it is the only way in, so it can't be turned off there.
+    @ViewBuilder private var faceIdRow: some View {
+        let linked = app.isLinked
+        let isOn = app.faceIdEnabled || linked && app.biometryAvailable
+        Toggle(isOn: Binding(get: { isOn }, set: { on in
+            // The account password first (as the offline vault's switch asks its own): a passcode holder could
+            // otherwise enrol a face and bind a fresh Face ID secret to it.
+            if on { faceGate = IdentityRequest(sheetId: "reauth-faceid", title: String(localized: "\(Biometry.word)"),
+                                               message: String(localized: "Enter your account password to turn on \(Biometry.word). AutoFill and passkeys then open this vault with \(Biometry.move)."),
+                                               button: String(localized: "Turn on \(Biometry.word)")) { _ in await app.enableFaceID(); await app.tell(app.faceIdEnabled) } }
+            else { syncedOffConfirm = true }
+        })) { iconLabel(Biometry.symbol, "Unlock with \(Biometry.word)") }
+            .disabled(linked || !app.biometryAvailable && !isOn).accessibilityIdentifier("faceid-switch")
+            .confirmationDialog("Turn off \(Biometry.word)?", isPresented: $syncedOffConfirm, titleVisibility: .visible) {
+                Button("Turn off", role: .destructive) { app.disableFaceID() }.accessibilityIdentifier("faceoff-confirm")
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("AutoFill and passkeys will no longer open this vault until you turn it on again.") }
+        if !app.biometryAvailable && !isOn {
+            Text("\(Biometry.word) is not set up on this \(BBDevice.word).").font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("faceid-unavailable-reason")
+        } else if linked {
+            Text("This \(BBDevice.word) has no password for Pass, so \(Biometry.word) is how Pass opens here.").font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("faceid-linked-reason")
+        }
+    }
+
     private var accountBody: some View {
         List {
             Section { SignInNewDeviceButton().listRowBackground(t.card) }
@@ -113,22 +137,7 @@ struct SettingsView: View {
             } header: { head("Vaults and sharing") }
             Section {
                 autoLockRow
-                Toggle(isOn: Binding(get: { app.faceIdEnabled }, set: { on in
-                    // The account password first (as the offline vault's switch asks its own): a passcode holder could
-                    // otherwise enrol a face and bind a fresh Face ID secret to it.
-                    if on { faceGate = IdentityRequest(sheetId: "reauth-faceid", title: String(localized: "\(Biometry.word)"),
-                                                       message: String(localized: "Enter your account password to turn on \(Biometry.word). AutoFill and passkeys then open this vault with \(Biometry.move)."),
-                                                       button: String(localized: "Turn on \(Biometry.word)")) { _ in await app.enableFaceID(); await app.tell(app.faceIdEnabled) } }
-                    else { syncedOffConfirm = true }
-                })) { iconLabel(Biometry.symbol, "Unlock with \(Biometry.word)") }
-                    .disabled(!app.biometryAvailable && !app.faceIdEnabled).accessibilityIdentifier("faceid-switch")
-                    .confirmationDialog("Turn off \(Biometry.word)?", isPresented: $syncedOffConfirm, titleVisibility: .visible) {
-                        Button("Turn off", role: .destructive) { app.disableFaceID() }.accessibilityIdentifier("faceoff-confirm")
-                        Button("Cancel", role: .cancel) {}
-                    } message: { Text("AutoFill and passkeys will no longer open this vault until you turn it on again.") }
-                if !app.biometryAvailable && !app.faceIdEnabled {
-                    Text("\(Biometry.word) is not set up on this \(BBDevice.word).").font(.footnote).foregroundStyle(t.textSecondary).accessibilityIdentifier("faceid-unavailable-reason")
-                }
+                faceIdRow
                 Button { app.lock() } label: { row("lock", "Lock now", nil) }.buttonStyle(.plain).hoverEffect(.highlight).accessibilityIdentifier("lock")
                 Button {
                     masterGate = .destructive("reauth-master-key", title: String(localized: "Master key"),

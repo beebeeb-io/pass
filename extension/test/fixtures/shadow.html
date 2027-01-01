@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8"><title>Login built from components</title>
+<!-- A login form whose user name and password live in open shadow roots, one per field (as many sites build them).
+     The form wraps both hosts; each field is a component of its own. Fill, capture and the menu all find both. -->
+<form id="login" action="/session" method="post">
+  <x-field id="user-field" data-kind="username"><span slot="label">Email</span></x-field>
+  <x-field id="pass-field" data-kind="password"><span slot="label">Password</span></x-field>
+  <button type="submit">Sign in</button>
+</form>
+<script>
+  class XField extends HTMLElement {
+    connectedCallback() {
+      const pass = this.dataset.kind === 'password'
+      const root = this.attachShadow({ mode: 'open' })
+      const label = this.querySelector('[slot=label]')?.textContent ?? ''
+      const input = pass
+        ? '<input name="password" type="password" autocomplete="current-password">'
+        : '<input name="username" type="email" autocomplete="username">'
+      root.innerHTML = `<label>${label}</label>` + input
+    }
+  }
+  customElements.define('x-field', XField)
+</script>

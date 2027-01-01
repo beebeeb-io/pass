@@ -208,13 +208,14 @@ export async function passkeyAvailable(core: PassCore, enrolled = false): Promis
 
 export async function lockInfo(core: PassCore): Promise<LockInfo> {
   const kv = await core.env.local.get(['pin', 'passkey', 'session', 'sealed', 'ended'])
+  const hadSession = !!(kv as any)?.session || !!(kv as any)?.sealed
   const s = held.get(core) ?? core.session
   const ended = core.session?.isUnlocked() ? undefined : kv.ended as Ended | undefined
   const st = s?.attemptState?.() ?? { failures: 0, waitUntilMs: 0 }
   return {
     pin: !!kv.pin, passkey: !!kv.passkey, passkeyAvailable: await passkeyAvailable(core, !!kv.passkey), attempts: st.failures, waitUntilMs: st.waitUntilMs,
     sessionEnded: !!kv.sealed && !kv.session && !(core.session?.isUnlocked()),
-    lockReason: reasons.get(core) ?? (unlockedOnce.has(core) || core.droppedUnlocked ? undefined : 'reload'),
+    lockReason: reasons.get(core) ?? (unlockedOnce.has(core) || core.droppedUnlocked || !hadSession ? undefined : 'reload'),
     lost: !!ended?.lost, ended: ended?.reason === 'revoked', cut: core.cutWrite && !core.session?.isUnlocked(),
     cutExport: core.cutExport && !core.session?.isUnlocked(),
     cutImport: core.cutImport && !core.session?.isUnlocked(),

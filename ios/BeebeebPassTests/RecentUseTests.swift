@@ -53,7 +53,7 @@ final class RecentUseTests: XCTestCase {
         let router = PassRouter()
         w.rootViewController = UIHostingController(rootView: Themed { NavigationStack { HomeView(router: router, memory: router.memory(.home)) } }
             .environment(\.appHandle, AppHandle(model: app)).environmentObject(app).environmentObject(router)
-            .environmentObject(VaultIndex.shared).environmentObject(HealthStore.shared))
+            .environmentObject(VaultIndex.shared).environmentObject(HealthStore.shared).environmentObject(AutoFillStatus.shared))
         w.makeKeyAndVisible()
         defer { w.isHidden = true; w.rootViewController = nil }
         try await Task.sleep(for: .seconds(1))

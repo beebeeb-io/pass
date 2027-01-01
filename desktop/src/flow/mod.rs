@@ -119,6 +119,8 @@ pub enum Fail {
     NotYourEntry,
     /// Not everything that had to be stored first could be stored.
     Unfinished,
+    /// The item was written by a later version of Pass: this one changes nothing of it.
+    NewerVersion,
 }
 
 /// Copy that names the platform ("Touch ID", "this Mac") is built once per distinct text and kept, so `words`
@@ -197,6 +199,7 @@ impl Fail {
             Fail::NoPlan => "Pass isn't part of your plan right now, so this can't be changed.",
             Fail::NotYourEntry => "Only the owner of this vault can change this entry.",
             Fail::Unfinished => "Pass couldn't finish this. Check your connection, then try again.",
+            Fail::NewerVersion => "This item needs a newer version of Pass. Nothing was changed.",
             Fail::TravelMode => "Travel mode is on in your account. Turn it off, then try again.",
             Fail::NotYourVault => {
                 "That vault is shared with other people, so your vault can't be copied into it."
@@ -234,6 +237,7 @@ fn fail(e: &PassError) -> Fail {
         PassError::Auth(c) if c == beebeeb_pass::upgrade::NOT_YOUR_VAULT => Fail::NotYourVault,
         PassError::Auth(c) if c == beebeeb_pass::model::KEY_ENTRY_PROTECTED => Fail::SharedVault,
         PassError::Auth(_) => Fail::Auth,
+        PassError::Format(m) if m == "this item needs a newer version of the app" => Fail::NewerVersion,
         _ => Fail::Failed,
     }
 }

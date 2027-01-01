@@ -10,6 +10,7 @@ use beebeeb_pass::cache::PassCache;
 use beebeeb_pass::entry_guard::{guard_write, is_protected, keep_entries_out};
 use beebeeb_pass::merge::{MergePolicy, merge_items};
 use beebeeb_pass::model::{Item, key_entry_protected};
+use beebeeb_pass::sync::RemoteItem;
 use beebeeb_pass::trash::{TrashTime, TrashWatch};
 use beebeeb_pass_import::{Action, Existing, Matcher, Skipped};
 use js_sys::{Object, Reflect, Uint8Array};
@@ -152,6 +153,23 @@ impl PassSession {
             // Another item of the vault that does not open is no reason to refuse this save.
             _ => Ok(()),
         }
+    }
+
+    /// The answer of a list, without the items this version can't read and with their number.
+    pub(crate) fn list_to_js(
+        &self,
+        vault: &Uuid,
+        revision: u64,
+        mut rows: Vec<RemoteItem>,
+    ) -> Result<JsValue, JsError> {
+        rows.retain(|r| !r.is_unread());
+        let items = self.rows_to_js(vault, &rows)?;
+        let mut answer = serde_json::json!({"revision": revision, "items": items});
+        let unread = self.client.unread(vault);
+        if unread > 0 {
+            answer["unread"] = unread.into();
+        }
+        to_js(&answer)
     }
 
     /// Writes what is left of `job`. At the server's write limit the job stays in the session and the answer says how
@@ -501,20 +519,23 @@ impl PassSession {
 
 #[wasm_bindgen]
 impl PassSession {
-    /// Stateless pull since `since`. Returns `{revision, items: [{id, revision, deleted, item?}]}`.
+    /// Stateless pull since `since`. Returns `{revision, items: [{id, revision, deleted, item?}], unread?}`: `unread` is how
+    /// many live items of the vault this version can't read, and is not there when there are none.
     /// The session cache is untouched (shared borrow only, so it can run beside an upload); `cacheFetched` mirrors a full
     /// answer into it for the offline snapshot, and `syncVault` is the cached, incremental pull.
     /// The Beebeeb Pass entry comes withheld and with type `account`; so does every other item answer of this session.
     #[wasm_bindgen(js_name = pullItems)]
     pub async fn pull_items(&self, vault_id: &str, since: f64) -> Result<JsValue, JsError> {
         let vid = uuid(vault_id)?;
-        let (revision, items) = self
+        let (revision, mut items) = self
             .client
             .fetch_since(&vid, since as u64)
             .await
             .map_err(pe)?;
-        let items = self.rows_to_js(&vid, &items)?;
-        to_js(&serde_json::json!({"revision": revision, "items": items}))
+        if since == 0.0 && items.iter().any(RemoteItem::is_unread) {
+            items.extend(self.client.held_unread(&vid).map_err(pe)?);
+        }
+        self.list_to_js(&vid, revision, items)
     }
 
     /// Cached pull since `since`: the session cache keeps what it reads (a later pull only fetches changes), and the
@@ -527,8 +548,7 @@ impl PassSession {
             .pull_rows(&vid, since as u64)
             .await
             .map_err(pe)?;
-        let items = self.rows_to_js(&vid, &items)?;
-        to_js(&serde_json::json!({"revision": revision, "items": items}))
+        self.list_to_js(&vid, revision, items)
     }
 
     /// Mirrors a full `pullItems` answer (JSON text) into the session cache, so the offline snapshot has the items.
@@ -554,7 +574,7 @@ impl PassSession {
             .items
             .into_iter()
             .map(|r| {
-                Ok(beebeeb_pass::sync::RemoteItem {
+                Ok(RemoteItem {
                     id: r.id,
                     revision: r.revision,
                     deleted: r.deleted,
@@ -788,7 +808,8 @@ impl PassSession {
                 .list_items(&v)
                 .map_err(pe)?
                 .into_iter()
-                .filter(|(_, c)| !is_protected(&c.item))
+                // What is held of an item this version can't read takes no update: the import makes a new one.
+                .filter(|(id, c)| !is_protected(&c.item) && !self.client.is_unread(&v, id))
                 .map(|(id, c)| {
                     revisions.insert((v, id), c.revision);
                     (id, c.item)

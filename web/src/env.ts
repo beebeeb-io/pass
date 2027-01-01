@@ -1,6 +1,6 @@
 // Web host adapter: Env for the Pass class. No chrome.*, no TS crypto; everything secret goes through wasm.
 import { API_URL } from '../../ui/src/pass.ts'
-import type { Env, FetchDriver, KV, SessionLike, TotpState, ImportPreview, ImportFormatInfo, Item, Tools } from '../../ui/src/pass.ts'
+import type { Env, FetchDriver, KV, SessionLike, TotpState, ImportPreview, ImportFormatInfo, ImportSource, Item, Tools } from '../../ui/src/pass.ts'
 import type { AccountWasm, SignUpLike } from '../../ui/src/pass/signup.ts'
 import { noteRefusal } from '../../ui/src/rate-limit.ts'
 import { noteServerTime } from '../../ui/src/pass/server-time.ts'
@@ -35,6 +35,7 @@ const tools: Tools = {
   sshKeygen: async (comment) => (await wasm()).sshKeygen(comment),
   sshInspect: async (pub, priv) => (await wasm()).sshInspect(pub, priv),
   importFormats: async () => (await wasm()).importFormats() as ImportFormatInfo[],
+  importSources: async () => (await wasm()).importSources() as ImportSource[],
   guessImportFormat: async (name, first) => ((await wasm()).guessImportFormat(name, first) as string | undefined) ?? null,
   pinValid: async (pin) => (await wasm()).pinValid(pin),
   strength: async (pw) => (await wasm()).strength(pw) as { score: number; bits: number },

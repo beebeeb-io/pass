@@ -217,6 +217,12 @@ button.nav .cnt { font-family: inherit; font-size: 11px; color: var(--ink-3); }
 .bigstate .empty-state .acts { display: flex; gap: 12px; margin-top: 14px; }
 .bigstate .empty-state button { width: auto; height: 48px; padding: 0 20px; border-radius: var(--r-main); font-size: 14px; font-weight: 600; display: inline-flex; align-items: center; gap: 8px; }
 .bigstate .empty-state button.ghost { background: none; border-color: transparent; color: var(--ink-2); }
+.bigstate .apps-card { box-sizing: border-box; width: 440px; max-width: 100%; margin-top: 34px; padding: 14px 18px 6px; border-radius: 14px; box-shadow: inset 0 0 0 1px var(--line); text-align: left; }
+.apps-card h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.apps-row { display: flex; align-items: center; gap: 12px; height: 48px; font-size: 14px; font-weight: 500; }
+.apps-row + .apps-row { border-top: 1px solid var(--line); }
+.apps-row .ic { color: var(--ink-3); }
+.apps-link { margin-left: auto; font-size: 13.5px; font-weight: 600; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 /* Loading (42): the shape, quiet bars. */
 .sk-bar { display: block; border-radius: 6px; background: var(--paper-3); }
 .sk-tile { flex: none; width: 40px; height: 40px; border-radius: 11px; background: var(--paper-3); }

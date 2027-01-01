@@ -1,4 +1,5 @@
 import BeebeebWide
+import StoreKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -88,12 +89,17 @@ enum ImportSource: CaseIterable, Identifiable {
         case .proton: return "proton-pass"
         case .chrome: return "chrome"
         case .apple: return "apple-passwords"
+        case .beebeeb: return "beebeeb"
         case .appleDirect: return "apple-passwords-direct"
         default: return name.lowercased().replacingOccurrences(of: " ", with: "-")
         }
     }
     var title: String { self == .beebeeb ? "Import a Beebeeb backup" : "Import from \(name)" }
-    var help: URL { URL(string: "https://beebeeb.io/support/pass/import#\(slug)")! }
+    /// Steps to get the file out, and whether it is made on a computer: core's one list, by slug.
+    var steps: [String] { ImportSteps.steps(for: slug) }
+    var computer: Bool { ImportSteps.computer(for: slug) }
+    /// The name the steps speak of: core's name for the source, else the row's.
+    var exportName: String { ImportSteps.name(for: slug) ?? rowTitle }
 
     /// The family's format for this file: the crate's guess when it belongs to the family, else by extension, else the first.
     func format(fileName: String, head: Data) -> String {
@@ -130,6 +136,11 @@ struct ImportPending {
     var planFailed = false
     /// Pass still looks at what the vault has; the import waits for it.
     var checking: Bool { plan == nil && !planFailed }
+    /// What the import adds or changes: the plan's added and updated, or every item when all come in as new. Nil while the plan is worked out (or when there is none).
+    var fresh: Int? {
+        if !updateMatching { return Int(preview.total) }
+        return plan.map { Int($0.added + $0.updated) }
+    }
     /// "Update matching items" (on until a plan shows that the vault is empty, so nothing comes in twice) or "Add everything as new".
     var updateMatching = true
     /// The person set that switch: a count that comes after it leaves it alone.
@@ -147,6 +158,9 @@ struct ImportPending {
 enum ImportCopy {
     static let keeps = String(localized: "Nothing you have in Pass is removed. Where a password differs, both are kept: one as \"Old password\".",
                               comment: "Import preview: what updating matching items does")
+    /// Pass's own backup is no other app: details other than a password are replaced by the file's text, not kept beside it.
+    static let otherDetails = String(localized: "Other details take the newest text.", comment: "Import preview: a Beebeeb backup replaces matching details other than the password with its own text")
+    static func keepsText(for source: ImportSource) -> String { source == .beebeeb ? keeps + " " + otherDetails : keeps }
 
     /// The sentence under "imported" when nothing failed.
     static func done(_ d: ImportDone) -> String {
@@ -177,11 +191,18 @@ struct ImportReason: Equatable {
     let reason: String
     let count: Int
 
+    /// Core's mark that a file is over the size limit: it says "MB" (older builds "MiB").
+    static func overSize(_ reason: String) -> Bool {
+        let l = reason.lowercased()
+        return l.contains(" mb") || l.contains("mib")
+    }
+
     /// An item the vault did not take, with words a person can use instead of those of the error. `waits`: not saved yet.
     static func saving(_ s: SkippedItem, waits: Bool = false) -> SkippedItem {
         let words: String
         if waits { words = String(localized: "Not saved yet. Import the same file again") }
         else if s.reason.hasPrefix(notImported) { words = s.reason }
+        else if overSize(s.reason) { words = EditorAttachments.tooBigCopy }
         else if s.reason.hasPrefix("limit exceeded: item") { words = String(localized: "Too big to save. A long note is often the reason") }
         else if s.reason.hasPrefix("limit exceeded: vault") { words = String(localized: "This vault is full. Use another vault") }
         else { words = String(localized: "It could not be saved. Import the same file again") }
@@ -235,6 +256,9 @@ struct ImportDone {
         let kinds = [("skipped", skipped), ("failed", failed), ("not saved yet", pending), ("came in without a part", parts)]
         return kinds.flatMap { k, rows in rows.sorted { ($0.reason, $0.label) < ($1.reason, $1.label) }.map { (k, $0) } }
     }
+
+    /// Nothing stayed out and nothing failed: the moment marketing P29 names for the question for a rating.
+    var clean: Bool { !partial && skipped.isEmpty && parts.isEmpty && failed.isEmpty && pending.isEmpty }
 }
 
 extension ImportDone {
@@ -277,7 +301,15 @@ enum ImportScreen {
 
 @MainActor
 final class ImportModel: ObservableObject {
-    @Published var screen: ImportScreen = .offer
+    @Published var screen: ImportScreen = .offer {
+        didSet {
+            // An error stood on the screen: the question for a rating is not asked after this import (P29).
+            if case .failed = screen { sawError = true }
+            if case .password(let l) = screen, l.wrong { sawError = true }
+        }
+    }
+    /// An error screen or a wrong file password was shown during this import.
+    private(set) var sawError = false
     /// A picked file is being read or previewed: the picker page waits and takes no second tap.
     @Published private(set) var opening = false
     /// Progress of the import on the running screen.
@@ -333,9 +365,15 @@ final class ImportModel: ObservableObject {
         await preview(ImportLocked(source: .appleDirect, format: "cxf", fileName: name.map(String.init).flatMap { $0.isEmpty ? nil : $0 } ?? "another app", data: data), password: nil)
     }
 
-    private static func raw(_ e: Error) -> String {
+    static func raw(_ e: Error) -> String {
         if case PassFfiError.Failed(let m) = e { return m }
         return "\(e)"
+    }
+
+    /// What a failed import says: the sentence about the size when core marks the limit, else the usual words.
+    static func failureCopy(_ e: Error) -> String {
+        if ImportReason.overSize(raw(e)) { return EditorAttachments.tooBigCopy }
+        return AppModel.message(e)
     }
 
     /// Previews `f`; a password-protected file asks for its password (again, marked wrong, when it did not open).
@@ -450,7 +488,7 @@ final class ImportModel: ObservableObject {
             case .failure(let e):
                 // New vaults would be hidden at once: refused before anything is written.
                 screen = .failed(p.source, "\(e)".contains("travel_mode") ? String(localized: "Travel mode is on in your account. Turn it off, then try again.")
-                                                                          : AppModel.message(e))
+                                                                          : Self.failureCopy(e))
             case .success(let o):
                 cutOff = o.pending.contains { $0.contains("Pass was locked") }
                 func rows(_ l: [String], _ fallback: String) -> [SkippedItem] {
@@ -475,7 +513,7 @@ final class ImportModel: ObservableObject {
             do { return .success(try session.importCommitProgress(vaultId: vaultId, format: fmt, data: data, password: pw, updateMatching: upd, progress: sink)) } catch { return .failure(error) }
         }.value
         switch r {
-        case .failure(let e): screen = .failed(p.source, AppModel.message(e))
+        case .failure(let e): screen = .failed(p.source, Self.failureCopy(e))
         case .success(let o):
             cutOff = o.pending.contains { $0.reason.contains("Pass was locked") }
             screen = .done(ImportDone(p, imported: Int(o.imported), updated: Int(o.updated), unchanged: Int(o.unchanged), duplicates: Int(o.duplicatesFound),
@@ -535,6 +573,11 @@ struct LocalImportView: View {
     @State private var filePassword = ""
     @State private var showDirect = false
     @State private var reportFailed = false
+    /// The source whose steps are shown in the sheet.
+    @State private var stepping: ImportSource?
+    /// The source picked on the steps page; its file picker opens once that page is gone.
+    @State private var chosen: ImportSource?
+    @Environment(\.requestReview) private var requestReview
     @ObservedObject private var exchange = CredentialExchangeInbox.shared
     @ObservedObject private var backup = BackupEngine.shared
     init(entry: ImportEntry = .setup, model: @escaping @MainActor () -> ImportModel = { ImportModel() }) {
@@ -581,6 +624,11 @@ struct LocalImportView: View {
         if let d = exchange.take() { Task { await model.loadCXF(d, exporter: from) } }
     }
 
+    /// A press on a source shows the way there first; `.appleDirect` goes straight on, as before.
+    private func press(_ s: ImportSource) {
+        if s == .appleDirect { pick(s) } else { stepping = s }
+    }
+
     private func pick(_ s: ImportSource) {
         if s == .appleDirect { showDirect = true; return }
         if let path = debugFile(for: s) { Task { await model.load(URL(fileURLWithPath: path), source: s) } }
@@ -603,6 +651,12 @@ struct LocalImportView: View {
             model.finishPick(result)
         }
         .bbSheet(item: $shared) { f in ShareFileSheet(url: f.url) { try? FileManager.default.removeItem(at: f.url); shared = nil } }
+        .bbSheet(item: $stepping, onDismiss: { if let s = chosen { chosen = nil; pick(s) } }) { s in
+            ImportStepsSheet(source: s, hasAccount: !offline,
+                             close: { stepping = nil },
+                             choose: { chosen = s; stepping = nil })
+                .environment(\.theme, t).bbSheetSize()
+        }
         .alert("Move from another app", isPresented: $showDirect) {
             Button("OK", role: .cancel) {}
         } message: { Text("In Passwords, Proton Pass or another app that supports it, choose Export Data to Another App, then pick Pass. No file is made.") }
@@ -631,29 +685,21 @@ struct LocalImportView: View {
         }
     }
 
-    // PI-K14 (setup: four rows, then "More sources") and the Settings list (every source, each with its support link)
+    // Setup (four rows, then "More sources") and the Settings list (every source; a press shows its steps)
     private var shownSources: [ImportSource] { inSettings || showAll ? ImportSource.all : ImportSource.setupList }
 
     private func sourceRow(_ s: ImportSource) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button { pick(s) } label: {
-                HStack(spacing: 14) {
-                    Text(s.letter).font(.subheadline.weight(.bold)).frame(width: 36, height: 36)
-                        .background(t.tile, in: RoundedRectangle(cornerRadius: 9)).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(s.rowTitle).font(.body); Text(s.sub).font(.callout).foregroundStyle(t.textTertiary)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.footnote).foregroundStyle(t.textQuaternary).accessibilityHidden(true)
-                }.padding(.horizontal, 16).padding(.vertical, 12).contentShape(Rectangle())
-            }.buttonStyle(.plain).hoverEffect(.highlight).foregroundStyle(t.text).accessibilityIdentifier("import-source-\(s.slug)")
-            if inSettings && s != .appleDirect {
-                Link(destination: s.help) {
-                    Text("How to export from \(s.name)").font(.footnote).underline().foregroundStyle(t.textSecondary)
-                        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-                }.padding(.leading, 66).padding(.trailing, 16).padding(.bottom, 6).accessibilityIdentifier("import-help-\(s.slug)")
-            }
-        }
+        Button { press(s) } label: {
+            HStack(spacing: 14) {
+                Text(s.letter).font(.subheadline.weight(.bold)).frame(width: 36, height: 36)
+                    .background(t.tile, in: RoundedRectangle(cornerRadius: 9)).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(s.rowTitle).font(.body); Text(s.sub).font(.callout).foregroundStyle(t.textTertiary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(t.textQuaternary).accessibilityHidden(true)
+            }.padding(.horizontal, 16).padding(.vertical, 12).contentShape(Rectangle())
+        }.buttonStyle(.plain).hoverEffect(.highlight).foregroundStyle(t.text).accessibilityIdentifier("import-source-\(s.slug)")
     }
 
     private var offer: some View {
@@ -792,13 +838,65 @@ struct LocalImportView: View {
             if app.vaults.count > 1 || target?.isOwn != true && !writable.isEmpty { targetPicker }
             modeRow(p)
         }
+        // What the import adds or changes; nothing new when the plan says so: Done closes without an import.
+        let fresh = p.fresh
+        let nothingNew = fresh == 0
+        let canCommit = !p.checking && (target != nil || writable.isEmpty)
         return VStack(alignment: .leading, spacing: Space.lg) {
             ScrollView { content }
-            PrimaryButton(title: "Import \(p.preview.total) \(p.preview.total == 1 ? "item" : "items")", busy: p.checking, id: "import-commit") { commit(p) }
-                .modifier(SaveKey(name: "Import") { commit(p) })
-                .disabled(p.checking || (target == nil && !writable.isEmpty))
+            if nothingNew {
+                VStack(spacing: Space.sm) {
+                    Text(nothingNewLine(p))
+                        .font(.subheadline).foregroundStyle(t.textSecondary).multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("import-nothing-new")
+                    PrimaryButton(title: String(localized: "Done"), busy: false, id: "import-done") { finish(nil) }
+                        .modifier(SaveKey(name: "Done") { finish(nil) })
+                }
+            } else {
+                PrimaryButton(title: importTitle(fresh ?? Int(p.preview.total)), busy: p.checking, id: "import-commit") { commit(p) }
+                    .modifier(SaveKey(name: "Import") { commit(p) })
+                    .disabled(!canCommit)
+            }
         }.padding(.horizontal, 20).padding(.bottom, 12).bbColumn(680)
         .modifier(SetupBack(active: !inSettings) { model.screen = .offer })
+    }
+
+    /// Nothing to import. Not "everything" while something of the file stayed out: that is only in the file then.
+    private func nothingNewLine(_ p: ImportPending) -> String {
+        if p.preview.skipped.isEmpty { return String(localized: "Everything in this file is in Pass already.") }
+        let same = Int(p.plan?.unchanged ?? 0)
+        if same == 0 { return String(localized: "There is nothing new to import.") }
+        return same == 1 ? String(localized: "1 item was already up to date.") : String(localized: "\(same) items were already up to date.")
+    }
+
+    /// "Import 1,204 items" (the count is what is new); one item is "Import 1 item".
+    private func importTitle(_ n: Int) -> String {
+        let c = n.formatted()
+        return n == 1 ? String(localized: "Import \(c) item") : String(localized: "Import \(c) items")
+    }
+
+    /// Back in the vault after the import: the lists are read again, the page closes, and in Settings the question for a
+    /// rating may follow (marketing P29). Never in the setup: there "Done" opens the vault, as "Open my vault" does.
+    /// `d` is nil when nothing was new and nothing was imported.
+    private func finish(_ d: ImportDone?) {
+        model.isRead = true
+        if !inSettings { Task { await app.localOpenVault() }; return }
+        let clean = d?.clean == true && app.error == nil
+        Task {
+            await app.loadVaults()
+            await VaultIndex.shared.refresh(app: app)
+            if !closePage("settings:import") { dismiss() }
+            askForRating(clean: clean)
+        }
+    }
+
+    /// The system's own question, nothing of ours around it: at most once per version, never the first three days,
+    /// never when an error stood on the screen (P29).
+    private func askForRating(clean: Bool) {
+        guard inSettings, clean, app.stage == .unlocked, !model.sawError, app.error == nil, let v = RatingAsk.version else { return }
+        guard RatingAsk.due(now: Date(), defaults: .standard, version: v, clean: true) else { return }
+        RatingAsk.markAsked(version: v)
+        requestReview()
     }
 
     private func commit(_ p: ImportPending) {
@@ -850,7 +948,7 @@ struct LocalImportView: View {
                 : String(localized: ". \(c.duplicatesFound) duplicates found, left as they are.")
             sub = String(localized: "\(c.updated) will be updated, \(c.added) added, \(c.unchanged) unchanged")
                 + double
-                + (c.updated > 0 ? "\n" + ImportCopy.keeps : "")
+                + (c.updated > 0 ? "\n" + ImportCopy.keepsText(for: p.source) : "")
         } else if p.updateMatching {
             sub = p.checking ? String(localized: "Checking what is already in your vault…")
                              : String(localized: "Items you have already are updated, the rest is added.")
@@ -986,7 +1084,7 @@ struct LocalImportView: View {
                 }.card(t)
             }
             // Not while something stayed out: the file may be the only place that has it. A backup of Pass itself is encrypted.
-            if d.source != .appleDirect, d.source != .beebeeb, rows == 0 { HStack(alignment: .top, spacing: 12) {
+            if d.source != .appleDirect, d.source != .beebeeb, ![".kdbx", ".bbpass"].contains(where: { d.fileName.lowercased().hasSuffix($0) }), rows == 0 { HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "trash").font(.body.weight(.light)).foregroundStyle(t.textSecondary)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Delete the export file").font(.callout.weight(.semibold))
@@ -998,7 +1096,7 @@ struct LocalImportView: View {
         return VStack(spacing: Space.lg) {
             ScrollView { content }
             if inSettings {
-                PrimaryButton(title: String(localized: "Done"), busy: false, id: "import-done") { model.isRead = true; Task { await app.loadVaults(); await VaultIndex.shared.refresh(app: app); if !closePage("settings:import") { dismiss() } } }
+                PrimaryButton(title: String(localized: "Done"), busy: false, id: "import-done") { finish(d) }
             } else {
                 PrimaryButton(title: String(localized: "Open my vault"), busy: app.busy, id: "open-vault") { Task { await app.localOpenVault() } }
             }

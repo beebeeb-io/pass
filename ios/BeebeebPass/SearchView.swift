@@ -71,12 +71,12 @@ struct SearchView: View {
         List { content }
             .listStyle(.insetGrouped)
             .navigationTitle("Search")
-            .toolbarTitleDisplayMode(.large)
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 AccountItem(showsVaultFilter: true)
                 ToolbarItem(placement: .topBarTrailing) { vaultMenu }
             }
-            .searchable(text: $memory.query, tokens: $memory.tokens, suggestedTokens: suggested, placement: width == .narrow ? .automatic : .navigationBarDrawer(displayMode: .always), prompt: prompt) { token in
+            .searchable(text: $memory.query, tokens: $memory.tokens, suggestedTokens: suggested, placement: .automatic, prompt: prompt) { token in
                 Label(token.title, systemImage: token.symbol)
             }
             // The system search tab hides the navigation bar while the field is active (wave 4 sim leg: 0 bars, so no
@@ -240,6 +240,7 @@ struct SearchView: View {
                 ItemMonogram(row: row)
                 RowWords { Text(verbatim: row.item.title).font(.body) } second: {
                     Text(verbatim: sub).font(.subheadline).foregroundStyle(.secondary)
+                        .fitLines().truncationMode(.middle)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 PasskeyBadge(row.item.hasPasskey)

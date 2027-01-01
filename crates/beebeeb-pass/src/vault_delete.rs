@@ -9,11 +9,11 @@
 use beebeeb_core::product_keys::ProductKey;
 use uuid::Uuid;
 
-use crate::api::{PassTransport, Role};
+use crate::api::{PassTransport, Role, unb64};
 use crate::cache::PassCache;
 use crate::error::{PassError, TransportError};
 use crate::model::key_entry_protected;
-use crate::sync::{SyncClient, VaultInfo};
+use crate::sync::{SyncClient, VaultInfo, not_readable};
 use crate::upgrade::holds_key_entry;
 
 /// Why a vault may not be deleted.
@@ -72,6 +72,16 @@ pub async fn refuse_key_entry<T: PassTransport, C: PassCache>(
     client: &SyncClient<T, C>,
     vault: &Uuid,
 ) -> Result<(), PassError> {
+    // A live item of a later version: nobody here can say what would go, also when this vault was not pulled yet.
+    for r in client.transport().list_items(vault, 0).await?.items {
+        let Some(ct) = r.ciphertext.filter(|_| !r.deleted) else {
+            continue;
+        };
+        let opened = unb64(&ct).and_then(|ct| client.open_item_keyed(vault, &r.id, &ct));
+        if matches!(opened, Err(PassError::Format(_))) {
+            return Err(not_readable());
+        }
+    }
     if holds_key_entry(client, vault).await? {
         return Err(key_entry_protected());
     }

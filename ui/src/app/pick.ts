@@ -1,12 +1,12 @@
 // "Fill into this tab" for the popup and the vault tab. Pure UI over PassApi (no chrome.*): the worker picks the tab,
-// checks the site again and sends the fill data to that tab's content script. A site the login is not saved for gets
+// checks the site again and sends the fill data to that tab's content script. A site the login does not belong to gets
 // a one-line confirmation first.
-import { urlMatches } from '../detect.ts'
+import { siteFit } from '../list.ts'
 import type { Item, PassApi } from '../pass.ts'
 
 export const confirmLine = (title: string, host: string) => `Fill ${title} into ${host}?`
 /** Does this login already belong to the target page (no confirmation needed)? */
-export const savedFor = (item: Pick<Item, 'urls'>, url: string) => item.urls.some((u) => urlMatches(u, url))
+export const savedFor = (item: Pick<Item, 'urls'>, url: string) => !!siteFit(item, url)
 
 export function pickBlock(pass: PassApi, vaultId: string, row: { id: string; item: Item }, toast: (m: string) => void): HTMLElement {
   const box = document.createElement('div')
