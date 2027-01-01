@@ -1,7 +1,11 @@
-// Wizard step 8 (Done): what is on and what was skipped, from the summary the earlier steps filled in, and Open Pass.
+// Wizard step 8 (Done): what is on and what was skipped, from the summary the earlier steps filled in, the reload line of
+// The line about open pages, and Open Pass.
 import { h, icon } from '../../../ui/src/app/dom.ts'
 import { popPicture } from './welcome.ts'
 import type { WizardCtx, WizardSummary } from './index.ts'
+
+/** The line under the list, always. */
+export const RELOAD_LINE = 'Pages that were already open need a reload once. After that Pass works there too.'
 
 export interface DoneLine { on: boolean; text: string; note?: string }
 /** One line per step, in the frame's order. A step that was not answered counts as skipped. */
@@ -26,6 +30,7 @@ export function step(w: WizardCtx): HTMLElement {
   return h('div', { class: 'wz-split' }, h('div', { class: 'wz-cl' }, h('div', {},
     h('h1', {}, 'You are set.'), h('p', { class: 'wz-lead' }, 'Open Pass on any login page. It already knows which logins fit.'),
     ...lines,
-    h('p', { class: 'wz-why' }, 'Everything here can be changed in Settings.'),
+    h('p', { class: 'wz-why wz-hint' }, RELOAD_LINE),
+    h('p', { class: 'wz-why wz-last' }, 'Everything here can be changed in Settings.'),
     h('div', { class: 'wz-acts' }, h('button', { class: 'wz-pbtn', type: 'button', onclick: open }, 'Open Pass')))), h('div', { class: 'wz-vis' }, popPicture()))
 }

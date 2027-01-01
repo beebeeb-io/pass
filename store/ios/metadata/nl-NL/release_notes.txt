@@ -1,7 +1,5 @@
-- Je lijst staat er meteen na Face ID, ook met een trage verbinding
-- Wat je bewaart, staat direct in de lijst
-- AutoFill bewaart een login sneller, en Zoeken antwoordt sneller terwijl je typt
-- Verificatiecode toevoegen vindt logins in al je kluizen
-- Groepen velden met een naam uit een andere wachtwoordmanager zie je nu, en je kunt ze aanpassen
-- Het scherm blijft aan tijdens lang importeren, exporteren of wissen
-- Bewaren zegt wat je nog moet invullen
+- Importeren laat je stap voor stap zien hoe je je wachtwoorden uit je oude wachtwoordmanager haalt
+- Home herinnert je één keer eraan als AutoFill nog uit staat
+- Wat anderen met je delen staat op het tabblad Kluizen
+- AutoFill stelt zijn vraag meteen, ook met een trage verbinding
+- Face ID opent Pass meteen nadat je vergrendelt, ook zonder goede verbinding

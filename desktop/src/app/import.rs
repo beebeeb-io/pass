@@ -2,8 +2,28 @@
 
 #[allow(unused_imports)]
 use super::*;
+use crate::importer::{self, Source};
+use std::cell::RefCell;
 
-/// How an import ended, in words. `failed` items were tried and are not saved; `files_added` went to items that were
+/// Where the import stands: the manager chosen on the first step (none on the first step), and the name of
+/// another manager when the file is sure of one.
+#[derive(Default)]
+struct Choice {
+    source: Option<&'static Source>,
+    other: Option<&'static str>,
+}
+
+thread_local! {
+    static CHOICE: RefCell<Choice> = RefCell::new(Choice::default());
+}
+
+fn set_choice(source: Option<&'static Source>, other: Option<&'static str>) {
+    CHOICE.with(|c| {
+        *c.borrow_mut() = Choice { source, other };
+    });
+}
+
+/// How an import ended, in words. `failed` items were tried and are not saved; `files_added` went to items that are
 /// here, `files` could not be added to items that are saved; `parts`
 /// are the items whose file or passkey was not in the import file or could not be read from it, said only when an item
 /// came in.
@@ -27,6 +47,9 @@ fn result_words(
     }
     match here {
         0 => {}
+        _ if added == 0 && failed == 0 && files_added == 0 && files == 0 => {
+            out.push("Everything in this file is in Pass already.".into());
+        }
         1 => out.push("1 item was already in this vault.".into()),
         n => out.push(format!("{n} items were already in this vault.")),
     }
@@ -74,6 +97,16 @@ fn cut_words(items: usize, files: usize) -> Option<String> {
 impl State {
     // -- import --------------------------------------------------------------------------------------------
 
+    /// The manager picked on the first step; `None` on the first step.
+    pub fn chosen_source(&self) -> Option<&'static Source> {
+        CHOICE.with(|c| c.borrow().source)
+    }
+
+    /// The name of the manager whose file this is, when the file is sure of another one.
+    pub fn other_manager(&self) -> Option<&'static str> {
+        CHOICE.with(|c| c.borrow().other)
+    }
+
     pub fn open_import(&mut self) {
         if self.not_while_ended() {
             return;
@@ -82,18 +115,82 @@ impl State {
         if self.still_editing() || self.not_in_a_viewed_vault() {
             return;
         }
+        set_choice(None, None);
         self.import_preview = None;
         self.import_note = None;
         self.lock_ui.show_file_password = false;
         self.pane = Pane::Import;
     }
 
-    pub fn detect_import(&mut self) {
-        if let Some(f) = importer::detect(&self.import_path.text) {
-            self.import_format = f;
+    /// Open the import pane with the manager from the startup rows already chosen, so its steps show at once.
+    pub fn open_import_source(&mut self, source_id: &str) {
+        self.open_import();
+        if self.pane != Pane::Import {
+            return;
         }
+        if let Some(source) = importer::SOURCES.iter().find(|s| s.id == source_id) {
+            self.pick_source(source);
+        }
+    }
+
+    /// First step: the manager the person is leaving. The second step starts with no file chosen.
+    pub fn pick_source(&mut self, source: &'static Source) {
+        self.touch();
+        set_choice(Some(source), None);
+        self.import_format = source.formats[0];
+        self.import_path.replace_text(String::new());
+        self.data.import_password.replace_text(String::new());
         self.import_preview = None;
         self.import_note = None;
+        self.lock_ui.show_file_password = false;
+    }
+
+    /// Back from the second step to the list of managers.
+    pub fn another_manager(&mut self) {
+        self.touch();
+        set_choice(None, None);
+        self.import_path.replace_text(String::new());
+        self.data.import_password.replace_text(String::new());
+        self.import_preview = None;
+        self.import_note = None;
+        self.lock_ui.show_file_password = false;
+    }
+
+    /// A file was chosen or dropped on the second step: read it as its format and start the preview by itself.
+    pub fn import_file(&mut self, path: String) {
+        self.touch();
+        let format = match self.chosen_source() {
+            Some(source) => {
+                let (f, other) = importer::format_for(source, &path);
+                set_choice(Some(source), other);
+                f
+            }
+            None => importer::detect(&path).unwrap_or(self.import_format),
+        };
+        self.import_format = format;
+        self.import_path.replace_text(path);
+        self.import_preview = None;
+        self.import_note = None;
+        // A protected file waits for its password on the field below instead of saying it is missing.
+        if !self.import_format.needs_password() || !self.data.import_password.text.is_empty() {
+            self.preview_start();
+        }
+    }
+
+    /// A file dropped on the import page, on either step.
+    pub fn drop_import_file(&mut self, path: String) {
+        if self.chosen_source().is_none() {
+            let Some(source) = importer::source_for_file(&path) else {
+                self.touch();
+                self.import_note = Some(
+                    "Pass doesn't know which manager this file comes from. Pick the manager above."
+                        .into(),
+                );
+                return;
+            };
+            self.pick_source(source);
+        }
+        self.import_file(path);
     }
 
     /// What reading the file came to: the preview, or the words that say why it could not be read.
@@ -126,6 +223,9 @@ impl State {
     pub fn preview_start(&mut self) {
         self.touch();
         if self.busy {
+            if self.import_preview.is_none() {
+                self.import_note = Some("Pass is still busy. Choose the file again in a moment.".into());
+            }
             return;
         }
         let (format, path, password) = (
@@ -138,12 +238,19 @@ impl State {
         self.spawn(move || {
             let result = importer::read_and_parse(format, &path, Some(&password));
             Done::Apply(Box::new(move |s: &mut State| {
-                if s.pane != Pane::Import
-                    || s.locked_since(generation)
-                    || s.import_format != format
+                if s.pane != Pane::Import || s.locked_since(generation) {
+                    return;
+                }
+                if s.import_format != format
                     || s.import_path.text != path
                     || s.data.import_password.text != password
                 {
+                    // Another file was chosen meanwhile: that one is read now.
+                    let can = !s.import_format.needs_password()
+                        || !s.data.import_password.text.is_empty();
+                    if s.import_preview.is_none() && !s.import_path.text.is_empty() && can {
+                        s.preview_start();
+                    }
                     return;
                 }
                 s.land_preview(result);
@@ -165,7 +272,11 @@ impl State {
             return;
         };
         let total = import.items.len();
+        self.import_path.replace_text(String::new());
+        self.data.import_password.replace_text(String::new());
         let parts = import.preview.skipped.iter().filter(|k| k.kept).count();
+        // A plain export: the file on disk is not protected, so say to delete it once everything is in.
+        let plain = !self.import_format.needs_password();
         let (session, dir) = (self.session.clone(), self.dir.clone());
         self.import_note = Some(if total == 1 {
             "Importing 1 item…".into()
@@ -217,6 +328,9 @@ impl State {
             for why in done.left_out {
                 note = format!("{note} The Beebeeb Pass entry was not imported: {why}.");
             }
+            if plain {
+                note = format!("{note} Delete the file when everything is in: it is not encrypted.");
+            }
             let cut = cut_words(done.failed, done.files_failed);
             Done::Apply(Box::new(move |s: &mut State| {
                 if !s.locked_since(generation) {
@@ -256,7 +370,11 @@ mod tests {
         );
         assert_eq!(
             result_words(0, 2, 0, 0, 0, 1),
-            "2 items were already in this vault."
+            "Everything in this file is in Pass already."
+        );
+        assert_eq!(
+            result_words(0, 2, 0, 0, 0, 0),
+            "Everything in this file is in Pass already."
         );
     }
 }

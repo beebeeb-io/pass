@@ -1,4 +1,5 @@
-// The login suggestions card (frames 31, 31b): this site's logins first (arrows, Enter fills), a search over the whole vault typed
+// The login suggestions card (frames 31, 31b): this site's logins first (arrows, Enter fills; one saved for another
+// address of the site names it under the user name), a search over the whole vault typed
 // here in the frame (the page sees no key), the password generator on a sign-up field, and the locked card when Pass is locked.
 // A login saved for another site asks inline first: Fill, or Fill and remember this site. A pick goes to the worker, which sends the login straight to the page's field.
 import { copyButton, el, emit, itemButton, SEARCH_IC, send } from './kit.ts'
@@ -7,7 +8,7 @@ import type { Ctx } from './kit.ts'
 import type { MenuItem, Reply } from '../messages.ts'
 
 type Row = MenuItem & { other?: boolean }
-interface ListReply extends Reply { host?: string; pin?: boolean; items?: Row[] }
+interface ListReply extends Reply { host?: string; pin?: boolean; desktop?: boolean; items?: Row[] }
 
 const foot = (): HTMLElement => {
   const f = el('div', 'foot')
@@ -61,7 +62,7 @@ export async function suggestCard(ctx: Ctx): Promise<void> {
   if (r.never) return emit({ t: 'never' })
   if ((r as { off?: boolean }).off) return emit({ t: 'close' })
   if (!r.ok) { body.append(el('div', 'muted', 'Beebeeb Pass is unavailable.')); return }
-  if (r.state && r.state !== 'unlocked') return ctx.mount(lockedCard(ctx, r.state, undefined, { host: r.host, pin: r.pin }))
+  if (r.state && r.state !== 'unlocked') return ctx.mount(lockedCard(ctx, r.state, undefined, { host: r.host, pin: r.pin, desktop: r.desktop }))
   const site = r.host ?? ''
   if (site) setRight(card, site)
 
@@ -101,6 +102,7 @@ export async function suggestCard(ctx: Ctx): Promise<void> {
     list.replaceChildren(...(shown.length ? shown.map((it) => {
       const b = itemButton(it, (ev) => pick(it, ev))
       if (q && it.hosts) b.querySelector('.ret')?.before(el('span', 'host', it.hosts))
+      else if (it.hosts) b.querySelector('.tx')?.append(el('span', 's', it.hosts))
       return b
     }) : []))
     if (!shown.length) list.append(q ? empty('No match', 'Nothing in your vault matches what you typed.') : empty('No logins for this site', 'Type to search every login.'))

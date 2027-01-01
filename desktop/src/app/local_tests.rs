@@ -83,7 +83,10 @@ mod tests {
         assert_eq!(s.import_note.as_deref(), Some("Importing 3 items…"));
         settle(&mut s);
         assert_eq!(s.pane, Pane::Import);
-        assert_eq!(s.import_note.as_deref(), Some("Imported 3 items."));
+        assert_eq!(
+            s.import_note.as_deref(),
+            Some("Imported 3 items. Delete the file when everything is in: it is not encrypted.")
+        );
 
         // A failed import ends on the reason too.
         s.import_note = Some("Importing 3 items…".into());

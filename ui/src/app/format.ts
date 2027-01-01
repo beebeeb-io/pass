@@ -62,6 +62,7 @@ const CODE_COPY: [RegExp, string][] = [
 ]
 /** The crate's own errors by how their text starts. Asked after the browser's words for no connection, which arrive inside `network: ...`. */
 const CRATE_COPY: [RegExp, string][] = [
+  [/^bad format: this item needs a newer version of the app/, 'This item needs a newer version of Pass. Nothing was changed.'],
   [/^network:/, UNFINISHED],
   [/^conflict\b/, STATUS_COPY[409]!], // `conflict:<revision>`, and `conflict on item ...`
   [/^limit exceeded: vault has \d+ items/, 'This vault is full. Use another vault.'],

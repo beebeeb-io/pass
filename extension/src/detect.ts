@@ -139,6 +139,9 @@ export interface KindReply {
   /** The background already put the code on the clipboard (and will clear it). */
   copied?: boolean
   state?: 'signed-out' | 'locked' | 'unlocked' | 'not-enabled'
+  /** Locked reply of `listKind`: whether a PIN is set and whether a desktop app is paired (the stored record). */
+  pin?: boolean
+  desktop?: boolean
   items?: KindItem[]
   /** fillKind: role → value (card / identity), or { otp } for a one-time code. */
   values?: Record<string, string>

@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file, one entry p
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Each client is versioned on its own: the desktop app and the extension share the workspace number, the iOS app and the web vault have their own.
 
+## Desktop 0.3.0
+
+### Added
+- Import shows you, step by step, how to get your passwords out of your old password manager.
+- An empty vault shows where to begin.
+
+### Changed
+- Health only says Healthy when there is nothing to look at.
+
+### Fixed
+- An item that somebody no longer shares with you closes by itself within a minute.
+
 ## Desktop 0.2.3
 
 ### Added
@@ -132,6 +144,19 @@ Each client is versioned on its own: the desktop app and the extension share the
 - Long pages scroll to the message when something is wrong, and long names and addresses stay inside their card.
 - Windows: the setup no longer opens a black window beside it.
 
+## iPhone and iPad 1.3.0
+
+### Added
+- Import shows you, step by step, how to get your passwords out of your old password manager.
+- Home reminds you once when AutoFill is still off.
+- What others share with you stands on the Vaults tab.
+
+### Changed
+- AutoFill asks its question at once, also on a slow connection.
+
+### Fixed
+- Face ID opens Pass at once after Lock now, also without a good connection.
+
 ## iPhone and iPad 1.2.1
 
 ### Added
@@ -253,6 +278,18 @@ Not released on its own. Everything here is in 1.1.1.
 - Turning on travel mode or leaving a shared vault takes its items out of Home, Vaults and Search at once.
 - Coming back after the auto-lock time shows the lock screen straight away.
 
+## Extension 0.3.0
+
+### Added
+- Logins are offered on every address of the same site, with the address they were saved for.
+- Login pages in Dutch, German, French, Spanish, Italian, Portuguese and Polish are recognised better.
+- Login forms built with web components are recognised.
+- Setup shows how to get your passwords out of your old password manager.
+
+### Changed
+- Setup lets you keep using your password.
+- The locked card shows the ways to unlock that you have.
+
 ## Extension 0.2.2
 
 ### Changed
@@ -338,6 +375,12 @@ Not released on its own. Everything here is in 1.1.1.
 - Health says when the breach check did not finish.
 - A new auto-lock time counts at once.
 - When a website can't be added to or taken off the never-offer list, the extension says why.
+
+## Web vault, March 2027
+
+### Added
+- Links to the apps and the Firefox extension.
+- Import shows you the steps for each password manager.
 
 ## Web vault, February 2027
 

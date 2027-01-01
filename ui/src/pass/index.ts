@@ -112,6 +112,7 @@ export class Pass implements PassApi {
     share.pushAgain(this.core, a[0])
     return rows
   }
+  unread(...a: Parameters<NonNullable<PassApi['unread']>>): ReturnType<NonNullable<PassApi['unread']>> { return items.unread(this.core, ...a) }
   totp(...a: Parameters<PassApi['totp']>): ReturnType<PassApi['totp']> { return items.totp(this.core, ...a) }
   async saveItem(...a: Parameters<PassApi['saveItem']>): ReturnType<PassApi['saveItem']> {
     const rev = await items.saveItem(this.core, ...a)
@@ -253,6 +254,7 @@ export class Pass implements PassApi {
   sshInspect(...a: Parameters<PassApi['sshInspect']>): ReturnType<PassApi['sshInspect']> { return tools.sshInspect(this.core, ...a) }
   sshKeygen(...a: Parameters<PassApi['sshKeygen']>): ReturnType<PassApi['sshKeygen']> { return tools.sshKeygen(this.core, ...a) }
   importFormats(...a: Parameters<PassApi['importFormats']>): ReturnType<PassApi['importFormats']> { return importA.importFormats(this.core, ...a) }
+  importSources(...a: Parameters<PassApi['importSources']>): ReturnType<PassApi['importSources']> { return importA.importSources(this.core, ...a) }
   guessImportFormat(...a: Parameters<PassApi['guessImportFormat']>): ReturnType<PassApi['guessImportFormat']> { return importA.guessImportFormat(this.core, ...a) }
   pinValid(...a: Parameters<PassApi['pinValid']>): ReturnType<PassApi['pinValid']> { return tools.pinValid(this.core, ...a) }
   sendOpen(...a: Parameters<PassApi['sendOpen']>): ReturnType<PassApi['sendOpen']> { return send.sendOpen(this.core, ...a) }

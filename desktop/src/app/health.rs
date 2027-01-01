@@ -284,6 +284,22 @@ impl State {
     }
 }
 
+/// The breach cache and the wait after a failed lookup are one for the whole process: one health test of the desktop
+/// at a time, each starting with no kept answer and no wait left from the one before.
+#[cfg(test)]
+pub(crate) static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The one lock every health test takes, after clearing the kept breach answers and the wait.
+#[cfg(test)]
+pub(crate) fn begin() -> std::sync::MutexGuard<'static, ()> {
+    let one = ONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    beebeeb_pass::health::clear_breach_cache();
+    lookups_again();
+    one
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,9 +308,6 @@ mod tests {
     use beebeeb_pass::model::Field;
     use std::sync::{Arc, Condvar, Mutex};
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    /// The wait after a failed lookup is one for the whole process: one test at a time.
-    static ONE: Mutex<()> = Mutex::new(());
 
     #[derive(Clone)]
     struct Slow(Server, Arc<(Mutex<bool>, Condvar)>, Arc<AtomicUsize>);
@@ -377,7 +390,7 @@ mod tests {
 
     #[test]
     fn the_lists_show_before_the_breaches() {
-        let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _one = begin();
         let epoch = lock_epoch();
         let (mut s, gate, calls, dir) = account_vault();
         s.open_health();
@@ -405,6 +418,7 @@ mod tests {
 
     #[test]
     fn a_local_check_ends_with_the_breach_switch_on() {
+        let _one = begin();
         let dir = std::env::temp_dir().join(format!("bbpass-h-{}", Uuid::new_v4()));
         let mut s = State::with(
             dir.clone(),
@@ -427,11 +441,13 @@ mod tests {
 
     #[test]
     fn leaving_the_page_starts_no_second_check() {
-        let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _one = begin();
         let epoch = lock_epoch();
         let (mut s, gate, calls, dir) = account_vault();
         s.open_health();
         for _ in 0..600 {
+            // Another test's failed lookup in this process never holds this one back.
+            lookups_again();
             std::thread::sleep(std::time::Duration::from_millis(50));
             s.drain();
             if s.health.running == Some(Running::Breaches) && calls.load(Ordering::SeqCst) > 0 {

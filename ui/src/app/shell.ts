@@ -20,6 +20,7 @@ import { generatorPanel } from './generator.ts'
 import { healthPanel, onHealthCount, sideHealthCount } from './health.ts'
 import { historyPanel } from './history.ts'
 import { importPanel } from './import.ts'
+import { appsCard, onComputer } from './apps-card.ts'
 import { itemPanel, revealed } from './item.ts'
 import { itemList, itemlistPanel } from './itemlist.ts'
 import { disposeKeyEntry, hideKeyEntry } from './key-entry.ts'
@@ -36,7 +37,7 @@ import { invalidateCounts, noVaults, vaultNav } from './vaults.ts'
 const MAIN: ItemType[] = ['login', 'note', 'ssh', 'card', 'identity', 'passkey']
 const MORE: ItemType[] = ['password', 'wifi', 'api_credential', 'passport', 'driver_licence', 'document', 'custom']
 const TYPE_ICON: Record<string, string> = {
-  login: 'user', note: 'note', ssh: 'server', card: 'card', identity: 'identity', passkey: 'passkey', password: 'key',
+  login: 'user', note: 'note', ssh: 'terminal', card: 'card', identity: 'identity', passkey: 'passkey', password: 'key',
   wifi: 'wifi', api_credential: 'code', passport: 'identity', driver_licence: 'identity', document: 'file', custom: 'all',
 }
 const DASH = '\u2013'
@@ -121,6 +122,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   let view: 'list' | 'detail' = 'list'
   let navOpen = false
   let loadErr = ''
+  let unreadHere = 0 // live items of this vault that this version can't read, asked only when no other is there
   let online = true
   let synced = 0
   // Emergency request banner (M2): grants where I am the grantor and someone asked. Closing it counts for that one request, until the next unlock.
@@ -186,12 +188,15 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
     asked = next; drawBanners()
   }
 
+  const askUnread = async (id: string) => { const n = ctx.rows.some(live) ? 0 : (await pass.unread?.(id).catch(() => 0)) ?? 0; if (id === ctx.vault.id) unreadHere = n }
   async function load() {
     const want = ctx.vault.id
     try {
       const rows = await pass.items(want)
       if (want !== ctx.vault.id) return // the vault was switched while this read was out: its rows are not this list's
       ctx.rows = rows; loadErr = ''
+      await askUnread(want)
+      if (want !== ctx.vault.id) return
     } catch (e) {
       if (want !== ctx.vault.id) return
       if (/locked/i.test((e as Error).message)) return void render()
@@ -202,7 +207,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
         if (await refreshVaults(ctx)) {
           ctx.rows = [] // they were of the vault that is gone
           if (!ctx.vaults.length && panel.k !== 'edit') { stop?.(); return void render() } // the only one: the page for no vaults
-          try { ctx.rows = await pass.items(ctx.vault.id); loadErr = '' } finally { if (loaded && panel.k === 'item') drawAll() } // so was the open item
+          try { ctx.rows = await pass.items(ctx.vault.id); loadErr = ''; await askUnread(ctx.vault.id) } finally { if (loaded && panel.k === 'item') drawAll() } // so was the open item
         } else if (!ctx.vaults.some((v) => v.id === ctx.vault.id)) loadErr = ''
       } catch { /* keeps the error */ }
     }
@@ -521,7 +526,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   function drawSide() {
     const typed = (ty: ItemType) => nav(TYPE_ICON[ty]!, t(`shell.type.${ty}`), { type: ty }, count((r) => live(r) && r.item.type === ty))
     const nav2 = h('div', { class: 'navscroll' },
-      nav('all', t('shell.all'), {}, count(live)),
+      nav('key', t('shell.all'), {}, count(live)),
       ...MAIN.map(typed),
       ...vaultRows(),
       h('div', { class: 'sec' }, t('shell.tools')),
@@ -684,7 +689,7 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
   function drawState() {
     const kind = stateOf()
     app.setAttribute('data-state', kind)
-    const key = kind + '|' + (kind === 'none' ? filt().q : '') + '|' + (kind === 'error' ? loadErr : '') + '|' + writable(ctx)
+    const key = kind + '|' + (kind === 'none' ? filt().q : '') + '|' + (kind === 'error' ? loadErr : '') + '|' + (kind === 'empty' ? unreadHere : '') + '|' + writable(ctx)
     if (key === stateKey) return
     stateKey = key
     bigState.hidden = !(kind === 'error' || kind === 'empty' || kind === 'none')
@@ -701,9 +706,13 @@ export async function vaultApp(root: HTMLElement, pass: PassApi, opts: AppOption
           drawAll(); drawBanners()
         }).catch((e) => toast(fail(e))) })] }))
     } else if (kind === 'empty') {
-      bigState.replaceChildren(emptyState({ icon: 'lock', title: t('shell.state.empty.title'), body: t('shell.state.empty.body'), actions: ro ? [] : [
+      const es = emptyState({ icon: 'lock', title: t('shell.state.empty.title'), body: t('shell.state.empty.body'), actions: ro ? [] : [
         btn(t('shell.state.empty.add'), () => lgo({ k: 'edit', type: 'login' }), 'primary', 'plus'),
-        btn(t('shell.state.empty.import'), () => lgo({ k: 'import' }), '', 'download')] }))
+        btn(t('shell.state.empty.import'), () => lgo({ k: 'import' }), '', 'download')] })
+      if (unreadHere) es.append(h('p', { class: 'sub', role: 'status' }, unreadHere === 1 ? t('itemlist.unread1') : t('itemlist.unread', { n: String(unreadHere) })))
+      // The quiet card for the apps, on a computer in the web vault only (never in the extension's own tab).
+      if (ctx.opts.host === 'web' && onComputer()) es.append(appsCard())
+      bigState.replaceChildren(es)
     } else {
       bigState.replaceChildren(emptyState({ icon: 'search', title: t('shell.state.none.title', { q: filt().q ?? '' }), body: t('shell.state.none.body'), actions: [
         btn(t('shell.state.none.all'), () => openCmdk(cmdkCtx())),

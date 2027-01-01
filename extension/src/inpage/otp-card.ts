@@ -77,7 +77,7 @@ export async function otpCard(ctx: Ctx): Promise<void> {
   if (r.never) return emit({ t: 'never' })
   if (r.off) return emit({ t: 'close' })
   if (!r.ok) { body.append(el('div', 'muted', 'Beebeeb Pass is unavailable.')); return }
-  if (r.state && r.state !== 'unlocked') return ctx.mount(lockedCard(ctx, r.state))
+  if (r.state && r.state !== 'unlocked') { const li = r as unknown as { pin?: boolean; desktop?: boolean }; return ctx.mount(lockedCard(ctx, r.state, undefined, { pin: li.pin, desktop: li.desktop })) }
   if (!r.items?.length) { body.append(el('div', 'muted', 'No one-time code saved for this site.')); return }
   body.append(el('div', 'lbl', 'One-time codes for this site'))
   for (const it of r.items as KindItem[]) {

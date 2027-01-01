@@ -1,4 +1,5 @@
 // Types shared by the UI, the extension proxy and the Pass adapter. No runtime code except constants and errors.
+import type { Tier } from '../site.ts'
 
 /** Production API root (includes `/api`). A dev build overrides it at build time: `BB_API_URL=http://localhost:3001/api bun run build`. */
 declare const BB_API_URL: string | undefined
@@ -296,6 +297,7 @@ export interface Tools {
   sshKeygen(comment: string): Promise<SshKeypair>
   sshInspect(publicKey: string, privateKey: string): Promise<SshInspect>
   importFormats(): Promise<ImportFormatInfo[]>
+  importSources(): Promise<ImportSource[]>
   guessImportFormat(fileName: string, firstBytes: Uint8Array): Promise<ImportFormat | null>
   pinValid(pin: string): Promise<boolean>
   strength(password: string): Promise<{ score: number; bits: number }>
@@ -303,6 +305,8 @@ export interface Tools {
 export interface SshInspect { algorithm: 'ed25519' | 'rsa' | 'ecdsa'; fingerprint: string; public: string }
 export interface SshKeypair { private: string; public: string; fingerprint: string }
 export interface ImportFormatInfo { id: ImportFormat; label: string; extensions: string[] }
+/** Where an export file comes from and how to make it (wasm `importSources`). */
+export interface ImportSource { id: string; name: string; formats: ImportFormat[]; steps: string[]; computer: boolean; plainFile: boolean }
 export interface GenOptions { length: number; lower: boolean; upper: boolean; digits: boolean; symbols: boolean; avoidAmbiguous: boolean }
 export interface ImportPreview { total: number; counts: Partial<Record<ItemType, number>>; skipped: { label: string; reason: string; /** The item itself does come in, only a part of it stays out. */ kept?: boolean }[] }
 export interface ImportResult {
@@ -414,9 +418,12 @@ export interface Settings { autoLockMin: number; theme: 'system' | 'light' | 'da
   extLinkedShown: '' | 'done' }
 export type SettingKey = keyof Settings
 
-export interface LoginMatch { vaultId: string; row: ItemRow }
+/** `tier`: how the login fits the page it was looked up for (absent when there was no page). `site`: the address it is saved for,
+ *  only when that is another address of the same site. */
+export interface LoginMatch { vaultId: string; row: ItemRow; tier?: Tier; site?: string }
 export interface FillData { username: string; password: string }
-export type SaveDecision = { kind: 'none' } | { kind: 'new' } | { kind: 'update'; vaultId: string; itemId: string; title: string }
+/** `savedFor`: the login to update is saved for this other address of the site. */
+export type SaveDecision = { kind: 'none' } | { kind: 'new' } | { kind: 'update'; vaultId: string; itemId: string; title: string; savedFor?: string }
 
 /** What the popup calls. `Pass` implements it in the service worker; the popup uses a message proxy.
  *  Over the message bridge, bytes travel as base64 (`Uint8Array | string` on input; the proxy decodes bytes it returns). */
@@ -458,6 +465,8 @@ export interface PassApi {
   signOut(): Promise<void>
   vaults(): Promise<Vault[]>
   items(vaultId: string): Promise<ItemRow[]>
+  /** How many live items of the vault this version of Pass can't read (list answer `unread`; absent or old host: 0). */
+  unread?(vaultId: string): Promise<number>
   /** Current code for a secret or otpauth:// URI (core, wasm). */
   totp(secret: string): Promise<TotpState>
   /** Update an item at the revision the popup read; resolves to the new revision. With `base`, the item as read then, another
@@ -656,6 +665,8 @@ export interface PassApi {
   sshKeygen(comment: string): Promise<SshKeypair>
   sshInspect(publicKey: string, privateKey: string): Promise<SshInspect>
   importFormats(): Promise<ImportFormatInfo[]>
+  /** How to make an export, per manager (wasm tools importSources). */
+  importSources(): Promise<ImportSource[]>
   guessImportFormat(fileName: string, firstBytes: Uint8Array | string): Promise<ImportFormat | null>
   pinValid(pin: string): Promise<boolean>
 }

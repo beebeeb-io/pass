@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { TILES, chooseFormat, step, summaryRows, tileFormats } from '../src/wizard/import.ts'
+import { FIRST_TILES, chooseFormat, formatsOfSource, foreignSource, sourceTitle, step, summaryRows } from '../src/wizard/import.ts'
 import { ROWS, summaryLine, withSwitch } from '../src/wizard/autofill.ts'
 import { importSentences, importTally, importTitle, importWaiting } from '../../ui/src/app/import.ts'
 import { en } from '../../ui/src/i18n/import.ts'
@@ -11,16 +11,27 @@ const F = [
   { id: 'proton-csv', label: 'Proton Pass (CSV)', extensions: ['csv'] },
 ]
 
-test('a tile finds its manager formats; the file extension picks the variant', () => {
-  expect(TILES.length).toBe(9)
-  expect(tileFormats(F, 'bitwarden').map((f) => f.id)).toEqual(['bitwarden-csv', 'bitwarden-json'])
-  expect(tileFormats(F, 'proton').map((f) => f.id)).toEqual(['proton-csv'])
-  expect(tileFormats(F, 'firefox')).toEqual([])
-  const bw = tileFormats(F, 'bitwarden'), op = tileFormats(F, '1password')
+test('a source finds its manager formats; the file extension picks the variant', () => {
+  const S = (id: string, name: string, formats: string[]) => ({ id, name, formats, steps: [], computer: true, plainFile: true })
+  const bwS = S('bitwarden', 'Bitwarden', ['bitwarden-csv', 'bitwarden-json']), prS = S('proton-pass', 'Proton Pass', ['proton-csv'])
+  const ffS = S('firefox', 'Firefox', ['firefox-csv']), opS = S('1password', '1Password', ['1pux', '1password-csv'])
+  expect(FIRST_TILES).toBe(8)
+  expect(formatsOfSource(bwS, F).map((f) => f.id)).toEqual(['bitwarden-csv', 'bitwarden-json'])
+  expect(formatsOfSource(prS, F).map((f) => f.id)).toEqual(['proton-csv'])
+  expect(formatsOfSource(ffS, F)).toEqual([])
+  const bw = formatsOfSource(bwS, F), op = formatsOfSource(opS, F)
   expect(chooseFormat(bw, 'export.csv', null)?.id).toBe('bitwarden-csv')
   expect(chooseFormat(bw, 'export.json', null)?.id).toBe('bitwarden-json')
   expect(chooseFormat(op, 'x.1pux', null)?.id).toBe('1pux')
   expect(chooseFormat(op, 'x.pdf', null)).toBeUndefined()
+  // the title of the import page: a file brought over itself says so
+  expect(sourceTitle(bwS)).toBe('Get your passwords out of Bitwarden')
+  expect(sourceTitle(S('keepass', 'KeePass', ['kdbx', 'keepass-xml', 'keepass-csv']))).toBe('Bring over your KeePass file')
+  expect(sourceTitle(S('beebeeb', 'Beebeeb Pass', ['beebeeb']))).toBe('Bring over your Beebeeb Pass file')
+  // a file of another manager, when the guess knows it
+  expect(foreignSource('proton-csv', bwS, [bwS, prS])?.id).toBe('proton-pass')
+  expect(foreignSource('bitwarden-csv', bwS, [bwS, prS])).toBeUndefined()
+  expect(foreignSource('proton-csv', undefined, [bwS, prS])).toBeUndefined()
 })
 
 test('the summary lists the counts and folds the rest into Other items', () => {
@@ -89,11 +100,18 @@ test('a second import says what was there', () => {
     '1 item that was already here got what is new in the file.'])
 })
 
-test('every import format has a text that says where its file comes from', async () => {
+test('every import format stands under a source, except Credential Exchange which is a file format only', async () => {
   const src = await Bun.file(new URL('../../crates/beebeeb-pass-import/src/lib.rs', import.meta.url)).text()
-  const ids = [...src.slice(src.indexOf('pub fn id(')).split('\n    }\n')[0]!.matchAll(/Format::\w+ => "([^"]+)"/g)].map((m) => m[1]!)
+  const seg = src.slice(src.indexOf('pub fn id('), src.indexOf('pub fn label('))
+  const ids = [...seg.matchAll(/Format::\w+ => "([^"]+)"/g)].map((m) => m[1]!)
+  const pairs = new Map([...seg.matchAll(/Format::(\w+) => "([^"]+)"/g)].map((m) => [m[1]!, m[2]!]))
+  const sources = await Bun.file(new URL('../../crates/beebeeb-pass-import/src/sources.rs', import.meta.url)).text()
+  const covered = new Set<string>()
+  for (const m of sources.matchAll(/formats: &\[([^\]]*)\]/g)) for (const f of m[1]!.matchAll(/Format::(\w+)/g)) covered.add(pairs.get(f[1]!)!)
   expect(ids).toContain('cxf')
-  expect(ids.filter((id) => !en[`import.how.${id}`])).toEqual([])
+  expect(ids.filter((id) => !covered.has(id))).toEqual(['cxf'])
+  // The old per-format "how" lines are gone: the source list holds the steps now.
+  expect(Object.keys(en).filter((k) => k.startsWith('import.how.'))).toEqual([])
 })
 
 // A tiny DOM for the wizard's import step (as in popup-xl.test.ts, plus querySelector on document).
@@ -140,6 +158,7 @@ test('a password-protected file asks for its password; a wrong one stays at the 
   let nexts = 0
   const pass = {
     importFormats: async () => [FORMAT],
+    importSources: async () => [],
     guessImportFormat: async () => 'kdbx',
     importPreview: async (...a: any[]) => { previews.push(a); if (a[2] !== 'right') throw new Error('wrong_password'); return preview },
     importCommit: async (...a: any[]) => { commits.push(a); return { imported: 3, updated: 0, here: 0, twice: 0, failed: [], preview } },
@@ -174,7 +193,8 @@ test('a password-protected file asks for its password; a wrong one stays at the 
   expect(pw.value).toBe('')
 
   // Right password through Open, then Import: it goes to importCommit as the last argument.
-  pw.value = 'right'
+  const pw2 = main.all().find((e) => e.tag === 'input' && e.attrs.type === 'password')!
+  pw2.value = 'right'
   const open = main.all().find((e) => e.tag === 'button' && e.text === en['import.password.open'])!
   open.listeners.click!()
   await tick()

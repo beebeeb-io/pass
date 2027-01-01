@@ -65,6 +65,16 @@ pub(crate) fn needs_account() -> PassFfiError {
 pub(crate) fn uuid(s: &str) -> R<Uuid> {
     Uuid::parse_str(s).map_err(PassFfiError::msg)
 }
+/// The answer of a list. `unread`: how many live items of the vault this version can't read; no word when there are none.
+fn list_json(revision: u64, mut rows: Vec<RemoteItem>, unread: usize) -> R<String> {
+    rows.retain(|r| !r.is_unread());
+    let mut answer = serde_json::json!({"revision": revision, "items": rows});
+    if unread > 0 {
+        answer["unread"] = unread.into();
+    }
+    json(&answer)
+}
+
 pub(crate) fn json<T: serde::Serialize>(v: &T) -> R<String> {
     serde_json::to_string(v).map_err(|_| PassFfiError::msg("json encode failed"))
 }
@@ -378,7 +388,7 @@ impl PassSession {
                 } else {
                     block_on(g.client.fetch_since(&vid, since))?
                 };
-                return json(&serde_json::json!({"revision": revision, "items": items}));
+                return list_json(revision, items, g.client.unread(&vid));
             }
             (g.driver.until(g.over.clone()), g.locks)
         };
@@ -389,7 +399,7 @@ impl PassSession {
         }
         let (revision, rows) = match answer {
             Ok(resp) => {
-                let (rows, keys) = g.client.open_rows(&vid, &resp)?;
+                let (mut rows, keys) = g.client.open_rows(&vid, &resp)?;
                 g.client.learn_keys(&vid, resp.revision, keys);
                 // Every vault of the server has a revision: 0 is the offline answer for one this device never pulled. Not "empty".
                 if !live && since == 0 && resp.revision == 0 && rows.is_empty() {
@@ -397,7 +407,10 @@ impl PassSession {
                         "network: this vault has no copy on this device",
                     ));
                 }
-                (resp.revision, rows)
+                if since == 0 {
+                    rows.extend(g.client.held_unread(&vid)?);
+                }
+                (g.client.listed_revision(&vid, &resp), rows)
             }
             Err(e) => {
                 if live
@@ -422,8 +435,9 @@ impl PassSession {
                 (revision, rows)
             }
         };
+        let unread = g.client.unread(&vid);
         drop(g);
-        json(&serde_json::json!({"revision": revision, "items": rows}))
+        list_json(revision, rows, unread)
     }
 
 }
@@ -1076,9 +1090,9 @@ impl PassSession {
         if !list {
             return Ok(None);
         }
-        Ok(Some(json(
-            &serde_json::json!({"revision": revision, "items": items}),
-        )?))
+        let unread = g.client.unread(&vid);
+        drop(g);
+        Ok(Some(list_json(revision, items, unread)?))
     }
 
     /// Seals the host's items as a copy of the vault: `keyed` says whether the item has a key of its own here. The
@@ -1145,9 +1159,10 @@ impl PassSession {
             });
         }
         let revision = g.client.cache().vault_revision(&vid)?;
+        let unread = g.client.unread(&vid);
         drop(g);
         items.sort_by_key(|r| r.id);
-        json(&serde_json::json!({"revision": revision, "items": items}))
+        list_json(revision, items, unread)
     }
 
     // ---- One item, for a host that fills one credential ----
@@ -1303,11 +1318,11 @@ fn single_vault_matcher(
     Ok(beebeeb_pass_import::Matcher::new(pool))
 }
 
-/// [`all_items`] without the Beebeeb Pass entry: what works on many items at once (erase, import clean-up, import
-/// matching) leaves it alone.
+/// [`all_items`] without the Beebeeb Pass entry and without what is held of an item this version can't read: what works on
+/// many items at once (erase, import clean-up, import matching) leaves them alone.
 pub(crate) fn live_items(c: &mut Client, vid: &Uuid) -> R<Vec<(Uuid, Item)>> {
     let mut v = all_items(c, vid)?;
-    v.retain(|(_, i)| !i.is_key_entry());
+    v.retain(|(id, i)| !i.is_key_entry() && !c.is_unread(vid, id));
     Ok(v)
 }
 

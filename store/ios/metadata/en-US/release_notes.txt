@@ -1,7 +1,5 @@
-- Your list is there right after Face ID, also on a slow connection
-- A saved item stands in the list at once
-- AutoFill saves a login faster, and Search answers faster while you type
-- Add verification code finds logins in all your vaults
-- Named groups of fields from another password manager are shown and can be changed
-- The screen stays on during a long import, export or erase
-- Save tells you what still has to be filled in
+- Import shows you, step by step, how to get your passwords out of your old password manager
+- Home reminds you once when AutoFill is still off
+- What others share with you stands on the Vaults tab
+- AutoFill asks its question at once, also on a slow connection
+- Face ID opens Pass at once after Lock now, also without a good connection

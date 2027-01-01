@@ -1,10 +1,11 @@
 //! Import screen logic: read an export from disk, parse it with `beebeeb-pass-import`, hold the preview.
 
-pub use beebeeb_pass_import::{Format, Import};
+pub use beebeeb_pass_import::{Format, Import, SOURCES, Source};
 use beebeeb_pass_import::{ImportError, guess};
 use std::collections::HashMap;
 
 /// Every source the crate reads, in the crate's order, minus cxf (the desktop has no cxf entry yet).
+#[cfg(test)]
 pub const FORMATS: [Format; 19] = {
     let mut out = [Format::Beebeeb; 19];
     let mut i = 0;
@@ -92,6 +93,60 @@ pub fn detect(path: &str) -> Option<Format> {
         .read_to_end(&mut head)
         .ok()?;
     guess(path, &head)
+}
+
+/// The manager that lists `f` among its formats.
+pub fn source_owning(f: Format) -> Option<&'static Source> {
+    SOURCES.iter().find(|s| s.formats.contains(&f))
+}
+
+/// The format to read `path` as for `source`, and the name of another manager when the file is sure of one:
+/// `detect` when it belongs to the source or is sure of another manager's format; else the first format of
+/// the source whose ending the file has; else the source's first format.
+pub fn format_for(source: &Source, path: &str) -> (Format, Option<&'static str>) {
+    format_for_detected(source, path, detect(path))
+}
+
+fn format_for_detected(
+    source: &Source,
+    path: &str,
+    detected: Option<Format>,
+) -> (Format, Option<&'static str>) {
+    if let Some(f) = detected {
+        if source.formats.contains(&f) {
+            return (f, None);
+        }
+        if let Some(owner) = source_owning(f)
+            && owner.id != source.id
+        {
+            return (f, Some(owner.name));
+        }
+    }
+    let name = clean(path).to_ascii_lowercase();
+    if let Some(f) = source
+        .formats
+        .iter()
+        .find(|f| f.extensions().iter().any(|e| name.ends_with(&format!(".{e}"))))
+    {
+        return (*f, None);
+    }
+    (source.formats[0], None)
+}
+
+/// The manager a file dropped on the first step belongs to: the one that owns its detected format, else the
+/// first one with a format whose ending the file has.
+pub fn source_for_file(path: &str) -> Option<&'static Source> {
+    if let Some(f) = detect(path)
+        && let Some(owner) = source_owning(f)
+    {
+        return Some(owner);
+    }
+    let name = clean(path).to_ascii_lowercase();
+    SOURCES.iter().find(|s| {
+        s.formats
+            .iter()
+            .any(|f| f.extensions().iter().any(|e| name.ends_with(&format!(".{e}"))))
+    })
 }
 
 fn now_ms() -> i64 {
@@ -186,10 +241,50 @@ mod tests {
     }
 
     #[test]
-    fn every_source_is_listed_once() {
+    fn every_format_stands_under_a_source() {
         for (i, f) in FORMATS.iter().enumerate() {
             assert!(!FORMATS[..i].contains(f));
+            assert!(source_owning(*f).is_some(), "{f:?} has no source");
+        }
+        for s in SOURCES {
+            assert!(!s.formats.is_empty(), "{} has no format", s.id);
+            for f in s.formats {
+                let owner = source_owning(*f).expect("a source");
+                assert!(owner.formats.contains(f), "{f:?} of {}", s.id);
+            }
         }
         assert_eq!(detect("/definitely/not/here.json"), None);
+    }
+
+    #[test]
+    fn a_file_is_read_as_its_source_or_as_the_one_it_is_sure_of() {
+        let src = |id: &str| SOURCES.iter().find(|s| s.id == id).expect("source");
+        // Nothing at this path: `detect` is None and the ending picks the format.
+        let (f, other) = format_for(src("chrome"), "/nowhere/export.csv");
+        assert_eq!((f, other), (Format::ChromeCsv, None));
+        let (f, other) = format_for(src("1password"), "/nowhere/export.1pux");
+        assert_eq!((f, other), (Format::OnePux, None));
+        let (f, other) = format_for(src("1password"), "/nowhere/export.csv");
+        assert_eq!((f, other), (Format::OnePasswordCsv, None));
+        let (f, other) = format_for(src("keepass"), "/nowhere/export.kdbx");
+        assert_eq!((f, other), (Format::Kdbx, None));
+        // No ending to go by: the source's first format.
+        let (f, other) = format_for(src("keepass"), "/nowhere/export");
+        assert_eq!((f, other), (Format::Kdbx, None));
+        // A format of the source wins over the ending.
+        let (f, other) = format_for_detected(src("bitwarden"), "x.csv", Some(Format::BitwardenJson));
+        assert_eq!((f, other), (Format::BitwardenJson, None));
+        // Sure of another manager's file: read as that, and say whose it is.
+        let (f, other) = format_for_detected(src("bitwarden"), "x.csv", Some(Format::ProtonJson));
+        assert_eq!((f, other), (Format::ProtonJson, Some("Proton Pass")));
+    }
+
+    #[test]
+    fn a_dropped_file_finds_its_manager_by_content_or_ending() {
+        assert_eq!(
+            source_for_file("/definitely/not/here.csv").map(|s| s.id),
+            Some("chrome")
+        );
+        assert_eq!(source_for_file("/definitely/not/here"), None);
     }
 }

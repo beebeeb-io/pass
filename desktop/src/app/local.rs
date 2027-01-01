@@ -500,11 +500,11 @@ impl State {
         };
     }
 
-    /// Import step: open the existing import pane in the vault.
-    pub fn local_import(&mut self) {
+    /// Import step: open the existing import pane in the vault, with the manager of the pressed row chosen.
+    pub fn local_import(&mut self, source_id: &str) {
         self.local_finish();
         if self.screen == Screen::Vault {
-            self.open_import();
+            self.open_import_source(source_id);
         }
     }
 

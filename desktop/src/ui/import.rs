@@ -3,32 +3,8 @@
 #[allow(unused_imports)]
 use super::*;
 use super::icons;
+use crate::importer::{SOURCES, Source};
 use beebeeb_pass_import::Skipped;
-
-#[cfg(target_os = "macos")]
-const PATH_HINT: &str = "/Users/you/Downloads/export.json";
-#[cfg(not(target_os = "macos"))]
-const PATH_HINT: &str = "C:\\Users\\you\\Downloads\\export.json";
-
-/// A source chip: the board's dark filled pill when chosen, so the amber Preview stays the one primary.
-fn chip(key: &str, words: &str, on: bool, t: &Theme) -> El {
-    row()
-        .key(key.to_string())
-        .role("button")
-        .label(format!("{words}: {}", if on { "on" } else { "off" }))
-        .focusable(true)
-        .h(28.0)
-        .px(12.0)
-        .center()
-        .radius(14.0)
-        .fill(if on { t.text } else { t.field })
-        .child(label(
-            &format!("{key}-label"),
-            words,
-            type_::LABEL,
-            if on { t.paper } else { t.text },
-        ))
-}
 
 /// The first 20 of `list`, each with its reason, and how many more there are.
 fn lines(body: El, key: &str, list: &[&Skipped], t: &Theme) -> El {
@@ -76,9 +52,10 @@ fn goes_into(s: &State, t: &Theme) -> Option<El> {
     )
 }
 
-pub(super) fn import(s: &State, t: &Theme) -> El {
-    let mut body = col()
-        .key("import-page")
+/// The part of the page that scrolls, with the note under it in the frame.
+fn scrolling(key: &str) -> El {
+    col()
+        .key(key.to_string())
         .w_full()
         .gap(12.0)
         .shrink()
@@ -86,55 +63,264 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
         .scroll(rune::ScrollSpec {
             stick_bottom: false,
         })
-        .child(label("imp-title", "Import", type_::TITLE, t.text))
-        .child(label(
-            "imp-lede",
-            &format!("Choose the file and its source. It is read on {} and nothing is sent anywhere.", crate::platform::device_name()),
-            type_::BODY,
-            t.text_secondary,
-        ).wrap().w_full())
-        .children(goes_into(s, t))
-        .child(
-            row().gap(6.0).flex_wrap().w_full().children(FORMATS.iter().enumerate().map(|(n, f)| {
-                let f = *f;
-                chip(&format!("imp-fmt-{n}"), f.label(), s.import_format == f, t).on_press(move |s: &mut State| {
-                    s.touch();
-                    s.import_format = f;
-                    s.import_preview = None;
-                    s.import_note = None;
-                })
-            })),
-        )
+}
+
+/// One manager on the first step: the first letter of its name in a tile, and its name.
+fn tile(source: &'static Source, t: &Theme) -> El {
+    let letter: String = source.name.chars().next().unwrap_or('?').to_string();
+    row()
+        .key(format!("imp-src-{}", source.id))
+        .role("button")
+        .label(source.name.to_string())
+        .focusable(true)
+        .h(44.0)
+        .px(10.0)
+        .gap(10.0)
+        .items_center()
+        .radius(10.0)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .hover(t.hover)
+        .press(t.press)
+        .w(0.0)
+        .grow(1.0)
         .child(
             row()
-                .gap(8.0)
-                .items_end()
+                .w(26.0)
+                .h(26.0)
+                .radius(7.0)
+                .fill(t.tile)
+                .center()
+                .child(label(
+                    &format!("imp-src-{}-letter", source.id),
+                    &letter,
+                    type_::BODY,
+                    t.text_secondary,
+                )),
+        )
+        .child(label(
+            &format!("imp-src-{}-name", source.id),
+            source.name,
+            type_::LIST_ITEM,
+            t.text,
+        ))
+        .on_press(move |s: &mut State| s.pick_source(source))
+}
+
+/// 1204 as "1,204".
+fn grouped(n: usize) -> String {
+    let d = n.to_string();
+    let mut out = String::new();
+    for (i, c) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The managers to choose from, and where the file is read.
+fn first_step(s: &State, t: &Theme) -> El {
+    let mut body = scrolling("import-page")
+        .child(label(
+            "imp-title",
+            "Bring your passwords over",
+            type_::TITLE,
+            t.text,
+        ))
+        .child(
+            label(
+                "imp-lede",
+                "Pick the manager you are leaving.",
+                type_::BODY,
+                t.text_secondary,
+            )
+            .wrap()
+            .w_full(),
+        );
+    body = body.child(col().w_full().gap(8.0).children(SOURCES.chunks(2).map(|pair| row().w_full().gap(8.0).children(pair.iter().map(|source| tile(source, t))))));
+    let words = if s.is_local() {
+        crate::platform::by_device(
+            "The file is read on this Mac and goes nowhere else.",
+            "The file is read on this PC and goes nowhere else.",
+        )
+    } else {
+        crate::platform::by_device(
+            "The file is read on this Mac. What comes in is encrypted before it syncs.",
+            "The file is read on this PC. What comes in is encrypted before it syncs.",
+        )
+    };
+    body.child(
+        label("imp-read", words, type_::BODY, t.text_secondary)
+            .wrap()
+            .w_full(),
+    )
+}
+
+/// A button that opens the system's file window for a password export and reads the chosen file.
+fn opens_file_window(button: El, exts: Vec<&'static str>) -> El {
+    button.on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
+        s.touch();
+        let options = rune::FileDialogOptions {
+            title: "Choose a file".into(),
+            ..Default::default()
+        }
+        .filter("Passwords export", &exts);
+        tx.open_file(options, |s: &mut State, result, _tx| {
+            let Ok(Some(path)) = result else {
+                return;
+            };
+            s.import_file(path.to_string_lossy().into_owned());
+        });
+    })
+}
+
+/// The file that was picked, on the Mac. The sandbox only lets Pass read a file chosen in the file window, so the
+/// field can't be typed in; a press opens the window again.
+#[cfg(target_os = "macos")]
+fn picked_file(s: &State, exts: Vec<&'static str>, t: &Theme) -> El {
+    let empty = s.import_path.text.is_empty();
+    let shown = if empty {
+        "No file chosen".to_string()
+    } else {
+        s.import_path.text.clone()
+    };
+    let button = row()
+        .key("imp-path")
+        .role("button")
+        .label(shown.clone())
+        .focusable(true)
+        .h(36.0)
+        .px(10.0)
+        .gap(8.0)
+        .items_center()
+        .radius(6.0)
+        .fill(t.field)
+        .border(1.0, t.card_border)
+        .hover(t.hover)
+        .w_full()
+        .child(
+            label(
+                "imp-path-text",
+                &shown,
+                type_::LIST_ITEM,
+                if empty { t.text_tertiary } else { t.text },
+            )
+            .wrap_anywhere()
+            .grow(1.0),
+        );
+    col()
+        .gap(4.0)
+        .w_full()
+        .child(label("imp-path-name", "File", type_::CAPTION, t.text_secondary))
+        .child(opens_file_window(button, exts))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn picked_file(_s: &State, _exts: Vec<&'static str>, _t: &Theme) -> El {
+    el().h(0.0)
+}
+
+/// The steps for one manager, the file to choose and what came out of it.
+fn second_step(s: &State, source: &'static Source, t: &Theme) -> El {
+    let mut body = scrolling("import-page").child(label(
+        "imp-title",
+        &format!("Get your passwords out of {}", source.name),
+        type_::TITLE,
+        t.text,
+    ));
+    body = body.child(col().w_full().gap(10.0).children(
+        source.steps.iter().enumerate().map(|(n, step)| {
+            row()
+                .key(format!("imp-step-{n}"))
+                .w_full()
+                .gap(10.0)
+                .items_start()
                 .child(
-                    input_submit("imp-path", "File", PATH_HINT, &s.import_path, t, |s: &mut State| &mut s.import_path, |s: &mut State, _| {
-                            s.detect_import();
-                            s.preview_start()
-                        })
+                    row()
+                        .w(22.0)
+                        .h(22.0)
+                        .radius(11.0)
+                        .fill(t.tile)
+                        .center()
+                        .child(label(
+                            &format!("imp-step-{n}-number"),
+                            &(n + 1).to_string(),
+                            type_::CAPTION,
+                            t.text_secondary,
+                        )),
+                )
+                .child(
+                    label(&format!("imp-step-{n}-words"), step, type_::BODY, t.text)
+                        .wrap()
                         .grow(1.0),
                 )
-                .child(outline("imp-browse", "Choose file…", t).on_press_tx(|s: &mut State, tx: &mut rune::Tx| {
-                    s.touch();
-                    let options = rune::FileDialogOptions {
-                        title: "Choose a file".into(),
-                        ..Default::default()
-                    };
-                    tx.open_file(options, |s: &mut State, result, _tx| {
-                        let Ok(Some(path)) = result else {
-                            return;
-                        };
-                        s.touch();
-                        s.import_path.replace_text(path.to_string_lossy().into_owned());
-                        s.detect_import();
-                        if !s.import_path.text.is_empty() {
-                            s.preview_start();
-                        }
-                    });
-                })),
+        }),
+    ));
+    let mut exts: Vec<&'static str> = source
+        .formats
+        .iter()
+        .flat_map(|f| f.extensions().iter().copied())
+        .collect();
+    exts.sort_unstable();
+    exts.dedup();
+    // A protected file was chosen: its name, and a button beside the password to open it.
+    let waits = s.import_format.needs_password()
+        && !s.import_path.text.is_empty()
+        && s.import_preview.is_none();
+    let choose = if s.import_preview.is_some() || waits {
+        outline("imp-choose", "Choose the file\u{2026}", t)
+    } else {
+        primary("imp-choose", "Choose the file\u{2026}", t)
+    };
+    let choose = opens_file_window(choose, exts.clone());
+    let another = row()
+        .key("imp-another")
+        .role("button")
+        .label("Another manager".to_string())
+        .focusable(true)
+        .h(32.0)
+        .px(12.0)
+        .center()
+        .radius(crate::tokens::radius::LG)
+        .hover(t.hover)
+        .press(t.press)
+        .child(label(
+            "imp-another-label",
+            "Another manager",
+            type_::BUTTON,
+            t.text,
+        ))
+        .on_press(|s: &mut State| s.another_manager());
+    let actions = row()
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .child(choose)
+        .child(another);
+    body = body.child(actions).children(goes_into(s, t));
+    // On the Mac the file can only be read when it was picked in the file window: the field opens it.
+    body = body.child(picked_file(s, exts, t));
+    if let Some(name) = s.other_manager() {
+        body = body.child(
+            label(
+                "imp-other",
+                &format!("This is a {name} file, so Pass reads it as one."),
+                type_::BODY,
+                t.text_secondary,
+            )
+            .wrap()
+            .w_full(),
         );
+    }
+    if waits {
+        let name = std::path::Path::new(&s.import_path.text)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        body = body.child(label("imp-file", &name, type_::BODY, t.text).wrap_anywhere().w_full());
+    }
     if s.import_format.needs_password() {
         body = body.child(file_password_field(
             "imp",
@@ -146,30 +332,34 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
             |s: &mut State, _| s.preview_start(),
         ));
     }
-    let preview_words = if !s.busy {
-        "Preview"
-    } else if s.import_note.is_none() {
-        "Reading the file…"
-    } else {
-        "Working…"
-    };
-    body = body.child(
-        primary("imp-preview", preview_words, t)
-            .on_press(|s: &mut State| s.preview_start()),
-    );
+    if waits {
+        body = body.child(row().child(super::emergency_contact::step_button(
+            primary("imp-open", "Open the file", t),
+            s,
+            |s: &mut State| s.preview_start(),
+        )));
+    }
+    if s.busy && s.import_preview.is_none() && s.import_note.is_none() {
+        body = body.child(label(
+            "imp-reading",
+            "Reading the file\u{2026}",
+            type_::STATUS,
+            t.text_secondary,
+        ));
+    }
     if let Some(p) = &s.import_preview {
         let pv = &p.preview;
         // A line with `kept` is no item: that item comes in, only a part of it does not.
         let (parts, out): (Vec<&Skipped>, Vec<&Skipped>) = pv.skipped.iter().partition(|k| k.kept);
         let count =
-            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+            |n: usize, one: &str, many: &str| format!("{} {}", grouped(n), if n == 1 { one } else { many });
         body = body
             .child(
                 label(
                     "imp-counts",
                     &format!(
                         "{} to import: {}, {}, {}, {}",
-                        pv.total(),
+                        grouped(pv.total()),
                         count(pv.login, "login", "logins"),
                         count(pv.note, "note", "notes"),
                         count(pv.card, "card", "cards"),
@@ -199,22 +389,38 @@ pub(super) fn import(s: &State, t: &Theme) -> El {
         if pv.total() > 0 {
             let words = match pv.total() {
                 1 => "Import 1 item".to_string(),
-                n => format!("Import {n} items"),
+                n => format!("Import {} items", grouped(n)),
             };
-            body = body.child(super::emergency_contact::step_button(
+            body = body.child(row().child(super::emergency_contact::step_button(
                 primary("imp-confirm", &words, t),
                 s,
                 |s: &mut State| s.confirm_import(),
-            ));
+            )));
         }
     }
+    body
+}
+
+pub(super) fn import(s: &State, t: &Theme) -> El {
+    let body = match s.chosen_source() {
+        None => first_step(s, t),
+        Some(source) => second_step(s, source, t),
+    };
     // Under the part that scrolls, so that what went wrong is in view.
     let note = s.import_note.as_ref().map(|note| {
         label("imp-note", note, type_::STATUS, t.text_secondary)
             .wrap()
             .w_full()
     });
-    pane_frame(t).child(body).children(note)
+    pane_frame(t)
+        .child(body)
+        .children(note)
+        .on_drop_files(
+            |s: &mut State, files: &[std::path::PathBuf], _tx: &mut rune::Tx| {
+                let Some(first) = files.first() else { return };
+                s.drop_import_file(first.to_string_lossy().into_owned());
+            },
+        )
 }
 
 /// "File password" with the padlock and the eye, on the import and the export page. Whether it shows its characters:

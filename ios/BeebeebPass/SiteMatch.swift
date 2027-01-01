@@ -94,7 +94,12 @@ enum SiteMatch: Equatable {
 }
 
 enum Site {
-    /// "https://www.Crm.Northwind.studio/x?y#z" or "crm.northwind.studio" to the lowercase host without `www.`.
+    /// androidapp://, android:// and iosapp:// name an app, not a website.
+    nonisolated private static func isWeb(_ scheme: String) -> Bool { scheme == "https" || scheme == "http" }
+    nonisolated static func isWebsite(_ saved: String) -> Bool { parts(of: saved).map { isWeb($0.scheme) } ?? false }
+
+    /// "https://www.Crm.Northwind.studio/x?y#z" or "crm.northwind.studio" to the lowercase host without `www.` (kept
+    /// when the bare host is itself a public suffix: www.github.io is a person's page).
     nonisolated static func host(of s: String) -> String? {
         parts(of: s)?.host
     }
@@ -128,8 +133,8 @@ enum Site {
         let raw = s.trimmingCharacters(in: .whitespaces)
         guard !raw.isEmpty else { return nil }
         let withScheme = raw.contains("://") ? raw : "https://" + raw
-        guard let c = URLComponents(string: withScheme), var h = c.host?.lowercased(), !h.isEmpty else { return nil }
-        if h.hasPrefix("www.") { h.removeFirst(4) }
+        guard let c = URLComponents(string: withScheme), let lower = c.host?.lowercased(), !lower.isEmpty else { return nil }
+        let h = stripWww(lower)
         let scheme = (c.scheme ?? "https").lowercased()
         var path = c.path
         while path.hasSuffix("/") { path.removeLast() }
@@ -175,7 +180,7 @@ enum Site {
     /// for another scheme or port included). nil: no match. A saved host that is itself a public suffix (duckdns.org, the
     /// service's own site) matches that host only: it has no registrable domain, so never a customer's host under it.
     nonisolated static func match(saved url: String, page: SitePage) -> SiteMatch? {
-        guard !page.host.isEmpty, let s = parts(of: url) else { return nil }
+        guard !page.host.isEmpty, let s = parts(of: url), isWeb(s.scheme) else { return nil }
         if s.host == page.host {
             if !sameOrigin(s, page) { return .site }
             if page.path.isEmpty || s.path.isEmpty || page.path == s.path || page.path.hasPrefix(s.path + "/") {
@@ -187,10 +192,11 @@ enum Site {
     }
 
     /// One-time codes are offered only on the saved host and its subdomains, never on a sibling of the same registrable domain.
-    /// A saved host that is itself a public suffix offers its code on that host only. `www.` is ignored on both sides.
+    /// A saved host that is itself a public suffix offers its code on that host only. `www.` is ignored on both sides
+    /// unless the bare host is a public suffix (`www.github.io` is a customer of github.io, not github.io itself).
     nonisolated static func offersCode(saved url: String, onHost host: String) -> Bool {
-        guard let s = parts(of: url), !host.isEmpty else { return false }
-        let h = host.lowercased()
+        guard let s = parts(of: url), isWeb(s.scheme), !host.isEmpty else { return false }
+        let h = stripWww(host.lowercased())
         // A single-label saved host (`localhost`, `com`) offers a code only on itself, never on its "subdomains".
         return h == s.host || (s.host.contains(".") && h.hasSuffix("." + s.host) && !isPublicSuffix(s.host))
     }
@@ -198,7 +204,7 @@ enum Site {
     /// The group a saved URL falls in for the asking page (the ranking rule below), nil when it does not match at all.
     /// `depth` is the saved path's segment count for `.page` (the longest prefix wins), else 0.
     nonisolated static func tier(saved url: String, page: SitePage) -> (tier: MatchTier, depth: Int)? {
-        guard !page.host.isEmpty, let s = parts(of: url) else { return nil }
+        guard !page.host.isEmpty, let s = parts(of: url), isWeb(s.scheme) else { return nil }
         if s.host == page.host {
             // Another scheme or port on the same host (https saved, http asked; :8443): listed, never a Best Match.
             if !sameOrigin(s, page) { return (.hostOtherOrigin, 0) }
@@ -213,7 +219,8 @@ enum Site {
 
     /// Whether filling a login with these saved websites on `page` should offer to add the page's website: the page is
     /// a trusted site (non-empty host; an untrusted or app identifier has none) and no saved website has the same host
-    /// (`www.` ignored) and origin. A subdomain, the registrable domain, another scheme or port, all still need it.
+    /// (`www.` ignored unless the bare host is a public suffix, as in `Site.host(of:)`) and origin. A subdomain, the
+    /// registrable domain, another scheme or port, all still need it.
     nonisolated static func needsWebsite(urls: [String], page: SitePage) -> Bool {
         guard !page.host.isEmpty else { return false }
         return !urls.contains { u in
@@ -224,6 +231,14 @@ enum Site {
 
     /// How many path segments a saved URL has (0 for a bare host or an unreadable URL).
     nonisolated static func pathDepth(of url: String) -> Int { parts(of: url).map { segments($0.path) } ?? 0 }
+
+    /// Drops "www." unless what is left is a public suffix itself (`www.github.io` is a person's page, not github.io).
+    /// Same rule as `stripWww` in `ui/src/site.ts`.
+    nonisolated static func stripWww(_ host: String) -> String {
+        guard host.hasPrefix("www.") else { return host }
+        let bare = String(host.dropFirst(4))
+        return !bare.isEmpty && !isPublicSuffix(bare) ? bare : host
+    }
 }
 
 // MARK: usage

@@ -191,9 +191,12 @@ export function exportPanel(ctx: Ctx, panel?: Panel): HTMLElement {
       if (own) filePw = ''
       acctPw = ''
       okMsg = ids.length === 1 ? t('export.done.one') : t('export.done', { n: ids.length })
+      let left = 0; for (const id of ids) left += (await pass.unread?.(id).catch(() => 0)) ?? 0
+      const behind = left === 1 ? t('export.unread1') : left ? t('export.unread', { n: left }) : ''
+      if (behind) okMsg += ' ' + behind
       if (format === 'enc') {
         const lost = await pass.exportMissing().catch(() => [])
-        if (lost.length) { okMsg = ''; openMissing(lost) }
+        if (lost.length) { okMsg = behind; openMissing(lost) }
       }
     } catch (e) {
       err = e instanceof ExErr ? { where: e.where, text: e.message } : { where: 'acct', text: t('export.err.generic') }

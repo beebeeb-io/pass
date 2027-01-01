@@ -29,11 +29,13 @@ impl State {
     /// The socket says these vaults changed on another device: pull the ones past the cached revision.
     pub fn refresh_vaults(&mut self, batch: crate::live::Batch) {
         self.live_pull(batch, false);
+        self.incoming_changed();
     }
 
     /// The socket (re)connected: events sent while it was down are lost, so pull every vault.
     pub fn refresh_all(&mut self) {
         self.live_pull(Vec::new(), true);
+        self.incoming_changed();
     }
 
     /// Read the list of vaults again, beside everything else: their data was written here. A vault no session knows makes
@@ -341,6 +343,21 @@ impl State {
         cache.1.clone()
     }
 
+    /// Items of the open vault that this version can't read yet; the foot of the list says so.
+    pub fn unread_items(&self) -> usize {
+        let Some(open) = &self.open else {
+            return 0;
+        };
+        match self.session.try_lock() {
+            Ok(sess) => {
+                let n = sess.sync.unread(&open.vault_id);
+                self.list.unread.set(n);
+                n
+            }
+            Err(_) => self.list.unread.get(),
+        }
+    }
+
     /// Open another vault from the sidebar. The choice stays in `list.vault`.
     pub fn switch_vault(&mut self, id: Uuid) {
         self.touch();
@@ -351,6 +368,8 @@ impl State {
             return;
         }
         self.list.vault = Some(id);
+        self.list.epoch = self.list.epoch.wrapping_add(1);
+        self.list.unread.set(0);
         self.list.view = View::All;
         self.list.menu = None;
         self.filter = None;
@@ -407,6 +426,60 @@ impl State {
             .filter(|(_, (_, item))| matches_query(item, &q))
             .map(|(i, _)| i)
             .collect()
+    }
+
+    /// What the list is narrowed to, in words: "Passkeys", "Favorites", a tag, a type filter, or "All items".
+    pub fn view_title(&self) -> String {
+        match &self.list.view {
+            View::Passkeys => "Passkeys".into(),
+            View::Favorites => "Favorites".into(),
+            View::Tag(t) => t.clone(),
+            View::Archive => "Archive".into(),
+            View::Trash => "Trash".into(),
+            View::All => match self.filter {
+                Some(ItemType::Login) => "Logins".into(),
+                Some(ItemType::Note) => "Notes".into(),
+                Some(ItemType::Ssh) => "Servers".into(),
+                Some(ItemType::Card) => "Cards".into(),
+                Some(ItemType::Identity) => "Identities".into(),
+                _ => "All items".into(),
+            },
+        }
+    }
+
+    /// The search shows nothing in the view shown, but finds items in All items: how many. Never looks in Trash.
+    pub fn search_elsewhere(&self) -> Option<usize> {
+        let open = self.open.as_ref()?;
+        if open.vault_id.is_nil() && !open.nothing {
+            return None;
+        }
+        let q = self.search.text.trim().to_lowercase();
+        if q.is_empty()
+            || self.list.view == View::Trash
+            || (self.list.view == View::All && self.filter.is_none())
+        {
+            return None;
+        }
+        if !self.visible().is_empty() {
+            return None;
+        }
+        let n = open
+            .items
+            .iter()
+            .filter(|(_, item)| in_view(item, &View::All) && matches_query(item, &q))
+            .count();
+        (n > 0).then_some(n)
+    }
+
+    /// Show the search results in All items: the view and the type filter are dropped, the words stay.
+    pub fn search_in_all(&mut self) {
+        self.touch();
+        self.list.view = View::All;
+        self.filter = None;
+        self.list.menu = None;
+        self.selected = None;
+        self.pane = Pane::Detail;
+        self.revealed.clear();
     }
 
     pub fn set_view(&mut self, view: View) {
@@ -716,6 +789,10 @@ pub struct ListState {
     pub(super) vaults: RefCell<VaultCache>,
     /// The item whose context menu is open.
     pub menu: Option<Uuid>,
+    /// Goes up when another vault is chosen: its list opens at the top.
+    pub epoch: u64,
+    /// The last unread count read from the session, kept while a worker holds it.
+    pub(crate) unread: std::cell::Cell<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -733,8 +810,8 @@ pub enum RowAction {
 impl RowAction {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Favorite => "Add to favourites",
-            Self::Unfavorite => "Remove from favourites",
+            Self::Favorite => "Add to favorites",
+            Self::Unfavorite => "Remove from favorites",
             Self::Archive => "Archive",
             Self::Unarchive => "Unarchive",
             Self::Trash => "Move to Trash",
@@ -745,8 +822,8 @@ impl RowAction {
 
     pub fn done(self) -> &'static str {
         match self {
-            Self::Favorite => "Added to favourites",
-            Self::Unfavorite => "Removed from favourites",
+            Self::Favorite => "Added to favorites",
+            Self::Unfavorite => "Removed from favorites",
             Self::Archive => "Archived",
             Self::Unarchive => "Unarchived",
             Self::Trash => "Moved to Trash",
@@ -872,7 +949,7 @@ pub fn tags(items: &[(Uuid, Item)]) -> Vec<(String, usize)> {
     out
 }
 
-/// How many items each sidebar view holds: (all, favourites, archive, trash).
+/// How many items each sidebar view holds: (all, favorites, archive, trash).
 pub fn counts(items: &[(Uuid, Item)]) -> (usize, usize, usize, usize) {
     let n = |v: &View| items.iter().filter(|(_, i)| in_view(i, v)).count();
     (

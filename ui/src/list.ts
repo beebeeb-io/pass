@@ -1,6 +1,8 @@
 // Pure list helpers for the screens (no DOM, no chrome.*).
-import { hostOf, urlMatches } from './detect.ts'
+import { fillableUrl, hostOf } from './detect.ts'
 import { fullHost, matchTier, rankBy, usernameOf } from './pass/search.ts'
+import { isPublicSuffix, savedHost, tier } from './site.ts'
+import type { Tier } from './site.ts'
 import type { Item, ItemRow, ItemType, UsedMap } from './pass.ts'
 
 /** One collator for every title sort: `localeCompare` with options builds a new one per call, which is slow on 1000+ rows. */
@@ -46,9 +48,46 @@ export function subtitle(item: Item): string {
   return usernameOf(item) || item.urls.map(fullHost).find(Boolean) || TYPE_LABEL[item.type] || item.type
 }
 
-/** Logins whose saved website matches the page (same rule the inline menu uses). */
+/** A saved website as an address: no scheme means https, a wildcard counts as the host behind it. */
+function savedUrl(saved: string): URL | undefined {
+  const s = saved.trim().replace(/^([a-z][a-z0-9+.-]*:\/\/)?\*\./i, '$1')
+  try { return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : 'https://' + s) } catch { return undefined }
+}
+/** How an item fits a page: the best of its websites. `path`: length of that website's path. `site`: its host, when it is another address of the site. */
+export interface SiteFit { tier: Tier; path: number; site?: string }
+const TIER_ORDER: Record<Tier, number> = { page: 0, host: 1, site: 2 }
+/** This page first, then this host, then the rest of the site; inside one of those the longest path. No fit goes last. */
+export const byFit = (a: SiteFit | undefined, b: SiteFit | undefined): number =>
+  (a ? TIER_ORDER[a.tier] : 3) - (b ? TIER_ORDER[b.tier] : 3) || (b?.path ?? 0) - (a?.path ?? 0)
+/** Whether, and how, an item belongs to the page. The one rule for the card, the fill, the popup and "Fill into this tab". */
+export function siteFit(item: Pick<Item, 'urls'>, pageUrl: string): SiteFit | undefined {
+  let best: SiteFit | undefined
+  for (const u of item.urls) {
+    const t = tier(u, pageUrl)
+    if (!t) continue
+    const host = savedHost(u), saved = savedUrl(u)
+    // Under a public suffix "www." is a customer like any other: only the very same host is the same owner.
+    if (isPublicSuffix(host) && hostOf(saved?.href ?? '') !== hostOf(pageUrl)) continue
+    const fit: SiteFit = { tier: t, path: saved?.pathname.replace(/\/+$/, '').length ?? 0, ...(t === 'site' ? { site: host } : {}) }
+    if (!best || byFit(fit, best) < 0) best = fit
+  }
+  return best
+}
+/**
+ * A one-time code is offered on the saved host and on what is under it, never on a sibling or the parent: stricter
+ * than a login. On a public suffix (wordpress.com) only on that very host, as each name under it has its own owner.
+ */
+export function urlMatchesOtp(itemUrl: string, pageUrl: string): boolean {
+  const saved = hostOf(savedUrl(itemUrl)?.href ?? ''), a = savedHost(itemUrl), b = hostOf(pageUrl)
+  if (!a || !b || !fillableUrl(pageUrl) || (!a.includes('.') && a !== 'localhost')) return false
+  // On a public suffix (www.github.io) only that very host: "www." on it is its own owner, as in siteFit.
+  if (isPublicSuffix(a)) return b === a
+  return b === saved || b === a || b.endsWith('.' + a)
+}
+/** Logins that belong to the page's site (same rule and order as the inline menu). */
 export function siteRows(rows: ItemRow[], pageUrl: string): ItemRow[] {
-  return rows.filter((r) => r.item.type === 'login' && r.item.urls.some((u) => urlMatches(u, pageUrl)))
+  return rows.flatMap((r) => { const fit = r.item.type === 'login' ? siteFit(r.item, pageUrl) : undefined; return fit ? [{ r, fit }] : [] })
+    .sort((a, b) => byFit(a.fit, b.fit) || titleOrder(a.r.item.title, b.r.item.title)).map((x) => x.r)
 }
 /** Newest use of an item over all its keys (ms), 0 when never. */
 export const newestUse = (keys: Record<string, number> | undefined): number => Math.max(0, ...Object.values(keys ?? {}))

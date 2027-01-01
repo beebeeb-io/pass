@@ -69,8 +69,12 @@ enum EditorAttachments {
 
     static func sizeText(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
 
-    static var tooBigCopy: String {
-        String(localized: "Files can be at most 100 MB. Choose a smaller file.", comment: "Attachments: the picked file is over the size limit")
+    static var tooBigCopy: String { tooBigCopy(size: nil) }
+    static func tooBigCopy(size: Int64?) -> String {
+        guard let size, size > 0 else {
+            return String(localized: "Files can be at most 100 MB. Choose a smaller file.", comment: "Attachments: the picked file is over the size limit")
+        }
+        return String(localized: "This file is \(sizeText(size)). Files can be at most 100 MB. Choose a smaller file.", comment: "Attachments: the picked file is over the size limit; the value is the file's size")
     }
     static func noRoomCopy(size: Int64, left: Int64?) -> String {
         if let left {
@@ -120,7 +124,7 @@ enum EditorAttachments {
         }
         let r = raw.lowercased()
         if r.contains("quota_exceeded") || r.contains("not enough storage") { return noRoomCopy(size: size, left: nil) }
-        if r.contains("at most") && r.contains("mib") { return tooBigCopy }
+        if r.contains("at most") && (r.contains("mib") || r.contains(" mb")) { return tooBigCopy(size: size > 0 ? size : nil) }
         if r.contains("pass_not_enabled") || r.contains("plan") && r.contains("402") || planRefusalIn(message: raw, known: nil) != nil {
             return String(localized: "Adding files needs an active Beebeeb plan.", comment: "Attachments: the account has no plan that syncs")
         }
@@ -159,7 +163,7 @@ enum EditorAttachments {
 /// A file read from the Files app, or why it was not.
 enum PickedFile {
     case file(PendingFile)
-    case tooBig
+    case tooBig(Int64)
     case unreadable
 }
 
@@ -1476,7 +1480,7 @@ struct EditorForm<B: EditorBackend>: View {
 
     /// Adds one picked file, or says why not (over the size limit). A line about an earlier file of the same pick stays.
     private func addPicked(_ f: PendingFile) {
-        guard f.size <= EditorAttachments.maxBytes else { fileError = EditorAttachments.tooBigCopy; return }
+        guard f.size <= EditorAttachments.maxBytes else { fileError = EditorAttachments.tooBigCopy(size: f.size); return }
         addedFiles.append(f)
     }
 
@@ -1488,7 +1492,7 @@ struct EditorForm<B: EditorBackend>: View {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 let name = url.lastPathComponent
-                if let n = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, Int64(n) > max { return .tooBig }
+                if let n = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, Int64(n) > max { return .tooBig(Int64(n)) }
                 guard let data = try? Data(contentsOf: url) else { return .unreadable }
                 return .file(PendingFile(name: name, mime: EditorAttachments.mime(forName: name), data: data))
             }
@@ -1497,7 +1501,7 @@ struct EditorForm<B: EditorBackend>: View {
         for r in read {
             switch r {
             case .file(let f): addPicked(f)
-            case .tooBig: fileError = EditorAttachments.tooBigCopy
+            case .tooBig(let size): fileError = EditorAttachments.tooBigCopy(size: size)
             case .unreadable: fileError = String(localized: "Couldn't read that file. Try another one.", comment: "Attachments: a picked file could not be read")
             }
         }

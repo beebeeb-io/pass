@@ -43,9 +43,15 @@ extension AppModel {
     }
 
     func kitVerifySecondFactor(_ code: String) async throws {
-        let s = session
+        let s = session, unlock = unlockSignIn
         try await kitRun { try s.verifySecondFactor(code: code) }
         guard session === s else { return }   // went back meanwhile
+        if let pw = unlock {
+            // The code of a sign-in begun on the lock screen: the sign-in finishes as there, not into a new vault.
+            guard stage == .secondFactor, unlockSignIn == pw else { dropRunningSignIn(); return }
+            await finishUnlockSignIn(pw: pw, kept: email)
+            return
+        }
         if wantsLink { wantsLink = false; stage = .signedOut; await beginLink(); return }
         await enterRecovery()
     }

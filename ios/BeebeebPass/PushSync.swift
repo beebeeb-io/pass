@@ -48,6 +48,9 @@ final class PushSync {
         upload()
     }
 
+    /// The app went on with another session: the server's row still names the old one, so the next unlock sends the token again.
+    func sessionReplaced() { uploaded = nil }
+
     func didFailToRegister(_ error: Error) {
         Self.log.notice("push: register failed")
     }

@@ -1,20 +1,21 @@
-// Wizard step 4 (Unlock): Touch ID / Windows Hello (recommended when the desktop app is paired) or a six-digit PIN, how long to stay
-// unlocked, and lock on sleep. Settings go through the existing getSetting/setSetting and setPin; the system sheet on the right is a picture.
+// Wizard step 4 (Unlock): Touch ID / Windows Hello (recommended when the desktop app is paired), a six-digit PIN, or the
+// password itself, how long to stay unlocked, and lock on sleep. Settings go through the existing getSetting/setSetting
+// and setPin; the system sheet on the right is a picture.
 import { h, icon } from '../../../ui/src/app/dom.ts'
 import { logoMark } from '../../../ui/src/logo.ts'
 import { BROWSER_CLOSE_MIN, STAY_UNLOCKED_CHOICES } from '../../../ui/src/pass/types.ts'
 import { bioName, bioWith, isLinux, isWindows } from '../platform.ts'
 import type { WizardCtx } from './index.ts'
 
-export type Method = 'bio' | 'pin'
+export type Method = 'bio' | 'pin' | 'password'
 export const DEFAULT_STAY = 60
 
-/** Touch ID / Hello is the recommended way only when the desktop app is paired; otherwise the PIN is. */
+/** Touch ID / Hello is the recommended way only when the desktop app is paired; otherwise the PIN is. Never the password. */
 export const recommended = (paired: boolean): Method => (paired ? 'bio' : 'pin')
 export const stayLabel = (min: number): string => (min === 15 ? '15 min' : min === 60 ? '1 hour' : min === 240 ? '4 hours' : min === BROWSER_CLOSE_MIN ? 'Browser closes' : min + ' min')
 export const stayPhrase = (min: number): string => (min === BROWSER_CLOSE_MIN ? 'until the browser closes' : 'for ' + stayLabel(min))
 export const unlockSummary = (m: Method, min: number, win = isWindows()): string =>
-  (m === 'bio' ? bioName(win) : 'PIN') + ' on, stays unlocked ' + stayPhrase(min)
+  (m === 'bio' ? bioName(win) + ' on' : m === 'password' ? 'Password' : 'PIN on') + ', stays unlocked ' + stayPhrase(min)
 /** Six digits, as the wasm check says; asked here too so the button can say it before the round trip. */
 export const pinShape = (p: string): boolean => /^\d{6}$/.test(p)
 
@@ -67,7 +68,9 @@ export function step(w: WizardCtx): HTMLElement {
       w.summary.desktop = 'paired'
     }
     try {
+      // The password way takes away a PIN that was set before; otherwise that PIN would still open Pass.
       if (method === 'pin') await pass.setPin(pinA.value)
+      else if (method === 'password' && (await pass.lockInfo()).pin) await pass.removePin()
       await pass.setSetting('autoLockMin', stay)
       await pass.setSetting('lockOnSleep', sleep)
     } catch (e) {
@@ -91,13 +94,14 @@ export function step(w: WizardCtx): HTMLElement {
 
   function draw(): void {
     pinA.value = method === 'pin' ? pinA.value : ''
-    go.textContent = method === 'pin' ? 'Set PIN' : linux ? 'Unlock with ' + bioWith(win, linux) : 'Turn on ' + bio
+    go.textContent = method === 'pin' ? 'Set PIN' : method === 'password' ? 'Keep using my password' : linux ? 'Unlock with ' + bioWith(win, linux) : 'Turn on ' + bio
     main.replaceChildren(
       h('div', { class: 'wz-cl' }, h('div', {},
         h('h1', {}, 'Choose how you unlock.'), h('p', { class: 'wz-lead' }, 'You should not type your password all day.'),
         h('div', { role: 'radiogroup', 'aria-label': 'Unlock method' },
           optCard('bio', linux ? 'key' : 'fingerprint', bio, win ? 'Your face, fingerprint or PIN through Windows Hello.' : linux ? 'Unlock the desktop app and this browser opens with it.' : 'Or your Mac password. On Windows this is Windows Hello.', recommended(paired) === 'bio'),
-          optCard('pin', 'lock', 'PIN', 'Six digits. Three wrong tries remove it and sign you out.', recommended(paired) === 'pin')),
+          optCard('pin', 'lock', 'PIN', 'Six digits. Three wrong tries remove it and sign you out.', recommended(paired) === 'pin'),
+          optCard('password', 'key', 'Password', 'Type your password each time Pass is locked.', false)),
         ...(method === 'pin' ? [h('div', { class: 'wz-fields wz-pins' }, field('New PIN', pinA), field('Repeat the PIN', pinB))] : []),
         h('div', { class: 'wz-codelab wz-stay' }, 'Stay unlocked for'), seg,
         h('div', { class: 'wz-sleep' },

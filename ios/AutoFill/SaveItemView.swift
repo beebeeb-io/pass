@@ -192,6 +192,10 @@ enum AFSaveDraft {
     }
 }
 
+/// What the save from the item form does once the typed login is sealed and the server's word is in: write it as it is (`go`), leave
+/// the sheet to show what follows (`stop`: a question, a kept password, or it was closed), or the sheet already shows Saved (`saved`).
+enum AFEditorGate { case go, stop, saved }
+
 /// The host of the form inside the extension: the open session, the vaults, and the write.
 @MainActor
 final class AFEditorHost: ObservableObject, EditorBackend {
@@ -199,6 +203,8 @@ final class AFEditorHost: ObservableObject, EditorBackend {
     let editorVaults: [VaultInfo]
     let editorSelectedVaultId: String?
     let editorSession: PassSession
+    /// Asked before the write (`startNew`): seals the typed login and answers what the vault has now says about it.
+    private let gate: @MainActor (AFWrite, Draft) async -> AFEditorGate
     /// `onWritten` is called the moment the login is in the vault and starts what follows it (the last use, the QuickType list);
     /// `onSaved` comes right after it and does not wait for that work.
     private let onWritten: @MainActor (AFWritten) async -> Void, onSaved: (AFWritten) -> Void
@@ -207,10 +213,12 @@ final class AFEditorHost: ObservableObject, EditorBackend {
     /// True once the item is written: the form's own close afterwards must not cancel the request.
     private(set) var saved = false
 
-    init(session: PassSession, vaults: [VaultInfo], selected: String?, onWritten: @escaping @MainActor (AFWritten) async -> Void,
-         onSaved: @escaping (AFWritten) -> Void, onKept: @escaping (AFNotSaved, String) -> Void) {
+    init(session: PassSession, vaults: [VaultInfo], selected: String?,
+         gate: @escaping @MainActor (AFWrite, Draft) async -> AFEditorGate,
+         onWritten: @escaping @MainActor (AFWritten) async -> Void, onSaved: @escaping (AFWritten) -> Void,
+         onKept: @escaping (AFNotSaved, String) -> Void) {
         editorSession = session; editorVaults = vaults; editorSelectedVaultId = selected
-        self.onWritten = onWritten; self.onSaved = onSaved; self.onKept = onKept
+        self.gate = gate; self.onWritten = onWritten; self.onSaved = onSaved; self.onKept = onKept
     }
 
     var editorChoosesVault: Bool { true }
@@ -232,6 +240,11 @@ final class AFEditorHost: ObservableObject, EditorBackend {
         }
         let s = editorSession, write = AFWrite(vault: vault, id: d.itemId, title: d.title, json: json)
         error = nil
+        switch await gate(write, d) {
+        case .go: break
+        case .stop: return false
+        case .saved: saved = true; return true
+        }
         let result: Result<String, Error> = await Task.detached(priority: .userInitiated) {
             Result { try write.saveOrKeep(s) }
         }.value

@@ -151,6 +151,7 @@ export async function vaultScreen(early?: Early) {
   }
   const chips = h('div', { class: 'chips' })
   const list = h('div', { class: 'list' })
+  const foot = h('p', { class: 'sub', role: 'status', hidden: '', style: 'padding: 8px 12px 12px' })
   const search = h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search Pass', ...(q ? { value: q } : {}) })
   const chipLabel = (t: Kind) => (t === 'all' ? 'All' : t === 'recent' ? 'Recent' : t === 'codes' ? 'Codes' : GROUP_LABEL[t])
   const setPlaceholder = () => search.setAttribute('placeholder', rows ? `Search ${rows.length.toLocaleString('en-US')} items` : 'Search')
@@ -208,7 +209,8 @@ export async function vaultScreen(early?: Early) {
     // Only unfiltered "All": this site's matches, then Recent, above the full list.
     const pre: Entry[] = []
     if (ty === 'all' && !query.trim()) {
-      const hereShown = shown.filter((r) => here.some((x) => x.id === r.id))
+      const byId = new Map(shown.map((r) => [r.id, r]))
+      const hereShown = here.map((x) => byId.get(x.id)).filter((r): r is ItemRow => !!r) // in the order of siteRows: this page, this host, the rest of the site
       if (hereShown.length) pre.push(...grp(`Suggested for ${host || 'this site'}`, hereShown, { fill: true }))
       const rec = recentRows(shown, used, 5).filter((r) => !hereShown.some((x) => x.id === r.id))
       if (rec.length) pre.push(...grp('Recent', rec, { tags: true }))
@@ -269,10 +271,11 @@ export async function vaultScreen(early?: Early) {
     list.replaceChildren()
     mounted = true
     setPlaceholder(); drawVn()
-    show(top(), h('div', { class: 'search' }, icon('search', 18), search, h('kbd', { class: 'slash' }, '/')), chips, ...planLine(), list)
+    show(top(), h('div', { class: 'search' }, icon('search', 18), search, h('kbd', { class: 'slash' }, '/')), chips, ...planLine(), list, foot)
+    search.value = q
     drawChips(); redraw()
-    track('list', allMode ? ALL_VAULTS : vault!.id)
     if (st.vScroll) try { scroller()!.scrollTop = st.vScroll } catch { /* no scroller */ }
+    track('list', allMode ? ALL_VAULTS : vault!.id)
   }
   const sameFrame = (a: Vault[], b: Vault[]) => a.length === b.length && a.every((v, i) => v.id === b[i]!.id && v.name === b[i]!.name && v.role === b[i]!.role)
   const dotOn = () => { const d = hb.querySelector?.('.dot-red'); if (healthN) d?.removeAttribute('hidden') }
@@ -358,6 +361,11 @@ export async function vaultScreen(early?: Early) {
   kinds = [...LIST_KINDS_HEAD, ...(Object.keys(GROUP_LABEL) as ItemType[]).filter((t) => rows!.some((r) => r.item.type === t)), ...(hasCodes ? ['codes' as const] : [])]
   stale = undefined
   if (keepFrame) { q = search.value; setPlaceholder(); drawChips(); redraw() } else showList()
+  void Promise.all((allMode ? vaults : [vault!]).map((v) => Promise.resolve(pass.unread?.(v.id)).catch(() => 0))).then((ns) => {
+    const n = ns.reduce<number>((a, b) => a + (b ?? 0), 0)
+    foot.textContent = n ? t(n === 1 ? 'itemlist.unread1' : 'itemlist.unread', { n: String(n) }) : ''
+    if (n) foot.removeAttribute('hidden'); else foot.setAttribute('hidden', '')
+  })
   markReady()
   // Reopened on an item, the generator or a new-item form: back there; an item that is gone falls back to the list.
   const v = restoring

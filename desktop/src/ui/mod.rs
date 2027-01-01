@@ -3,9 +3,8 @@
 
 use rune::{Cx, El, TextEdit, TextStyle, col, el, row, spacer, text, text_input};
 
-use crate::app::{AUTO_LOCK, Pane, Screen, State, copy_secret};
+use crate::app::{Pane, Screen, State, copy_secret};
 use crate::draft::Draft;
-use crate::importer::FORMATS;
 use crate::store::type_name;
 use crate::tokens::{Theme, theme, type_};
 use beebeeb_pass::generator::{MAX_LEN, MIN_LEN};

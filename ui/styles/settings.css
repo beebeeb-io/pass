@@ -1,7 +1,7 @@
 .row.static { cursor: default; } .row.static:hover { background: none; }
 .row.static .ib { margin-left: auto; display: grid; place-items: center; padding: 6px; border: 0; background: none; color: var(--ink-3); }
 /* Settings view: the whole window, a 224px rail next to the content (PM-15). */
-.panel.set { display: grid; grid-template-columns: 264px minmax(0, 1fr); gap: 56px; align-items: start; min-height: 100%; padding: 0; }
+.panel.set { display: grid; grid-template-columns: 264px minmax(0, 1fr); gap: 56px; align-items: stretch; min-height: 100%; padding: 0; }
 .set-nav { display: flex; flex-direction: column; gap: 2px; position: sticky; top: 0; align-self: stretch; box-sizing: border-box; min-height: 100%; padding: 20px 14px; border-right: 1px solid var(--hair); }
 .set-nav .sec { margin: 14px 8px 4px; font-size: var(--fs-label); line-height: var(--lh-label); font-weight: 600; letter-spacing: .07em; text-transform: uppercase; color: var(--ink-3); }
 .set-nav .back { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; margin: 0 0 6px 4px; color: var(--ink-2); }

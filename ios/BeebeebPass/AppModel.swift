@@ -67,6 +67,17 @@ final class AppModel: ObservableObject {
     var readOnly: Bool { endedFrom != nil }
     /// The error text of the last failed `run`, before `message` made it calm.
     private var lastFailure = ""
+    /// The typed password that did not open the sealed key is being checked with the server: a sign-in in the
+    /// session, and the new key sealed under it once the key copy opens. While set, Back keeps the kept account.
+    var unlockSignIn: String?
+    /// Kept while that check runs, so a second Unlock does not start a second check.
+    var unlockChecking = false
+    /// The new session `finishUnlockSignIn` works on: a lock meanwhile ends it, and the next unlock gets one of its own.
+    private var finishingUnlock: PassSession?
+    /// Where the password check of the lock screen goes instead of the server (tests).
+    var unlockFetch: (any HttpFetch)?
+    /// Which check on the lock screen runs: one that was given up says nothing about the next, also with the same password.
+    private var unlockTry = 0
     @Published var busy = false
     /// Why an action from a row or a menu (delete, favorite) did not happen; the tabs show it (`tell`).
     @Published var actionFailed: String?
@@ -311,6 +322,7 @@ final class AppModel: ObservableObject {
         ]
         startAccess()
         plans.start()
+        _ = RatingAsk.installedDate()   // the day Pass was first started, for the rating question
         AutoFillStatus.shared.onTurnedOn = { [weak self] in await self?.writeIdentitiesOnForeground() }   // AutoFill switched on while Pass is open
         #if DEBUG
         applyDebugStage()
@@ -536,6 +548,7 @@ final class AppModel: ObservableObject {
     func signInAgain() {
         if stage == .unlocked { lock() }
         askSignIn = false; error = nil
+        unlockSignIn = nil; unlockChecking = false
         showSignIn = true; stage = .signedOut
         Task { await detectAccount() }
     }
@@ -544,6 +557,7 @@ final class AppModel: ObservableObject {
     func leaveSignIn() {
         dropRunningSignIn()
         password = ""; copyPassword = nil
+        unlockSignIn = nil; unlockChecking = false; unlockWait = nil
         error = nil; showSignIn = false
         if store.hasAccount { email = store.email ?? ""; stage = .locked }
     }
@@ -752,9 +766,15 @@ final class AppModel: ObservableObject {
         return calm(raw)
     }
 
-    /// The lock screen of a synced vault: this iPhone opens with the password it was signed in with.
+    /// The lock screen of a synced vault: this iPhone opens with the password it was signed in with. A password changed
+    /// on another device is asked of the server beside it (`unlockWithServer`); this is the one that is only wrong.
     nonisolated static var wrongUnlockPasswordCopy: String {
-        String(localized: "That password doesn't open Pass on this \(BBDevice.word). If you changed it on another device, use your old one here, or sign out and sign in again with the new one and your 12 words.")
+        String(localized: "That password isn't right. Try again.")
+    }
+
+    /// The typed password did not open the key here and the server could not be asked whether it is the new one.
+    nonisolated static var unlockUncheckedCopy: String {
+        String(localized: "That password doesn't open Pass on this \(BBDevice.word), and Beebeeb can't be reached to check it.")
     }
 
     /// A real clash of the same field on two devices (the merging save could not combine the edits).
@@ -783,6 +803,7 @@ final class AppModel: ObservableObject {
     /// Raw core or server text ("http 409: {...}", "bad format ...") never reaches the person.
     nonisolated static func calm(_ raw: String) -> String {
         let r = raw.lowercased()
+        if r.contains("needs a newer version of the app") { return String(localized: "This item needs a newer version of Pass. Nothing was changed.") }
         let technical = ["http ", "{", "}", "bad format", "peer_key", "invite_not", "status ", "error domain", "0x", "::", "exception", "auth: "]
         if raw.isEmpty || technical.contains(where: { r.contains($0) }) { return String(localized: "Something went wrong. Nothing was changed. Try again in a moment.") }
         return raw
@@ -923,6 +944,7 @@ final class AppModel: ObservableObject {
     func lock() {
         if copyingOffline { lockAfterCopy = true; return }
         if UIApplication.shared.applicationState == .background { lockedInBackground = true }
+        if let f = finishingUnlock, f === session { finishingUnlock = nil; dropRunningSignIn() }
         upgradeResume = false   // the cover is not on the tabs: it would stay above the lock screen. The next unlock offers it again.
         TrashSweep.shared.stop()
         PasskeyIdentities.invalidate()   // pa-112: a sync in flight must not write after this lock; the identities stay (Guus 2026-11-27)
@@ -935,6 +957,7 @@ final class AppModel: ObservableObject {
             if !local { net.closeReads(nil) }
         }
         items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []; typedWords = nil; copyPassword = nil
+        unlockSignIn = nil; unlockChecking = false
         twinChecked = false
         VaultIndex.shared.clear(); HealthStore.shared.clear(); RecentUse.shared.clear()   // no decrypted item outlives a lock
         LastFill.clear()
@@ -963,7 +986,18 @@ final class AppModel: ObservableObject {
             guard session === s else { return }   // signed out while it opened
             let a = session.attemptState()
             if a.waitUntilMs > 0 { unlockWait = Date(timeIntervalSince1970: Double(a.waitUntilMs) / 1000) }
-            if lastFailure.contains("wrong_password") { error = Self.wrongUnlockPasswordCopy; return }   // the server was not asked
+            if lastFailure.contains("rate_limited") {
+                let until = lastFailure.split(separator: ":").last.map(String.init) ?? ""
+                if let ms = Int64(until), ms > 0 { unlockWait = Date(timeIntervalSince1970: Double(ms) / 1000) }
+                error = Self.message(PassFfiError.Failed(message: lastFailure))
+                return
+            }
+            if lastFailure.contains("wrong_password") || lastFailure.contains("local_check_off") {
+                // The sealed key opens with the password it was signed in with. A password changed on another device
+                // is the new one: the server says which (`unlockWithServer`); without a line the old one still opens.
+                await unlockWithServer(password)
+                return
+            }
             await openAfterRefusal(open)
             return
         }
@@ -974,6 +1008,121 @@ final class AppModel: ObservableObject {
         await loadVaults(ahead: ahead)
         ensureKeyEntryAfterUnlock(s)
         if stage == .unlocked, session === s, !readOnly { ensurePasswordCopyLater(s, password: password) }
+    }
+
+    /// The typed password did not open the sealed key (changed on another device?): a fresh, signed-out session signs
+    /// in with it. An accepted password opens the account's key copy, which is sealed again under it
+    /// (`finishUnlockSignIn`). A two-step account first asks for the code here (stage `.secondFactor`, `unlockSignIn`),
+    /// and its code that did finish ends in the same place. Refused: the password is wrong. Not checked (no line,
+    /// server error): the error says so and nothing on this iPhone changes. The kept sealed session is not ended at the
+    /// server: the new one is written over it (`KeyStore.save`).
+    private func unlockWithServer(_ pw: String) async {
+        guard let kept = store.email, !kept.isEmpty, !unlockChecking else { error = Self.wrongUnlockPasswordCopy; return }
+        let old = session, n = lockCount
+        let f: any HttpFetch = unlockFetch ?? fetch
+        let fresh = PassSession.signedOut(fetch: f)
+        unlockChecking = true; busy = true; error = nil; unlockSignIn = pw
+        unlockTry += 1
+        let turn = unlockTry
+        /// Ends a fresh session that is not used, at the server too, with its own token. Never the fetch's token: that is the kept session's.
+        func release() {
+            let bg = BackgroundWork.begin("pass-unlock-check")
+            Task.detached(priority: .userInitiated) {
+                fresh.signOutRemote()
+                await MainActor.run { BackgroundWork.end(bg) }
+            }
+        }
+        let work = Task.detached(priority: .userInitiated) { () -> Result<SignInResult, Error> in Result { try fresh.signIn(email: kept, password: pw) } }
+        // A line that answers nothing: after 10 s the page is free again; the guards below drop what still comes.
+        let limit = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard let self, !Task.isCancelled, self.session === old, self.stage == .locked, self.lockCount == n, self.unlockTry == turn, self.unlockSignIn == pw else { return }
+            self.unlockSignIn = nil; self.unlockChecking = false; self.busy = false
+            self.error = Self.unlockUncheckedCopy
+        }
+        let r = await work.value
+        limit.cancel()
+        if unlockTry == turn { unlockChecking = false }   // another try may run by now
+        switch r {
+        case .failure(let e):
+            guard session === old, stage == .locked, n == lockCount, unlockTry == turn, unlockSignIn == pw else { return }
+            unlockSignIn = nil; busy = false
+            error = Self.unlockServerFailure(e)
+        case .success(.secondFactor):
+            guard session === old, stage == .locked, n == lockCount, unlockTry == turn, unlockSignIn == pw else { release(); return }
+            email = kept; password = pw; session = fresh; PushSync.shared.sessionReplaced()   // busy = false via `session`; the code step finishes on this session
+            stage = .secondFactor
+        case .success(.signedIn):
+            guard session === old, stage == .locked, n == lockCount, unlockTry == turn, unlockSignIn == pw else { release(); return }
+            email = kept; password = pw; session = fresh; PushSync.shared.sessionReplaced()
+            await finishUnlockSignIn(pw: pw, kept: kept)
+        }
+    }
+
+    /// The check on the lock screen failed before any sign-in: what the lock screen says. A refusal is a wrong
+    /// password; a rate limit its own words; a deleted account says so; anything not checked (no line, server error)
+    /// says that nothing was checked.
+    nonisolated static func unlockServerFailure(_ e: Error) -> String {
+        let raw = Self.raw(e)
+        if raw.contains("invalid_credentials") || raw.contains("wrong_password") { return wrongUnlockPasswordCopy }
+        if raw.contains("rate_limited") { return message(e) }
+        if raw.contains("account_deleted") {
+            return String(localized: "This account was deleted. To use Beebeeb again, create an account with another email address.", comment: "Lock screen: the server says the account no longer exists")
+        }
+        if raw.contains("password_locked") || raw.contains("account_locked") { return message(e) }
+        if raw.contains("network") || raw.contains("offline") || raw.contains("Internet") || raw.contains("connect") { return unlockUncheckedCopy }
+        if raw.contains("server (") || raw.contains("http 5") { return unlockUncheckedCopy }
+        return message(e)
+    }
+
+    /// Signed in again on the lock screen with a password the server accepted: the account's key copy opens
+    /// the vault under the new password and is sealed again here, as after a sign-in. No copy that opens: the key under
+    /// Face ID, else the 12 words (`stage = .recovery`, the password kept to seal them via `finishWithPhrase`). The session
+    /// is a fresh one and the old sealed copy is replaced, so the old sealed session is not resumed.
+    func finishUnlockSignIn(pw: String, kept: String) async {
+        let s = session, st = store, device = st.deviceId, n = lockCount
+        // No question about the plan here: the account is on this iPhone already, and an ended plan opens to read, as at every unlock.
+        busy = true; error = nil; planGate = false
+        var opened: (Data, Data, Bool)?
+        if !pw.isEmpty {
+            finishingUnlock = s
+            let r: Result<(Data, Data, Bool)?, Error> = await Task.detached(priority: .userInitiated) {
+                Result {
+                    guard try s.openPasswordCopy(password: pw) else { return nil }
+                    return (try s.sealMasterKey(password: pw), try s.sealSession(deviceId: device), Self.opensKeptRows(s))
+                }
+            }.value
+            if finishingUnlock === s { finishingUnlock = nil }
+            guard session === s, n == lockCount, stage != .unlocked else { return }   // `lock` ended this session
+            switch r {
+            case .success(let o): opened = o
+            case .failure(let e):
+                // No answer says nothing about the copy: back to the lock page, not to the 12 words.
+                if Self.unlockServerFailure(e) == Self.unlockUncheckedCopy {
+                    leaveSignIn(); error = Self.unlockUncheckedCopy
+                    return
+                }
+            }
+        }
+        guard let (sealed, sealedSession, same) = opened else {
+            if await reopenWithKeptKey() {   // as enterRecovery: the key this iPhone holds under Face ID goes before the 12 words
+                if session === s, n == lockCount { planGate = false; unlockSignIn = nil; unlockChecking = false; unlockWait = nil }
+                return
+            }
+            guard session === s, n == lockCount else { return }
+            busy = false; unlockWait = nil; error = nil
+            stage = .recovery
+            return
+        }
+        // `same`, not "proved": as `openWithPasswordCopy`.
+        st.save(sealed: sealed, session: sealedSession, email: kept, keyProved: same)
+        unlockSignIn = nil; unlockChecking = false; unlockWait = nil
+        password = ""; error = nil; showSignIn = false
+        biometryAvailable = KeyStore.biometryAvailable
+        copyPassword = (s, pw)
+        ensureKeyEntryLater(s)
+        busy = false
+        if st.faceIdEnabled { await finishOffer() } else { stage = .faceIdOffer }
     }
 
     // MARK: vault
@@ -1227,14 +1376,14 @@ final class AppModel: ObservableObject {
         }
         guard selected?.id == vid, session === s else { return }
         if let r = shownRevision, r.vault == vid, p.revision < r.revision {
-            VaultIndex.shared.note(vid, revision: p.revision, items: p.items)   // an answer older than what is shown is dropped
+            VaultIndex.shared.note(vid, revision: p.revision, items: p.items, reached: p.reached)   // an answer older than what is shown is dropped
             return
         }
-        let list = withOwn(vid, p.revision, p.items)
+        let list = withOwn(vid, p.reached, p.items)
         if p.changed { items = list }
         shownRevision = cached ? (vid, p.revision) : nil
         Task.detached(priority: .utility) { p.persist() }
-        VaultIndex.shared.note(vid, revision: p.revision, items: list)   // the index pass uses this list, no second request
+        VaultIndex.shared.note(vid, revision: p.revision, items: list, reached: p.reached)   // the index pass uses this list, no second request
         indexing = indexRefresh()   // every vault for Home, Vaults, Search; after the list, never before it
         writeIdentities(loaded: [vid: p.items], listed: listed, sharesSince: sharesSince, quiet: quiet)   // po-i16: after unlock and every save/delete
     }
@@ -1329,9 +1478,12 @@ final class AppModel: ObservableObject {
         linkTask?.cancel(); wantsLink = false; link = nil; typedWords = nil; copyPassword = nil
         live.stop()
         let f = fetch
-        if store.sessionEnded, store.hasAccount, [.signedOut, .secondFactor, .recovery].contains(stage) {
-            // Backing out of the sign-in after an ended session: only the new, half-done sign-in ends. The kept account stays.
-            let bearer = f.takeToken()
+        if (store.sessionEnded || unlockSignIn != nil), store.hasAccount, [.signedOut, .secondFactor, .recovery].contains(stage) {
+            // Backing out of the sign-in after an ended session, or of the server check on the lock screen: only the new,
+            // half-done sign-in ends. The kept account stays. A check still at its code step: the fetch's token may be the
+            // kept sealed session's, and asking the session would wait for the running request; leaveSignIn ends the new
+            // session with its own token.
+            let bearer = (store.sessionEnded || stage == .recovery) ? f.takeToken() : nil
             planGate = false; driveCard = nil; continueState = .idle
             leaveSignIn()
             if let bearer { Task.detached { f.revoke(token: bearer) } }
@@ -1339,6 +1491,7 @@ final class AppModel: ObservableObject {
         }
         // Everything leaves this iPhone first; the server hears it last. Taken now: a sign-in while the calls at the end wait must
         // not lose its own session to this logout.
+        unlockSignIn = nil   // a password check that still runs ends its own session (`unlockWithServer`)
         let bearer = f.takeToken()
         let bg = BackgroundWork.begin("pass-sign-out")
         TrashSweep.shared.stop()
@@ -1362,6 +1515,7 @@ final class AppModel: ObservableObject {
         AttachmentFiles.discardAll()
         sessionEnded = false
         items = []; vaults = []; selected = nil; leftMarker = nil; sharedVaultIds = []; password = ""; email = ""
+        unlockSignIn = nil; unlockChecking = false
         twinChecked = false
         VaultIndex.shared.clear(); HealthStore.shared.clear(); RecentUse.shared.clear()
         PasskeyIdentities.startClear()   // a write that began while the first clear ran does not stay

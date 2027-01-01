@@ -93,6 +93,7 @@ struct SharedHitRow: View {
                 ItemMonogram(row: row)
                 RowWords { Text(verbatim: entry.item.title).font(.body) } second: {
                     Text(verbatim: "\(row.subtitle) · \(senderLabel(entry.share.fromEmail))").font(.subheadline).foregroundStyle(.secondary)
+                        .fitLines().truncationMode(.middle)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }

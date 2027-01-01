@@ -25,9 +25,16 @@ struct ExportView: View {
     /// Logins AutoFill could not save yet: they are not in an exported file.
     @State private var waiting = 0
     @State private var onScreen = false
+    @State private var left = 0
 
     /// The vault of the file. Nil when it went away (travel mode, left): then the person picks another one.
     private var vault: VaultInfo? { vaultId == nil ? app.selected ?? app.vaults.first : app.vaults.first { $0.id == vaultId } }
+
+    /// Items of the vault this version can't read: they are not in an exported file as they are now.
+    nonisolated private static func unread(_ s: PassSession, _ id: String) -> Int {
+        Decode.unread((try? s.itemsNow(vaultId: id)) ?? (try? s.pullItems(vaultId: id, since: 0)) ?? "")
+    }
+
     /// The core refuses a file password below "strong" (score 4): the zip key is cheap to brute-force, so the password carries it.
     private var strong: Bool {
         guard let j = try? strength(password: filePassword), let o = try? JSONSerialization.jsonObject(with: Data(j.utf8)) as? [String: Any] else { return false }
@@ -46,6 +53,10 @@ struct ExportView: View {
                 }.pickerStyle(.segmented).accessibilityIdentifier("export-kind")
                 if kind == .backup { backupForm } else { csvForm }
                 exchangeRow
+                if left > 0 {
+                    Text(verbatim: left == 1 ? String(localized: "1 item needs a newer version of Pass and is not in this file as it is now. Update Pass and export again before you delete anything.") : String(localized: "\(left) items need a newer version of Pass and are not in this file as they are now. Update Pass and export again before you delete anything."))
+                        .font(.subheadline).foregroundStyle(t.redText).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("export-unread")
+                }
                 ErrorLine(text: err)
             }.padding(.horizontal, 20).padding(.vertical, Space.md)
         }
@@ -74,7 +85,7 @@ struct ExportView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("VAULT").font(.footnote).foregroundStyle(t.textTertiary).padding(.leading, 16)
             Menu {
-                ForEach(app.vaults) { v in Button(v.name) { vaultId = v.id } }
+                ForEach(app.vaults) { v in Button(v.name) { vaultId = v.id; left = 0 } }
             } label: {
                 HStack {
                     Text(vault?.name ?? String(localized: "Choose a vault", comment: "No vault is picked yet")).font(.body)
@@ -198,7 +209,10 @@ struct ExportView: View {
         guard let v = vault else { return }
         let job = LongJob.begin("pass-export-app"); defer { LongJob.end(job) }
         busy = true; defer { busy = false }
-        do { try await CredentialExchange.export(session: app.session, vaultIds: [v.id]); err = nil }
+        do {
+            try await CredentialExchange.export(session: app.session, vaultIds: [v.id]); err = nil
+            let s = app.session, id = v.id; left = await Task.detached { Self.unread(s, id) }.value
+        }
         catch CredentialExchange.Failure.cancelled { err = nil }
         catch { err = String(localized: "The move to the other app didn't finish. Nothing was changed in Pass.") }
     }
@@ -217,11 +231,12 @@ struct ExportView: View {
         busy = true; defer { busy = false }
         let s = app.session, id = v.id, pw = filePassword
         do {
-            let out = try await Task.detached(priority: .userInitiated) { () -> (bytes: [UInt8], missing: [MissingFile]) in
+            let out = try await Task.detached(priority: .userInitiated) { () -> (bytes: [UInt8], missing: [MissingFile], left: Int) in
                 let r = try s.exportEncryptedReport(vaultIds: [id], filePassword: pw)
-                return ([UInt8](r.file), r.missing)
+                return ([UInt8](r.file), r.missing, Self.unread(s, id))
             }.value
             missing = out.missing
+            left = out.left
             hand(out.bytes, name: "beebeeb-pass-backup.bbpass")
             filePassword = ""; again = ""
         } catch {
@@ -238,14 +253,16 @@ struct ExportView: View {
         let s = app.session, id = v.id, pw = accountPassword, local = app.localUnlocked
         let stopped = app.syncStopped && !PassAccessStore.readsOpen
         do {
-            let out = try await Task.detached(priority: .userInitiated) { () -> Data in
+            let out = try await Task.detached(priority: .userInitiated) { () -> (data: Data, left: Int) in
                 // The offline vault has no account to step up against: its own password is asked, and the core
                 // takes any non-empty token there.
                 let token = try PasswordCheck.token(session: s, local: local, password: pw)
                 if stopped { _ = try s.openExport(confirmToken: token); PassAccessStore.openReads() }
-                return Data(try s.exportCsv(vaultIds: [id], confirmToken: token))
+                let data = Data(try s.exportCsv(vaultIds: [id], confirmToken: token))
+                return (data, Self.unread(s, id))
             }.value
-            hand([UInt8](out), name: "beebeeb-pass-export.csv")
+            left = out.left
+            hand([UInt8](out.data), name: "beebeeb-pass-export.csv")
             accountPassword = ""
         } catch {
             err = PasswordCheck.isWrongPassword(error) ? String(localized: "Incorrect password. Nothing was exported.") : AppModel.message(error)

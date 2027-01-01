@@ -482,6 +482,11 @@ nonisolated final class FillFetch: HttpFetch, @unchecked Sendable {
     var currentToken: String? { net.currentToken }
     /// The plan state this fetch goes by: `offline` stops every `/v1/pass/` request.
     var planState: PassState? { lock.withLock { known } }
+    /// Why the server says nothing: the plan or the session ended, else there is no line.
+    var silence: Error {
+        let (e, k) = lock.withLock { (ended, known) }
+        return FetchError.Network(message: k == .offline ? PassKnown.code : e ? EndedSessionFetch.code : "offline")
+    }
 
     /// Asks the plan again when it ended, so somebody who paid gets the server back; keeps the state this fetch goes by.
     func askIfEnded(_ s: PassSession) {
@@ -626,6 +631,57 @@ nonisolated enum OneItem {
     }
 }
 
+/// The server's side of a save whose question was asked from the copies on this iPhone: every vault as the server has it now. It
+/// asks over a session of its own, so a line that answers nothing never holds the one the save writes with.
+nonisolated final class SaveServer: @unchecked Sendable {
+    struct List: Sendable { let items: [AFItem]; let vaults: [VaultInfo] }
+
+    private let net: PassSession
+    private let read: @Sendable () throws -> List
+    private let why: @Sendable () -> Error
+    private let lock = NSLock()
+    private var answer = OneItem.Answer<List>()
+    private var asked = Date.distantPast
+    /// When somebody last waited for it in vain.
+    private var gaveUp = Date.distantPast
+
+    /// Asks at once. `why`: what a missing answer means.
+    init(net: PassSession, read: @escaping @Sendable () throws -> List, why: @escaping @Sendable () -> Error) {
+        self.net = net; self.read = read; self.why = why
+        ask()
+    }
+
+    private func ask() {
+        let a = OneItem.Answer<List>(), read = read
+        lock.withLock { answer = a; asked = Date() }
+        DispatchQueue.global(qos: .userInitiated).async { a.set(Result { try read() }) }
+    }
+
+    /// The answer, waited for until `limit` seconds after the question. nil: none by then. Never on the main actor.
+    func value(atMost limit: TimeInterval) -> Result<List, Error>? {
+        let (a, since) = lock.withLock { (answer, asked) }
+        let r = a.value(within: max(0, limit - Date().timeIntervalSince(since)))
+        if case .success? = r { return r }
+        lock.withLock { gaveUp = Date() }
+        return r
+    }
+
+    /// The answer for a save that is about to write. There was none before the tap: the person may have a line again by now, so
+    /// `again` seconds more, with a new question when the last one failed.
+    func now(atMost limit: TimeInterval, again: TimeInterval = 5) -> Result<List, Error> {
+        let (a, since, last) = lock.withLock { (answer, asked, gaveUp) }
+        let had = a.value(within: 0)
+        if case .success? = had { return had! }
+        if had == nil, Date().timeIntervalSince(since) < limit { return value(atMost: limit) ?? .failure(why()) }
+        if Date().timeIntervalSince(last) < 2 { return had ?? .failure(why()) }   // heard a moment ago
+        if had != nil { ask() }
+        return lock.withLock({ answer }).value(within: again) ?? .failure(why())
+    }
+
+    /// The save is over. A request that still runs holds this session, so nobody waits for its lock.
+    func end() { let net = net; AfterFill().run { net.lock() } }
+}
+
 /// What still has to be written when the fill is already handed over (last use, identities, the copy): iOS may suspend the
 /// extension once the request is complete, so the work runs as an expiring activity.
 nonisolated final class AfterFill: @unchecked Sendable {
@@ -650,7 +706,7 @@ struct AFWritten: Sendable { let vault: String; let id: String; let title: Strin
 /// What a save request carries (iOS 26.2). The password is never logged.
 struct AFSaveRequest {
     var user: String
-    let password: String
+    var password: String
     /// The request's own title, nil when it has none (the new login is then named after the registrable domain).
     let title: String?
     /// False for iOS's `.generatedPasswordFilled` event: it must not ask the person anything (Apple's doc), so it saves at once
@@ -752,7 +808,25 @@ final class AutoFillModel: ObservableObject {
     private let fetch: FillFetch
     private let session: PassSession
     /// The unlocked session, held from unlock until a pick or Cancel so the use can be written (then locked).
-    private var openSession: PassSession?
+    private var openSession: PassSession? { didSet { if openSession == nil { saveServer = nil } } }
+    /// Set while the question of a save stands on the copies alone: what the server says still counts before anything is written.
+    private var saveServer: SaveServer? { didSet { if oldValue !== saveServer { oldValue?.end() } } }
+    /// How long a save waits for that answer, counted from the question to the server. None by then: the login waits on this iPhone.
+    var saveWait: TimeInterval = 15
+    /// A save is waiting for the answer already, and decides on it itself.
+    private var heeding = false
+    /// "Save as new login" was tapped: a login of the site that turns up later does not bring the question back.
+    private var wantsNew = false
+    /// The question is there because another password still waits for that login (`asksOverWaiting`), not because of the vault.
+    private var overWaiting = false
+    /// Tapped, and not sealed yet as what it will be: a sheet that closes now leaves the password waiting (`dropAhead`).
+    private var tapped = false
+    /// The user name iOS sent: the form can change it, and iOS's second request of this sign-up still carries this one.
+    private var sentUser: String?
+    /// What the form held besides the password and the user name, when its Save turned into a change of a login the vault has.
+    private var typed: (draft: Draft, json: String)?
+    /// The save waits for the server before it asks or says anything; the sheet says so.
+    @Published private(set) var asksServer = false
     /// The vault list the save decision was made on (`saveList`), so a new login asks for it no more.
     private var savingVaults: [VaultInfo] = []
     private var finishing = false
@@ -1392,8 +1466,8 @@ final class AutoFillModel: ObservableObject {
     /// because an update takes the other address's password.
     var newLoginFirst: Bool { (saveStep == .pick ? saveCandidates.first : saveTarget).map { !isExact($0) } ?? false }
 
-    /// Runs once the vault is open: `saveChoice` over the site's logins.
-    private func resolveSave(_ req: AFSaveRequest) {
+    /// `saveChoice` over the site's logins, as the list has them now.
+    private func decide(_ req: AFSaveRequest) -> (choice: SaveChoice, matches: [AFItem], earlier: (login: AFItem, asked: Bool)?) {
         let scored = all.compactMap { r in siteScore(r).map { (item: r, exact: isExact(r), score: $0) } }.sorted { a, b in
             if a.exact != b.exact { return a.exact }
             if a.score != b.score { return a.score > b.score }
@@ -1403,10 +1477,190 @@ final class AutoFillModel: ObservableObject {
         var matches = scored.map { $0.item }
         if let app, page.host.isEmpty { matches = Self.appSaveMatches(all, app: app) }
         let earlier = earlierSave(req)
+        return (Self.saveChoice(matches: matches, user: req.user, password: req.password, remembered: earlier?.login,
+                                interactive: req.interactive, unasked: earlier != nil, exact: isExact), matches, earlier)
+    }
+
+    /// The person is asked something. Everything else a save does by itself, or says that it is done, and that waits for the server.
+    private func asksPerson(_ req: AFSaveRequest) -> Bool {
+        let d = decide(req)
+        if d.earlier?.asked == true { return false }
+        switch d.choice {
+        case .confirm, .pick: return true
+        case .new: return req.interactive && d.earlier == nil && !LastSaveVault.writable(savingVaults).isEmpty
+        case .done, .fillUser: return false
+        }
+    }
+
+    /// The answer that was still on its way when the sheet showed. A question that nobody answered yet changes with it.
+    private func followServer(_ req: AFSaveRequest, asked: Bool) {
+        guard let server = saveServer, let s = openSession else { return }
+        let limit = asked ? 60 : saveWait
+        Task {
+            let r = await Task.detached(priority: .userInitiated) { server.value(atMost: limit) }.value
+            guard openSession === s, saveServer === server, !heeding, !tapped, !ended else { return }
+            switch r {
+            // An open form stays as it is: its Save asks the server itself, with what was typed.
+            case .success? where asked && saveStep == .form: return
+            case .success(let l)?:
+                take(l)
+                if asked { askAnew(req); return }
+            case .failure(let e)? where OneItem.refuses(e): failSave(e); return
+            default: if asked { return }
+            }
+            asksServer = false; phase = .ready
+            resolveSave(req)
+        }
+    }
+
+    private func take(_ l: SaveServer.List) {
+        all = l.items; savingVaults = l.vaults
+        saveServer = nil
+    }
+
+    private static func isSame(_ a: AFItem, _ b: AFItem?) -> Bool { a.id == b?.id && a.vaultId == b?.vaultId }
+
+    /// The list is the server's now: the question on screen stays when it is still the right one.
+    private func askAnew(_ req: AFSaveRequest) {
+        let d = decide(req)
+        switch (saveStep, d.choice) {
+        case (.confirm, .confirm(let t)) where Self.isSame(t, saveTarget):
+            saveTarget = t
+            temporary = d.earlier.flatMap { $0.login.user.isEmpty ? $0.login : nil }
+        case (.pick, .pick(let list)) where list.contains(where: { Self.isSame($0, saveTarget) }),
+             (.confirm, .pick(let list)) where list.contains(where: { Self.isSame($0, saveTarget) }):
+            saveCandidates = list
+            saveTarget = list.first { Self.isSame($0, saveTarget) }
+        default: resolveSave(req)
+        }
+    }
+
+    /// What the server says about a save that is about to write.
+    private enum Word {
+        case known           // the list was the server's already
+        case news            // it is now: decide once more
+        case silent(Error)   // no answer: the login waits on this iPhone
+        case closed          // the sheet went away meanwhile
+    }
+
+    private func serverWord() async -> Word {
+        guard let server = saveServer else { return .known }
+        heeding = true
+        asksServer = true   // a sheet with nothing else on it says that it waits
+        defer { asksServer = false }
+        let limit = saveWait
+        let r = await Task.detached(priority: .userInitiated) { server.now(atMost: limit) }.value
+        guard saveServer === server else { return .closed }
+        switch r {
+        case .success(let l): take(l); return .news
+        case .failure(let e): return .silent(e)
+        }
+    }
+
+    /// Seals what the person just chose before the save waits for the server, so a sheet that closes meanwhile loses nothing and
+    /// makes no second login later. Returns the new entries, for a save that turns out to be another one.
+    private func hold(_ s: PassSession, asked: Bool, _ make: @escaping @Sendable () throws -> AFWrite?) async -> Set<String> {
+        tapped = true
+        let before = ahead
+        let ids: Set<String>? = await Task.detached(priority: .userInitiated) {
+            guard let w = try? make() else { return nil }
+            let had = UnsavedLogins.ids()
+            guard UnsavedLogins.keep(session: s, vaultId: w.vault, itemId: w.id, json: w.json, before: w.base, asked: asked) != nil else { return nil }
+            return UnsavedLogins.ids().subtracting(had)
+        }.value
+        guard let ids else { return [] }   // `tapped` stays: the password sealed at the start is the one that waits then
+        tapped = false
+        if ahead == nil, let before { UnsavedLogins.forget(before.id) }   // closed while this one was sealed: one entry is enough
+        return ids
+    }
+
+    /// The write that is not tried, because the server gives no answer: the login waits on this iPhone (`UnsavedLogins`).
+    nonisolated private static func waiting(_ s: PassSession, _ w: AFWrite, asked: Bool, cause: Error) -> AFNotSaved {
+        let login = UnsavedLogins.keep(session: s, vaultId: w.vault, itemId: w.id, json: w.json, before: w.base, asked: asked)
+        return AFNotSaved(cause: cause, vault: w.vault, login: login)
+    }
+
+    /// Save tapped in the item form (`AFEditorHost.editorSave`), before anything is written: seals the login as typed, then asks the
+    /// server's list (still on its way since the form opened) whether the vault has changed. `.go`: write it as it is. `.stop`: leave
+    /// the sheet to show the question about the login that has this user name now, the kept password, or that it was closed.
+    /// `.saved`: this very password is in the vault already (or a waiting login for it); the sheet says Saved, nothing is written.
+    private func formGate(_ req: AFSaveRequest, _ s: PassSession, _ w: AFWrite, _ d: Draft) async -> AFEditorGate {
+        let names = d.fields.map(\.name), kinds = d.fields.map(\.kind)
+        let user = CredentialFields.userIndex(names: names, kinds: kinds).map { d.fields[$0].value } ?? ""
+        let password = CredentialFields.passwordIndex(names: names, kinds: kinds, type: d.type).map { d.fields[$0].value } ?? ""
+        var r = req; r.user = user; r.password = password
+        if sentUser == nil { sentUser = saveRequest?.user }
+        saveRequest = r
+        let more = !d.notes.isEmpty || !d.totp.isEmpty || d.fields.contains { $0.slot == nil && !$0.value.isEmpty }
+        typed = nil
+        tapped = true
+        let before = ahead
+        let sealed: (login: String, added: Set<String>)? = await Task.detached(priority: .userInitiated) {
+            let had = UnsavedLogins.ids()
+            guard let login = UnsavedLogins.keep(session: s, vaultId: w.vault, itemId: w.id, json: w.json, before: w.base, asked: true) else { return nil }
+            return (login, UnsavedLogins.ids().subtracting(had))
+        }.value
+        guard let sealed else { return .go }   // `tapped` stays: the password sealed at the start is the one that waits then (as in `hold`)
+        tapped = false
+        if ahead == nil, let before { UnsavedLogins.forget(before.id) }   // closed while this one was sealed: one entry is enough
+        guard openSession === s, !ended else { return .stop }
+        switch await serverWord() {
+        case .known: return .go
+        case .closed: return .stop
+        case .silent(let e):
+            markSaved(user: r.user, vault: w.vault, id: sealed.login)
+            failSave(AFNotSaved(cause: e, vault: w.vault, login: sealed.login), password: r.password)
+            return .stop
+        case .news:
+            let dec = decide(r)
+            switch dec.choice {
+            // The person already said "new" about this very login: the form is written as it stands. Another login that turned up is asked.
+            case .confirm(let t) where wantsNew && Self.isSame(t, saveTarget):
+                return .go
+            case .pick(let list) where wantsNew && list.contains(where: { Self.isSame($0, saveTarget) }):
+                return .go
+            case .done:
+                let login = Self.savedLogin(matches: dec.matches, user: r.user, password: r.password, remembered: dec.earlier?.login)
+                if more {   // the login has the password, not the rest of the form: that goes into it
+                    guard let login, !login.readOnly else { return .go }
+                    sealed.added.forEach(UnsavedLogins.forget)
+                    typed = (d, w.json)
+                    temporary = nil; saveTarget = login; saveStep = .confirm; phase = .ready; overWaiting = false
+                    Task { await updateSaved() }
+                    return .stop
+                }
+                sealed.added.forEach(UnsavedLogins.forget)
+                showStored(login, r)
+                return .saved
+            case .confirm(let t):
+                if more { typed = (d, w.json) }
+                sealed.added.forEach(UnsavedLogins.forget)
+                temporary = dec.earlier.flatMap { $0.login.user.isEmpty ? $0.login : nil }
+                saveTarget = t; saveStep = .confirm; phase = .ready; overWaiting = false
+                return .stop
+            case .pick(let list):
+                if more { typed = (d, w.json) }
+                sealed.added.forEach(UnsavedLogins.forget)
+                saveCandidates = list; saveTarget = list.first; saveStep = .pick; phase = .ready; overWaiting = false
+                return .stop
+            case .fillUser(let t):
+                if more { typed = (d, w.json) }
+                sealed.added.forEach(UnsavedLogins.forget)
+                fillUser(t, req: r)
+                return .stop
+            case .new:
+                return .go
+            }
+        }
+    }
+
+    /// Runs once the vault is open: what `decide` says is asked, written or shown as saved.
+    private func resolveSave(_ req: AFSaveRequest) {
+        let (choice, matches, earlier) = decide(req)
+        overWaiting = false; tapped = false
         if let e = earlier, e.asked { showStored(e.login, req); return }
         temporary = earlier.flatMap { $0.login.user.isEmpty ? $0.login : nil }
-        switch Self.saveChoice(matches: matches, user: req.user, password: req.password, remembered: earlier?.login,
-                               interactive: req.interactive, unasked: earlier != nil, exact: isExact) {
+        switch choice {
         case .new:
             // The login this sign-up was saved as has another user name by now: the person is not asked a second time.
             if !req.interactive || earlier != nil { saveNew(unclaimed(req, matches)) } else { startNew(req) }
@@ -1433,7 +1687,8 @@ final class AutoFillModel: ObservableObject {
               let waits = UnsavedLogins.waiting(session: s, vaultId: t.vaultId, login: t.id).last?.item.password, waits != req.password else { return false }
         // The nameless login this sign-up was saved in can be the one asked about: Update must not put it in the trash then.
         if temporary?.id == t.id { temporary = nil }
-        saveTarget = t; saveStep = .confirm
+        saveTarget = t; saveStep = .confirm; phase = .ready
+        overWaiting = true
         return true
     }
 
@@ -1507,17 +1762,50 @@ final class AutoFillModel: ObservableObject {
 
     /// PI-S09 Update: the new password goes into that login through the merged save; the old one stays as the previous revision.
     func updateSaved() async {
-        guard let req = saveRequest, let target = saveTarget, let s = openSession, !saving else { return }
+        guard let req = saveRequest, var target = saveTarget, let s = openSession, !saving else { return }
         saving = true
-        let pg = page, temporary = temporary, app = pg.host.isEmpty ? app : nil
-        let vaults = savingVaults.isEmpty ? nil : savingVaults
+        let pg = page, app = pg.host.isEmpty ? app : nil
+        var held: Set<String> = [], silence: Error?, isGone = false
+        if saveServer != nil {
+            let t = target
+            held = await hold(s, asked: true) {
+                try Self.change(s, t, password: req.password, website: pg, username: t.user.isEmpty && !req.user.isEmpty ? req.user : nil, copy: true)
+            }
+            guard openSession === s else { saving = false; return }   // closed: it waits on this iPhone
+        }
+        switch await serverWord() {
+        case .known: break
+        case .closed: saving = false; return
+        case .silent(let e): silence = e
+        case .news:
+            let d = decide(req)
+            if case .done = d.choice, !overWaiting {   // another device saved this very password meanwhile
+                held.forEach(UnsavedLogins.forget)
+                saving = false
+                showStored(Self.savedLogin(matches: d.matches, user: req.user, password: req.password, remembered: d.earlier?.login), req)
+                return
+            }
+            let now = all.first { Self.isSame($0, target) }
+            if let now, target.user.isEmpty || now.user.caseInsensitiveCompare(target.user) == .orderedSame { target = now }
+            else if case .new = d.choice { isGone = true }
+            else {   // the user name is in another login by now: that one is asked about
+                held.forEach(UnsavedLogins.forget)
+                saving = false
+                resolveSave(req)
+                return
+            }
+        }
+        let temporary = temporary.flatMap { t in all.contains { Self.isSame($0, t) } ? t : nil }
+        let vaults = savingVaults.isEmpty ? nil : savingVaults, silent = silence, asNew = isGone, old = target, typed = typed?.json
         // The question can be about a login that has no user name yet: it gets the form's.
-        let user = target.user.isEmpty ? req.user : target.user
+        let user = asNew || old.user.isEmpty ? req.user : old.user
         let result: Result<String, Error> = await Task.detached(priority: .userInitiated) {
             Result {
                 // The login was deleted meanwhile, or got another user name: the password is a new login then.
-                let w = try Self.change(s, target, password: req.password, website: pg, username: target.user.isEmpty && !user.isEmpty ? user : nil)
-                    ?? Self.newLogin(s, req: req, page: pg, app: app, vaults: vaults)
+                let changed = asNew ? nil : try Self.change(s, old, password: req.password, website: pg,
+                                                            username: old.user.isEmpty && !user.isEmpty ? user : nil, typed: typed, copy: silent != nil)
+                let w = try changed ?? Self.newLogin(s, req: req, page: pg, app: app, vaults: vaults)
+                if let silent { throw Self.waiting(s, w, asked: true, cause: silent) }
                 let id = try w.saveOrKeep(s)
                 if let temporary { Self.dropTemporary(s, temporary) }
                 return id
@@ -1525,12 +1813,15 @@ final class AutoFillModel: ObservableObject {
         }.value
         switch result {
         case .success(let id):
+            if asNew { held.forEach(UnsavedLogins.forget) }   // they were for the login that is gone
             markSaved(user: user, vault: target.vaultId, id: id)
             GeneratedLedger.forget(page: pg, password: req.password)
             afterSave(s, vault: target.vaultId, id: id, page: pg, app: app, changed: true)   // the login may have a new website, and the temporary one is gone
             saving = false
             showSaved(title: target.title, user: user, vault: target.vaultId, id: id)
-        case .failure(let e): saving = false; failSave(e)
+        case .failure(let e):
+            if asNew, (e as? AFNotSaved)?.kept == true { held.forEach(UnsavedLogins.forget) }
+            saving = false; failSave(e)
         }
     }
 
@@ -1549,9 +1840,19 @@ final class AutoFillModel: ObservableObject {
     /// The other answer to the question: the password is a login of its own. It is one already when this sign-up was saved before.
     func saveAsNew() {
         guard let req = saveRequest, !saving else { return }
+        wantsNew = true
         guard let t = temporary else { startNew(req); return }
-        markSaved(user: "", vault: t.vaultId, id: t.id)
-        if req.user.isEmpty { showStored(t, req) } else { fillUser(t, req: req) }
+        if !req.user.isEmpty { markSaved(user: "", vault: t.vaultId, id: t.id); fillUser(t, req: req); return }
+        saving = true
+        Task {
+            let word = await serverWord()
+            saving = false
+            if case .closed = word { return }
+            // The login it was saved as was deleted on another device: a new one then.
+            guard all.contains(where: { Self.isSame($0, t) && $0.password == req.password }) else { temporary = nil; startNew(req); return }
+            markSaved(user: "", vault: t.vaultId, id: t.id)
+            showStored(t, req)
+        }
     }
 
     /// What follows a save (`afterSave`) while the sheet says "Saved", and when it began.
@@ -1576,7 +1877,7 @@ final class AutoFillModel: ObservableObject {
     /// `user`: the user name the login holds, "" when it has none yet (141).
     private func markSaved(user: String, vault: String, id: String) {
         guard let r = saveRequest else { return }
-        SaveMarker.mark(origin: r.origin, password: r.password, user: user, asked: r.user, unasked: !r.interactive, vault: vault, id: id)
+        SaveMarker.mark(origin: r.origin, password: r.password, user: user, asked: sentUser ?? r.user, unasked: !r.interactive, vault: vault, id: id)
     }
 
     /// Every save request that ends as saved ends here, also one that asks nothing (generated password filled) and one that found
@@ -1598,15 +1899,40 @@ final class AutoFillModel: ObservableObject {
         phase = .loading
         let pg = page, app = pg.host.isEmpty ? app : nil
         Task {
+            var held: Set<String> = [], silence: Error?
+            if saveServer != nil {
+                held = await hold(s, asked: req.interactive) { try Self.change(s, target, password: req.password, website: pg, username: req.user, copy: true) }
+                guard openSession === s else { return }   // closed: it waits on this iPhone
+            }
+            switch await serverWord() {
+            case .known: break
+            case .closed: return
+            case .silent(let e): silence = e
+            case .news:
+                let d = decide(req)
+                var isDone = false
+                if case .done = d.choice { isDone = true }
+                if isDone || !all.contains(where: { Self.isSame($0, target) && $0.user.isEmpty && $0.password == req.password }) {
+                    held.forEach(UnsavedLogins.forget)
+                    phase = .ready
+                    resolveSave(req)
+                    return
+                }
+            }
+            let silent = silence, typed = typed?.json
             // The login was deleted or trashed meanwhile, or got another user name in Pass (never overwritten): the sign-up is
             // saved as a new login instead. Else its title and id.
             let result: Result<(title: String, id: String)?, Error> = await Task.detached(priority: .userInitiated) {
                 Result {
-                    try Self.change(s, target, password: req.password, website: pg, username: req.user).map { ($0.title, try $0.saveOrKeep(s, asked: req.interactive)) }
+                    try Self.change(s, target, password: req.password, website: pg, username: req.user, typed: typed, copy: silent != nil).map { w -> (title: String, id: String) in
+                        if let silent { throw Self.waiting(s, w, asked: req.interactive, cause: silent) }
+                        return (w.title, try w.saveOrKeep(s, asked: req.interactive))
+                    }
                 }
             }.value
             switch result {
             case .success(nil):
+                held.forEach(UnsavedLogins.forget)
                 GeneratedLedger.forget(page: pg, password: req.password)
                 saveNew(req)
             case .success(let (title, id)?):
@@ -1636,7 +1962,7 @@ final class AutoFillModel: ObservableObject {
                     Result { LastSaveVault.writable(try Decode.vaults(try s.listVaults())) }
                 }.value
             }
-            guard !ended else { return }   // cancelled while the vaults were read
+            guard !ended, openSession === s else { return }   // cancelled while the vaults were read
             switch listed {
             case .failure(let e): failSave(e)
             case .success(let vaults):
@@ -1645,12 +1971,15 @@ final class AutoFillModel: ObservableObject {
                     return
                 }
                 let vault = LastSaveVault.pick(vaults, remembered: LastSaveVault.recall())
-                saveForm = AFEditorHost(session: s, vaults: vaults, selected: vault, onWritten: { [weak self] w in
+                saveForm = AFEditorHost(session: s, vaults: vaults, selected: vault, gate: { [weak self] w, d in
+                    guard let self else { return .stop }
+                    return await self.formGate(req, s, w, d)
+                }, onWritten: { [weak self] w in
                     self?.markSaved(user: w.user, vault: w.vault, id: w.id)
                     self?.afterSave(s, vault: w.vault, id: w.id, page: pg, app: app)
                 }, onSaved: { [weak self] w in self?.showSaved(title: w.title, user: w.user, vault: w.vault, id: w.id) },
                    onKept: { [weak self] e, password in self?.failSave(e, password: password) })
-                saveDraft = AFSaveDraft.draft(req: req, page: pg, app: app, vaultId: vault, now: Int64(Date().timeIntervalSince1970 * 1000))
+                saveDraft = typed?.draft ?? AFSaveDraft.draft(req: req, page: pg, app: app, vaultId: vault, now: Int64(Date().timeIntervalSince1970 * 1000))
                 saveStep = .form
                 phase = .ready
             }
@@ -1695,9 +2024,18 @@ final class AutoFillModel: ObservableObject {
         phase = .loading
         let pg = page, app = pg.host.isEmpty ? app : nil
         Task {
+            var silence: Error?
+            switch await serverWord() {
+            case .known: break
+            case .closed: return
+            case .silent(let e): silence = e
+            case .news: phase = .ready; resolveSave(saveRequest ?? req); return
+            }
+            let silent = silence
             let result: Result<AFWritten, Error> = await Task.detached(priority: .userInitiated) {
                 Result {
                     let w = try Self.newLogin(s, req: req, page: pg, app: app, vaults: vaults)
+                    if let silent { throw Self.waiting(s, w, asked: req.interactive, cause: silent) }
                     return AFWritten(vault: w.vault, id: try w.saveOrKeep(s, asked: req.interactive), title: w.title, user: req.user)
                 }
             }.value
@@ -1819,9 +2157,15 @@ final class AutoFillModel: ObservableObject {
     nonisolated private static var goneError: PassFfiError { .Failed(message: String(localized: "This login is no longer in your vault.")) }
 
     /// The login as the vault has it with its new password (nil: as it is), user name (nil: as it is) and `website` added when it has
-    /// none for that host. nil: the login is gone, or it has another user name by now (never overwritten).
-    nonisolated private static func change(_ s: PassSession, _ target: AFItem, password: String? = nil, website: SitePage, username: String? = nil) throws -> AFWrite? {
-        guard let row = try ItemCache.row(session: s, vaultId: target.vaultId, itemId: target.id), let stored = row.json,
+    /// none for that host. nil: the login is gone, or it has another user name by now (never overwritten). `copy`: as the copy on
+    /// this iPhone has it, no request.
+    nonisolated private static func change(_ s: PassSession, _ target: AFItem, password: String? = nil, website: SitePage, username: String? = nil, typed: String? = nil, copy: Bool = false) throws -> AFWrite? {
+        let found: ItemCache.Row?
+        if copy {
+            found = try ItemCache.sealed(vaultId: target.vaultId, itemId: target.id)
+                .map { ItemCache.Row(id: target.id, deleted: false, json: try ItemCache.open(session: s, $0)) }
+        } else { found = try ItemCache.row(session: s, vaultId: target.vaultId, itemId: target.id) }
+        guard let row = found, let stored = row.json,
               var item = try JSONSerialization.jsonObject(with: Data(stored.utf8)) as? [String: Any] else { return nil }
         if let username {
             let has = userName(of: item)
@@ -1839,6 +2183,7 @@ final class AutoFillModel: ObservableObject {
             else { fields.append(["id": newId(), "name": "password", "kind": "hidden", "value": password]) }
         }
         item["fields"] = fields
+        if let typed { UnsavedLogins.add(typed, to: &item) }
         if !website.host.isEmpty {
             let urls = item["urls"] as? [String] ?? [], added = website.addingHost(to: urls)
             if added != urls { item["urls"] = added }
@@ -1916,7 +2261,7 @@ final class AutoFillModel: ObservableObject {
     func dropAhead() {
         guard let a = ahead else { return }
         ahead = nil
-        if a.kept || saveRequest?.interactive == false { UnsavedLogins.release(a.id) } else { UnsavedLogins.drop(a) }
+        if a.kept || tapped || saveRequest?.interactive == false { UnsavedLogins.release(a.id) } else { UnsavedLogins.drop(a) }
     }
 
     /// F6: locks the open session and lets go of every login read from it (an error, a dismissed sheet, Cancel).
@@ -1935,6 +2280,7 @@ final class AutoFillModel: ObservableObject {
 
     func start() async {
         saveFailed = false; saveKept = false; keptCause = nil; formPassword = nil; itemError = false; nothingHere = false
+        saving = false; asksServer = false
         if isLocal { await startLocal(); return }
         if isLinked { readAhead(); await unlockLinked(); return }
         if !signedIn { phase = .error(String(localized: "Open Pass and sign in first.")); return }
@@ -2081,7 +2427,8 @@ final class AutoFillModel: ObservableObject {
     /// "Use a password instead" from the passkey sheet (PI-09i): the vault that sheet opened is read here as an unlock
     /// would (`cached`: an account's sealed copies, then the changes after them), and this sheet owns it from now on.
     /// `handed`: what that session asks the server with; it knows the token.
-    func adopt(_ s: PassSession?, fetch handed: FillFetch? = nil, cached: Bool) async {
+    /// `server`: a second session of the account, for a save that asks from the copies (`saveQuestion`).
+    func adopt(_ s: PassSession?, fetch handed: FillFetch? = nil, cached: Bool, server: PassSession? = nil) async {
         guard let s else { await start(); return }
         let f = handed ?? fetch, keep = keep, saving = mode == .save
         let since = unlockGuard.begin()
@@ -2089,6 +2436,7 @@ final class AutoFillModel: ObservableObject {
         let result: Result<Loaded, Error> = await Task.detached(priority: .userInitiated) {
             do {
                 if saving, cached {
+                    if let server, let l = try Self.saveQuestion(s, fetch: f, keep: keep, over: { server }) { return .success(l) }
                     let l = try Self.saveList(s, fetch: f, keep: keep)
                     return .success(Loaded(items: l.items, usages: [], session: s, cached: true, vaults: l.vaults))
                 }
@@ -2101,7 +2449,7 @@ final class AutoFillModel: ObservableObject {
         }.value
         switch result {
         case .success(let l):
-            guard unlockGuard.keep(l.session, since: since) else { phase = .locked; return }
+            guard unlockGuard.keep(l.session, since: since) else { l.server?.end(); phase = .locked; return }
             if cached, !saving, f.planState != .offline {
                 let news = OneItem.Answer<News>()
                 DispatchQueue.global(qos: .userInitiated).async { news.set(Result { try Self.news(l.session, fetch: f, keep: keep) }) }
@@ -2127,7 +2475,13 @@ final class AutoFillModel: ObservableObject {
             Self.timing.notice("faceid_to_rows_ms=\(Int(Date().timeIntervalSince(t) * 1000)) items=\(l.items.count)")
             #endif
         }
-        if mode == .save, let req = saveRequest { resolveSave(req) } else { fillWanted() }
+        guard mode == .save, let req = saveRequest else { fillWanted(); return }
+        asksServer = false; heeding = false; wantsNew = false; tapped = false; typed = nil
+        guard let server = l.server else { resolveSave(req); return }
+        saveServer = server
+        let asks = asksPerson(req)
+        if asks { resolveSave(req) } else { asksServer = true; phase = .loading }
+        followServer(req, asked: asks)
     }
 
     /// A QuickType pick fills the login its record names at once (in code mode: its current one-time code). A missing
@@ -2182,6 +2536,8 @@ final class AutoFillModel: ObservableObject {
         var usesKnown = true
         /// The vault list read for a save, when the list was made for one.
         var vaults: [VaultInfo] = []
+        /// A save whose list came from the copies: the server's answer is still to come, or did not come.
+        var server: SaveServer?
         var whole: Bool { news == nil && usesKnown }
     }
 
@@ -2265,11 +2621,13 @@ final class AutoFillModel: ObservableObject {
 
     /// What a save is decided on: every vault as the server has it now (its changes go into the copies first), or with no network
     /// the copies. Logins that are still waiting to be saved go in before that, so a second try finds them. The vault list
-    /// read here goes back with the items, so a save does not ask for it again.
-    nonisolated private static func saveList(_ s: PassSession, fetch f: FillFetch, keep: AFKeep) throws -> (items: [AFItem], vaults: [VaultInfo]) {
-        UnsavedLogins.flush(session: s)
+    /// read here goes back with the items, so a save does not ask for it again. `live`: only the server's own answer counts, no
+    /// network throws. `waited`: only these entries go in, not what the person is saving right now.
+    nonisolated private static func saveList(_ s: PassSession, fetch f: FillFetch, keep: AFKeep, live: Bool = false, waited: Set<String>? = nil) throws -> (items: [AFItem], vaults: [VaultInfo]) {
+        UnsavedLogins.flush(session: s, only: waited)
         let vaults = try Decode.vaults(try s.listVaults())
         if VaultRowsCache.save(from: s) { UnsavedLogins.learnTravel(vaults, fetch: f, token: f.currentToken) }
+        else if live { throw f.silence }
         // The question shows sooner: the vaults are pulled side by side, and the answers are put in the list's order after.
         let lock = NSLock()
         var reads: [Int: [AFItem]] = [:]
@@ -2280,7 +2638,7 @@ final class AutoFillModel: ObservableObject {
             var failed: Error?
             autoreleasepool {
                 do {
-                    let p = try ItemCache.pull(session: s, vaultId: v.id, shown: nil)
+                    let p = try ItemCache.pull(session: s, vaultId: v.id, shown: nil, live: live)
                     p.persist()
                     items = p.items
                 } catch { failed = error; items = ItemCache.load(session: s, vaultId: v.id)?.items }
@@ -2288,12 +2646,40 @@ final class AutoFillModel: ObservableObject {
             let list = items.map { afItems($0, keep: keep, sorted: false, readOnly: !LastSaveVault.canChange(v)) }
             lock.withLock {
                 if let list { reads[i] = list }
-                if let failed, failure == nil { failure = failed }
+                if let failed, failure == nil || ItemCache.isOffline(failed) { failure = failed }
             }
         }
-        if let failure, reads.isEmpty { throw failure }
+        if let failure, reads.isEmpty || live && ItemCache.isOffline(failure) { throw failure }
         let out = (0..<vaults.count).flatMap { reads[$0] ?? [] }
         return (out, vaults)
+    }
+
+    /// The list a save asks its question from: the server's when it answers within `OneItem.wait`, as a pick waits, else the copies,
+    /// with the server still being asked (`Loaded.server`). nil: not every vault has a copy that opens here, so only the server can
+    /// say it. Throws when the server refuses this device. `open`: a second session, for the server alone.
+    nonisolated private static func saveQuestion(_ s: PassSession, fetch f: FillFetch, keep: AFKeep, over open: () throws -> PassSession) throws -> Loaded? {
+        guard let rows = VaultRowsCache.rows(), !rows.isEmpty else { return nil }
+        let ids = rows.map(\.id), known = Set(ids)
+        guard known.isSubset(of: ItemCache.vaults()),
+              let vaults = try? f.unlock({ try Decode.vaults(try s.listVaults()) }), Set(vaults.map(\.id)) == known,   // the kept rows, no request
+              let net = try? open() else { return nil }
+        let waited = UnsavedLogins.ids()
+        let server = SaveServer(net: net, read: {
+            f.askIfEnded(net)   // somebody may have paid since the refusal
+            if f.planState == .offline { throw f.silence }
+            let l = try Self.saveList(net, fetch: f, keep: keep, live: true, waited: waited)
+            s.setPassState(state: f.planState)
+            if Set(l.vaults.map(\.id)) != known { _ = try? s.listVaults() }   // the session that writes learns the new vault's key
+            return SaveServer.List(items: l.items, vaults: l.vaults)
+        }, why: { f.silence })
+        guard let l = copied(s, ids, keep: keep) else { server.end(); return nil }
+        var out = Loaded(items: l.items, usages: [], session: s, cached: true, vaults: vaults)
+        switch server.value(atMost: OneItem.wait) {
+        case .success(let now)?: server.end(); out.items = now.items; out.vaults = now.vaults
+        case .failure(let e)? where OneItem.refuses(e): server.end(); throw e
+        default: out.server = server
+        }
+        return out
     }
 
     /// The same list from the copies alone, no request; nil when one of them does not open on its own.
@@ -2418,6 +2804,8 @@ final class AutoFillModel: ObservableObject {
         let named = named, prefetched = copyAhead, code = mode == .codes, saving = mode == .save
         let req = saving ? saveRequest : nil, pg = page, link = pg.host.isEmpty ? app : nil, sealed1 = OneItem.Answer<UnsavedLogins.Ahead>()
         let since = unlockGuard.begin()
+        let waits: @MainActor @Sendable () -> Void = { [weak self] in self?.asksServer = true }
+        asksServer = false
         phase = .loading
         let result: Result<Loaded, Error> = await Task.detached(priority: .userInitiated) {
             do {
@@ -2426,6 +2814,15 @@ final class AutoFillModel: ObservableObject {
                 s.setPassState(state: f.planState)
                 if saving {
                     if let req, let a = Self.sealAhead(s, req, page: pg, app: link) { sealed1.set(.success(a)) }
+                    let asked = try Self.saveQuestion(s, fetch: f, keep: keep) {
+                        let net = PassSession.signedOut(fetch: f)
+                        try f.unlock { try ks.unlockWithSecret(net, slot: slot, sealed: sealed, secret: secret, sealedSession: sealedSession, deviceId: device, passwordFallback: false) }
+                        VaultRowsCache.load(into: net)
+                        net.setPassState(state: f.planState)
+                        return net
+                    }
+                    if let asked { return .success(asked) }
+                    await waits()   // no copies to ask from
                     f.askIfEnded(s)   // somebody may have paid since the refusal
                     let l = try Self.saveList(s, fetch: f, keep: keep)
                     return .success(Loaded(items: l.items, usages: [], session: s, cached: true, vaults: l.vaults))
@@ -2485,7 +2882,7 @@ final class AutoFillModel: ObservableObject {
         if unlockGuard.begin() != since { dropAhead() }   // closed meanwhile
         switch result {
         case .success(let l):
-            guard unlockGuard.keep(l.session, since: since) else { phase = .locked; return }
+            guard unlockGuard.keep(l.session, since: since) else { l.server?.end(); phase = .locked; return }
             if let one = l.one { fillNamed(one, l); return }
             if let news = l.news { changes = Task { await take(news, session: l.session) } }
             load(l)
@@ -2735,6 +3132,7 @@ struct AutoFillSheet: View {
 
     @ViewBuilder private var content: some View {
         switch m.phase {
+        case .loading where m.asksServer: checking
         case .locked, .loading: locked
         case .handOver: handOver
         case .ready:
@@ -2748,6 +3146,14 @@ struct AutoFillSheet: View {
         }
     }
 
+    /// The vault is open, and the save waits for the server's list before it asks or says anything.
+    private var checking: some View {
+        AFMessage(symbol: "arrow.triangle.2.circlepath", title: String(localized: "Checking your vault"),
+                  text: String(localized: "Pass asks the server for your latest logins first, so nothing is saved twice."),
+                  titleId: "af-asks-server")
+            .safeAreaInset(edge: .bottom) { ProgressView().padding(.bottom, 24).accessibilityHidden(true) }
+    }
+
     // PI-09: locked
     private var locked: some View {
         AFMessage(symbol: "lock", title: m.isLocal ? String(localized: "Unlock Pass") : String(localized: "Pass is locked"),
@@ -2758,8 +3164,8 @@ struct AutoFillSheet: View {
                       : m.mode == .codes
                       ? String(localized: "Unlock to see the one-time codes saved for this site. Nothing is filled until you pick one.")
                       : m.isLocal
-                      ? String(localized: "Use \(Biometry.word), or open Pass to unlock it. Nothing is filled until you pick a login.")
-                      : String(localized: "Unlock to see the logins saved for this site. Nothing is filled until you pick one."),
+                      ? String(localized: "Use \(Biometry.word), or open Pass to unlock it. Unlock to fill your login for this site.")
+                      : String(localized: "Unlock to fill your login for this site."),
                   titleId: "af-locked", offlineBadge: m.isLocal)
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
@@ -2781,10 +3187,10 @@ struct AutoFillSheet: View {
         AFMessage(symbol: "lock",
                   title: m.noSecret || m.isLocal ? String(localized: "Turn on \(Biometry.word) in Pass") : String(localized: "Open Pass to unlock"),
                   text: m.noSecret
-                    ? String(localized: "Turn on \(Biometry.word) or passcode unlock in Pass to use AutoFill: open Pass, go to Settings, and switch on Unlock with \(Biometry.word). Nothing is filled until you pick a login.")
+                    ? String(localized: "Turn on \(Biometry.word) or passcode unlock in Pass to use AutoFill: open Pass, go to Settings, and switch on Unlock with \(Biometry.word). Unlock to fill your login for this site.")
                     : m.isLocal
-                    ? String(localized: "Turn on \(Biometry.word) in Pass to use AutoFill. Open Pass, go to Settings, and switch on Unlock with \(Biometry.word). Nothing is filled until you pick a login.")
-                    : String(localized: "Open Pass and unlock it once. Then \(Biometry.word) works here. Nothing is filled until you pick a login."),
+                    ? String(localized: "Turn on \(Biometry.word) in Pass to use AutoFill. Open Pass, go to Settings, and switch on Unlock with \(Biometry.word). Unlock to fill your login for this site.")
+                    : String(localized: "Open Pass and unlock it once. Then \(Biometry.word) works here. Unlock to fill your login for this site."),
                   titleId: "af-hand-over", textId: "af-hand-over-text")
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {

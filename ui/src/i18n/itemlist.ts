@@ -75,4 +75,6 @@ export const en: Record<string, string> = {
   'itemlist.noUser': 'No username on this item',
   'itemlist.noPass': 'No password on this item',
   'itemlist.noCode': 'No code on this item',
+  'itemlist.unread1': '1 item needs a newer version of Pass. It is safe and stays where it is.',
+  'itemlist.unread': '{n} items need a newer version of Pass. They are safe and stay where they are.',
 }

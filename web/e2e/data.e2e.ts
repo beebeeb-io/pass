@@ -12,7 +12,7 @@ const SOURCE: Record<string, string> = {
   '1password.csv': '1Password', 'bitwarden.csv': 'Bitwarden', 'bitwarden.json': 'Bitwarden', 'chrome.csv': 'Chrome', 'edge.csv': 'Edge',
   'firefox.csv': 'Firefox', 'keepass.csv': 'KeePass', 'keepassxc.csv': 'KeePass', 'keepass.xml': 'KeePass', 'keeper.csv': 'Keeper',
   'keeper.json': 'Keeper', 'lastpass.csv': 'LastPass', 'nordpass.csv': 'NordPass', 'proton.csv': 'Proton', 'proton.json': 'Proton',
-  'safari.csv': 'Safari', 'dashlane.json': 'Dashlane',
+  'safari.csv': 'Apple Passwords', 'dashlane.json': 'Dashlane',
 }
 // beebeeb-pass.json is the raw content of our encrypted file (the app asks for a password); the export test covers that path.
 const files = readdirSync(FIX).filter((f) => f in SOURCE)

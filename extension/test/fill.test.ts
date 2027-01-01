@@ -65,6 +65,8 @@ async function setup() {
   const rows = [
     { id: 'shop', item: login('Shop', 'https://shop.example', { totp: 'JBSWY3DP', tags: ['work'], favorite: true }) },
     { id: 'old', item: login('Old', 'https://shop.example', { totp: 'AAAA', trashed: 5 }) },
+    { id: 'hub', item: login('A hub', 'https://github.com', { totp: 'JBSWY3DP' }) },
+    { id: 'gist', item: { ...login('Gist', 'https://gist.github.com', { totp: 'JBSWY3DP' }), fields: [{ id: 'u', name: 'Username', kind: 'text', value: 'gister' }, { id: 'p', name: 'Password', kind: 'hidden', value: 'pw-gist' }] } as Item },
     { id: 'visa', item: card },
     { id: 'me', item: { type: 'identity', title: 'Me', urls: [], notes: '', created: 1, updated: 1, fields: [{ id: 'n', name: 'Name', kind: 'text', value: 'Ada Lovelace' }] } as Item },
   ].map((r) => ({ ...r, revision: 3, deleted: false }))
@@ -130,6 +132,36 @@ test('save prompts: new card once, known card never; update goes through updateP
   expect((await call({ t: 'save' })).ok).toBe(true)
   expect(saved.at(-1)).toMatchObject({ id: 'shop', rev: 3, item: { totp: 'JBSWY3DP', tags: ['work'], favorite: true } })
   expect(saved.at(-1).item.fields.find((f: any) => f.id === 'p').value).toBe('rotated')
+})
+
+test('a login of another address of the site: offered with its address and filled; its code only on its own host and under it', async () => {
+  const { call } = await setup()
+  const gist = 'https://gist.github.com/login', hub = 'https://github.com/login', codes = { t: 'listKind', kind: 'totp' }
+  const items = (await call({ t: 'list' }, gist)).items
+  expect(items.map((i: any) => [i.id, i.hosts])).toEqual([['gist', undefined], ['hub', 'github.com']]) // this address first, then the rest of the site
+  expect((await call({ t: 'fill', vaultId: 'v', id: 'hub' }, gist)).data).toEqual({ username: 'me', password: 'pw-A hub' })
+  expect((await call({ t: 'list' }, hub)).items.map((i: any) => [i.id, i.hosts])).toEqual([['hub', undefined], ['gist', 'gist.github.com']])
+  expect((await call(codes, gist)).items.map((i: any) => i.id).sort()).toEqual(['gist', 'hub'])
+  for (const url of [hub, 'https://api.github.com/']) {
+    expect((await call(codes, url)).items.map((i: any) => i.id)).toEqual(['hub'])
+    expect((await call({ t: 'fillKind', kind: 'totp', vaultId: 'v', id: 'gist' }, url)).ok).toBe(false)
+  }
+  const other = await call({ t: 'fill', vaultId: 'v', id: 'hub' }, 'https://github.io/')
+  expect(other).toEqual({ ok: false, error: 'no matching login for this site' })
+})
+test('after a fill of a login of another address nothing is asked; a changed password names that address', async () => {
+  const { call, saved } = await setup()
+  const api = 'https://api.github.com/login'
+  expect((await call({ t: 'fill', vaultId: 'v', id: 'hub' }, api)).ok).toBe(true)
+  expect(await call({ t: 'submitted', username: 'me', password: 'pw-A hub' }, api)).toEqual({ ok: true })
+  expect((await call({ t: 'pending' }, api)).offer).toBeUndefined()
+  expect(saved).toEqual([]) // no website added
+  expect((await call({ t: 'submitted', username: 'me', password: 'rotated' }, api)).offer).toMatchObject({ kind: 'update', title: 'A hub', savedFor: 'github.com' })
+  expect((await call({ t: 'pending' }, api)).offer).toMatchObject({ kind: 'update', savedFor: 'github.com' })
+  expect((await call({ t: 'save' }, api)).ok).toBe(true)
+  expect(saved.at(-1)).toMatchObject({ id: 'hub', rev: 3, item: { urls: ['https://github.com'] } })
+  // The login of the address itself goes first, and is not said to be of another one.
+  expect((await call({ t: 'submitted', username: 'gister', password: 'rotated' }, 'https://gist.github.com/')).offer).toEqual({ kind: 'update', title: 'Gist', username: 'gister', host: 'gist.github.com' })
 })
 
 test('inline menu gates', () => {

@@ -11,6 +11,8 @@ import { callout, confirmDialog, dialog, field, menu, pill, segmented, toggleSwi
 import { askSignOut, signingOut } from './signout.ts'
 import { openKeyEntry } from './key-entry.ts'
 import { writable } from './plan.ts'
+import { canInstall, openStore } from './onboard.ts'
+import { appsRows } from './apps-card.ts'
 
 type Tab = 'general' | 'autolock' | 'autofill' | 'appearance' | 'data' | 'desktop' | 'about'
 
@@ -274,7 +276,7 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
   }
 
   async function about(): Promise<Node[]> {
-    const [email, dk] = await Promise.all([pass.email().catch(() => ''), desktopState()])
+    const [email, dk, offer] = await Promise.all([pass.email().catch(() => ''), desktopState(), ext ? Promise.resolve(undefined) : canInstall(ctx.opts)])
     const cr = chromeApi()
     const version: string = (ext && cr?.runtime?.getManifest?.().version) || 'web'
     const update = () => {
@@ -296,9 +298,13 @@ export function settingsPanel(ctx: Ctx, panel?: Panel): HTMLElement {
         ...(ext ? [h('div', { class: 'set-row' }, icon('laptop', 18), h('div', { class: 'txt' }, h('span', { class: 't' }, t('set2.ab.desktop')), h('span', { class: 's' }, dk?.paired ? t('set2.dk.connected') : t('set2.dk.notpaired'))),
           h('div', { class: 'ctl' }, pill(dk?.paired ? t('set2.dk.connected') : t('set2.dk.not'), dk?.paired ? 'ok' : 'neutral')))] : []),
         arrow('chevron-right', t('set2.ab.updates'), update)),
+      ...(offer ? [card(h('div', { class: 'set-row' }, icon('globe', 18), h('div', { class: 'txt' }, h('span', { class: 't' }, t('settings.ext')), h('span', { class: 's' }, t('settings.ext.sub'))),
+        h('div', { class: 'ctl' }, h('button', { type: 'button', onclick: () => openStore(offer.url) }, t('onboard.install', { browser: t(`onboard.browser.${offer.browser}`) })))))] : []),
       card(...(ext ? [arrow('chevron-right', t('set2.ab.setup'), setup)] : []),
         h('a', { class: 'set-row set-btn set-plain', href: 'https://beebeeb.io/privacy', target: '_blank', rel: 'noopener noreferrer' }, h('div', { class: 'txt' }, h('span', { class: 't' }, t('set2.ab.privacy'))), h('div', { class: 'ctl' }, icon('link-out', 14))),
         arrow('chevron-right', t('set2.ab.licences'), licences)),
+      h2(t('apps.title')),
+      card(...appsRows()),
       signOut]
   }
 

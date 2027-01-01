@@ -5,7 +5,6 @@ use super::env_path;
 pub const UNLOCK_NAME: &str = "Windows Hello";
 pub const OS_NAME: &str = "Windows";
 pub const DEVICE_NAME: &str = "this PC";
-pub const PRIMARY_MODIFIER: &str = "Ctrl";
 pub const QUICK_SHORTCUT: &str = "ctrl+shift+\\";
 
 /// `%APPDATA%\Beebeeb Pass` on Windows, else the XDG data home.

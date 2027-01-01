@@ -41,6 +41,8 @@ pub fn place_panel() {
     // Top of the panel a third of the way down the usable area.
     let top = vis.origin.y + vis.size.height - vis.size.height / 6.0;
     let frame = NSRect::new(NSPoint::new(x, top - h), NSSize::new(w, h));
+    // No traffic lights over the search box: the panel has none.
+    super::window::set_panel(true);
     let _: () = unsafe { msg_send![win, setFrame: frame, display: true] };
     PLACED.store(true, Ordering::Relaxed);
 }
@@ -125,7 +127,15 @@ impl State {
             self.quick_query.clear();
             self.quick_sized = true;
             #[cfg(windows)]
-            crate::floor::QUICK.store(true, std::sync::atomic::Ordering::Relaxed);
+            {
+                crate::floor::QUICK.store(true, std::sync::atomic::Ordering::Relaxed);
+                // Bring the panel forward before the frame is drawn, so the search box that asks for the cursor gets it.
+                super::APP.with(|a| {
+                    if let Some(h) = a.borrow().as_ref() {
+                        h.open();
+                    }
+                });
+            }
             tx.resize_window(QUICK_SIZE);
         } else {
             self.quick_pending = true;

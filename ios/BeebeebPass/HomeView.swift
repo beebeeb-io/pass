@@ -368,6 +368,7 @@ private struct HomeList: View, Equatable {
                 if planLine {
                     Section { PlanLine().environmentObject(app).listRowInsets(EdgeInsets()).listRowBackground(Color.clear) }
                 }
+                AutoFillCard(logins: items.filter { $0.item.type == "login" }.count, planLine: planLine)
                 if !recent.isEmpty {
                     Section("Recently used") { ForEach(recent) { itemRow($0, recent: true) } }
                 }
@@ -406,6 +407,7 @@ private struct HomeList: View, Equatable {
                 ItemMonogram(row: row)
                 RowWords { Text(verbatim: row.item.title) } second: {
                     Text(verbatim: row.subtitle).font(.subheadline).foregroundStyle(.secondary)
+                        .fitLines().truncationMode(.middle)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 PasskeyBadge(row.item.hasPasskey)

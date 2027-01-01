@@ -1,5 +1,5 @@
 // The save / update prompts (frames 33, 34): a new login with the username shown, the password readable and the vault picked here; a new
-// password with before and after and "Save as new"; a site added to a saved login; a card to save. The frame is an extension page, so it
+// password with before and after and "Save as new", and the address it is saved for when that is another one of this site; a site added to a saved login; a card to save. The frame is an extension page, so it
 // may hold the password the page submitted (the worker hands it over only on the frame's ask); the page sees none of it.
 import { bar } from './locked.ts'
 import { copyButton, el, emit, icon, plansButton, send } from './kit.ts'
@@ -88,6 +88,7 @@ function offerCard(ctx: Ctx, o: Full): HTMLElement {
     return card
   }
   card.append(el('div', 'ttl', user ? `Update password for ${user}?` : `Update password in “${o.title}”?`))
+  if (o.savedFor) card.append(el('div', 'body', `Saved for ${o.savedFor}`))
   const ba = el('div', 'ba')
   for (const [k, v] of [['Before', o.before], ['After', pw]] as const) {
     if (!v) continue

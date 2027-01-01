@@ -3,7 +3,7 @@ import { t } from '../../../ui/src/i18n.ts'
 import type { DesktopStatus, LockInfo } from '../../../ui/src/pass.ts'
 import { bioAsking, bioWith, isLinux, isWindows } from '../platform.ts'
 import type { PopupView } from '../popup-state.ts'
-import { pass, h, show, markBad, openVaultTab, svgEl } from './common.ts'
+import { pass, app, h, show, markBad, openVaultTab, svgEl } from './common.ts'
 import { authForm, icon, adoptCss, lockStyles, lockBar, lkField, stayLine, banner, sessionEndedScreen, offline, OFFLINE_TEXT, FINGERPRINT } from './auth.ts'
 import { render, signOutAsked } from './router.ts'
 
@@ -87,20 +87,35 @@ export async function unlockScreen(want: boolean | View = false, note?: string):
     // A browser signed in with another device has no sealed key: once its session is gone the password signs it in again, the master key cannot.
     return (await pass.state().catch(() => '')) === 'signed-out' ? sessionEndedScreen(note) : phraseScreen()
   }
-  const [info, st, email] = await Promise.all([
+  const stP = desktopState()
+  const [info, email] = await Promise.all([
     pass.lockInfo().catch((): LockInfo => ({ pin: false, passkey: false, attempts: 0, waitUntilMs: 0, sessionEnded: false })),
-    desktopState(),
     pass.email().catch(() => ''),
   ])
   if (info.sessionEnded) return sessionEndedScreen(note)
-  const first: View = st ? 'touch' : info.pin ? 'pin' : 'password'
-  const view: View = want === true ? 'password' : want === false ? first : want
-  const go = (v: View, n?: string) => { quiet = false; void unlockScreen(v, n) } // a click: someone is there
-  if (view === 'touch' && st) touchView(info, email, go, st)
-  else if (view === 'pin' && info.pin) pinView(info, !!st, go, email)
-  else passwordView(info, email, !!st, go, note)
+  const first: View = info.pin ? 'pin' : 'password'
+  const wanted: View = want === true ? 'password' : want === false ? first : want
+  const initial: View = wanted === 'pin' && !info.pin ? 'password' : wanted === 'touch' ? first : wanted
+  const go = (v: View, n?: string): void => { quiet = false; void unlockScreen(v, n) }
   const cutLine = info.cutImport ? 'lockscreen.cutImport' : info.cut ? 'lockscreen.cut' : info.cutExport ? 'lockscreen.cutExport' : ''
-  if (cutLine) document.querySelector('.lk .lk-foot')?.before(h('p', { class: 'lk-sub', style: 'margin-top: 12px' }, t(cutLine)))
+  let shown: Element | null = null
+  const draw = (v: View, withTouch: boolean, st?: DesktopState) => {
+    if (v === 'touch' && st) touchView(info, email, go, st)
+    else if (v === 'pin' && info.pin) pinView(info, withTouch, go, email)
+    else passwordView(info, email, withTouch, go, note)
+    if (cutLine) document.querySelector('.lk .lk-foot')?.before(h('p', { class: 'lk-sub', style: 'margin-top: 12px' }, t(cutLine)))
+    shown = app.firstElementChild
+  }
+  draw(initial, false)
+  void stP.then((st) => {
+    if (!st || want === true) return
+    if (app.firstElementChild !== shown) return // the person moved on to another screen
+    const input = document.querySelector('.screen input') as HTMLInputElement | null
+    if (input && input.value) return // already typing a password
+    if (document.querySelector('.lk-pin-dots i.f')) return // already typing a PIN
+    if (wanted === 'touch' || want === false) draw('touch', false, st)
+    else draw(initial, true, st)
+  })
 }
 
 function touchView(info: LockInfo, email: string, go: (v: View, n?: string) => void, st?: DesktopState) {

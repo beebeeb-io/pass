@@ -25,10 +25,11 @@ import * as exp from './i18n/export.ts'
 import * as account from './i18n/account.ts'
 import * as plan from './i18n/plan.ts'
 import * as onboard from './i18n/onboard.ts'
+import * as apps from './i18n/apps.ts'
 
 const CATALOGS: Record<string, Record<string, string>>[] = [
   auth, shell, vaults, item, editor, generator, imp, settings, clipboard, lockscreen, signup, recover, link,
-  itemlist, cmdk, history, attachments, share, send, emergency, travel, health, exp, account, plan, onboard,
+  itemlist, cmdk, history, attachments, share, send, emergency, travel, health, exp, account, plan, onboard, apps,
 ].map((m) => ({ en: m.en }))
 
 let current = 'en'

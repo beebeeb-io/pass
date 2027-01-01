@@ -54,6 +54,7 @@ export function itemList(ctx: Ctx, filter: ListFilter): { el: HTMLElement; reado
   let rows: ItemRow[] = ctx.rows
   let vid = ctx.vault.id
   let loading = false
+  let unread = 0
   let shared = new Map<string, string>() // itemId -> who shared it
   let menu: { close(): void } | undefined
   let wl: WindowedList<Entry> | undefined
@@ -70,6 +71,13 @@ export function itemList(ctx: Ctx, filter: ListFilter): { el: HTMLElement; reado
     burst = setTimeout(() => { burst = undefined; if (root.isConnected) void reload().catch(() => undefined) }, 300)
   })
 
+  /** `unread` from the list answer (Pass.unread; absent on an old host reads as 0). */
+  const readUnread = async (vaultId: string): Promise<number> => {
+    const fn = ctx.pass.unread
+    if (!fn) return 0
+    try { return await fn.call(ctx.pass, vaultId) || 0 } catch { return 0 }
+  }
+
   async function reload() {
     const target = f.vaultId ?? ctx.vault.id
     if (target === ctx.vault.id) { await ctx.load(); rows = ctx.rows; vid = ctx.vault.id /* another one when the vault was gone */ } else {
@@ -81,6 +89,7 @@ export function itemList(ctx: Ctx, filter: ListFilter): { el: HTMLElement; reado
       }
       loading = false
     }
+    unread = await readUnread(vid)
     draw()
   }
 
@@ -229,26 +238,32 @@ export function itemList(ctx: Ctx, filter: ListFilter): { el: HTMLElement; reado
     }
     body.replaceChildren(...list)
     const trashed = rows.filter((r) => r.item.trashed && !isKeyEntry(r.item))
+    const unreadNote = unread > 0 && !f.trash
+      ? [h('p', { class: 'il-unread sub', role: 'status' }, unread === 1 ? t('itemlist.unread1') : t('itemlist.unread', { n: String(unread) }))]
+      : []
     root.replaceChildren(
       h('div', { class: 'chips il-chips', role: 'group', 'aria-label': t('itemlist.chips') },
         chipBtn(t('itemlist.chipAll'), undefined), ...CHIP_TYPES.map((ty) => chipBtn(TYPE_PLURAL[ty]!, ty))),
       ...(f.trash ? [h('div', { class: 'il-trashbar' }, callout({ tone: 'info', icon: 'trash', body: t('itemlist.trashNote') }),
         ...(!canWrite() ? [] : [h('button', { class: 'edit danger', type: 'button', disabled: trashed.length ? false : true, onclick: async () => {
           if (trashed.length && await confirmDialog({ title: trashed.length === 1 ? t('itemlist.confirmEmptyTitleOne') : t('itemlist.confirmEmptyTitle', { n: trashed.length }), body: t('itemlist.confirmBody'), confirm: t('itemlist.deleteForever'), cancel: t('itemlist.keep'), danger: true })) void remove(trashed, t('itemlist.done.empty')) } }, icon('trash', 14), t('itemlist.emptyTrashBtn'))]))] : []),
-      body)
+      body, ...unreadNote)
   }
 
   draw()
   void (async () => {
     if (f.vaultId && f.vaultId !== ctx.vault.id) await reload()
+    else { const n = await readUnread(vid); if (n !== unread && root.isConnected) { unread = n; draw() } }
     try { const s = await ctx.pass.sharedItems(true); shared = new Map(s.filter((x) => x.vaultId === vid && x.from).map((x) => [x.itemId, x.from!])); if (shared.size) draw() } catch { /* sharing not available */ }
   })()
   return {
     el: root,
     get vault() { return vid },
     update(next: ListFilter) {
+      const prevVault = f.vaultId ?? ctx.vault.id
       f = { ...next }
       if (!f.vaultId) { rows = ctx.rows; vid = ctx.vault.id }
+      if ((f.vaultId ?? ctx.vault.id) !== prevVault) void readUnread(vid).then((n) => { if (n !== unread && root.isConnected) { unread = n; draw() } }).catch(() => undefined)
       draw()
     },
     select() {

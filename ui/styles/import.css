@@ -43,3 +43,5 @@ a.btn { background: var(--card); color: var(--ink); border: 1px solid var(--line
 .imp-into { display: flex; align-items: center; gap: 10px; }
 .imp-into { justify-content: flex-start; }
 .imp-src { overflow: hidden; } .imp-src b, .imp-src small { max-width: 100%; box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.imp-steps { margin: 6px 0 0; padding-left: 18px; font-size: var(--fs-cap); line-height: var(--lh-cap); color: var(--ink-3); white-space: normal; }
+.imp-steps li + li { margin-top: 3px; }

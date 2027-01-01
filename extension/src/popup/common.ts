@@ -114,7 +114,15 @@ export function totpLive(secret: string, mk: (code: string, ringEl: HTMLElement)
   return box
 }
 export const show = (...n: Node[]) => {
-  app.replaceChildren(h('div', { class: 'screen' }, ...n))
+  const screen = h('div', { class: 'screen' }, ...n)
+  // .screen is the list's own scroll container; scroll events do not bubble to the document.
+  screen.addEventListener?.('scroll', () => {
+    if (!app.querySelector?.('.search')) return // only the list's own scroll
+    st.vScroll = Math.round(screen.scrollTop ?? 0)
+    clearTimeout(scrollTimer)
+    scrollTimer = setTimeout(() => track('list'), 200)
+  }, { passive: true })
+  app.replaceChildren(screen)
   if (!app.querySelector?.('.detail')) st.openDetail = undefined
   ;(app.querySelector?.('[autofocus]') as HTMLElement | null)?.focus?.()
 }
@@ -131,7 +139,7 @@ export function track(screen: Where, vaultId = st.vVault, itemId?: string) {
   if (!st.vAccount) return
   void saveView({ account: st.vAccount, screen, vaultId, itemId, type: st.vType, q: st.vQ || undefined, scroll: st.vScroll || undefined, at: Date.now() })
 }
-export const scroller = () => document.scrollingElement as HTMLElement | null | undefined
+export const scroller = () => (document.querySelector('.screen') as HTMLElement | null) ?? (document.scrollingElement as HTMLElement | null | undefined)
 let scrollTimer: ReturnType<typeof setTimeout> | undefined
 
 

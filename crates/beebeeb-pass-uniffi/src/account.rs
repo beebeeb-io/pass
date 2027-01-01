@@ -470,13 +470,15 @@ impl PassSession {
 
     /// After a password sign-in: opens the server's password copy with `password`, proves the key against the
     /// account and unlocks. `false` (nothing installed, still signed in): no copy, an older server, a copy that
-    /// does not open or a key that is not the account's.
+    /// does not open or a key that is not the account's. A password that opened it is a right one: the
+    /// count of tries starts again.
     pub fn open_password_copy(&self, password: String) -> R<bool> {
         let mut g = self.ga()?;
-        Ok(block_on(password_copy::open_password_copy(
-            &mut g.auth,
-            &password,
-        ))?)
+        let opened = block_on(password_copy::open_password_copy(&mut g.auth, &password))?;
+        if opened {
+            beebeeb_pass::lock::reset_attempts();
+        }
+        Ok(opened)
     }
 
     /// For an unlocked session and the password just used: puts a current password copy on the server when it

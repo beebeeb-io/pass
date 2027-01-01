@@ -8,6 +8,9 @@ use crate::browser::{BrowserEvent, Browsers, PairPrompt};
 use crate::hello::HelloError;
 use beebeeb_pass::pair::AppState;
 
+/// What the welcome page says after the browser signed this computer out.
+const SIGNED_OUT_BROWSER: &str = "You were signed out because you signed out in your browser.";
+
 thread_local! {
     /// The question a browser sign-out raised: 0 when none is open, else that question's own number.
     static SIGN_OUT_ASK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -33,6 +36,12 @@ fn ask_clear() {
 }
 
 impl State {
+    /// The browser signed out: sign out here too, and the welcome page says why.
+    fn signed_out_by_browser(&mut self) {
+        self.sign_out();
+        self.problem = Some(SIGNED_OUT_BROWSER);
+    }
+
     /// Start the service over `dir`. Its threads reach the window through `inbox` and `wake`; the unlock
     /// secrets are read from the session at send time.
     #[cfg_attr(
@@ -107,7 +116,7 @@ impl State {
         if ask_is_open() {
             if e == BrowserEvent::Lock {
                 ask_clear();
-                self.sign_out();
+                self.signed_out_by_browser();
             }
             return;
         }
@@ -129,7 +138,7 @@ impl State {
                 } else if (self.keybag.is_some() || self.open.is_some())
                     && !self.ask_before_sign_out()
                 {
-                    self.sign_out();
+                    self.signed_out_by_browser();
                 }
             }
             BrowserEvent::RequestUnlock => self.browser_asks_unlock(),
@@ -156,7 +165,7 @@ impl State {
             Done::Quiet(Box::new(move |s: &mut State| {
                 if SIGN_OUT_ASK.with(|c| c.get()) == id {
                     ask_clear();
-                    s.sign_out();
+                    s.signed_out_by_browser();
                 }
             }))
         });
@@ -183,7 +192,7 @@ impl State {
         if self.screen == Screen::Locked || self.open.is_none() {
             ask_clear();
             if self.keybag.is_some() || self.screen == Screen::Locked {
-                self.sign_out();
+                self.signed_out_by_browser();
             }
             return true;
         }
@@ -202,7 +211,7 @@ impl State {
             return;
         }
         ask_clear();
-        self.sign_out();
+        self.signed_out_by_browser();
     }
 
     /// "Save and sign out": save the item, then sign out when the save is done. A save that fails leaves the reason in
@@ -256,7 +265,7 @@ impl State {
             Done::Quiet(Box::new(move |s: &mut State| {
                 if ok && s.live_gen == generation && SIGN_OUT_ASK.with(|c| c.get()) == ask {
                     ask_clear();
-                    s.sign_out();
+                    s.signed_out_by_browser();
                 }
             }))
         });

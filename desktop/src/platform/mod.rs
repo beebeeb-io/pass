@@ -41,10 +41,6 @@ pub fn device_name_cap() -> String {
         .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
         .unwrap_or_default()
 }
-/// The primary modifier's label: "Cmd" / "Ctrl".
-pub fn primary_modifier() -> &'static str {
-    imp::PRIMARY_MODIFIER
-}
 /// The global quick-access shortcut in Rune's syntax: Cmd-Shift-\ on macOS, Ctrl-Shift-\ elsewhere.
 pub fn quick_shortcut() -> &'static str {
     imp::QUICK_SHORTCUT

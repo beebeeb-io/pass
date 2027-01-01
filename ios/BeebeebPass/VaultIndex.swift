@@ -29,7 +29,7 @@ final class VaultIndex: ObservableObject {
     /// before it, an empty `all` means "not read yet", and Home, Search and Vaults show a skeleton instead.
     @Published private(set) var loaded = false
     /// Per vault: the revision the index holds now, for the live socket, push and QuickType.
-    private(set) var revisions: [String: UInt64] = [:]
+    @Published private(set) var revisions: [String: UInt64] = [:]
 
     /// Per vault: the list and the revision it was pulled at, so the next refresh pulls only the rows since.
     private var held: [String: Held] = [:]
@@ -52,6 +52,8 @@ final class VaultIndex: ObservableObject {
     struct Held: @unchecked Sendable {
         let revision: UInt64
         let items: [VaultItem]
+        let reached: UInt64
+        init(revision: UInt64, items: [VaultItem], reached: UInt64 = 0) { self.revision = revision; self.items = items; self.reached = max(revision, reached) }
     }
 
     /// What one refresh built off the main actor.
@@ -154,7 +156,7 @@ final class VaultIndex: ObservableObject {
         guard gen == generation, app.session === s, Self.canRefresh(stage: app.stage) else { return }
         // The same vaults at the same revisions: no build, no publish (nothing on screen changed).
         var same = list == shownVaults && pulled.count == have.count
-        if same { for (id, h) in pulled where have[id]?.revision != h.revision { same = false; break } }
+        if same { for (id, h) in pulled where have[id]?.reached != h.reached { same = false; break } }
         if same {
             if !loaded { loaded = true }
             pruneFresh()
@@ -174,7 +176,7 @@ final class VaultIndex: ObservableObject {
     /// One vault for `refreshOnce`, off the main actor: a list `loadItems` just noted when it is not older than what is
     /// held, else only the rows since what is held. nil: no answer (the caller keeps what is held).
     nonisolated private static func pull(_ id: String, session s: PassSession, cached: Bool, shown: Held?, noted: Held?) async -> Held? {
-        if let noted, noted.revision >= (shown?.revision ?? 0) { return noted }
+        if let noted, noted.reached >= (shown?.reached ?? 0) { return noted }
         let base = shown.map { (revision: $0.revision, items: $0.items) }
         do {
             let p: ItemCache.Pulled
@@ -185,27 +187,28 @@ final class VaultIndex: ObservableObject {
                 let d = try ItemCache.rows(json)
                 if d.rows.isEmpty { return shown }
                 let items = ItemCache.merge(base.items, changed: Set(d.rows.map(\.id)), live: try Decode.items(json, vault: id))
-                return Held(revision: d.revision, items: items)
+                return Held(revision: d.revision, items: items, reached: max(shown?.reached ?? 0, d.rows.map(\.revision).max() ?? 0))
             } else { p = try ItemCache.full(session: s, vaultId: id, cache: false) }
             if cached { p.persist() }
-            return Held(revision: p.revision, items: p.items)
+            return Held(revision: p.revision, items: p.items, reached: max(p.reached, shown?.reached ?? 0))
         } catch { return nil }
     }
 
     /// Drops noted lists the index holds at the same or a later revision now.
     private func pruneFresh() {
-        fresh = fresh.filter { (held[$0.key]?.revision ?? 0) < $0.value.revision }
+        fresh = fresh.filter { (held[$0.key]?.reached ?? 0) < $0.value.reached }
     }
 
     /// A list `loadItems` just pulled: the next pass uses it for that vault instead of asking again.
-    func note(_ vault: String, revision: UInt64, items: [VaultItem]) {
-        if let old = fresh[vault], old.revision > revision { return }
-        fresh[vault] = Held(revision: revision, items: items)
+    func note(_ vault: String, revision: UInt64, items: [VaultItem], reached: UInt64 = 0) {
+        let new = Held(revision: revision, items: items, reached: reached)
+        if let old = fresh[vault], old.reached > new.reached { return }
+        fresh[vault] = new
     }
 
     /// The list the index holds for a vault (or one noted newer, not yet published), for `loadItems`.
     func heldList(_ vault: String) -> (revision: UInt64, items: [VaultItem])? {
-        if let f = fresh[vault], f.revision >= (held[vault]?.revision ?? 0) { return (f.revision, f.items) }
+        if let f = fresh[vault], f.reached >= (held[vault]?.reached ?? 0) { return (f.revision, f.items) }
         return held[vault].map { ($0.revision, $0.items) }
     }
 
@@ -216,8 +219,8 @@ final class VaultIndex: ObservableObject {
     /// `all` and the search texts now, before the next pull. Remembered until a pull reaches `revision`.
     func take(vault: String, id: String, item: VaultItem?, revision: UInt64) {
         own[id] = (vault: vault, revision: revision, item: item)
-        if let h = held[vault] { held[vault] = Held(revision: h.revision, items: Self.placed(item, id: id, in: h.items)) }
-        if let f = fresh[vault] { fresh[vault] = Held(revision: f.revision, items: Self.placed(item, id: id, in: f.items)) }
+        if let h = held[vault] { held[vault] = Held(revision: h.revision, items: Self.placed(item, id: id, in: h.items), reached: h.reached) }
+        if let f = fresh[vault] { fresh[vault] = Held(revision: f.revision, items: Self.placed(item, id: id, in: f.items), reached: f.reached) }
         guard vaults.contains(where: { $0.id == vault }) else { return }
         all = Self.placed(item, id: id, in: all)
         if let item {
@@ -303,13 +306,14 @@ final class VaultIndex: ObservableObject {
         var nextHeld = b.held, kept = own.filter { listed.contains($0.value.vault) }, touched = false
         for (id, o) in own where listed.contains(o.vault) {
             guard let h = nextHeld[o.vault] else { continue }
-            if h.revision >= o.revision { kept[id] = nil; continue }
-            nextHeld[o.vault] = Held(revision: h.revision, items: Self.placed(o.item, id: id, in: h.items))
+            if h.reached >= o.revision { kept[id] = nil; continue }
+            nextHeld[o.vault] = Held(revision: h.revision, items: Self.placed(o.item, id: id, in: h.items), reached: h.reached)
             touched = true
         }
         own = kept
         held = nextHeld
-        revisions = nextHeld.mapValues { $0.revision }
+        let reached = nextHeld.mapValues { $0.reached }
+        if reached != revisions { revisions = reached }
         if !b.sameVaults { vaults = b.vaults }
         if !touched {
             texts = b.texts; heads = b.heads; sites = b.sites

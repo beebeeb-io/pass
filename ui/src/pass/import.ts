@@ -3,7 +3,7 @@ import type { PassCore } from './core.ts'
 import { serialise, wrote, wroteAll } from './items.ts'
 import { noteLost } from './lock.ts'
 import { Locked, bytesOf } from './types.ts'
-import type { ImportFormat, ImportFormatInfo, ImportPreview, ImportResult, SessionLike } from './types.ts'
+import type { ImportFormat, ImportFormatInfo, ImportPreview, ImportResult, ImportSource, SessionLike } from './types.ts'
 
 // `password` is for formats whose registry entry says needsPassword (kdbx, beebeeb); the host passes it on to wasm.
 type WithPw<F> = F extends (...a: infer A) => infer R ? (...a: [...A, string?]) => R : never
@@ -54,6 +54,10 @@ async function writing(core: PassCore, s: SessionLike, call: () => Promise<unkno
 export async function importFormats(core: PassCore): Promise<ImportFormatInfo[]> {
   if (!core.env.tools) throw new Error('import unavailable')
   return core.env.tools.importFormats()
+}
+export async function importSources(core: PassCore): Promise<ImportSource[]> {
+  if (!core.env.tools) throw new Error('import unavailable')
+  return core.env.tools.importSources()
 }
 export async function guessImportFormat(core: PassCore, fileName: string, firstBytes: Uint8Array | string): Promise<ImportFormat | null> {
   if (!core.env.tools) throw new Error('import unavailable')

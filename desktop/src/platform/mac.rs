@@ -5,7 +5,6 @@ use super::env_path;
 pub const UNLOCK_NAME: &str = "Touch ID";
 pub const OS_NAME: &str = "macOS";
 pub const DEVICE_NAME: &str = "this Mac";
-pub const PRIMARY_MODIFIER: &str = "Cmd";
 pub const QUICK_SHORTCUT: &str = "cmd+shift+\\";
 
 /// `~/Library/Application Support/Beebeeb Pass`.

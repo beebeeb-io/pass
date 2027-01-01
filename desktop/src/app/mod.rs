@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 use crate::draft::Draft;
 use crate::flow::{self, Fail, How, Opened, Shared};
 use crate::hello;
-use crate::importer::{self, Format};
+use crate::importer::Format;
 use crate::keybag::{self, Keybag};
 use crate::net::{self, Net};
 use crate::session::{Session, Snapshot};
@@ -38,7 +38,7 @@ mod continue_as;
 mod lock;
 pub use downgrade::{DELETE_WORD, DownStep};
 pub use local::LocalStep;
-pub use lock::{CUT_SAVE, LockUi, Press, Step, auto_lock_words};
+pub use lock::{CUT_SAVE, LockUi, Press, Step};
 pub use plan::SAVE_REFUSED;
 mod list;
 pub use list::{View, actions_for, counts, groups, in_view, tags};
@@ -1178,6 +1178,7 @@ mod tests {
 
     #[test]
     fn local_health_runs_without_the_breach_switch() {
+        let _one = health::begin();
         let dir = temp_dir();
         let mut s = app(&Server::default(), &dir);
         s.test_make_local("correct horse battery staple 42!");

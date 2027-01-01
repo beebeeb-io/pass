@@ -42,16 +42,6 @@ pub fn red_text(dark: bool) -> Color {
     }
 }
 
-/// `--color-green-text`: green words ("On", "Strong"): oklch(0.46, 0.13, 155) on light,
-/// oklch(0.72, 0.16, 155) on dark. `Theme::green` is for fills and dots only.
-pub fn green_text(dark: bool) -> Color {
-    if dark {
-        oklch(0.72, 0.16, 155.0)
-    } else {
-        oklch(0.46, 0.13, 155.0)
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Spacing (from --spacing-*)
 // ---------------------------------------------------------------------------

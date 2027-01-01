@@ -398,7 +398,8 @@ struct ShareSheet: View {
                             }
                             ForEach(Array(list.enumerated()), id: \.element.id) { i, x in
                                 let who = address(of: x)
-                                PersonLine(initial: String((who ?? unknownPerson).prefix(1)), title: who ?? unknownPerson, sub: sharedByLine(x, vault: row.vaultId), role: roleWord(x.role),
+                                let title = who ?? unknownSharePerson(x, vault: row.vaultId)
+                                PersonLine(initial: String(title.prefix(1)), title: title, sub: sharedByLine(x, vault: row.vaultId), role: roleWord(x.role),
                                            action: PersonAction(title: String(localized: "Stop sharing"),
                                                                 label: String(localized: "Stop sharing with \(who ?? thisPerson)", comment: "VoiceOver: take a shared item back; the value is an email address"),
                                                                 id: "share-stop-\(who ?? x.recipientId)") { itemLine = nil; stopping = x })
@@ -424,13 +425,17 @@ struct ShareSheet: View {
     /// "Shared by <address>", or nil when the owner shared it (or it is not known who did).
     private func sharedByLine(_ x: SentShare, vault: String) -> String? {
         guard let by = x.sharedBy, !by.isEmpty else { return nil }
-        let email: String? = {
-            if shares.membersVault == vault, let m = shares.members.first(where: { $0.userId == by }), !m.email.isEmpty { return m.email }
-            if let p = shares.pinList.first(where: { $0.userId == by && !$0.email.isEmpty }) { return p.email }
-            return nil
-        }()
+        let email = shares.knownEmail(by, vault: vault)
         return email.map { String(localized: "Shared by \($0)", comment: "Share sheet: who shared this item with someone; the value is an email address") }
             ?? String(localized: "Shared by somebody else in this vault", comment: "Share sheet: who shared this item with someone, their address is not known")
+    }
+
+    /// A person whose address is not known is named by the manager who shared the item when that manager is known.
+    private func unknownSharePerson(_ x: SentShare, vault: String) -> String {
+        if let manager = shares.knownEmail(x.sharedBy ?? "", vault: vault) {
+            return String(localized: "Somebody \(manager) shared this with", comment: "Share sheet: a person whose address is not known; the value is the email address of the manager who shared the item")
+        }
+        return unknownPerson
     }
 
     private func loadItemShares() async {
@@ -512,7 +517,7 @@ func senderLabel(_ email: String) -> String { email.contains("@") ? email : Stri
 private func itemsWord(_ n: Int) -> String { bbPlural("^[\(n) item](inflect: true)") }
 
 /// Stand in for a person whose address is not known: in a row, and inside a sentence.
-private var unknownPerson: String { String(localized: "A Beebeeb account", comment: "Stands in for a person whose address is not known") }
+private var unknownPerson: String { String(localized: "Somebody you have not shared with before", comment: "Stands in for a person whose address is not known") }
 private var thisPerson: String { String(localized: "this person", comment: "Stands in for an email address that is not known, inside a sentence") }
 
 /// VoiceOver reads the line about what was done, after the sheet that did it has gone.
@@ -1214,17 +1219,41 @@ extension ShareModel {
         for x in rows { ownerSeen[x.id] = x }
         vaultInvites = rows
         if let x = g.first {
-            let label = ownerLabel(x)
-            ownerNotice = InviteNotice(kind: .info, title: String(localized: "\(label) declined your invite", comment: "The value is an email address"), text: String(localized: "Nothing was shared. You can invite them again."), id: "owner-notice")
+            let title = ownerEmail(x).map { String(localized: "\($0) declined your invite", comment: "The value is an email address") }
+                ?? String(localized: "An invite was declined", comment: "Invite: an open invite whose address is not known was declined")
+            ownerNotice = InviteNotice(kind: .info, title: title, text: String(localized: "Nothing was shared. You can invite them again."), id: "owner-notice")
         }
         return read != nil && membersVault == vault   // `refresh` may have put the people of another vault there meanwhile
     }
 
-    /// The address an invite was typed for: this session's record, else a pin by the invitee's id.
-    func ownerLabel(_ r: InviteRow) -> String {
+    /// The address of a person whose user id is known: from the vault's members, else from this iPhone's pins.
+    func knownEmail(_ userId: String, vault: String) -> String? {
+        guard !userId.isEmpty else { return nil }
+        if membersVault == vault, let m = members.first(where: { $0.userId == userId }), !m.email.isEmpty { return m.email }
+        if let p = pinList.first(where: { $0.userId == userId && !$0.email.isEmpty }) { return p.email }
+        return nil
+    }
+
+    /// The address an invite was typed for: this session's record, else a pin by the invitee's id; nil when not known.
+    func ownerEmail(_ r: InviteRow) -> String? {
         if let e = sentTo[r.id], !e.isEmpty { return e }
         if !r.inviteeId.isEmpty, let p = pinList.first(where: { $0.userId == r.inviteeId && !$0.email.isEmpty }) { return p.email }
-        return unknownPerson
+        return nil
+    }
+
+    /// An open invite without an address is "Invite sent by {manager}" or "Invite sent".
+    func ownerLabel(_ r: InviteRow) -> String {
+        if let e = ownerEmail(r) { return e }
+        let manager = !r.inviterEmail.isEmpty ? r.inviterEmail : knownEmail(r.inviterId, vault: r.vaultId)
+        if let manager, !manager.isEmpty {
+            return String(localized: "Invite sent by \(manager)", comment: "Share sheet: an open invite whose address is not known; the value is the email address of the manager who sent it")
+        }
+        return String(localized: "Invite sent", comment: "Share sheet: an open invite whose address is not known")
+    }
+
+    /// Who an invite is for inside a sentence or a sheet heading.
+    func ownerPerson(_ r: InviteRow) -> String {
+        ownerEmail(r) ?? String(localized: "The person you invited", comment: "Invite: the recipient of an open invite whose address is not known")
     }
 
     // MARK: taking back
@@ -1846,13 +1875,15 @@ struct VaultSharingBody: View {
 
     @ViewBuilder private var banner: some View {
         if let a = accepted.first {
-            let who = shares.ownerLabel(a)
-            InviteBanner(kind: .warn, title: String(localized: "\(who) accepted your invite", comment: "The value is an email address"),
+            let who = shares.ownerPerson(a)
+            InviteBanner(kind: .warn, title: String(localized: "\(who) accepted your invite", comment: "The value is an email address, or a stand-in when it is not known"),
                          text: String(localized: "Compare a safety number with them, then approve. Nothing in \(vaultName) is shared until you do."), id: "owner-notice")
         } else if let n = shares.ownerNotice {
             InviteBanner(kind: n.kind, title: n.title, text: n.text, id: n.id)
         } else if let p = pending.first {
-            InviteBanner(kind: .info, icon: "clock", title: String(localized: "Waiting for \(shares.ownerLabel(p)) to accept", comment: "The value is an email address"),
+            let title = shares.ownerEmail(p).map { String(localized: "Waiting for \($0) to accept", comment: "The value is an email address") }
+                ?? String(localized: "Waiting for them to accept", comment: "Invite: an open invite whose address is not known")
+            InviteBanner(kind: .info, icon: "clock", title: title,
                          text: String(localized: "They see it in Shared with me. After they accept, you compare a safety number and approve. Nothing is shared until then."), id: "owner-notice")
         }
     }
@@ -1863,13 +1894,14 @@ struct VaultSharingBody: View {
         VStack(spacing: 8) {
             ForEach(Array(accepted.enumerated()), id: \.element.id) { i, a in
                 let label = shares.ownerLabel(a)
+                let known = shares.ownerEmail(a) != nil
                 if app.mayWrite {
-                    PrimaryButton(title: many ? String(localized: "Compare and approve \(label)", comment: "Invite: the value is an email address") : String(localized: "Compare and approve"),
+                    PrimaryButton(title: many && known ? String(localized: "Compare and approve \(label)", comment: "Invite: the value is an email address") : String(localized: "Compare and approve"),
                                   id: i == 0 ? "invite-compare-approve" : "invite-compare-approve-\(label)") { approving = a }
                 }
                 if InviteWired.cancel {
                     Button { cancelling = a } label: {
-                        Text(many ? String(localized: "Cancel the invite to \(label)", comment: "Invite: the value is an email address") : String(localized: "Cancel the invite"))
+                        Text(many ? (known ? String(localized: "Take back the invite to \(label)", comment: "Invite: take back an invite sent to this address") : String(localized: "Take back the invite")) : String(localized: "Take back"))
                             .font(.headline).frame(maxWidth: .infinity, minHeight: 44)
                     }.buttonStyle(.plain).hoverEffect(.highlight).foregroundStyle(t.textSecondary)
                         .accessibilityIdentifier(i == 0 ? "invite-cancel" : "invite-cancel-\(label)")
@@ -1877,8 +1909,9 @@ struct VaultSharingBody: View {
             }
             ForEach(Array(pending.enumerated()), id: \.element.id) { i, p in
                 let label = shares.ownerLabel(p)
+                let known = shares.ownerEmail(p) != nil
                 if InviteWired.cancel {
-                    QuietButton(title: many ? String(localized: "Cancel the invite to \(label)", comment: "Invite: the value is an email address") : String(localized: "Cancel the invite"),
+                    QuietButton(title: many ? (known ? String(localized: "Take back the invite to \(label)", comment: "Invite: take back an invite sent to this address") : String(localized: "Take back the invite")) : String(localized: "Take back"),
                                 id: accepted.isEmpty && i == 0 ? "invite-cancel" : "invite-cancel-\(label)") { cancelling = p }
                 }
             }
@@ -1910,7 +1943,7 @@ struct ApproveInviteSheet: View {
     @State private var error: String?
     @State private var safetyFailed = false
 
-    private var label: String { shares.ownerLabel(invite) }
+    private var label: String { shares.ownerPerson(invite) }
     private var canApprove: Bool { info != nil && !working && (phase == .matched || verified != nil) }
     private var submitButton: some View {
         PrimaryButton(title: error == nil ? String(localized: "Approve", comment: "Approve invite: the button that shares the vault") : String(localized: "Try again"), busy: working, id: "approve-submit") { Task { await approve() } }
@@ -2015,9 +2048,9 @@ struct CancelInviteSheet: View {
     private var label: String { shares.ownerLabel(invite) }
 
     var body: some View {
-        ConfirmSheet(title: String(localized: "Cancel invite", comment: "Sheet title: take back an invite"), cancel: String(localized: "Back"), cancelId: "cancel-invite-back", busy: working, dismiss: { dismiss() }) {
-            SheetHeading(title: String(localized: "Cancel the invite?"), sub: String(localized: "\(label) can't accept it any more. Nothing was shared, so nothing is removed.", comment: "The value is an email address"), id: "cancel-invite-heading")
-            if let error { InviteBanner(kind: .err, title: String(localized: "Couldn't cancel the invite"), text: error, id: "cancel-invite-error") }
+        ConfirmSheet(title: String(localized: "Take back invite", comment: "Sheet title: take back an invite"), cancel: String(localized: "Back"), cancelId: "cancel-invite-back", busy: working, dismiss: { dismiss() }) {
+            SheetHeading(title: String(localized: "Take back the invite?"), sub: shares.ownerEmail(invite) != nil ? String(localized: "\(label) can't accept it any more. Nothing was shared, so nothing is removed.", comment: "The value is an email address") : String(localized: "This invite can't be accepted any more. Nothing was shared, so nothing is removed."), id: "cancel-invite-heading")
+            if let error { InviteBanner(kind: .err, title: String(localized: "Couldn't take back the invite"), text: error, id: "cancel-invite-error") }
             peopleHeader(t).padding(.leading, 16).padding(.top, 8).padding(.bottom, -4)
             inviteCard(t) {
                 ForEach(Array(shares.members.enumerated()), id: \.element.id) { i, m in
@@ -2029,7 +2062,7 @@ struct CancelInviteSheet: View {
                     .accessibilityElement(children: .combine).accessibilityIdentifier("cancel-invite-person")
             }
         } bottom: {
-            DestructiveButton(title: error == nil ? String(localized: "Cancel the invite") : String(localized: "Try again"), busy: working, id: "cancel-invite-confirm") { Task { await run() } }
+            DestructiveButton(title: error == nil ? String(localized: "Take back") : String(localized: "Try again"), busy: working, id: "cancel-invite-confirm") { Task { await run() } }
         }
         .interactiveDismissDisabled(working)
     }

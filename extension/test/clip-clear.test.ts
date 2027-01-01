@@ -119,5 +119,5 @@ test('the Chrome manifest has offscreen and minimum_chrome_version but no clipbo
 })
 test('credsInForm ignores hidden and invisible inputs', async () => {
   const src = await Bun.file(new URL('../src/content.ts', import.meta.url)).text()
-  expect(src).toMatch(/i !== el && i\.type !== 'hidden' && visible\(i\)/)
+  expect(src).toMatch(/if \(i === el \|\| i\.type === 'hidden' \|\| !visible\(i\)\) return false/)
 })

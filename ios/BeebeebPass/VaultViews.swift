@@ -51,6 +51,10 @@ struct VaultListView: View {
     @AppStorage("vault-type-filter") private var storedTypeFilter = ""
     @ObservedObject private var index = VaultIndex.shared
     @State private var opening = false
+    /// Items of the vaults that need a newer version of Pass, shown at the foot of All items.
+    @State private var unread = 0
+    /// All items itself, not a list of one type or the favorites.
+    private var everyItem: Bool { if case .allVaults(let type) = scope { return (type ?? "").isEmpty } else { return false } }
     private var allScope: Bool { if case .allVaults = scope { return true } else { return false } }
     /// The type an all-vaults list is limited to; the selected vault's list reads the shared filter instead.
     private var typeFilter: String { allScope ? "" : storedTypeFilter }
@@ -240,19 +244,6 @@ struct VaultListView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).hoverEffect(.highlight).accessibilityElement(children: .combine).accessibilityIdentifier("health-row")
-                    if SharedGate.showRow(items: shares.shared.count, vaults: shares.sharedVaults.count) {
-                        Button { router.over = .shared } label: {
-                            HStack(spacing: Space.md) {
-                                IconTile(systemName: "person.2")
-                                RowWords(atEnd: true) { Text("Shared with me").font(.body.weight(.medium)) } second: {
-                                    Text(SharedGate.rowSubtitle(items: shares.shared.count, vaults: shares.sharedVaults.count))
-                                        .font(.subheadline).foregroundStyle(t.textSecondary)
-                                }
-                                if width != .upright { Spacer() }
-                                if width != .side { Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(t.textQuaternary).accessibilityHidden(true) }
-                            }.foregroundStyle(t.text)
-                        }.hoverEffect(.highlight).accessibilityIdentifier("shared-with-me-row")
-                    }
                 }
                 .listSectionSpacing(width == .upright ? 12 : 0)   // the next section's letter header draws the gap
             }
@@ -317,6 +308,15 @@ struct VaultListView: View {
                 .sectionIndexLabel(letter)
                 .listSectionSpacing(0)
             }
+            if everyItem && !searching && !loading && unread > 0 {
+                Section {
+                    Text(verbatim: Self.unreadWords(unread))
+                        .font(.subheadline).foregroundStyle(t.textTertiary).multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                        .listRowBackground(Color.clear)
+                        .accessibilityIdentifier("unread-footer")
+                }
+            }
         }
         .listStyle(.insetGrouped)
         .tint(t.textSecondary)   // PI-03: the A-Z index is grey; the bar's buttons sit outside the list and keep the app tint
@@ -358,13 +358,13 @@ struct VaultListView: View {
                 }
             }
         }
-        .refreshable { if app.syncStopped { await app.askPlan() } else { await app.loadVaults(); await shares.refresh(app: app, vault: allScope ? nil : vault?.id) } }
+        .refreshable { if app.syncStopped { await app.askPlan() } else { await app.loadVaults(); await shares.refresh(app: app, vault: allScope ? nil : vault?.id); await loadUnread() } }
         .onChange(of: app.pickedVaultId) { _, id in if !allScope { router.picked = id } }
         .onChange(of: router.picked) { _, id in if id == nil, !allScope, width != .narrow, let opened { app.pickedVaultId = opened.id } }
         .onChange(of: gone) { was, now in if was && !now { showAgain() } }
         .onChange(of: phase) { _, p in
             if p == .background { wasBackgrounded = true }
-            if p == .active, wasBackgrounded { wasBackgrounded = false; if app.stage == .unlocked { Task { await app.freshen(); await shares.refresh(app: app, vault: allScope ? nil : vault?.id) } } }
+            if p == .active, wasBackgrounded { wasBackgrounded = false; if app.stage == .unlocked { Task { await app.freshen(); await shares.refresh(app: app, vault: allScope ? nil : vault?.id); await loadUnread() } } }
         }
         // Waits for `stage == .unlocked`: MainTabs may be built behind the lock screen while the unlock runs (App.swift), and
         // a share refresh before AppModel.loadPeers() has put the peer pins back would pin wrongly. The id carries the stage, so the task starts when it turns.
@@ -374,8 +374,34 @@ struct VaultListView: View {
             await shares.refresh(app: app, vault: allScope ? nil : vault?.id)
             if !app.mayWrite, canShareVault, let v = vault?.id { await shares.refreshOwner(app: app, vault: v) }
         }
+        .task(id: index.vaults.map { "\($0.id) \(index.revisions[$0.id] ?? 0)" }) { await loadUnread() }
         .navigationDestination(item: $router.over) { _ in SharedWithMeView().environmentObject(shares).modifier(ListPage(tab: .vaults)) }
         .environmentObject(shares)
+    }
+
+    /// The server leaves out what this version can't read and says how many there were per vault; summed here.
+    static func unreadWords(_ n: Int) -> String {
+        n == 1
+            ? "1 item needs a newer version of Pass. It is safe and stays where it is."
+            : "\(n) items need a newer version of Pass. They are safe and stay where they are."
+    }
+
+    private func loadUnread() async {
+        guard everyItem, app.stage == .unlocked, !index.vaults.isEmpty else { unread = 0; return }
+        let s = app.session, local = app.localUnlocked, ids = index.vaults.map(\.id)
+        let total = await Task.detached(priority: .userInitiated) { () -> Int? in
+            var sum = 0
+            for id in ids {
+                // Live: asks without holding the session, so a lock, an unlock or a save never waits for it.
+                let json = local ? try? s.pullItems(vaultId: id, since: 0)
+                    : try? s.pullItemsLive(vaultId: id, since: ItemCache.revision(vaultId: id) ?? 0)
+                guard let json else { return nil }
+                sum += Decode.unread(json)
+            }
+            return sum
+        }.value
+        guard everyItem, app.session === s else { return }
+        if let total { unread = total }   // no answer: the number stands
     }
 
     /// Where "+" puts the new item: the vault that was opened or picked here; nil: one of their own.

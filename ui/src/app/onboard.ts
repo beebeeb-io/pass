@@ -6,20 +6,21 @@ import type { PassApi } from '../pass.ts'
 import type { AppOptions } from './ctx.ts'
 import { h, icon, lockup } from './dom.ts'
 
-type Browser = 'chrome' | 'edge'
+type Browser = 'chrome' | 'edge' | 'firefox'
 
 /** The store the extension can be installed from in this browser, or undefined (other browser, or no URL yet). */
 export function storeFor(opts: AppOptions, store: ExtensionStore = EXTENSION_STORE): { browser: Browser; url: string } | undefined {
   const b = opts.extension?.browser()
-  if (b !== 'chrome' && b !== 'edge') return undefined
-  const url = store[b].url
+  if (b !== 'chrome' && b !== 'edge' && b !== 'firefox') return undefined
+  const url = store[b]?.url
   return url ? { browser: b, url } : undefined
 }
 
-/** Settings link rule: web host, Chrome or Edge with a store URL, extension not installed. */
+/** Settings link rule: web host, Chrome, Edge or Firefox with a store URL, extension not installed. Firefox has no id to ask, so its link always shows. */
 export async function canInstall(opts: AppOptions, store: ExtensionStore = EXTENSION_STORE): Promise<{ browser: Browser; url: string } | undefined> {
   const s = storeFor(opts, store)
   if (!s) return undefined
+  if (s.browser === 'firefox') return s
   try { return (await opts.extension!.installed()) ? undefined : s } catch { return undefined }
 }
 
